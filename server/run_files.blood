@@ -112,8 +112,7 @@ pub fn put_payload(run: str, v: std.json.Value, paths: Vec<str>) -> PayloadRef n
     let path = "$dir/$h.json"
     if !reflex.has_file(path) {
         std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
-        reflex.write_quickly("$dir/$h.tmp", text)?
-        std.sys.Fs.rename("$dir/$h.tmp", path) catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
+        reflex.write_quickly(path, text)?
     }
     if paths.len() > 0 { reflex.write_quickly("$dir/$h.redact", std.text.join(paths, "\n"))? }
     let (shown, redacted) = preview(v, text, paths)

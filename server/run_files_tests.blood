@@ -1,0 +1,24 @@
+/// Values of runs, written by many at once.
+namespace reflex.run
+
+test "many that write the same value at once all keep it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The real disk and real threads: in memory nothing overlaps.
+        let home = "${std.sys.Env.var("HOME") ?? "."}/hero/var/test_blood_reflex_values"
+        std.sys.Fs.remove_tree(home) ?? ()
+        let lost: u64 = 0
+        provide { reflex.Folders.At("$home/p", home, home) } {
+            for round in 0..40 {
+                scope {
+                    let all = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                    for t in 0..16 { all.push_linear(fork { let r: Result<PayloadRef, reflex.FileTrouble> = try put_payload("test_run", .Str("value $round"), []); r is .Ok(p) && p.ref.len() == 32 }) }
+                    for t in move all { if !std.tasks.Task.join_ok(move t) { lost += 1 } }
+                }
+            }
+            let left = [n.name.clone() for n in std.sys.Fs.list("${run_folder("test_run")}/payloads")? if !n.name.ends_with(".json")]
+            assert left.len() == 0
+        }
+        std.sys.Fs.remove_tree(home)?
+        assert lost == 0
+    }
+}

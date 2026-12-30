@@ -44,15 +44,27 @@ pub fn write_file(path: str, text: str) needs { std.sys.Fs } fails { FileTrouble
     std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail FileTrouble { text: "$kind" } }
 }
 
-/// Writes a file that is not there yet, and does not wait for the disk: each wait is some 20 ms. After a power cut it can be
-/// empty. For what is no loss then.
+/// Writes a file in one go, and does not wait for the disk: each wait is some 20 ms. After a power cut it can be empty. For
+/// what is no loss then. Two that write the same file at once each have a part of their own, and the last one stays.
 pub fn write_quickly(path: str, text: str) needs { std.sys.Fs } fails { FileTrouble } {
     try {
-        std.sys.Fs.remove(path) ?? ()
-        let fd = std.sys.Fs.open(path, .Append)?
-        defer { std.sys.Fs.close(move fd) ?? () }
-        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+        let n: u64 = 0
+        while std.sys.Fs.exists("$path.$n.part")? { n += 1 }
+        let fd = loop {
+            let mine: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open("$path.$n.part", .CreateNew)
+            match mine {
+                .Ok(fd) => break fd,
+                .Err(e) => { if n >= MOST_PARTS { fail e }; n += 1 },
+            }
+        }
+        {
+            defer { std.sys.Fs.close(move fd) ?? () }
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+        }
+        std.sys.Fs.rename("$path.$n.part", path)?
     } catch { std.sys.IoError { kind, .. } => fail FileTrouble { text: "$kind" } }
 }
+
+priv const MOST_PARTS: u64 = 1000
 
 pub fn has_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
