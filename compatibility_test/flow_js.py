@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lib/flow_js against the running hero_reflex (Rust), which is only read: texts and errors have to be the same, byte for byte.
+"""lib/flow_js against the Rust service, which is only read: texts and errors have to be the same, byte for byte.
 
   flow_js.py [SEED [COUNT]]     COUNT changed texts of each kind; without it: 600
 
@@ -11,6 +11,9 @@ Rust, in no fixed order: where only the order of lines is another one, that is s
 """
 import concurrent.futures, difflib, json, pathlib, random, re, subprocess, sys
 from service import RUST, call
+import service
+
+service.real_files = True
 
 program = pathlib.Path(__file__).resolve().parent.parent / "target/flow_js_program"
 WORD = re.compile(r"[A-Za-z_]\w*|\d+(?:\.\d+)?")

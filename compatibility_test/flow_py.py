@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lib/flow_py against the running hero_reflex (Rust), which is only read: flows, texts and errors have to be the same, byte for byte.
+"""lib/flow_py against the Rust service, which is only read: flows, texts and errors have to be the same, byte for byte.
 
   flow_py.py [SEED [COUNT]]     COUNT changed texts; without it: 600
 
@@ -12,6 +12,9 @@ times; when it then gives the same text, that is said, and it is not counted as 
 """
 import concurrent.futures, difflib, json, math, pathlib, random, re, subprocess, sys
 from service import RUST, call
+import service
+
+service.real_files = True
 
 program = pathlib.Path(__file__).resolve().parent.parent / "target/flow_py_program"
 WORD = re.compile(r'[A-Za-z_][\w.]*|\d+(?:\.\d+)?|"[^"\n]*"')

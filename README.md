@@ -36,6 +36,7 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
     compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash
     compatibility_test/plans.py         # the plans that Rust stored, against those made here
     compatibility_test/speed.py         # which is faster, in a bit over a minute; --save keeps the numbers
+    compatibility_test/speed.py a=PROGRAM b=PROGRAM   # other builds of the Rust service, all beside this one
 
 The comparisons need a running hero_router, `../blood_router/target/hrouter` and `bwrap`. They start both services themselves, each with files of its own, and remove those again: this one as `test_blood_reflex`, the Rust one as `test_hero_reflex_rust` (see `compatibility_test/service.py`). The hero_reflex of this Hero is only read, for its flows and runs. The Rust program is `~/hero/var/hero_reflex_rust/hero_reflex_release`, or the one in `HERO_REFLEX_RUST`. To make it again, in `../hero_reflex`:
 

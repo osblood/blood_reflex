@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Live streams over a real connection, through hero_router as a screen has them: a run is followed from its start to its end, and the
-log while a line is written, in the running hero_reflex (Rust) and here. The events and their data have to be the same.
+log while a line is written, in the Rust service and here. The events and their data have to be the same.
 What this makes in the Rust service is deleted again; a line in its log cannot be, and is named test_blood_follow."""
 import json, pathlib, subprocess, sys, threading, time
 from service import RUST, call, running

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The same calls to the running hero_reflex (Rust) and to this service, and every difference in the answers.
+"""The same calls to the Rust service and to this service, and every difference in the answers.
 
   compare.py [DOMAIN ...]     domains with a file in steps/; without one: all
 

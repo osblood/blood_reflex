@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The same flows run in the running hero_reflex (Rust) and in this service: how each run ended, its steps, events, payloads
+"""The same flows run in the Rust service and in this service: how each run ended, its steps, events, payloads
 and views, and every difference. The calls go to the real services here.
 
   runs.py [WORD …]     only the flows with one of these words in the name

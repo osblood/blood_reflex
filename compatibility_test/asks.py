@@ -69,9 +69,17 @@ with running():
         a, b = both("compose_scoped", {"request": REQUEST, "approach": way})
         same_fields(f"scoped {way}", a, b)
         check(f"scoped {way}: the same place", [(p["module"], p["domain"], p["methods"]) for p in a["parts"]] == [(p["module"], p["domain"], p["methods"]) for p in b["parts"]] or len(a["parts"]) != len(b["parts"]), (a["parts"], b["parts"]))
+        # Now and then a model names a method that is not there, at both services: then once more, three times at most.
+        for _ in range(2):
+            if not b["valid"]:
+                print("    not valid, once more:", str(b["diagnostics"])[:160])
+                b = call(NAME, "compose", "compose_scoped", {"req": {"request": REQUEST, "approach": way}})
         check(f"scoped {way}: it checks", b["valid"], (b["error"], b["diagnostics"], a["valid"], a["error"]))
         print("    context", a["context_chars"], b["context_chars"], "drafts", a["rounds"], b["rounds"])
-    r = call(NAME, "compose", "compose_bench_prompts", {"req": {"count": 3, "seed": 7}})
+    # About half of the time the model writes none that can be used, at both services.
+    for seed in range(7, 15):
+        if r := call(NAME, "compose", "compose_bench_prompts", {"req": {"count": 3, "seed": seed}}):
+            break
     check("requests for the benchmark", isinstance(r, list) and 0 < len(r) <= 3 and all(x["expect"] and x["request"] for x in r), r)
 
     r = ask({"checked": False})

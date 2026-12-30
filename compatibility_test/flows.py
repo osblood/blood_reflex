@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every flow of the running hero_reflex (Rust), put in this service: the text of both has to be the same, byte for byte.
+"""Every flow of the Rust service, put in this service: the text of both has to be the same, byte for byte.
 
   flows.py [FORMAT ...]     tomlflow, canonical, json, hflow, jsflow, pyflow; without one: those that are written
 

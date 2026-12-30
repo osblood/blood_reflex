@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What can be typed at many places of every flow of the running hero_reflex (Rust), asked of both: the same items in the same order.
+"""What can be typed at many places of every flow of the Rust service, asked of both: the same items in the same order.
 
   completes.py [--places N] [NAME ...]     --places: how many places of a flow (12), each in the whole text and in the text cut off there
 

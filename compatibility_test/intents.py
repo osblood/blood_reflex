@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The intents of all checkouts and the search for domains: the same questions to the running hero_reflex and to ours.
+"""The intents of all checkouts and the search for domains: the same questions to the Rust service and to ours.
 It only reads. Nothing of a run is compared: that would write files and pay for a model."""
 import json, os, pathlib, re, sys
 import service

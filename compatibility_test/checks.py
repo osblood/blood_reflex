@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every flow of the running hero_reflex (Rust), checked by both: the same diagnostics, nodes, edges, types, inputs and outputs.
+"""Every flow of the Rust service, checked by both: the same diagnostics, nodes, edges, types, inputs and outputs.
 
   checks.py [--broken] [NAME ...]     --broken: each flow with one thing in it made wrong, too, and the documents of fix_texts.py
 

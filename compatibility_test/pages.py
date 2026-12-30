@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The two calls that ask a model to write: `check_autofix` and `run_visualize`, asked of the running hero_reflex (Rust) and of ours.
+"""The two calls that ask a model to write: `check_autofix` and `run_visualize`, asked of the Rust service and of ours.
 
   pages.py [--model]     without: what needs no model, compared; with: one real repair on both and one real page on ours (a cent at most)
 

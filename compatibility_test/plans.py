@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The plans that the running hero_reflex (Rust) stored, against those that this service makes of the same flows.
+"""The plans that the Rust service stored, against those that this service makes of the same flows.
 
   plans.py [NAME ...]     flows; without one: every flow with a plan
 

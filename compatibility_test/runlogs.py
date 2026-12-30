@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a run writes in the log, in the running hero_reflex (Rust) and in this service: the line when it starts, and those of a
+"""What a run writes in the log, in the Rust service and in this service: the line when it starts, and those of a
 run with `trace`. The runs of the Rust service are deleted again; its log lines stay until its log is cleaned.
 
   runlogs.py

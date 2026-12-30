@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The same changes of flows in the running hero_reflex (Rust) and in this service, and every difference in what comes of them.
+"""The same changes of flows in the Rust service and in this service, and every difference in what comes of them.
 
   changes.py
 
