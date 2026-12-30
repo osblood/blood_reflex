@@ -189,7 +189,9 @@ priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys
         let runs = fork { reflex.run.keep_running(jobs, sockets) }
         let old = fork { reflex.run.recover_at_start() }
         let clock = fork { reflex.schedule.keep_time() }
+        let broom = fork { reflex.system.keep_clean() }
         let code = serve_calls(server, bus, watch)
+        std.tasks.Task.cancel(move broom)
         std.tasks.Task.cancel(move clock)
         std.tasks.Task.cancel(move old)
         std.tasks.Task.cancel(move runs)

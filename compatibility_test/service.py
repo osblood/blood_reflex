@@ -49,10 +49,15 @@ def running():
     data.mkdir(parents=True, exist_ok=True)
     # One at a time: there is one name, so one socket.
     lock = open(data / "lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit(f"{NAME} is in use by another test")
+    # One at a time: another test may be at work.
+    for left in range(90, -1, -1):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if not left:
+                sys.exit(f"{NAME} is in use by another test")
+            time.sleep(1)
     base = data / f"compare_{os.getpid()}.sqlite"
     (data / "compare.log").write_text("")
     try:

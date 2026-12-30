@@ -1,0 +1,238 @@
+/// The report of a run: one text with all that it did, to paste into a chat or an issue.
+namespace reflex.run
+
+/// A longer payload is cut, and that is said.
+priv const LONGEST: u64 = 4000
+priv const MOST_EVENTS: u64 = 400
+
+priv fn line(mut o: str, text: str) { o.push(text); o.push("\n") }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `2026-10-22 14:03:07 UTC`, and a dash for no time.
+pub fn stamp(secs: i64) -> str {
+    if secs <= 0 { return "—" }
+    let d = std.time.civil_from_days(secs / 86400)
+    let rest = secs % 86400
+    "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())} ${two(rest / 3600)}:${two(rest % 3600 / 60)}:${two(rest % 60)} UTC"
+}
+
+priv fn secs(s: i64) -> str { if s < 60 { "$s s" } else if s < 3600 { "${s / 60} min ${s % 60} s" } else { "${s / 3600} h ${s % 3600 / 60} min" } }
+priv fn millis(m: u64) -> str { if m < 1000 { "$m ms" } else { "${std.text.fmt_f64_fixed(m.to_f64() / 1000.0, 1)} s" } }
+
+/// In a table: one line, without bars.
+priv fn cell(s: str) -> str { s.replace("|", "\\|").replace("\n", " ") }
+
+priv fn error_line(e: StepError) -> str { "${store.word(e.class)}${if e.code != 0 { " (code ${e.code})" } else { "" }}: ${e.message}" }
+
+priv fn round_of(s: StepRun) -> str { if s.iteration.is_empty() { "" } else { " [${s.iteration}]" } }
+
+/// Who has to look at a failure.
+priv fn blame(e: StepError) -> str {
+    match store.word(e.class) {
+        "transport" => "the call never got a response: the service or the route was unreachable.",
+        "protocol" => "the service answered with something that is not valid JSON-RPC.",
+        "contract" => "the service's result broke its declared schema, or the flow reads a field it does not have.",
+        "application" => "the called method itself returned an error; read its message and the step's inputs.",
+        "cel" => "an expression in the flow failed to evaluate: the flow is at fault.",
+        "validation" => "a validate step rejected its data.",
+        "timeout" => "a call or the run ran out of time.",
+        "limit" => "a resource limit was hit.",
+        "cancelled" => "the run was cancelled.",
+        _ => "the outcome of a dispatched call is unknown (crash or abandon).",
+    }
+}
+
+priv fn payload(run: str, ref: str, preview: str) -> str needs { std.sys.Fs, reflex.Folders } {
+    if ref.is_empty() { return "_none_" }
+    let .Some(p) = payload_text(run, ref) else { return "_${cell(preview)}_" }
+    let cut = whole(p.0, LONGEST)
+    let note: str = if cut < p.0.len() { " _(first $cut of ${p.0.len()} bytes)_" } else { "" }
+    "$note${if p.1 { " _(redacted)_" } else { "" }}\n```json\n${p.0[0..cut]}\n```"
+}
+
+priv fn head(mut o: str, sid: str, r: Run) {
+    let status = store.word(r.status)
+    line(mut o, "# Run report $sid — $status\n")
+    line(mut o, "| | |\n|---|---|")
+    line(mut o, "| flow | ${r.flow_name} rev ${r.flow_revision} (`${r.flow_sid}`) |")
+    line(mut o, "| status | **$status** |")
+    line(mut o, "| started | ${stamp(r.started_at.secs)} |")
+    line(mut o, "| finished | ${stamp(r.finished_at.secs)} |")
+    if r.duration_s is .Some(d) { line(mut o, "| took | ${secs(d.to_i64())} |") }
+    line(mut o, "| requested by | ${cell(r.requested_by)} |")
+    if !r.acts_for.is_empty() { line(mut o, "| acts for | `${cell(r.acts_for)}` |") }
+    if !r.label.is_empty() { line(mut o, "| label | ${cell(r.label)} |") }
+    if !r.rerun_of.is_empty() { line(mut o, "| rerun of | ${r.rerun_of} |") }
+    if !r.parent_run.is_empty() { line(mut o, "| inside run | ${r.parent_run} |") }
+    let c = r.counts
+    line(mut o, "| steps | ${c.succeeded} succeeded · ${c.failed} failed · ${c.skipped} skipped · ${c.cancelled} cancelled · ${c.unknown} unknown · ${c.pending + c.ready + c.running} pending/ready/running |")
+}
+
+/// The services that the attempts went to: `/local/<service>/..`, or `/<node>/..`.
+priv fn called(steps: Vec<StepRun>) -> str {
+    let out: Vec<str> = []
+    for s in steps {
+        for a in s.attempts {
+            let parts: Vec<str> = [p.clone() for p in a.endpoint.split("/") if !p.is_empty()]
+            if parts.len() == 0 { continue }
+            let name: str = if parts[0] != "local" { parts[0].clone() } else if parts.len() > 1 { parts[1].clone() } else { continue }
+            if !out.contains(name) { out.push(name) }
+        }
+    }
+    out.sort()
+    if out.len() == 0 { "the target service" } else { std.text.join(out, ", ") }
+}
+
+priv fn others(mut o: str, r: Run, steps: Vec<StepRun>) {
+    let all: Vec<(str, str)> = []
+    for s in steps { if s.error is .Some(e) { if s.step_id != r.failed_step { all.push((error_line(e), "`${s.step_id}`${round_of(s)}")) } } }
+    if all.len() == 0 { return }
+    line(mut o, "\nOther steps that failed (${all.len()} total):")
+    let texts: Vec<str> = []
+    for a in all { if !texts.contains(a.0) { texts.push(a.0.clone()) } }
+    texts.sort()
+    let shown: u64 = 0
+    for t in texts {
+        let names: Vec<str> = [a.1.clone() for a in all if a.0 == t]
+        if names.len() <= 3 { for n in names { line(mut o, "- $n — $t") } } else { line(mut o, "- **${names.len()} steps** (${std.text.join(names[0..3].to_vec(), ", ")}, … +${names.len() - 3} more) — $t") }
+        shown += names.len()
+        if shown >= 50 { break }
+    }
+}
+
+priv fn outcome(mut o: str, sid: str, r: Run, steps: Vec<StepRun>) needs { std.sys.Fs, reflex.Folders } {
+    let status = store.word(r.status)
+    line(mut o, "\n## Outcome\n")
+    if r.error is .Some(e) {
+        line(mut o, "The run **$status** at step `${if r.failed_step.is_empty() { "(run level)" } else { r.failed_step }}`: ${error_line(e)}\n")
+        for s in steps {
+            if s.step_id != r.failed_step || s.error is .None { continue }
+            if !s.reason.is_empty() { line(mut o, "Step reason: ${s.reason}\n") }
+            line(mut o, "Blame: ${blame(e)}")
+            break
+        }
+        if e.message.contains("admin only") {
+            line(mut o, "\n> **Diagnosis**: Caller `${if r.acts_for.is_empty() { "anonymous" } else { r.acts_for }}` was rejected as non-admin by `${called(steps)}`. Add the caller to the box's admin list or run as an admin.")
+        }
+        others(mut o, r, steps)
+    } else if status == "succeeded" { line(mut o, "The run succeeded.") } else { line(mut o, "The run is $status; no error is recorded.") }
+    line(mut o, "\n### Results\n\n${payload(sid, r.outputs.ref, r.outputs.preview)}")
+}
+
+priv fn origin(mut o: str, r: Run) {
+    line(mut o, "\n## Origin and models\n")
+    let .Some(g) = r.origin else {
+        line(mut o, "Started by hand: no ask, so no model wrote this flow. Models a step calls itself show in its inputs and output below.")
+        return
+    }
+    line(mut o, "- request: ${g.request.replace("\n", "\n  ")}")
+    if !g.expect.is_empty() { line(mut o, "- expected outcome: ${g.expect}") }
+    line(mut o, "- persona: ${g.persona} · mode: ${g.mode}")
+    line(mut o, "- AI profile: ${g.profile}")
+    line(mut o, "- draft/fix model: ${if g.draft_model.is_empty() { "the profile's own" } else { "**${g.draft_model}** (chosen for this run)" }}")
+    line(mut o, "- flow written by: ${if g.writer.is_empty() { "—" } else { g.writer }}")
+    if g.calls.len() == 0 {
+        line(mut o, "\nNo model call made this flow${if g.writer == "cache" { " (served from the ask cache)" } else { "" }}.")
+        return
+    }
+    line(mut o, "\n| # | purpose | step | model | served by | in | cached | out | latency | cost | error |\n|---|---|---|---|---|---|---|---|---|---|---|")
+    let n: u64 = 0
+    for m in g.calls {
+        n += 1
+        line(mut o, "| $n | ${cell(m.purpose)} | ${cell(m.tier)} | ${cell(m.model)} | ${cell(m.upstream)} | ${m.input_tokens} | ${m.cached_tokens} | ${m.output_tokens} | ${millis(m.latency_ms.to_u64())} | $$${std.text.fmt_f64_fixed(m.cost_usd, 5)} | ${cell(m.error)} |")
+    }
+    line(mut o, "\nTotal cost of those calls: $$${std.text.fmt_f64_fixed(g.cost_usd, 5)}")
+}
+
+priv fn one_step(mut o: str, sid: str, s: StepRun) needs { std.sys.Fs, reflex.Folders } {
+    line(mut o, "\n### `${s.step_id}`${round_of(s)} — ${store.word(s.state)}\n")
+    if !s.reason.is_empty() { line(mut o, "- reason: ${s.reason}") }
+    if !s.condition.is_empty() { line(mut o, "- branch taken: ${s.condition}") }
+    if s.waiting_on.len() > 0 { line(mut o, "- waiting on: ${std.text.join(s.waiting_on, ", ")}") }
+    line(mut o, "- started ${stamp(s.started_at.secs)} · finished ${stamp(s.finished_at.secs)}")
+    for a in s.attempts {
+        let why: str = match a.error { .Some(e) => error_line(e), .None => "" }
+        line(mut o, "- attempt ${a.attempt}: ${cell(a.endpoint)} → ${if a.ok { "ok" } else { "failed" }} · ${millis(a.duration_ms)} · $why")
+    }
+    if s.error is .Some(e) {
+        line(mut o, "- **error** ${error_line(e)}")
+        if !e.data_ref.is_empty() { line(mut o, "\nerror data:${payload(sid, e.data_ref, "")}") }
+    }
+    line(mut o, "\ninputs:${payload(sid, s.inputs.ref, s.inputs.preview)}")
+    line(mut o, "\noutput:${payload(sid, s.output.ref, s.output.preview)}")
+}
+
+priv fn timeline(mut o: str, events: Vec<RunEvent>) {
+    line(mut o, "\n## Timeline\n")
+    let first: i64 = if events.len() > 0 { events[0].at.secs } else { 0 }
+    for i in 0..std.num.min(events.len(), MOST_EVENTS) {
+        let e = events[i]
+        let t: str = "- +${secs(std.num.max(e.at.secs - first, 0))} #${e.seq} ${store.word(e.kind).replace("_", " ")}"
+        if !e.step_id.is_empty() { t.push(" `${e.step_id}`") }
+        if !e.to_state.is_empty() { t.push(" → ${e.to_state}") }
+        if !e.reason.is_empty() { t.push(" — ${cell(e.reason)}") }
+        if e.error is .Some(x) { t.push(" — ${cell(error_line(x))}") }
+        line(mut o, t)
+    }
+    if events.len() > MOST_EVENTS { line(mut o, "- … ${events.len() - MOST_EVENTS} more events not listed") }
+}
+
+priv fn noise(mut o: str, sid: str) needs { std.sys.Fs, reflex.Folders } {
+    let shown: u64 = 0
+    for l in read_log(sid) {
+        let level = store.word(l.level)
+        if (level != "warn" && level != "error") || shown >= 200 { continue }
+        if shown == 0 { line(mut o, "\n## Executor log (warnings and errors)\n") }
+        shown += 1
+        line(mut o, "- ${stamp(l.at.secs)} $level${if l.step_id.is_empty() { "" } else { " `${l.step_id}`" }}: ${cell(l.message)}")
+    }
+}
+
+/// How an agent reads more of it and tries again.
+priv fn for_agents(mut o: str, sid: str, r: Run) {
+    let ask: str = match r.origin {
+        .Some(g) => "\"persona\":${std.json.encode(g.persona)},\"request\":${std.json.encode(g.request)},\"expect\":${std.json.encode(g.expect)},\"verify\":${!g.expect.is_empty()},\"mode\":\"run\",\"profile\":${std.json.encode(g.profile)},\"draft_model\":\"<other model>\",\"cache\":\"off\"",
+        .None => "\"persona\":\"<persona>\",\"request\":\"<what was asked>\",\"mode\":\"run\",\"draft_model\":\"<other model>\",\"cache\":\"off\"",
+    }
+    line(mut o, "\n## For an agent: query this run and try again\n")
+    line(mut o, "All calls are JSON-RPC 2.0 POSTs to `/api/<domain>/rpc` on the socket `~/hero/var/sockets/local/hero_reflex/rpc.sock` (`curl --unix-socket`), body `{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"<method>\",\"params\":{…}}`. Reading never re-executes anything.\n")
+    line(mut o, "**Query the results** (domain `run`):")
+    line(mut o, "- `run_inspect` `{\"run_sid\":\"$sid\"}` — the run, every step with its state and why")
+    line(mut o, "- `run_step` `{\"req\":{\"run_sid\":\"$sid\",\"step_id\":\"<step>\",\"iteration\":\"\"}}` — one step in full: attempts, error, payload refs (`iteration` is `<foreach step>[<i>]` inside a loop)")
+    line(mut o, "- `run_payload` `{\"req\":{\"run_sid\":\"$sid\",\"ref\":\"<ref from the run or step>\",\"offset\":0,\"limit\":65536}}` — the full inputs, output or error data (the report cuts them at $LONGEST bytes); the run's results ref is `outputs.ref` of `run_inspect`")
+    line(mut o, "- `run_events` `{\"req\":{\"run_sid\":\"$sid\",\"after_seq\":0,\"limit\":2000}}` and `run_log` `{\"req\":{\"run_sid\":\"$sid\",\"step_id\":\"\",\"limit\":500}}` — events and executor log")
+    line(mut o, "- `run_report` `{\"run_sid\":\"$sid\"}` — this report again")
+    line(mut o, "- Full prompts and replies of the models that wrote the flow: `$$PATH_VAR/hero_reflex/trace/<YYYY-MM-DD>.jsonl` (search for `$sid`)\n")
+    line(mut o, "**Try again** (each makes a NEW run; this one is never changed):")
+    line(mut o, "- Same flow, same inputs: `run_rerun` `{\"run_sid\":\"$sid\"}` → the new run (use this when the failure was the data or the world, not the flow).")
+    line(mut o, "- Write the flow again with another model: domain `compose`, `compose_ask` with `{\"req\":{$ask}}` — `draft_model` is a hero_router role, alias or model (list them with hero_router `aimodels`); `cache` `\"off\"` makes it compose fresh; the result's `run_sid` is the new run. Compare it with this report.")
+    line(mut o, "- Fix the flow yourself: read it above, save a changed version with domain `define` (`flow_set`/`flow_import`), then `run_flow` `{\"req\":{\"flow_sid\":\"${r.flow_sid}\",\"inputs\":\"\",\"label\":\"\"}}`.")
+}
+
+pub fn report(sid: str) -> str needs { sql.Db, store.Place, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory } fails { rpcbin.Fault } {
+    let r = load_run(sid)?
+    let steps = steps_of(sid)?
+    steps.sort_by { a, b => if a.started_at.secs != b.started_at.secs { a.started_at.secs.cmp(b.started_at.secs) } else if a.step_id != b.step_id { a.step_id.cmp(b.step_id) } else { a.iteration.cmp(b.iteration) } }
+    let o = ""
+    head(mut o, sid, r)
+    outcome(mut o, sid, r, steps)
+    origin(mut o, r)
+    let flow: Option<reflex.define.Flow> = try reflex.define.flow_anywhere(r.flow_sid)
+    if flow is .Some(f) {
+        let note: str = if f.revision != r.flow_revision { " (the stored flow is now rev ${f.revision}, the run used rev ${r.flow_revision})" } else { "" }
+        line(mut o, "\n## Flow$note\n\n```hflow\n${std.text.trim_end(reflex.define.script_of(.Hflow, f) ?? "")}\n```")
+    }
+    line(mut o, "\n## Inputs\n\n${payload(sid, r.inputs.ref, r.inputs.preview)}")
+    line(mut o, "\n## Steps\n")
+    line(mut o, "| step | state | took | attempts | why |\n|---|---|---|---|---|")
+    for s in steps {
+        let took: str = if s.finished_at.secs > 0 && s.started_at.secs > 0 { secs(s.finished_at.secs - s.started_at.secs) } else { "—" }
+        line(mut o, "| `${s.step_id}`${round_of(s)} | ${store.word(s.state)} | $took | ${s.attempts.len()} | ${cell(s.reason)} |")
+    }
+    for s in steps { one_step(mut o, sid, s) }
+    timeline(mut o, read_events(sid, 0))
+    noise(mut o, sid)
+    for_agents(mut o, sid, r)
+    o
+}

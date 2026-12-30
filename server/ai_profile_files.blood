@@ -142,3 +142,17 @@ pub fn unpack() needs { std.sys.Fs, reflex.Folders, std.sys.Stdio } {
     }
     reflex.write_file(list, "${std.text.join(done, "\n")}\n") ?? ()
 }
+
+/// Takes all profiles away and puts the premade ones back. How many went, and how many came.
+pub fn start_over() -> (u64, u64) needs { std.sys.Fs, reflex.Folders, std.sys.Stdio } fails { Trouble } {
+    let folder = reflex.Folders.profiles()
+    let gone: u64 = 0
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    for e in found ?? [] {
+        if e.name != ".active" && e.name != ".unpacked" && !e.name.ends_with(".toml") { continue }
+        std.sys.Fs.remove("$folder/${e.name}") catch { std.sys.IoError { kind, .. } => fail Trouble { text: "$folder/${e.name}: $kind" } }
+        if e.name.ends_with(".toml") { gone += 1 }
+    }
+    unpack()
+    (gone, premade().len())
+}

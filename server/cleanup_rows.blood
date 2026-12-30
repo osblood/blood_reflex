@@ -1,0 +1,170 @@
+/// What runs and sessions leave behind is kept for a day, then deleted. Every hour, what is older than the limit
+/// `history_keep_hours` goes: ended runs with all they left, plans that nothing uses, revisions of flows that are not the
+/// current one, ended sessions of the coordinator with their plans, and ended generations of intents.
+/// Flows, schedules, the cache and all else that people made stays. A row whose time cannot be read stays too.
+namespace reflex.system
+
+priv const USUAL_HOURS: i64 = 24
+/// Folders of runs in the common scratch folder are kept so long.
+priv const SCRATCH_DAYS: i64 = 7
+
+pub struct Cleaned {
+    pub runs: u64 = 0,
+    pub plans: u64 = 0,
+    pub revisions: u64 = 0,
+    pub sessions: u64 = 0,
+    pub coord_plans: u64 = 0,
+    pub intent_runs: u64 = 0,
+    pub failed: u64 = 0,
+    pub last_err: str = "",
+}
+
+pub fn Cleaned.any(c: Cleaned) -> bool { c.runs + c.plans + c.revisions + c.sessions + c.coord_plans + c.intent_runs + c.failed > 0 }
+
+pub fn Cleaned.text(c: Cleaned) -> str {
+    let bad: str = if c.failed > 0 { "; ${c.failed} could not be removed, last: ${c.last_err}" } else { "" }
+    "removed ${c.runs} run(s), ${c.plans} plan(s), ${c.revisions} flow revision(s), ${c.sessions} coordinator session(s) with ${c.coord_plans} plan(s), ${c.intent_runs} intent run(s)$bad"
+}
+
+priv fn Cleaned.wrong(mut c: Cleaned, what: str, why: str) { c.failed += 1; c.last_err = "$what: $why" }
+
+/// When a row was written last, in seconds. Nothing when that cannot be read.
+pub fn written(updated: Option<str>, created: Option<str>) -> Option<i64> {
+    for t in [updated.clone(), created.clone()] {
+        let .Some(x) = t else { continue }
+        let n: Option<i64> = try std.text.parse_i64(std.text.trim(x))
+        if n is .Some(v) { if v > 0 { return .Some(if v > 100000000000 { v / 1000 } else { v }) } }
+    }
+    .None
+}
+
+priv fn is_old(updated: Option<str>, created: Option<str>, before: i64) -> bool { match written(updated, created) { .Some(t) => t < before, .None => false } }
+
+/// These plans, and those of the bodies of every plan that is kept.
+pub fn kept_plans(roots: Set<str>, bodies: Map<str, Vec<str>>) -> Set<str> {
+    let keep: Set<str> = Set.new()
+    let todo: Vec<str> = []
+    for r in roots.items_view() { if !r.is_empty() && keep.insert(r.clone()) { todo.push(r.clone()) } }
+    while todo.try_pop() is .Some(p) { for b in bodies.lookup(p) ?? [] { if keep.insert(b.clone()) { todo.push(b.clone()) } } }
+    keep
+}
+
+/// Deletes one row. Whether it was there.
+priv fn drop_one<T: store.Row>(mut c: Cleaned, sid: str) -> bool needs { sql.Db, store.Place } {
+    store.delete<T>(sid) catch { rpcbin.Fault { text, .. } => { c.wrong("${T.kind()} $sid", text); false } }
+}
+
+/// Goes through all rows of a kind, one after the other: together they may be too much for the memory.
+priv fn runs(mut c: Cleaned, mut used: Set<str>, before: i64) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, reflex.Memory } fails { rpcbin.Fault } {
+    for id in store.sids<reflex.run.Run>()? {
+        let .Some(r) = store.find<reflex.run.Run>(id)? else { continue }
+        let gone = reflex.run.is_ended(r.status) && r.finished_at.secs > 0 && r.finished_at.secs < before && !reflex.Memory.is_active(id)
+        if gone {
+            let p: Result<bool, rpcbin.Fault> = try reflex.run.purge(id)
+            match p { .Ok(_) => { c.runs += 1; continue }, .Err(e) => c.wrong("run $id", e.text) }
+        }
+        let _ = used.insert(r.plan_sid.clone())
+    }
+}
+
+priv fn plans(mut c: Cleaned, mut used: Set<str>, before: i64) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let current: Map<str, u32> = Map.new()
+    for id in store.sids<reflex.define.Flow>()? {
+        let .Some(f) = store.find<reflex.define.Flow>(id)? else { continue }
+        let _ = current.insert(id.clone(), f.revision)
+        let _ = used.insert(f.last_plan.clone())
+    }
+    let bodies: Map<str, Vec<str>> = Map.new()
+    let aged: Vec<str> = []
+    for id in store.sids<reflex.check.Plan>()? {
+        let .Some(p) = store.find<reflex.check.Plan>(id)? else { continue }
+        if is_old(p.updated_at, p.created_at, before) { aged.push(id.clone()) }
+        if p.body_plans.len() > 0 { let _ = bodies.insert(id.clone(), p.body_plans.clone()) }
+    }
+    let keep = kept_plans(used, bodies)
+    for id in aged { if !keep.contains(id) { if drop_one<reflex.check.Plan>(mut c, id) { c.plans += 1 } } }
+    for id in store.sids<reflex.define.FlowRevision>()? {
+        let .Some(r) = store.find<reflex.define.FlowRevision>(id)? else { continue }
+        if current.lookup(r.flow_sid) == Option.Some(r.revision) || !is_old(r.updated_at, r.created_at, before) { continue }
+        if drop_one<reflex.define.FlowRevision>(mut c, id) { c.revisions += 1 }
+    }
+}
+
+/// Ended sessions with their plans, and plans whose session is gone.
+priv fn sessions(mut c: Cleaned, before: i64) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all: Set<str> = Set.new()
+    let ended: Set<str> = Set.new()
+    for id in store.sids<reflex.coordinator.CoordSession>()? {
+        let .Some(s) = store.find<reflex.coordinator.CoordSession>(id)? else { continue }
+        let _ = all.insert(id.clone())
+        let word = store.word(s.status)
+        if (word == "done" || word == "partial" || word == "failed" || word == "cancelled") && is_old(s.updated_at, s.created_at, before) { let _ = ended.insert(id.clone()) }
+    }
+    for id in store.sids<reflex.coordinator.CoordPlan>()? {
+        let .Some(p) = store.find<reflex.coordinator.CoordPlan>(id)? else { continue }
+        if !ended.contains(p.session_sid) && (all.contains(p.session_sid) || !is_old(p.updated_at, p.created_at, before)) { continue }
+        if drop_one<reflex.coordinator.CoordPlan>(mut c, id) { c.coord_plans += 1 }
+    }
+    for id in ended.items_view() { if drop_one<reflex.coordinator.CoordSession>(mut c, id) { c.sessions += 1 } }
+}
+
+/// The generations of intents with their logs. `before`: only those written before then.
+priv fn intents(mut c: Cleaned, before: Option<i64>) needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    for id in store.sids<reflex.intent_gen.IntentRun>()? {
+        if before is .Some(t) {
+            let .Some(r) = store.find<reflex.intent_gen.IntentRun>(id)? else { continue }
+            if store.word(r.status) == "running" || !is_old(r.updated_at, r.created_at, t) { continue }
+        }
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove("${reflex.Folders.data()}/intent_gen/$id.log")
+        if drop_one<reflex.intent_gen.IntentRun>(mut c, id) { c.intent_runs += 1 }
+    }
+}
+
+/// One pass over everything.
+pub fn clean(now: i64) -> Cleaned needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, reflex.Memory } {
+    let c = Cleaned {}
+    let hours = (limits().history_keep_hours ?? 0).to_i64()
+    let before = now - (if hours > 0 { hours } else { USUAL_HOURS }) * 3600
+    // Without all runs and flows it is not known which plans are used.
+    let used: Set<str> = Set.new()
+    let a: Result<(), rpcbin.Fault> = try { runs(mut c, mut used, before)?; plans(mut c, mut used, before)? }
+    if a is .Err(e) { c.wrong("runs and plans", e.text) }
+    let b: Result<(), rpcbin.Fault> = try sessions(mut c, before)
+    if b is .Err(e) { c.wrong("coordinator sessions", e.text) }
+    let d: Result<(), rpcbin.Fault> = try intents(mut c, .Some(before))
+    if d is .Err(e) { c.wrong("intent runs", e.text) }
+    c
+}
+
+/// Removes the folders of old runs. Gives their names.
+pub fn sweep(now: i64) -> Vec<str> needs { std.sys.Fs, reflex.Folders, reflex.Memory } {
+    let folder = "${reflex.Folders.shared()}/scratch/runs"
+    let gone: Vec<str> = []
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    for e in found ?? [] {
+        let s: Option<std.sys.Stat> = try std.sys.Fs.stat("$folder/${e.name}")
+        let .Some(st) = s else { continue }
+        if !(st.kind is .Dir) || now - st.modified.ns / 1000000000 <= SCRATCH_DAYS * 86400 || reflex.Memory.is_active(e.name) { continue }
+        let r: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree("$folder/${e.name}")
+        if r is .Ok(_) { gone.push(e.name.clone()) }
+    }
+    gone
+}
+
+/// Cleans every hour, and sweeps once a day. The first time an hour after the start, so a short test never touches what others left.
+pub fn keep_clean() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        let hour: u64 = 0
+        while !std.tasks.scope_cancelled() {
+            let slept: bool = try { std.tasks.sleep(std.time.seconds(3600))?; true } catch { _ => false }
+            if !slept { return }
+            let c = clean(reflex.now())
+            if c.any() { std.sys.Stdio.eprintln("reflex: cleanup: ${c.text()}") }
+            if hour % 24 == 0 {
+                let gone = sweep(reflex.now())
+                if gone.len() > 0 { std.sys.Stdio.eprintln("reflex: scratch: removed ${gone.len()} run dir(s) older than $SCRATCH_DAYS days: ${std.text.join(gone, ", ")}") }
+            }
+            hour += 1
+        }
+    }
+}

@@ -64,6 +64,13 @@ def events(page):
     return sorted((json.dumps(e, sort_keys=True) for e in page.get("events", [])))
 
 
+def report(said):
+    """Its lines without times, in any order, as steps of the same moment may stand in another one."""
+    text = re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", "TIME", said.get("text") or json.dumps(said))
+    text = re.sub(r"\b[\d.]+ (ms|s)\b|#\d+\b", "N", text)
+    return sorted(text.split("\n"))
+
+
 def one(service, name):
     text, inputs, more = FLOWS[name]
     made = call(service, "define", "flow_import", {"req": {"format": "hflow", "content": f'flow {P}{name} "Test {name}"\n\n{text}', "overwrite": False, "note": ""}})
@@ -88,6 +95,7 @@ def one(service, name):
         "log": call(service, "run", "run_log", {"req": {"run_sid": run}}),
         "query": [r["status"] for r in call(service, "run", "run_query", {"req": {"flow_name": P + name, "status": [], "since": 0, "limit": 5}})],
         "overview": call(service, "run", "run_overview", {"req": {"flow_name": P + name, "outline": True, "per_flow": True, "since": 0, "until": 0}}),
+        "report": report(call(service, "run", "run_report", {"run_sid": run})),
         "no step": call(service, "run", "run_step", {"req": {"run_sid": run, "step_id": "nope", "iteration": "x[1]"}}),
         "cancel": call(service, "run", "run_cancel", {"run_sid": run}).get("status"),
     }

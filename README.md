@@ -5,13 +5,13 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | Domain | State |
 |---|---|
 | skills, ai_profile | done |
-| system | done, except reset |
-| schedule | cron lines and the schedules themselves; nothing starts a run yet |
+| system | done; reset leaves `knowledge` and `traces` out as long as there are none |
+| schedule | done |
 | research | the tree, the search and the contracts of the catalog |
 | define | done, except the format pyflow (its library `lib/flow_py` is there, not used yet) and the library of checked flows (flow_check, flow_checked_*) |
 | check | the compiler: flows, documents, expressions, types; plans are signed and stored. Not yet: repair by a model, completion |
 | logging, eventmgt | done, not yet compared with Rust |
-| run | runs start, stop, go on after a crash and can be looked at. Not yet: the report, the page made of a run, live tracing, and cleaning up old runs |
+| run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run, and live tracing |
 | compose, cache, coordinator, intent_gen | the stored rows only |
 
 A method that is not written yet answers with error -32601.
@@ -26,6 +26,8 @@ A method that is not written yet answers with error -32601.
     compatibility_test/checks.py --broken   # every stored flow checked by both, also with a mistake put in
     compatibility_test/changes.py       # the same changes of test flows in both; it deletes them again
     compatibility_test/runs.py          # the same flows run in both: ends, steps, events, payloads; it deletes them again
+    compatibility_test/timers.py        # schedules here that start real runs
+    compatibility_test/resets.py        # takes everything away from the one under test
     compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash
     compatibility_test/plans.py         # the plans that Rust stored, against those made here
 
@@ -40,6 +42,8 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 - A step of a fan-out whose inputs fail closes the rounds that still go on.
 - At most 96 runs go on at once; the others wait as `queued`. `max_runs_active` (64 when nobody set it) comes first.
 - The ids of runs come from the same file as those of the Rust service, 64 at a time. When both start at the very same moment they could take the same ones: run one of the two.
+- The hourly cleanup and the daily sweep of `scratch/runs` begin an hour after the start, so a short test leaves the common folder alone. Rust sweeps at the start.
+- With `parallel 1` and `mode fail_fast` Rust now and then still begins the next round after a failure. Here it never does.
 
 ## Needs
 

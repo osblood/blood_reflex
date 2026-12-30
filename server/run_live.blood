@@ -109,7 +109,7 @@ pub layer RunApi.Live: RunApi needs { sql.Db, store.Place, std.sys.Clock, std.sy
     fn run_events(req: EventsQuery) -> EventPage fails { rpcbin.Fault } { events_page(req)? }
     fn run_payload(req: PayloadArgs) -> PayloadChunk fails { rpcbin.Fault } { payload_part(req)? }
     fn run_log(req: RunLogArgs) -> std.Vec<RunLogLine> fails { rpcbin.Fault } { log_part(req)? }
-    fn run_report(run_sid: str) -> RunReport fails { rpcbin.Fault } { rpcbin.not_made("run_report")? }
+    fn run_report(run_sid: str) -> RunReport fails { rpcbin.Fault } { RunReport { run_sid: run_sid.clone(), text: report(run_sid)? } }
     fn run_wait(req: RunWaitArgs) -> Run fails { rpcbin.Fault } { wait_for(req)? }
     fn run_visualize(req: VisualizeArgs) -> reflex.compose.Visualization fails { rpcbin.Fault } { rpcbin.not_made("run_visualize")? }
     fn run_overview(req: RunOverviewArgs) -> std.Vec<RunOverview> fails { rpcbin.Fault } { overview(req)? }

@@ -1,0 +1,43 @@
+/// What the hourly cleanup keeps.
+namespace reflex.system
+
+test "the time of a row is read from seconds and milliseconds" {
+    assert written(.Some("1700000000"), .None) == Option.Some(1700000000) && written(.None, .Some("1700000000")) == Option.Some(1700000000)
+    assert written(.Some("1700000000123"), .Some("5")) == Option.Some(1700000000)
+    // Not readable or nothing: the row stays.
+    assert written(.Some("nonsense"), .Some("0")) is .None && !is_old(.None, .None, 9000000000)
+}
+
+test "plans of bodies are kept, all the way down" {
+    let roots: Set<str> = Set.new()
+    let _ = roots.insert("p1")
+    let _ = roots.insert("")
+    let bodies: Map<str, Vec<str>> = Map.new()
+    let _ = bodies.insert("p1", ["b1"])
+    let _ = bodies.insert("b1", ["b2"])
+    let _ = bodies.insert("x", ["y"])
+    let keep = kept_plans(roots, bodies)
+    assert keep.len() == 3 && keep.contains("p1") && keep.contains("b1") && keep.contains("b2")
+}
+
+priv fn swept(now: i64) -> (Vec<str>, bool) {
+    let memory = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let out = swept_with(now, memory)
+    let _ = std.sync.Mutex.into_inner(move memory)
+    out
+}
+priv fn swept_with(now: i64, memory: std.sync.Mutex<reflex.Kept>) -> (Vec<str>, bool) {
+    provide { std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v"), reflex.Memory.Of(memory) } {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("/v/scratch/runs/00a1")
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("/v/scratch/runs/00a2")
+        let _ = reflex.Memory.claim("00a2")
+        let gone = sweep(now)
+        (gone, std.sys.Fs.exists("/v/scratch/runs/00a2") ?? false)
+    }
+}
+
+test "folders of old runs go, not that of one that goes on" {
+    let old = swept(4000000000)
+    assert old.0 == ["00a1"] && old.1
+    assert swept(0).0.len() == 0
+}

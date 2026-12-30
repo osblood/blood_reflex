@@ -121,7 +121,7 @@ pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, 
         reflex.Memory.keep_setting(setting.key, out.value, reflex.now())
         out
     }
-    fn system_reset(targets: std.Vec<ResetTarget>) -> ResetReport fails { rpcbin.Fault } { rpcbin.not_made("system_reset")? }
+    fn system_reset(targets: std.Vec<ResetTarget>) -> ResetReport fails { rpcbin.Fault } { admins_only("system_reset")?; reset(targets)? }
     fn model_request_list(req: ModelRequestListArgs) -> std.Vec<ModelRequest> fails { rpcbin.Fault } {
         admins_only("model_request_list")?
         let since = req.since ?? 0

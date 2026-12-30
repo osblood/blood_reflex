@@ -1,0 +1,75 @@
+/// Takes away what an administrator names, all of it.
+namespace reflex.system
+
+/// Rows of one kind, in one go. How many there were.
+priv fn drop_all<T: store.Row>() -> u64 needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    for id in store.sids<T>()? { if store.delete<T>(id)? { n += 1 } }
+    n
+}
+
+priv fn drop_flows() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let flows = drop_all<reflex.define.Flow>()?
+        let revisions = drop_all<reflex.define.FlowRevision>()?
+        let plans = drop_all<reflex.check.Plan>()?
+        "flows: $flows removed ($revisions revisions, $plans plans)"
+    } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+/// Every entry of the cache, with the flow that it learned.
+priv fn drop_cache() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        for e in store.all<reflex.cache.CacheEntry>()? {
+            for f in store.having<reflex.define.Flow>([store.word_cell("name", e.flow_name)])? { if f.name == e.flow_name { let _ = store.delete<reflex.define.Flow>(f.sid ?? "")? } }
+        }
+        "cache: ${drop_all<reflex.cache.CacheEntry>()?} entries removed"
+    } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+/// Ended runs. Those that go on stay.
+priv fn drop_runs(mut out: ResetReport) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, reflex.Memory } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    let kept: u64 = 0
+    for id in store.sids<reflex.run.Run>()? {
+        let .Some(r) = store.find<reflex.run.Run>(id)? else { continue }
+        if !reflex.run.is_ended(r.status) || reflex.Memory.is_active(id) { kept += 1; continue }
+        let p: Result<bool, rpcbin.Fault> = try reflex.run.purge(id)
+        match p { .Ok(_) => n += 1, .Err(e) => out.skipped.push("runs: $id: ${e.text}") }
+    }
+    out.cleared.push("runs: $n removed")
+    if kept > 0 { out.skipped.push("runs: $kept still active — cancel them, then reset again") }
+}
+
+priv fn reset_one(t: ResetTarget, mut out: ResetReport)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory } fails { rpcbin.Fault }
+{
+    match t {
+        .Runs => drop_runs(mut out)?,
+        .Flows => out.cleared.push(drop_flows()?),
+        .IntentRuns => {
+            for r in store.all<reflex.intent_gen.IntentRun>()? { if store.word(r.status) == "running" { out.skipped.push("intent_runs: a generation is running — wait for it or cancel it"); return } }
+            let c = Cleaned {}
+            intents(mut c, .None)?
+            out.cleared.push("intent_runs: ${c.intent_runs} removed")
+        },
+        .Overlays => out.cleared.push("overlays: ${drop_all<reflex.research.PolicyOverlay>()?} removed"),
+        .Limits => { keep_limits(usual_limits())?; out.cleared.push("limits: back to defaults") },
+        .Cache => out.cleared.push(drop_cache()?),
+        .Profiles => {
+            let r: Result<(u64, u64), reflex.ai_profile.Trouble> = try reflex.ai_profile.start_over()
+            match r { .Ok(n) => out.cleared.push("profiles: ${n.0} removed, ${n.1} premade restored"), .Err(e) => out.skipped.push("profiles: ${e.text}") }
+        },
+        .Knowledge => out.skipped.push("knowledge: this server has none yet"),
+        .Traces => out.skipped.push("traces: this server has none yet"),
+    }
+}
+
+pub fn reset(targets: Vec<ResetTarget>) -> ResetReport
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory } fails { rpcbin.Fault }
+{
+    if targets.len() == 0 { fail store.refused("name at least one target to reset") }
+    let out = ResetReport {}
+    for i in 0..targets.len() { if i == 0 || targets[i] != targets[i - 1] { reset_one(targets[i], mut out)? } }
+    out
+}
