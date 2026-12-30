@@ -37,6 +37,13 @@ priv fn begin(b: Begin) -> Begun
     out?
 }
 
+/// Starts a flow for someone who does not call now.
+pub fn start_as(who: rpcbin.SessionInfo, req: RunFlowArgs) -> RunFlowResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, RunIds, Runner } fails { rpcbin.Fault }
+{
+    provide { rpcbin.Caller.Is(who) } { match begin(.Flow { req: req.clone() })? { .Flow { result } => result.clone(), .Run { .. } => RunFlowResult {} } }
+}
+
 priv fn run_of(b: Begun) -> Run fails { rpcbin.Fault } { match b { .Run { run } => run.clone(), .Flow { .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "no run" } } }
 
 /// Tells a run to stop. `times`: how strongly.

@@ -25,7 +25,7 @@ def start():
     """Starts the service on `base` and waits until it answers."""
     global server
     log = open(data / "compare.log", "a")
-    server = subprocess.Popen([repo / "target/hreflex", "--server", NAME, base], stdout=log, stderr=log)
+    server = subprocess.Popen([os.environ.get("HREFLEX") or repo / "target/hreflex", "--server", NAME, base], stdout=log, stderr=log)
     for _ in range(200):
         if server.poll() is not None or (socket.exists() and call(NAME, "system", "system_ping", {}) == "pong"):
             break

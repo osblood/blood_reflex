@@ -19,7 +19,7 @@ priv const LOG_MEMORY: u64 = 8
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
 /// Whether a call may keep a transaction open. Not when it waits for another service, and not when it only writes files.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !is_change(m) }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !m.full.ends_with("/schedule_trigger") && !is_change(m) }
 
 /// The changes of a flow ask hero_router for contracts. They write in short transactions of their own.
 priv fn is_change(m: rpcbin.Method) -> bool {
@@ -188,7 +188,9 @@ priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys
         let cleaner = fork { reflex.logging.clean_hourly() }
         let runs = fork { reflex.run.keep_running(jobs, sockets) }
         let old = fork { reflex.run.recover_at_start() }
+        let clock = fork { reflex.schedule.keep_time() }
         let code = serve_calls(server, bus, watch)
+        std.tasks.Task.cancel(move clock)
         std.tasks.Task.cancel(move old)
         std.tasks.Task.cancel(move runs)
         std.tasks.Task.cancel(move cleaner)

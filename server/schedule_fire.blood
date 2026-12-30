@@ -1,0 +1,115 @@
+/// Starts the runs of schedules, at their time or when somebody asks for it.
+namespace reflex.schedule
+
+/// The label of its runs is this and its name.
+priv const LABEL: str = "schedule:"
+
+/// `Due`: its time has come. The next time is written before the run starts, so a restart in between never fires twice.
+pub enum Why { Due, Asked }
+
+/// Who its runs are for: this Hero when it made the schedule, else the one who did, who must be an administrator still.
+priv fn owner(key: str) -> rpcbin.SessionInfo needs { std.sys.Net, std.sys.Clock, reflex.Router, reflex.Memory } {
+    let who = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, ends_at: rpcbin.Time { secs: 0 } }
+    if key.is_empty() { who.box = true; return who }
+    if key.len() == 64 { who.router_key = .Some(std.text.lower(key)) } else if key.len() == 40 { who.user_key = .Some(std.text.upper(key)) } else { who.anonymous = true; return who }
+    for e in reflex.setting("HERO_ADMIN_PEERS").replace("\n", ",").split(",") { if std.text.lower(std.text.trim(e)) == std.text.lower(key) { who.admin = true } }
+    who
+}
+
+/// Its runs that are not over.
+priv fn going(name: str) -> u64 needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    for w in ["queued", "running", "cancelling"] { for r in store.having<reflex.run.Run>([store.word_cell("status", w)])? { if r.label == "$LABEL$name" { n += 1 } } }
+    n
+}
+
+/// Writes down that it fires now. Nothing when it does not: its time was changed meanwhile, or enough of its runs go on.
+priv fn take(sid: str, now: i64, why: Why) -> Option<Schedule> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    let .Some(s) = store.find<Schedule>(sid)? else { return .None }
+    if why is .Due {
+        if !s.enabled || s.next_run.secs == 0 || s.next_run.secs > now { return .None }
+        s.next_run = reflex.at(next_after_fire(s.policy, now))
+        let on = going(s.name)?
+        if on >= std.num.max((s.policy.nr_of_instances ?? 1).to_u64(), 1) {
+            std.sys.Stdio.eprintln("reflex: schedule ${s.name}: $on run(s) still going, skipped this fire")
+            let _ = store.set<Schedule>(s)?
+            return .None
+        }
+    }
+    s.last_run = reflex.at(now)
+    s.fired += 1
+    s.last_status = "starting"
+    s.last_run_sid = ""
+    s.last_error = ""
+    .Some(store.put<Schedule>(s)?)
+}
+
+/// What came of it goes into the row as it is now: somebody may have changed the rest.
+priv fn note(sid: str, run: str, status: str, error: str) -> Option<Schedule> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(s) = store.find<Schedule>(sid)? else { return .None }
+    s.last_run_sid = run.clone()
+    s.last_status = status.clone()
+    s.last_error = error.clone()
+    .Some(store.put<Schedule>(s)?)
+}
+
+priv fn take_now(sid: str, now: i64, why: Why) -> Option<Schedule> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { take(sid, now, why)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+priv fn note_now(sid: str, run: str, status: str, error: str) -> Option<Schedule> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { note(sid, run, status, error)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+pub fn fire(sid: str, now: i64, why: Why) -> Schedule
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault }
+{
+    let .Some(s) = take_now(sid, now, why)? else { return store.get<Schedule>(sid)? }
+    let flow: str = s.flow.clone()
+    for f in store.having<reflex.define.Flow>([store.word_cell("name", s.flow)])? { if f.name == s.flow { flow = f.sid.clone() ?? "" } }
+    let req = reflex.run.RunFlowArgs {
+        flow_sid: flow, inputs: s.inputs.clone(), label: "$LABEL${s.name}",
+        acts_for: if s.acts_for.is_empty() { .None } else { .Some(s.acts_for.clone()) }, node: if s.node.is_empty() { .None } else { .Some(s.node.clone()) },
+    }
+    let r: Result<reflex.run.RunFlowResult, rpcbin.Fault> = try reflex.run.start_as(owner(s.owner), req)
+    let kept = match r {
+        .Ok(x) => if x.started { note_now(sid, x.run_sid, "running", "")? } else { note_now(sid, "", "refused", std.text.join(x.errors, "; "))? },
+        .Err(e) => note_now(sid, "", "refused", e.text)?,
+    }
+    let out = kept ?? s
+    if why is .Due { std.sys.Stdio.eprintln("reflex: schedule ${out.name} fired: ${out.last_status} ${if out.last_error.is_empty() { out.last_run_sid } else { out.last_error }}") }
+    out
+}
+
+/// One look at all of them.
+pub fn look(now: i64)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault }
+{
+    let all = store.all<Schedule>()?
+    for s in all {
+        if s.last_status != "running" { continue }
+        let .Some(r) = store.find<reflex.run.Run>(s.last_run_sid)? else { continue }
+        if !reflex.run.is_ended(r.status) { continue }
+        let why: str = match r.error { .Some(e) => e.message.clone(), .None => "" }
+        let _ = note_now(s.sid ?? "", s.last_run_sid, store.word(r.status), why)?
+    }
+    for s in all {
+        if !s.enabled || s.next_run.secs == 0 || s.next_run.secs > now { continue }
+        let one: Result<Schedule, rpcbin.Fault> = try fire(s.sid ?? "", now, .Due)
+        if one is .Err(e) { std.sys.Stdio.eprintln("reflex: schedule ${s.name}: ${e.text}") }
+    }
+}
+
+/// Looks every second, until the program stops.
+pub fn keep_time()
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.run.RunIds, reflex.run.Runner }
+{
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        while !std.tasks.scope_cancelled() {
+            let slept: bool = try { std.tasks.sleep(std.time.millis(1000))?; true } catch { _ => false }
+            if !slept { return }
+            let r: Result<(), rpcbin.Fault> = try look(reflex.now())
+            if r is .Err(e) { std.sys.Stdio.eprintln("reflex: schedules: ${e.text}") }
+        }
+    }
+}

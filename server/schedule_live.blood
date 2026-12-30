@@ -1,7 +1,7 @@
-/// Flows on a timer: the schedules that people keep. What fires them is not written yet, since a run cannot be started.
+/// Flows on a timer: the schedules that people keep. `schedule_fire.blood` starts their runs.
 namespace reflex.schedule
 
-priv fn find(key: str) -> Schedule needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+pub fn find(key: str) -> Schedule needs { sql.Db, store.Place } fails { rpcbin.Fault } {
     let k = std.text.trim(key)
     for s in store.having<Schedule>([store.word_cell("name", k)])? { if s.name == k { return s.clone() } }
     let by_sid: Option<Schedule> = store.find<Schedule>(k) ?? .None
@@ -33,7 +33,7 @@ priv fn has_flow(name: str) -> bool needs { sql.Db, store.Place } fails { rpcbin
     (store.find<reflex.define.Flow>(name) ?? .None).is_some()
 }
 
-pub layer ScheduleApi.Live: ScheduleApi needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } {
+pub layer ScheduleApi.Live: ScheduleApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.run.RunIds, reflex.run.Runner } {
     fn schedule_save(req: ScheduleSaveArgs) -> Schedule fails { rpcbin.Fault } {
         let who = rpcbin.Caller.who()
         admins_start(who)?
@@ -80,7 +80,13 @@ pub layer ScheduleApi.Live: ScheduleApi needs { sql.Db, store.Place, std.sys.Clo
         s.next_run = reflex.at(0)
         store.put<Schedule>(s)?
     }
-    fn schedule_trigger(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("schedule_trigger")? }
+    fn schedule_trigger(name: str) -> str fails { rpcbin.Fault } {
+        let who = rpcbin.Caller.who()
+        admins_start(who)?
+        let s = find(name)?
+        must_change(who, s)?
+        fire(s.sid ?? "", reflex.now(), .Asked)?.last_run_sid
+    }
     fn schedule_clean() -> u64 fails { rpcbin.Fault } {
         let who = rpcbin.Caller.who()
         let gone: u64 = 0
