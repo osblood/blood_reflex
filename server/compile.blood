@@ -1,0 +1,235 @@
+/// A flow becomes a plan. The passes: the inputs that are not declared (`compile_infer`), the shape of each step
+/// (`compile_decls`), the methods (`compile_resolve`), who waits for whom (`compile_graph`), the type of every expression
+/// (`compile_exprs`, `compile_steps`), the limits and the plan (`compile_emit`). A pass goes on with what is still well
+/// formed, so one check reports as much as it can. Nothing here calls a service.
+namespace reflex.compiler
+
+/// What the compiler reads. `flows`: those that a step may run, by name.
+pub struct Env {
+    pub catalog: reflex.catalog.Catalog,
+    pub caller: reflex.catalog.Caller,
+    pub limits: reflex.system.SystemLimits,
+    pub flows: Map<str, reflex.define.Flow>,
+}
+
+pub struct Output {
+    /// Only when nothing is wrong.
+    pub plan: Option<CompiledPlan> = .None,
+    pub nodes: Vec<reflex.check.PlanNode> = [],
+    pub pinned: Vec<reflex.check.PinnedMethod> = [],
+    pub capabilities: Vec<str> = [],
+    pub diagnostics: Vec<reflex.check.Diagnostic> = [],
+    pub edges: Vec<reflex.check.PlanEdge> = [],
+    pub types: Vec<reflex.check.InferredType> = [],
+    pub inputs: Vec<reflex.check.InferredType> = [],
+    pub outputs: Vec<reflex.check.InferredType> = [],
+    /// All inputs, when some were not declared: a flow that is saved gets them.
+    pub inferred_inputs: Option<Vec<reflex.define.InputDef>> = .None,
+}
+
+pub const ERROR_TYPE: str = "hero_reflex/Error"
+
+/// The flows within a document. A step finds its body here first.
+priv struct Scope { doc: str, subs: Vec<reflex.define.Flow> }
+
+/// The flow that is compiled now, with where it stands.
+priv struct Unit {
+    flow: reflex.define.Flow,
+    scope: Scope,
+    /// The flows that run it, from the outside in, and itself.
+    stack: Vec<str>,
+    /// The node where the step that runs it wants it. Empty: that of the flow counts.
+    placement: str,
+}
+
+/// What came of a flow that a step runs.
+priv enum Known { Good { plan: CompiledPlan }, Bad { why: str } }
+/// A flow that is reached along several ways is compiled once. That it is too deep depends on the way, so it is not kept.
+priv struct Memo { bodies: Map<str, Known> }
+
+/// What is known of a step.
+priv struct Facts {
+    ok: Option<flow_types.TypeRef> = .None,
+    /// It may fail.
+    err: bool = false,
+    deps: Vec<Dep> = [],
+    gates: Vec<(str, str)> = [],
+    call: Option<PCall> = .None,
+    expr: Option<cel.Compiled> = .None,
+    target: Option<flow_types.TypeRef> = .None,
+    arms: Vec<PArm> = [],
+    foreach: Option<PForeach> = .None,
+    sub: Option<PSub> = .None,
+    r#guard: Option<cel.Compiled> = .None,
+    method: Option<reflex.research.CatalogMethod> = .None,
+    broken: bool = false,
+}
+
+priv struct Work {
+    d: Vec<reflex.check.Diagnostic>,
+    g: flow_types.TypeGraph,
+    /// The place of each step by its id.
+    idx: Map<str, u64>,
+    info: Vec<Facts>,
+    in_ty: flow_types.TypeRef,
+    cel_limits: cel.Limits,
+    bodies: Map<str, CompiledPlan>,
+    edges: Vec<reflex.check.PlanEdge>,
+    types: Vec<reflex.check.InferredType>,
+    /// Steps whose failure is read by another step.
+    handled: Set<str>,
+    functions: Vec<cel.Function>,
+    /// The node of the flow is not known, which is said once.
+    bad_default_node: bool,
+}
+
+pub fn max_depth(l: reflex.system.SystemLimits) -> u32 { let n = l.max_depth ?? 0; if n > 0 { n } else { 8 } }
+
+priv fn or_usual(n: u64, usual: u64) -> u64 { if n > 0 { n } else { usual } }
+
+priv fn kind_name(k: reflex.define.StepKind) -> str {
+    match k { .Call => "call", .Transform => "transform", .Branch => "branch", .Join => "join", .Foreach => "foreach", .Validate => "validate", .Flow => "flow", .Loop => "loop" }
+}
+
+pub fn phase_name(s: reflex.define.Step) -> str { match s.phase { .Some(p) => match p { .Fail => "fail", .Finally => "finally", .Main => "main" }, .None => "main" } }
+
+/// The helpers that a flow within a document sees: those around it, then its own. One that is written in place is inside
+/// the flow that runs it; the others stand at the top of the document.
+priv fn helpers_of(doc: reflex.define.Flow, sd: reflex.define.SubFlow, mut seen: Vec<str>) -> Vec<reflex.define.FunctionDef> {
+    seen.push(sd.name.clone())
+    let subs: Vec<reflex.define.SubFlow> = doc.subflows.clone() ?? []
+    let around: Option<u64> = .None
+    if sd.inline { for k in 0..subs.len() {
+        if seen.contains(subs[k].name) { continue }
+        for st in subs[k].steps { if st.body == sd.name { around = .Some(k) } }
+        if around.is_some() { break }
+    } }
+    let outer: Vec<reflex.define.FunctionDef> = match around { .Some(k) => helpers_of(doc, subs[k], mut seen), .None => doc.functions.clone() }
+    let out: Vec<reflex.define.FunctionDef> = []
+    for f in outer { let own = false; for x in sd.functions { if x.name == f.name { own = true } }; if !own { out.push(f.clone()) } }
+    for x in sd.functions { out.push(x.clone()) }
+    out
+}
+
+/// A flow within a document as a flow of its own.
+pub fn subflow_to_flow(doc: reflex.define.Flow, sd: reflex.define.SubFlow) -> reflex.define.Flow {
+    let seen: Vec<str> = []
+    reflex.define.Flow {
+        name: sd.name.clone(), title: sd.title.clone(), description: sd.description.clone(), dsl_version: doc.dsl_version, status: .Draft, node: sd.node.clone(),
+        inputs: sd.inputs.clone(), outputs: sd.outputs.clone(), functions: helpers_of(doc, sd, mut seen), steps: sd.steps.clone(), limits: sd.limits.clone(),
+        on_failure: sd.on_failure.clone(), inflight: sd.inflight.clone(), layout: sd.layout.clone(),
+    }
+}
+
+priv fn scope_of(f: reflex.define.Flow) -> Scope { Scope { doc: f.name.clone(), subs: [subflow_to_flow(f, sd) for sd in f.subflows.clone() ?? []] } }
+
+/// A diagnostic of the flow `n` within a document, as one of the document.
+priv fn rebase(d: reflex.check.Diagnostic, n: u64, name: str) -> reflex.check.Diagnostic {
+    let x = d.clone()
+    if x.location.starts_with("/subflows/") { return x }
+    let pre = "/subflows/$n"
+    x.location = "$pre${d.location}"
+    x.step = if d.step.is_empty() { name.clone() } else { "$name/${d.step}" }
+    x.related = ["$pre$r" for r in d.related]
+    x.fixes = [reflex.check.Fix { op: f.op, path: "$pre${f.path}", value: f.value.clone(), title: f.title.clone() } for f in d.fixes]
+    x
+}
+
+pub fn compile(f: reflex.define.Flow, env: Env) -> Output {
+    let memo = Memo { bodies: Map.new() }
+    let scope = scope_of(f)
+    let out = compile_nested(f, env, [f.name.clone()], mut memo, "", scope)
+    let subs = check_subflows(f, env, mut memo, scope)
+    if reflex.check.has_error(subs) { out.plan = .None }
+    for d in subs { out.diagnostics.push(d.clone()) }
+    // A flow within the document that runs at several places reports once.
+    let seen: Set<str> = Set.new()
+    let once: Vec<reflex.check.Diagnostic> = []
+    for d in reflex.check.by_severity(out.diagnostics) { if seen.insert("${d.location}\n${d.message}") { once.push(d.clone()) } }
+    out.diagnostics = once
+    out
+}
+
+/// The flows within a document are part of it, also those that nothing runs.
+priv fn check_subflows(f: reflex.define.Flow, env: Env, mut memo: Memo, scope: Scope) -> Vec<reflex.check.Diagnostic> {
+    let out: Vec<reflex.check.Diagnostic> = []
+    let subs: Vec<reflex.define.SubFlow> = f.subflows.clone() ?? []
+    let seen: Vec<str> = []
+    let run: Set<str> = Set.new()
+    for s in f.steps { run.insert(s.body.clone()) }
+    for x in subs { for s in x.steps { run.insert(s.body.clone()) } }
+    for n in 0..subs.len() {
+        let name = subs[n].name.clone()
+        let loc = "/subflows/$n/name"
+        if !valid_id(name) { out.push(reflex.check.problem(.FLOWBODY, name, loc, "sub-Flow name '$name' is not [a-z][a-z0-9_]*")); continue }
+        if name == f.name || seen.contains(name) {
+            out.push(reflex.check.problem(.FLOWBODY, name, loc, "sub-Flow name '$name' is taken in this document (names are unique and differ from the Flow's)"))
+            continue
+        }
+        seen.push(name.clone())
+        if env.flows.contains_str(name) {
+            out.push(reflex.check.caution(.FLOWSHADOWED, name, loc, "sub-Flow '$name' hides the stored Flow of the same name inside this document").suggest("Rename the sub-Flow if the stored Flow is meant."))
+        }
+        // One that runs is checked where it runs, with the types that it gets there.
+        if run.contains(name) { continue }
+        let o = compile_nested(scope.subs[n], env, [f.name.clone(), name.clone()], mut memo, "", scope)
+        for d in o.diagnostics { out.push(rebase(d, n, name)) }
+    }
+    out
+}
+
+priv fn compile_nested(f: reflex.define.Flow, env: Env, stack: Vec<str>, mut memo: Memo, placement: str, scope: Scope) -> Output {
+    let inferred = infer(f, env)
+    let u = Unit { flow: inferred.flow.clone(), scope: scope.clone(), stack: stack.clone(), placement: placement.clone() }
+    let out = compile_unit(u, env, mut memo)
+    for d in inferred.diagnostics { out.diagnostics.push(d.clone()) }
+    out.diagnostics = reflex.check.by_severity(out.diagnostics)
+    out.inferred_inputs = inferred.inputs.clone()
+    if reflex.check.has_error(out.diagnostics) { out.plan = .None }
+    if out.plan is .Some(p) { let x = p.clone(); x.source_hash = source_hash(f); out.plan = .Some(x) }
+    out
+}
+
+/// Of the document without what the server keeps in it. A plan with another one is out of date.
+pub fn source_hash(f: reflex.define.Flow) -> str {
+    let d = f.clone()
+    d.sid = .None
+    d.created_at = .None
+    d.updated_at = .None
+    d.revision = 0
+    d.status = .Draft
+    d.last_plan = ""
+    d.author = ""
+    d.layout = []
+    content_hash(reflex.define.dump(d))
+}
+
+priv fn compile_unit(u: Unit, env: Env, mut memo: Memo) -> Output {
+    let g = env.catalog.graph.clone()
+    let text = flow_types.TypeRef.string()
+    g.insert(flow_types.TypeDef.new(ERROR_TYPE, "Error", .Record {
+        fields: [flow_types.Field.new("class", text, true), flow_types.Field.new("code", flow_types.TypeRef.int(), true), flow_types.Field.new("message", text, true), flow_types.Field.new("violations", flow_types.TypeRef.of("[string]"), true)],
+        closed: false,
+    }))
+    let _ = g.list_of(text)
+    let l = env.limits.clone()
+    let cost = or_usual(l.cel_cost_limit, 1000000)
+    if u.flow.limits is .Some(own) { if own.cel_cost_limit > 0 && own.cel_cost_limit < cost { cost = own.cel_cost_limit } }
+    let c = Work {
+        d: [], g, idx: Map.new(), info: [Facts {} for _ in u.flow.steps], in_ty: flow_types.TypeRef.void(),
+        cel_limits: cel.Limits { max_cost: cost, max_depth: if l.cel_max_depth > 0 { l.cel_max_depth } else { 32 }, max_input_bytes: or_usual(l.max_payload_bytes, 16777216) },
+        bodies: Map.new(), edges: [], types: [], handled: Set.new(), functions: [], bad_default_node: false,
+    }
+    shape(mut c, u)
+    declare_functions(mut c, u)
+    declare_inputs(mut c, u)
+    resolve(mut c, u, env)
+    let order = graph(mut c, u)
+    type_steps(mut c, u, env, mut memo, order)
+    check_availability(mut c, u)
+    let limits = bounds(mut c, u, env)
+    emit(mut c, u, env, order, limits)
+}
+
+priv fn edge(r#from: str, to: str, kind: reflex.check.EdgeKind, location: str) -> reflex.check.PlanEdge { reflex.check.PlanEdge { r#from: r#from.clone(), to: to.clone(), kind, location: location.clone() } }
+priv fn on_wire(t: flow_types.TypeRef) -> reflex.check.TypeRef { reflex.check.TypeRef { type_id: t.id.clone(), nullable: t.nullable } }

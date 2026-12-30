@@ -1,0 +1,27 @@
+/// The flows that services carry.
+namespace reflex.define
+
+priv fn named(name: str, sid: str) -> Flow { Flow { name: name.clone(), sid: .Some(sid.clone()), status: .Draft } }
+
+test "a carried flow is read under its path" {
+    let f = try carried_flow("test_svc", "test_one", .Hflow, "flow test_one \"One\"\n\ninput n: int\n\noutput n = n\n")
+    let .Ok(x) = f else { assert false; return () }
+    assert x.sid == Option.Some("test_svc/flows/test_one") && x.revision == 1
+    let other = try carried_flow("test_svc", "test_two", .Hflow, "flow test_one \"One\"\n\ninput n: int\n\noutput n = n\n")
+    assert other is .Err(_)
+}
+
+test "a carried flow runs what its own service carries" {
+    let stored = [named("step", "0001"), named("mine", "0002")]
+    let carried = [named("step", "a/flows/step"), named("step", "b/flows/step")]
+    for t in [("b/flows/main", "b/flows/step"), ("a/flows/main", "a/flows/step"), ("0002", "0001"), ("", "0001")] {
+        let all = merged([s.clone() for s in stored], [c.clone() for c in carried], t.0)
+        assert all.len() == 2
+        for f in all { if f.name == "step" { assert f.sid == Option.Some(t.1.clone()) } }
+    }
+}
+
+test "only a path names a service" {
+    assert service_of("hero_code/flows/build") == Option.Some("hero_code")
+    for id in ["0001", "flows/build", "a/b/build", "a/flows/", "a/flows/b/c"] { assert service_of(id) is .None }
+}

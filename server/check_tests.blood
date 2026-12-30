@@ -1,0 +1,42 @@
+/// The parts of `check` that need no other service.
+namespace reflex.check
+
+test "advice in Python: the size of a list" {
+    let m = "x may be too short for this index (at offset 3) — write `size(ids) > 0 ? ids[0] : <default>` instead of `ids[0]`, or filter the list first"
+    assert in_python(m) == "x may be too short for this index (at offset 3) — write `ids[0] if len(ids) > 0 else <default>` instead of `ids[0]`, or filter the list first"
+}
+
+test "advice in Python: a chain of has" {
+    let m = "x.f may be absent (at offset 0) — write `has(x.f) && has(x.f.g) ? x.f.g : <default>` instead of `x.f.g`"
+    assert in_python(m) == "x.f may be absent (at offset 0) — write `x.f.g if hasattr(x, \"f\") and hasattr(x.f, \"g\") else <default>` instead of `x.f.g`"
+}
+
+test "advice in Python: null, map, and a text without advice" {
+    assert in_python("x may be null (at offset 0) — write `x != null ? x : <default>` instead of `x`") == "x may be null (at offset 0) — write `x if x is not None else <default>` instead of `x`"
+    let m = "map() result may be absent (at offset 2) — a map() over values that may be absent: filter first, e.g. `xs.filter(x, has(x.f)).map(x, x.f)`"
+    assert in_python(m) == "map() result may be absent (at offset 2) — filter out the values that may be absent first, then map over what remains"
+    assert in_python("plain error without a hint") == "plain error without a hint"
+}
+
+test "errors of reading get the code and the place they name" {
+    let r = unreadable(["/steps/0/kind: no such kind @3:14", "nothing about a path"])
+    assert !r.valid
+    assert r.diagnostics[0].code == .KINDMISMATCH && r.diagnostics[0].line == 3 && r.diagnostics[0].column == 14
+    assert r.diagnostics[1].code == .DOCINVALID && r.diagnostics[1].location == "/" && r.diagnostics[1].line == 0
+}
+
+priv fn step(call: str, node: str, body: str) -> reflex.define.Step { reflex.define.Step { id: "s", kind: .Call, call: call.clone(), node: node.clone(), body: body.clone() } }
+
+test "a flow that is run gets the place of the step that runs it" {
+    let runner = reflex.define.Flow { name: "runner", status: .Draft, steps: [step("hero_proc/job/run", "", "")] }
+    let placed = reflex.define.Flow { name: "placed", status: .Draft, node: .Some("other"), steps: [step("hero_db/kv/get", "", "")] }
+    let main = reflex.define.Flow { name: "main", status: .Draft, steps: [step("", "box", "runner"), step("", "", "placed"), step("", "", "runner")] }
+    let t = reflex.catalog.call_targets(main, [runner, placed])
+    assert t.len() == 3
+    assert t.contains(("box", "hero_proc/job/run")) && t.contains(("local", "hero_proc/job/run")) && t.contains(("other", "hero_db/kv/get"))
+}
+
+test "a type names the domains it needs" {
+    let t = reflex.catalog.type_targets(["[hero_db/kv/Entry]", "int", "{string: hero_proc/job/Job#req}"])
+    assert t.len() == 2 && t[0].1 == "hero_db/kv/_" && t[1].1 == "hero_proc/job/_"
+}

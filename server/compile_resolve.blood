@@ -1,0 +1,114 @@
+/// The method of every call: does it exist, may the caller use it, and does the node have it?
+namespace reflex.compiler
+
+/// The node where a step runs: its own, else the one where the flow was placed, else that of the flow. Empty: here.
+priv fn step_node(u: Unit, s: reflex.define.Step) -> str {
+    if !s.node.is_empty() { s.node.clone() } else if !u.placement.is_empty() { u.placement.clone() } else { u.flow.node.clone() ?? "" }
+}
+priv fn call_node(u: Unit, s: reflex.define.Step) -> str { let n = step_node(u, s); if n.is_empty() { "local" } else { n } }
+/// The key in `bodies` of the flow that a step runs.
+priv fn body_key(u: Unit, s: reflex.define.Step) -> str { let n = step_node(u, s); if n.is_empty() { s.body.clone() } else { "${s.body}@$n" } }
+
+/// A step that binds a key, for a method with a free param that takes it.
+priv fn key_bound(s: reflex.define.Step, m: reflex.research.CatalogMethod) -> bool { !s.key.is_empty() && !key_param(s, m).is_empty() }
+priv fn key_param(s: reflex.define.Step, m: reflex.research.CatalogMethod) -> str {
+    let p = m.policy.idempotency_param.clone()
+    if s.args.contains_str(p) { return "" }
+    for x in m.params { if x.name == p { return p } }
+    ""
+}
+
+priv fn node_known(mut c: Work, env: Env, node: str, step: str, loc: str) -> bool {
+    if node.is_empty() || node == "local" || env.catalog.nodes.is_empty() { return true }
+    let there = false
+    if env.catalog.nodes.get_view_str(node) is .Some(n) { if n.enabled { return true }; there = true }
+    let near: Vec<(u64, str)> = []
+    for k in reflex.catalog.sorted(env.catalog.nodes) { if env.catalog.nodes.get_view_str(k) is .Some(n) { if n.enabled { near.push((distance(n.name, node), n.name.clone())) } } }
+    near.sort()
+    let names: Vec<str> = [x.1.clone() for x in near]
+    let d = reflex.check.problem(.UNKNOWNNODE, step, loc, if there { "node '$node' is disabled" } else { "no node '$node' in the catalog (nodes: ${std.text.join(names, ", ")})" }).suggest("Register the remote with hero_router, or pick a known node.")
+    if !names.is_empty() { let n = names[0].clone(); d = d.fix(.Replace, loc, "\"${if n == "local" { "" } else { n.clone() }}\"", "Place it on $n") }
+    c.d.push(d)
+    false
+}
+
+priv fn runs_on_a_node(k: reflex.define.StepKind) -> bool { k == .Call || k == .Flow || k == .Foreach || k == .Loop }
+
+priv fn resolve(mut c: Work, u: Unit, env: Env) {
+    if u.placement.is_empty() { if u.flow.node is .Some(n) { if !node_known(mut c, env, n, "", "/node") { c.bad_default_node = true } } }
+    for i in 0..u.flow.steps.len() {
+        let s = u.flow.steps[i].clone()
+        if !s.node.is_empty() && runs_on_a_node(s.kind) { if !node_known(mut c, env, s.node, s.id, "/steps/$i/node") { c.info[i].broken = true; continue } }
+        if s.kind != .Call || s.call.is_empty() || c.info[i].broken { continue }
+        // A node with another version of the domain is checked with its own contract.
+        match env.catalog.method_on(s.call, call_node(u, s)) {
+            .Some(m) => { if method_fits(mut c, u, env, i, s, m) { c.info[i].method = .Some(m.clone()) } else { c.info[i].broken = true } }
+            .None => { c.d.push(unknown_method(env, i, s)); c.info[i].broken = true }
+        }
+    }
+}
+
+/// Names what was perhaps meant: the closest methods of those that were read for this check.
+priv fn unknown_method(env: Env, i: u64, s: reflex.define.Step) -> reflex.check.Diagnostic {
+    let near: Vec<(u64, str)> = []
+    for id in reflex.catalog.sorted(env.catalog.methods) {
+        let .Some(m) = env.catalog.methods.get_view_str(id) else { continue }
+        if !m.supported || m.nodes.is_empty() || !env.caller.covers(m.policy.capabilities) { continue }
+        let n = distance(id, s.call)
+        let most = id.len() / 5
+        if n <= if most > 3 { most } else { 3 } { near.push((n, id.clone())) }
+    }
+    near.sort()
+    let others: Vec<str> = []
+    for k in 1..near.len() { if k < 3 { others.push(near[k].1.clone()) } }
+    let d = reflex.check.problem(.UNKNOWNMETHOD, s.id, "/steps/$i/call", "no method '${s.call}' in the catalog")
+    d = d.suggest(if others.is_empty() { "List the domain's methods (hero_router catalog.catalog_method_list), or use the proposed method." } else { "Use the proposed method, or one of: ${std.text.join(others, ", ")}." })
+    if near.is_empty() { return d }
+    let id = near[0].1.clone()
+    let sig: str = match env.catalog.methods.get_view_str(id) { .Some(m) => reflex.catalog.signature(env.catalog.graph, m), .None => "" }
+    d.fix(.Replace, "/steps/$i/call", "\"$id\"", "Call $id ($sig)")
+}
+
+priv fn method_fits(mut c: Work, u: Unit, env: Env, i: u64, s: reflex.define.Step, m: reflex.research.CatalogMethod) -> bool {
+    let at = "/steps/$i/call"
+    if !env.caller.covers(m.policy.capabilities) { c.d.push(reflex.check.problem(.UNAUTHORIZEDMETHOD, s.id, at, "${s.call} needs claims ${quoted_list(m.policy.capabilities)}")); return false }
+    if env.caller.sealed_from(m.method_id) is .Some(entry) {
+        c.d.push(reflex.check.problem(.AISERVICESEALED, s.id, at, "${s.call} sends what it is given to a model ($entry is an AI service), and this flow is sealed: no data of its run may reach a model")
+            .suggest("Call the services that hold the data directly and leave the model out; show the result as it is."))
+        return false
+    }
+    if !env.caller.reaches(m.method_id) {
+        let own = reflex.catalog.escapes_fence(m.method_id)
+        c.d.push(reflex.check.problem(.SERVICENOTALLOWED, s.id, at, if own { "${s.call} would start work in hero_reflex outside this caller's limits (read-only, services, methods): a limited flow may not call hero_reflex beyond its research domain" } else { "${s.call} is outside the services and methods this caller may reach" })
+            .suggest(if own { "Call the services directly, or nest a flow as a sub-flow step." } else { "Use a method of one of the allowed services." }))
+        return false
+    }
+    if env.caller.read_only && reflex.catalog.is_mutating(m.policy) {
+        c.d.push(reflex.check.problem(.MUTATINGNOTALLOWED, s.id, at, "${s.call} changes something (effect ${unquoted(std.json.encode(m.policy.effect))}); this flow may only read")
+            .suggest("Use a read-only method, or ask again with mutating calls allowed (a person approves)."))
+        return false
+    }
+    if !m.supported { c.d.push(reflex.check.problem(.UNSUPPORTEDSCHEMA, s.id, at, "${s.call}: ${m.unsupported}")); return false }
+    let node = call_node(u, s)
+    if s.node.is_empty() && u.placement.is_empty() && c.bad_default_node { return false }
+    if m.nodes.is_empty() { c.d.push(reflex.check.problem(.DEPRECATEDMETHOD, s.id, at, "${s.call} is no longer served by any node")); return false }
+    if m.deprecated { c.d.push(reflex.check.caution(.DEPRECATEDMETHOD, s.id, at, "${s.call} is deprecated")) }
+    if !m.nodes.contains(node) { c.d.push(not_served(u, env, i, s, m, node)); return false }
+    for name in reflex.catalog.sorted(s.args) {
+        let names: Vec<str> = [p.name.clone() for p in m.params]
+        if names.contains(name) { continue }
+        let d = reflex.check.problem(.UNKNOWNARG, s.id, "/steps/$i/args/$name", "${s.call} has no parameter '$name' (params: ${std.text.join(names, ", ")})").fix(.Remove, "/steps/$i/args/$name", "", "Remove '$name'")
+        for p in names { if !s.args.contains_str(p) { d = d.suggest("Did you mean '$p'?"); break } }
+        c.d.push(d)
+    }
+    true
+}
+
+priv fn not_served(u: Unit, env: Env, i: u64, s: reflex.define.Step, m: reflex.research.CatalogMethod, node: str) -> reflex.check.Diagnostic {
+    let placed = if !s.node.is_empty() { "" } else if !u.placement.is_empty() { " (placed there by the step that runs this Flow)" } else if node != "local" { " (the Flow's node)" } else { "" }
+    let drift = match env.catalog.domains.get_view_str(m.domain_key) { .Some(d) => d.drift.contains(node), .None => false }
+    let n = m.nodes[0].clone()
+    reflex.check.problem(.UNKNOWNMETHOD, s.id, "/steps/$i/node", if drift { "node '$node'$placed serves ${m.domain_key} with a different spec (drift), and that spec has no ${s.call}" } else { "node '$node'$placed does not serve ${s.call}" })
+        .types(std.text.join(m.nodes, " | "), node)
+        .fix(.Replace, "/steps/$i/node", "\"${if n == "local" { "" } else { n.clone() }}\"", "Place it on $n")
+}

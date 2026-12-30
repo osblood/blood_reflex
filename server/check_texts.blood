@@ -1,0 +1,89 @@
+/// Between a text and what is said about it: errors of reading as diagnostics, and the place of each diagnostic in the text.
+namespace reflex.check
+
+/// Where `what` stands for the last time.
+priv fn last_of(text: str, what: str) -> Option<u64> { try std.text.rfind(text, what) }
+
+/// `… @<line>:<column>` at the end of an error.
+priv fn place_in(message: str) -> Option<(u32, u32)> {
+    let .Some(i) = last_of(message, " @") else { return .None }
+    let tail = message[i + 2..].clone()
+    let at = tail.split(":")
+    if at.len() != 2 { return .None }
+    let line: Option<u32> = try std.num.parse_u32(at[0])
+    let column: Option<u32> = try std.num.parse_u32(at[1])
+    match line { .Some(l) => match column { .Some(c) => .Some((l, c)), .None => .None }, .None => .None }
+}
+
+/// A text that cannot be read. Each line is `<path>: <message>`.
+pub fn unreadable(lines: Vec<str>) -> CheckResult {
+    let out = CheckResult {}
+    for e in lines {
+        let path = "/"
+        let message = e.clone()
+        let i: Option<u64> = try e.find(": ")
+        if i is .Some(n) { path = e[0..n].clone(); message = e[n + 2..].clone() }
+        let d = problem(if path.ends_with("/kind") { .KINDMISMATCH } else { .DOCINVALID }, "", path, message)
+        if place_in(message) is .Some(p) { d.line = p.0; d.column = p.1 }
+        out.diagnostics.push(d)
+    }
+    out
+}
+
+/// Gives each diagnostic the place where its part of the flow was written.
+pub fn put_places(text: str, places: flow_lang.SourceMap, mut r: CheckResult) {
+    let out: Vec<Diagnostic> = []
+    for x in r.diagnostics {
+        let d = x.clone()
+        if d.line == 0 { if places.find(d.location) is .Some(span) { let at = flow_lang.line_col(text, span.start); d.line = at.0.to_u32(); d.column = at.1.to_u32() } }
+        out.push(d)
+    }
+    r.diagnostics = out
+}
+
+/// The condition of a guard, `has(x.f) && …`, `x != null` or `size(x) > 0`, in Python.
+priv fn python_condition(cond: str, value: str) -> Option<str> {
+    if cond == "$value != null" { return .Some("$value is not None") }
+    if cond.starts_with("size(") {
+        let inner = cond[5..].clone()
+        let p = inner.split(") > ")
+        if p.len() != 2 { return .None }
+        let n: Option<u64> = try std.num.parse_u64(p[1])
+        return if n is .Some(_) { .Some("len(${p[0]}) > ${p[1]}") } else { .None }
+    }
+    if !cond.starts_with("has(") { return .None }
+    let out: Vec<str> = []
+    for part in cond.split(" && ") {
+        if !part.starts_with("has(") || !part.ends_with(")") { return .None }
+        let path = part[4..part.len() - 1].clone()
+        let .Some(dot) = last_of(path, ".") else { return .None }
+        out.push("hasattr(${path[0..dot]}, \"${path[dot + 1..]}\")")
+    }
+    .Some(std.text.join(out, " and "))
+}
+
+/// The compiler writes its advice in CEL. In a pyflow the same repair is Python. Advice in another form stays as it is.
+pub fn in_python(message: str) -> str {
+    for word in ["absent", "null"] {
+        let i: Option<u64> = try message.find(" — a map() over values that may be $word:")
+        if i is .Some(n) { return "${message[0..n]} — filter out the values that may be $word first, then map over what remains" }
+    }
+    let mark = " — write `"
+    let .Some(i) = last_of(message, mark) else { return message.clone() }
+    let hint = message[i + mark.len()..].clone()
+    let between = "` instead of `"
+    let m: Option<u64> = try hint.find(between)
+    let .Some(k) = m else { return message.clone() }
+    let guarded = hint[0..k].clone()
+    let rest = hint[k + between.len()..].clone()
+    let end: Option<u64> = try rest.find("`")
+    let was: str = match end { .Some(n) => rest[0..n].clone(), .None => rest.clone() }
+    let after: str = match end { .Some(n) => rest[n + 1..].clone(), .None => "" }
+    let q: Option<u64> = try guarded.find(" ? ")
+    let .Some(j) = q else { return message.clone() }
+    let tail = " : <default>"
+    if !guarded.ends_with(tail) || guarded.len() < j + 3 + tail.len() { return message.clone() }
+    let value = guarded[j + 3..guarded.len() - tail.len()].clone()
+    let .Some(cond) = python_condition(guarded[0..j].clone(), value) else { return message.clone() }
+    "${message[0..i]} — write `$value if $cond else <default>` instead of `$was`$after"
+}

@@ -1,0 +1,264 @@
+/// The type of every expression against the place where it stands.
+namespace reflex.compiler
+
+/// The names that an expression of step `i` may use. The outputs come after all steps.
+priv fn names_for(mut c: Work, u: Unit, i: u64) -> Vec<cel.Var> {
+    let vars: Vec<cel.Var> = [cel.Var.new("in", c.in_ty)]
+    let errors: Vec<flow_types.Field> = []
+    for j in 0..u.flow.steps.len() {
+        let id = u.flow.steps[j].id.clone()
+        if j == i || c.idx.lookup_str(id) != .Some(j) { continue }
+        if c.info[j].ok is .Some(t) { vars.push(cel.Var.new(id, t)) }
+        if c.info[j].err { errors.push(flow_types.Field.new(id, flow_types.TypeRef.of(ERROR_TYPE), true)) }
+    }
+    let e = c.g.record_of(errors)
+    vars.push(cel.Var.new("err", e))
+    vars
+}
+
+/// It reads something whose type is not known: to check it would only repeat what was said.
+priv fn blocked(c: Work, u: Unit, src: str) -> bool {
+    let refs: Option<Vec<cel.Reference>> = try cel.parse_refs(src)
+    let .Some(rs) = refs else { return true }
+    for r in rs {
+        let bad = match r.root {
+            "in" => match r.field { .Some(f) => !has_input(u.flow, f), .None => false },
+            "err" => match r.field { .Some(f) => !c.idx.contains_str(f), .None => false },
+            "item" | "index" => false,
+            _ => match c.idx.lookup_str(r.root) { .Some(j) => c.info[j].ok.is_none(), .None => true },
+        }
+        if bad { return true }
+    }
+    false
+}
+
+/// What is true whenever the step runs, as an expression: its guard, and what the arms that it is gated on say. A list
+/// that was looked at with `size(x) > 0` is long enough. The guard itself has to show it.
+priv fn seed_for(u: Unit, i: u64, loc: str) -> Option<str> {
+    if loc.ends_with("/guard") || i >= u.flow.steps.len() { return .None }
+    let s = u.flow.steps[i].clone()
+    let parts: Vec<str> = []
+    if !s.r#guard.is_empty() { parts.push(s.r#guard.clone()) }
+    for gate in s.when {
+        let .Some(p) = cut(gate, ".") else { continue }
+        for b in u.flow.steps {
+            if b.id != p.0 || b.kind != .Branch { continue }
+            let rest = false
+            for a in b.arms { if a.name == p.1 { if a.expr.is_empty() { rest = true } else { parts.push("(${a.expr})") } } }
+            if rest { for a in b.arms { if !a.expr.is_empty() { parts.push("!(${a.expr})") } } }
+            break
+        }
+    }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " && ")) }
+}
+
+priv fn step_id(u: Unit, i: u64) -> str { if i < u.flow.steps.len() { u.flow.steps[i].id.clone() } else { "" } }
+
+/// Compiles without a word when it does not fit.
+priv fn tried(mut c: Work, src: str, vars: Vec<cel.Var>, want: cel.Expected, seed: Option<str>) -> Option<cel.Compiled> {
+    let functions = c.functions.clone()
+    let out: Option<cel.Compiled> = try cel.compile_guarded(mut c.g, src, vars, functions, want, c.cel_limits, seed)
+    out
+}
+
+priv fn note_type(mut c: Work, loc: str, t: flow_types.TypeRef) { c.types.push(reflex.check.InferredType { location: loc.clone(), rendered: c.g.render(t), type_ref: on_wire(t) }) }
+
+priv fn check_expr(mut c: Work, u: Unit, i: u64, loc: str, src: str, vars: Vec<cel.Var>, want: cel.Expected, param: str) -> Option<cel.Compiled> {
+    let functions = c.functions.clone()
+    let bad: Vec<cel.CelError> = []
+    try {
+        let e = cel.compile_guarded(mut c.g, src, vars, functions, want, c.cel_limits, seed_for(u, i, loc))?
+        note_type(mut c, loc, e.result)
+        return .Some(e)
+    } catch { cel.CelErrors { errors } => { bad = errors.clone() } }
+    for e in bad { let d = explain(mut c, u, step_id(u, i), loc, src, vars, want, e, param); c.d.push(d) }
+    .None
+}
+
+priv fn yes_or_no() -> cel.Expected { cel.Expected.of(flow_types.TypeRef.bool()) }
+
+/// The same for an argument. When the value does not fit, but a conversion that always works makes it fit (an int to a
+/// text, one thing to a list of it, `"12"` to 12), the plan gets that, and we say so.
+priv fn check_arg(mut c: Work, u: Unit, i: u64, loc: str, src: str, vars: Vec<cel.Var>, want: cel.Expected, param: str) -> Option<cel.Compiled> {
+    let seed = seed_for(u, i, loc)
+    if want.ty is .Some(ty) { if tried(mut c, src, vars, want, seed).is_none() { if converted(mut c, src, vars, ty) is .Some(x) {
+        if tried(mut c, x.0, vars, want, seed) is .Some(e) {
+            let wanted = c.g.render(ty)
+            c.d.push(reflex.check.remark(.COERCED, step_id(u, i), loc, "${x.1} converted to $wanted: ${x.0}").types(wanted, x.1))
+            note_type(mut c, loc, e.result)
+            return .Some(e.clone())
+        }
+    } } }
+    check_expr(mut c, u, i, loc, src, vars, want, param)
+}
+
+priv fn kind_of(g: flow_types.TypeGraph, t: flow_types.TypeRef) -> str { match g.kind(t) { .Some(k) => k.name(), .None => "" } }
+
+/// Another text for `src` that gives a `want`, and what `src` is.
+priv fn converted(mut c: Work, src: str, vars: Vec<cel.Var>, want: flow_types.TypeRef) -> Option<(str, str)> {
+    let wanted = kind_of(c.g, want)
+    if wanted.is_empty() { return .None }
+    if wanted == "record" { return converted_fields(mut c, src, vars, want) }
+    let lit: str = std.text.trim(src)
+    if string_literal(lit) is .Some(inner) {
+        let int: Option<i64> = try std.text.parse_i64(inner)
+        let num: Option<f64> = try std.num.parse_f64(inner)
+        let finite = match num { .Some(x) => std.f64.is_finite(x), .None => false }
+        if (wanted == "int" && int.is_some()) || (wanted == "number" && finite) || (wanted == "bool" && (inner == "true" || inner == "false")) { return .Some((inner.clone(), "string")) }
+    }
+    let .Some(actual) = tried(mut c, src, vars, cel.Expected.infer(), .None) else { return .None }
+    if actual.optional || actual.result.nullable { return .None }
+    let shown = c.g.render(actual.result)
+    let has = kind_of(c.g, actual.result)
+    if has.is_empty() { return .None }
+    if wanted == "string" && (has == "int" || has == "number" || has == "bool") { return .Some(("string($lit)", shown)) }
+    if wanted == "number" && has == "int" { return .Some(("double($lit)", shown)) }
+    let .Some(elem) = c.g.list_elem(want) else { return .None }
+    if flow_types.is_assignable(c.g, actual.result, elem) { .Some(("[$lit]", shown)) } else { .None }
+}
+
+/// The fields of a record that is written out, one by one.
+priv fn converted_fields(mut c: Work, src: str, vars: Vec<cel.Var>, want: flow_types.TypeRef) -> Option<(str, str)> {
+    let parsed: Option<cel.Node> = try cel.parse(src, 64)
+    let .Some(n) = parsed else { return .None }
+    let .Some(kind) = c.g.kind(want) else { return .None }
+    let fields: Vec<flow_types.Field> = match kind { .Record { fields, .. } => fields.clone(), _ => [] }
+    let edits: Vec<(u64, u64, str)> = []
+    match n.e {
+        .Map { entries } => { for x in entries {
+            let .Some(name) = text_of(x.key) else { continue }
+            for f in fields {
+                if f.name != name { continue }
+                let off = x.value.off
+                let end = value_end(src, off)
+                if off > end { break }
+                let part: str = std.text.trim_end(src[off..end])
+                if tried(mut c, part, vars, cel.Expected { ty: .Some(f.ty.clone()), allow_absent: !f.required }, .None).is_some() { break }
+                if converted(mut c, part, vars, f.ty) is .Some(y) { edits.push((off, off + part.len(), y.0.clone())) }
+                break
+            }
+        } }
+        _ => return .None,
+    }
+    if edits.is_empty() { return .None }
+    let out = ""
+    let from = 0u64
+    for e in edits { out.push(src[from..e.0]); out.push(e.2); from = e.1 }
+    out.push(src[from..])
+    .Some((out, "a record with fields to convert"))
+}
+
+priv fn is_plain_name(src: str) -> bool { for i in 0..src.len() { if !is_word(src.byte(i)) && src.byte(i) != '.' { return false } }; !src.is_empty() }
+
+/// The diagnostic for an expression that is wrong: where in it, what it is, and how to put it right.
+priv fn explain(mut c: Work, u: Unit, step: str, loc: str, src: str, vars: Vec<cel.Var>, want: cel.Expected, e: cel.CelError, param: str) -> reflex.check.Diagnostic {
+    let d = reflex.check.problem(reflex.check.code_of(e.code), step, loc, "${e.message} (at offset ${e.offset})${guard_hint(e.code, e.message, src, e.offset)}")
+    let .Some(ty) = want.ty else { return d }
+    let narrows = e.code == "OPTIONAL_VALUE" || e.code == "NULLABLE_VALUE" || e.code == "CONSTRAINT_WIDER" || e.code == "NOMINAL_MISMATCH"
+    if !narrows && e.code != "TYPE_MISMATCH" && e.code != "UNHANDLED_UNION" { return d }
+    let refs: Vec<cel.Reference> = cel.parse_refs(src) catch { _ => [] }
+    if tried(mut c, src, vars, cel.Expected { ty: .None, allow_absent: true }, .None) is .Some(a) {
+        d = d.types(c.g.render(ty), "${c.g.render(a.result)}${if a.optional { "?" } else { "" }}")
+        if !refs.is_empty() { if c.idx.lookup_str(refs[0].root) is .Some(j) { d = d.see("/steps/$j") } }
+    }
+    if !narrows || !is_plain_name(src) { return d }
+    let text = c.g.render(ty)
+    let copy = c.g.clone()
+    let back: Option<flow_types.TypeRef> = try flow_types.parse_type(mut copy, text)
+    let same = match back { .Some(t) => t == ty || t == ty.non_null(), .None => false }
+    if !same { return d }
+    let base: str = if param.is_empty() { step.clone() } else { param.clone() }
+    let id = "${base}_ok"
+    let k = 2u64
+    while c.idx.contains_str(id) { id = "${base}_ok$k"; k += 1 }
+    d = d.suggest("Narrow it with a validate step and use that step instead.")
+        .fix(.Add, "/steps/-", "id = \"$id\"\nkind = \"validate\"\nexpr = \"$src\"\ntype = \"$text\"", "Insert validate step $id")
+        .fix(.Replace, loc, "\"$id\"", "Use $id")
+    if e.code != "CONSTRAINT_WIDER" || refs.is_empty() { return d }
+    // An input is best declared with the type that the place asks for.
+    let r = refs[0].clone()
+    let name: str = match r.field { .Some(f) => if r.root == "in" { f.clone() } else { "" }, .None => r.root.clone() }
+    for x in 0..u.flow.inputs.len() { if !name.is_empty() && u.flow.inputs[x].name == name {
+        return d.suggest("Declare input `$name` as `$text`, or narrow it with a validate step.").fix(.Replace, "/inputs/$x/type", "\"$text\"", "Annotate $name as $text")
+    } }
+    d
+}
+
+priv fn type_steps(mut c: Work, u: Unit, env: Env, mut memo: Memo, order: Vec<u64>) {
+    for i in order {
+        if c.info[i].broken { continue }
+        let s = u.flow.steps[i].clone()
+        let ok: Option<flow_types.TypeRef> = match s.kind {
+            .Call => call_step(mut c, u, i, s),
+            .Transform => transform_step(mut c, u, i, s),
+            .Validate => validate_step(mut c, u, i, s),
+            .Branch => branch_step(mut c, u, i, s),
+            .Join => join_step(mut c, u, i, s),
+            .Foreach => foreach_step(mut c, u, env, mut memo, i, s),
+            .Flow => flow_step(mut c, u, env, mut memo, i, s),
+            .Loop => loop_step(mut c, u, env, mut memo, i, s),
+        }
+        if ok is .Some(t) { note_type(mut c, "/steps/$i", t) } else { c.info[i].broken = true }
+        c.info[i].ok = ok.clone()
+        guard_and_expect(mut c, u, i, s)
+    }
+}
+
+/// `guard` of any step, and `expect` of a call, which also sees the answer under the id of the step.
+priv fn guard_and_expect(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) {
+    if !s.r#guard.is_empty() && !blocked(c, u, s.r#guard) {
+        let vars = names_for(mut c, u, i)
+        let e = check_expr(mut c, u, i, "/steps/$i/guard", s.r#guard, vars, yes_or_no(), "")
+        if e.is_none() { c.info[i].broken = true }
+        c.info[i].r#guard = e
+    }
+    if s.kind != .Call || s.expect.is_empty() { return () }
+    let .Some(own) = c.info[i].ok.clone() else { return () }
+    if blocked(c, u, s.expect) { return () }
+    let vars = names_for(mut c, u, i)
+    vars.push(cel.Var.new(s.id, own))
+    let e = check_expr(mut c, u, i, "/steps/$i/expect", s.expect, vars, yes_or_no(), "")
+    if e.is_none() || c.info[i].call.is_none() { c.info[i].broken = true; return () }
+    if c.info[i].call is .Some(k) { let x = k.clone(); x.expect = e; c.info[i].call = .Some(x) }
+}
+
+/// A record that is written out and lacks fields that have to be there: the whole record, to put in its place. A field
+/// whose text says what empty means gets its empty value; any other becomes an input that a person fills in.
+priv fn complete_record(c: Work, u: Unit, step: str, loc: str, src: str, ty: flow_types.TypeRef) -> Option<reflex.check.Diagnostic> {
+    let parsed: Option<cel.Node> = try cel.parse(src, 64)
+    let .Some(n) = parsed else { return .None }
+    let have: Vec<str> = []
+    match n.e { .Map { entries } => { for x in entries { if text_of(x.key) is .Some(s) { have.push(s) } } }, _ => return .None }
+    let .Some(def) = c.g.get(ty.id) else { return .None }
+    let fields: Vec<flow_types.Field> = match def.kind { .Record { fields, .. } => fields.clone(), _ => return .None }
+    let missing: Vec<flow_types.Field> = [f.clone() for f in fields if f.required && !have.contains(f.name)]
+    if missing.is_empty() { return .None }
+    let added: Vec<str> = []
+    let inputs: Vec<(str, str)> = []
+    for f in missing {
+        let empty = empty_literal(c.g, f.ty)
+        // A path or a name has to come from a person, unless its text says otherwise.
+        let fits = empty == "false" || empty == "[]" || empty == "{}" || empty == "null" || (!empty.is_empty() && documents_empty(f.description))
+        if fits { added.push("'${f.name}': $empty"); continue }
+        added.push("'${f.name}': in.${f.name}")
+        if !has_input(u.flow, f.name) { inputs.push((f.name.clone(), c.g.render(f.ty))) }
+    }
+    let body: str = std.text.trim(src)
+    let inner: str = std.text.trim(body[1..body.len() - 1])
+    while inner.ends_with(",") { inner = inner[0..inner.len() - 1].clone() }
+    inner = std.text.trim(inner)
+    let all = std.text.join(added, ", ")
+    let completed = if inner.is_empty() { "{$all}" } else { "{$inner, $all}" }
+    let names: Vec<str> = [f.name.clone() for f in missing]
+    let listed = std.text.join(names, ", ")
+    let d = reflex.check.problem(.MISSINGFIELD, step, loc, "the record leaves out required field(s): $listed").types(c.g.render(ty), "").fix(.Replace, loc, std.json.encode(completed), "Add $listed")
+    for x in inputs { d = d.fix(.Add, "/inputs/-", "name = ${std.json.encode(x.0)}\ntype = ${std.json.encode(x.1)}\nrequired = true\ndescription = ${std.json.encode("${x.0} for $loc")}", "Add input ${x.0}") }
+    .Some(d)
+}
+
+/// The empty value of a type as an expression. "": it has none.
+priv fn empty_literal(g: flow_types.TypeGraph, t: flow_types.TypeRef) -> str {
+    if t.nullable { return "null" }
+    let .Some(d) = g.get(t.id) else { return "" }
+    match d.kind { .String => "''", .Int | .Number => "0", .Bool => "false", .List { .. } => "[]", .Map { .. } => "{}", _ => "" }
+}

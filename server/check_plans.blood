@@ -1,0 +1,107 @@
+/// Checks a flow with the compiler, and keeps the plan that comes out of it, signed.
+namespace reflex.check
+
+priv fn broken(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+
+priv fn shown(g: flow_types.TypeGraph, location: str, t: flow_types.TypeRef) -> InferredType {
+    InferredType { location: location.clone(), rendered: flow_types.render_ref(g, t), type_ref: TypeRef { type_id: t.id.clone(), nullable: t.nullable } }
+}
+
+priv fn inputs_of(p: reflex.compiler.CompiledPlan) -> Vec<InferredType> { [shown(p.types, "/inputs/${i.name}", i.ty) for i in p.inputs] }
+priv fn outputs_of(p: reflex.compiler.CompiledPlan) -> Vec<InferredType> { [shown(p.types, "/outputs/${o.name}", o.expr.result) for o in p.outputs] }
+
+/// A plan with its text and the hash of it.
+priv struct Signed { plan: reflex.compiler.CompiledPlan, document: str, hash: str }
+
+priv fn signed(p: reflex.compiler.CompiledPlan) -> Signed needs { reflex.Memory } {
+    let plan = p.clone()
+    plan.issuer = ""
+    plan.issuer = reflex.compiler.sign(plan.document(), reflex.Memory.signing_key())
+    let document = plan.document()
+    let hash = reflex.compiler.content_hash(document)
+    Signed { plan, document, hash }
+}
+
+/// The same flow gives the same plan: the row that is there is used again.
+priv fn keep(s: Signed, flow_sid: str, out: Option<reflex.compiler.Output>, body_plans: Vec<str>) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for p in store.having<Plan>([store.word_cell("plan_hash", s.hash)])? { if p.plan_hash == s.hash && p.flow_sid == flow_sid { return p.sid.clone() ?? "" } }
+    let row = Plan {
+        flow_sid: flow_sid.clone(), flow_name: s.plan.flow_name.clone(), flow_revision: s.plan.flow_revision, plan_hash: s.hash.clone(),
+        catalog_hash: s.plan.catalog_hash.clone(), compiler_version: s.plan.compiler_version.clone(), cel_version: s.plan.cel_version.clone(),
+        dsl_version: "${s.plan.dsl_version}", body_plans: body_plans.clone(), inputs: inputs_of(s.plan), outputs: outputs_of(s.plan), document: s.document.clone(),
+    }
+    if out is .Some(o) { row.nodes = o.nodes.clone(); row.pinned = o.pinned.clone(); row.capabilities = o.capabilities.clone() }
+    store.set<Plan>(row)?
+}
+
+/// Everything that is written after a check: the plans, and how it went on the flow itself. One transaction.
+priv fn keep_all(f: reflex.define.Flow, flows: Vec<reflex.define.Flow>, who: reflex.catalog.Caller, out: reflex.compiler.Output, mut r: CheckResult) needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory } fails { rpcbin.Fault } {
+    let own: str = f.sid.clone() ?? ""
+    if out.plan is .Some(p) {
+        let plan = p.clone()
+        let body_plans: Vec<str> = []
+        for key in reflex.catalog.sorted(plan.bodies) {
+            let .Some(b) = plan.bodies.lookup(key) else { continue }
+            let s = signed(b)
+            let sid = ""
+            for x in flows { if x.name == s.plan.flow_name { sid = x.sid.clone() ?? ""; break } }
+            body_plans.push(keep(s, sid, .None, [])?)
+            plan.bodies.insert(key.clone(), s.plan.clone())
+        }
+        let s = signed(plan)
+        r.plan_sid = keep(s, own, .Some(out.clone()), body_plans)?
+        r.plan_hash = s.hash.clone()
+    }
+    // A check with limits says nothing for everybody else, and a flow of a service is not ours.
+    if own.is_empty() || reflex.define.service_of(own) is .Some(_) || who.limited() || (who.sealed is .Some(_) && !f.sealed) { return () }
+    let now: Option<reflex.define.Flow> = store.find<reflex.define.Flow>(own) ?? .None
+    if now is .Some(x) { if x.revision == f.revision {
+        let row = x.clone()
+        row.status = if r.valid { .Valid } else { .Invalid }
+        if r.valid { row.last_plan = r.plan_sid.clone() }
+        let _ = store.set<reflex.define.Flow>(row)?
+    } }
+}
+
+/// The flows that `of` may run: the stored ones, and those of the services that run.
+pub fn flows_for(of: str) -> Vec<reflex.define.Flow> needs { sql.Db, store.Place, reflex.router_services.ServicesCalls, reflex.Memory, std.sys.Stdio } fails { rpcbin.Fault } {
+    reflex.define.merged(store.all<reflex.define.Flow>()?, reflex.define.carried(), of)
+}
+
+/// Checks a flow. With `keep_it` its plan is stored, one for each flow that it runs as well, and a stored flow gets how it went.
+pub fn check_one(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let began = std.sys.Clock.wall().ns
+    let flows = flows_for(f.sid.clone() ?? "")?
+    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)
+    for e in c.errors { std.sys.Stdio.eprintln("reflex: contracts: $e") }
+    let who = reflex.catalog.caller()
+    if f.sealed || sealed { who.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
+    let by_name: Map<str, reflex.define.Flow> = Map.new()
+    for x in flows { by_name.insert(x.name.clone(), reflex.define.document_of(x)) }
+    let out = reflex.compiler.compile(f, reflex.compiler.Env { catalog: c.catalog, caller: who.clone(), limits: reflex.system.limits(), flows: by_name })
+    let r = CheckResult { valid: !has_error(out.diagnostics), diagnostics: out.diagnostics.clone(), edges: out.edges.clone(), nodes: out.nodes.clone(), types: out.types.clone() }
+    if out.plan is .Some(p) { r.inputs = inputs_of(p); r.outputs = outputs_of(p) }
+    if keep_it {
+        try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { keep_all(f, flows, who, out, mut r)? } }? } catch {
+            rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+            e => fail store.broken(e),
+        }
+    }
+    r.duration_us = (std.num.max(std.sys.Clock.wall().ns - began, 0) / 1000).to_u64()
+    r
+}
+
+/// The plan of a row, when this server made it and nobody changed it since.
+pub fn load_plan(sid: str) -> (Plan, reflex.compiler.CompiledPlan) needs { sql.Db, store.Place, reflex.Memory } fails { rpcbin.Fault } {
+    let found: Option<Plan> = store.find<Plan>(sid) ?? .None
+    let .Some(row) = found else { fail reflex.missing("no Plan '$sid'") }
+    if reflex.compiler.content_hash(row.document) != row.plan_hash { fail store.refused("plan $sid: document does not match plan_hash") }
+    let plan = reflex.compiler.read_plan(row.document) catch { reflex.compiler.BadPlan { why } => fail store.refused("plan $sid: $why") }
+    if !reflex.compiler.is_signed(row.document, plan.issuer, reflex.Memory.signing_key()) {
+        fail reflex.forbidden("plan $sid was not issued by this server (plans are only produced by check)")
+    }
+    (row, plan)
+}

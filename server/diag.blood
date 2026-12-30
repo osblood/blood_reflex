@@ -1,0 +1,30 @@
+/// Makes the diagnostics of a check: `problem(…).types(…).fix(…)`.
+namespace reflex.check
+
+pub fn problem(code: DiagCode, step: str, location: str, message: str) -> Diagnostic {
+    Diagnostic { code, severity: .Error, step: step.clone(), location: location.clone(), message: message.clone() }
+}
+pub fn caution(code: DiagCode, step: str, location: str, message: str) -> Diagnostic { let d = problem(code, step, location, message); d.severity = .Warning; d }
+pub fn remark(code: DiagCode, step: str, location: str, message: str) -> Diagnostic { let d = problem(code, step, location, message); d.severity = .Info; d }
+
+/// The code with this word. The parts below us give their codes as text.
+pub fn code_of(word: str) -> DiagCode { let c: Option<DiagCode> = try std.json.decode<DiagCode>("\"$word\""); c ?? .TYPEMISMATCH }
+
+pub fn Diagnostic.types(d: Diagnostic, expected: str, actual: str) -> Diagnostic { let x = d.clone(); x.expected = expected.clone(); x.actual = actual.clone(); x }
+pub fn Diagnostic.suggest(d: Diagnostic, text: str) -> Diagnostic { let x = d.clone(); x.suggestion = text.clone(); x }
+pub fn Diagnostic.fix(d: Diagnostic, op: FixOp, path: str, value: str, title: str) -> Diagnostic {
+    let x = d.clone()
+    x.fixes.push(Fix { op, path: path.clone(), value: value.clone(), title: title.clone() })
+    x
+}
+pub fn Diagnostic.see(d: Diagnostic, place: str) -> Diagnostic { let x = d.clone(); x.related.push(place.clone()); x }
+
+pub fn Diagnostic.is_error(d: Diagnostic) -> bool { d.severity == .Error }
+pub fn has_error(ds: Vec<Diagnostic>) -> bool { for d in ds { if d.is_error() { return true } }; false }
+
+/// Errors, then warnings, then remarks. Within each the order stays.
+pub fn by_severity(ds: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for s in [Severity.Error, Severity.Warning, Severity.Info] { for d in ds { if d.severity == s { out.push(d.clone()) } } }
+    out
+}

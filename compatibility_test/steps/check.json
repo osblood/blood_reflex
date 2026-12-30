@@ -3,5 +3,706 @@
   "domain": "check",
   "method": "check_codes",
   "params": {}
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "1 + 2",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "'a' + 'b'",
+    "vars": [],
+    "expected": {
+     "type_id": "string",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "1 + 'a'",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "(1 +",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x > 3",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "int",
+       "nullable": false
+      }
+     }
+    ],
+    "expected": {
+     "type_id": "bool",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x > 3",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "int",
+       "nullable": true
+      }
+     }
+    ],
+    "expected": {
+     "type_id": "bool",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x.name",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "hero_proc/job/Job",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "xs.map(x, x.name)",
+    "vars": [
+     {
+      "name": "xs",
+      "type_ref": {
+       "type_id": "[hero_proc/job/Job]",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x.nothing",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "hero_proc/job/Job",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "no/such/Type",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "Nothing",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "y",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "int",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "size(m)",
+    "vars": [
+     {
+      "name": "m",
+      "type_ref": {
+       "type_id": "{string: int}",
+       "nullable": false
+      }
+     }
+    ],
+    "expected": {
+     "type_id": "int",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "has(x.id) ? 1 : 2",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "hero_db/kv/Entry",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "nothing(1)",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "1.5 * 2.0",
+    "vars": [],
+    "expected": {
+     "type_id": "int",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "[1,2,3].filter(i, i > 1)",
+    "vars": [],
+    "expected": {
+     "type_id": "[int]",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "{'a': 1}",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x + 'é→'",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "string",
+       "nullable": false
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "timestamp('2026-01-01T00:00:00Z')",
+    "vars": []
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_expression",
+  "params": {
+   "req": {
+    "expression": "x == null",
+    "vars": [
+     {
+      "name": "x",
+      "type_ref": {
+       "type_id": "string",
+       "nullable": true
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "int",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "int",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "int",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "string",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "int",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "float",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "string",
+     "nullable": true
+    },
+    "target": {
+     "type_id": "string",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "string",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "string",
+     "nullable": true
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "[int]",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "[string]",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "[int]",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "[int]",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "{string: int}",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "{string: string}",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "hero_proc/job/Job",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "hero_proc/job/Job",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "hero_proc/job/Job",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "hero_proc/run/Run",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "hero_proc/run/Run",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "hero_proc/job/Job",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "Nothing",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "int",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "int",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "no/such/Type",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "hero_proc/job/Job",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "string",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "any",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "int",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_compat",
+  "params": {
+   "req": {
+    "source": {
+     "type_id": "int",
+     "nullable": false
+    },
+    "target": {
+     "type_id": "any",
+     "nullable": false
+    }
+   }
+  }
+ },
+ {
+  "domain": "check",
+  "method": "plan_list_full",
+  "params": {}
+ },
+ {
+  "domain": "check",
+  "method": "check_flow",
+  "params": {
+   "flow_sid": "zzzz"
+  }
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "json",
+    "content": "{",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us",
+   "message"
+  ]
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "json",
+    "content": "{\"name\":\"a\",\"steps\":[{\"id\":\"x\",\"kind\":\"nope\"}]}",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us",
+   "message"
+  ]
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "tomlflow",
+    "content": "name = ",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us",
+   "message"
+  ]
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "tomlflow",
+    "content": "O:\nname = \"a\"\nnothing = 1\n",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us"
+  ]
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "hflow",
+    "content": "flow\n",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us"
+  ]
+ },
+ {
+  "domain": "check",
+  "method": "check_document",
+  "params": {
+   "req": {
+    "format": "hflow",
+    "content": "",
+    "save": false,
+    "store": false
+   }
+  },
+  "skip": [
+   "duration_us"
+  ]
  }
 ]

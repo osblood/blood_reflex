@@ -1,0 +1,288 @@
+/// Inputs that a flow uses and does not declare: `in.service` is enough. Each gets the type that the places where it is
+/// used ask for, and a flow that is saved gets them written in.
+namespace reflex.compiler
+
+/// Every run has these two: its own sid, and its folder for files. Nobody gives them and no flow declares them.
+pub const RUN_SID: str = "run_sid"
+pub const RUN_DIR: str = "run_dir"
+
+pub struct Inferred {
+    pub flow: reflex.define.Flow,
+    /// All inputs, when we added one or gave one its type.
+    pub inputs: Option<Vec<reflex.define.InputDef>>,
+    pub diagnostics: Vec<reflex.check.Diagnostic>,
+}
+
+/// A place where an input is used, and the type that the place asks for.
+priv struct Use { name: str, loc: str, ty: Option<flow_types.TypeRef> }
+/// All uses, and the text of every expression by its place.
+priv struct Uses { found: Vec<Use>, srcs: Vec<(str, str)> }
+
+/// The inputs of a flow that a step runs. How deep we look is limited: a flow may run itself, which is refused later.
+priv fn callee_inputs(body: reflex.define.Flow, env: Env, depth: u32) -> Vec<reflex.define.InputDef> {
+    let open = false
+    for x in body.inputs { if x.r#type.is_empty() { open = true } }
+    if open && depth < max_depth(env.limits) { infer_at(body, env, depth + 1).flow.inputs.clone() } else { body.inputs.clone() }
+}
+
+priv fn slot(g: flow_types.TypeGraph, mut u: Uses, loc: str, src: str, want: Option<flow_types.TypeRef>) {
+    u.srcs.push((loc.clone(), src.clone()))
+    let n: Option<cel.Node> = try cel.parse(src, 64)
+    if n is .Some(node) { walk(g, node, want, loc, mut u) }
+}
+
+priv fn type_or_none(mut g: flow_types.TypeGraph, s: str) -> Option<flow_types.TypeRef> { if s.is_empty() { .None } else { try flow_types.parse_type(mut g, s) } }
+
+pub fn infer(f: reflex.define.Flow, env: Env) -> Inferred { infer_at(f, env, 0) }
+
+priv fn infer_at(f: reflex.define.Flow, env: Env, depth: u32) -> Inferred {
+    let g = env.catalog.graph.clone()
+    let u = Uses { found: [], srcs: [] }
+    let yes: Option<flow_types.TypeRef> = .Some(flow_types.TypeRef.bool())
+    for i in 0..f.steps.len() { uses_of_step(mut g, mut u, f, i, env, depth, yes) }
+    for k in 0..f.outputs.len() { slot(g, mut u, "/outputs/$k/expr", f.outputs[k].expr, .None) }
+
+    let out = f.clone()
+    let d: Vec<reflex.check.Diagnostic> = []
+    let changed = false
+    for k in 0..f.inputs.len() {
+        let name = f.inputs[k].name.clone()
+        if step_at(f, name) is .Some(si) { d.push(clash(name, si).see("/inputs/$k")) }
+        let used: Vec<Use> = [x.clone() for x in u.found if x.name == name]
+        if used.is_empty() {
+            d.push(reflex.check.caution(.INPUTUNUSED, "", "/inputs/$k", "input '$name' is not used").fix(.Remove, "/inputs/$k", "", "Remove input $name"))
+        }
+        if f.inputs[k].r#type.is_empty() {
+            let (ty, sites) = unify(mut g, used, f.inputs[k].r#default)
+            if !sites.is_empty() { d.push(conflict(name, "/inputs/$k/type", sites)) }
+            d.push(reflex.check.remark(.INPUTINFERRED, "", "/inputs/$name", "input '$name' is a $ty (inferred from its use)").types("", ty))
+            out.inputs[k].r#type = ty
+            changed = true
+        }
+    }
+
+    let names: Vec<str> = []
+    for x in u.found { if !names.contains(x.name) && !has_input(f, x.name) { names.push(x.name.clone()) } }
+    names.sort()
+    let known: Vec<str> = [s.id.clone() for s in f.steps]
+    for x in f.inputs { known.push(x.name.clone()) }
+    let bound: Vec<str> = []
+    for name in names {
+        let step = step_at(f, name)
+        if (name == RUN_SID || name == RUN_DIR) && step.is_none() {
+            out.inputs.push(reflex.define.InputDef { name: name.clone(), r#type: "string", description: "bound by the executor when the run starts" })
+            bound.push(name.clone())
+            continue
+        }
+        let used: Vec<Use> = [x.clone() for x in u.found if x.name == name]
+        let (ty, sites) = unify(mut g, used, "")
+        if !sites.is_empty() { d.push(conflict(name, used[0].loc, sites)) }
+        if step is .Some(si) { d.push(clash(name, si)) }
+        if near(known, names, name) is .Some(to) { d.push(suspicious(f, u, used, name, to)) }
+        d.push(reflex.check.remark(.INPUTINFERRED, "", "/inputs/$name", "input '$name' added: $ty (inferred from its use)").types("", ty))
+        out.inputs.push(reflex.define.InputDef { name: name.clone(), r#type: ty, required: true })
+        changed = true
+    }
+    let kept: Vec<reflex.define.InputDef> = [x.clone() for x in out.inputs if !bound.contains(x.name)]
+    let inputs: Option<Vec<reflex.define.InputDef>> = if changed { .Some(kept) } else { .None }
+    Inferred { flow: out, inputs, diagnostics: d }
+}
+
+priv fn uses_of_step(mut g: flow_types.TypeGraph, mut u: Uses, f: reflex.define.Flow, i: u64, env: Env, depth: u32, yes: Option<flow_types.TypeRef>) {
+    let s = f.steps[i].clone()
+    let loc = "/steps/$i"
+    let args = reflex.catalog.sorted(s.args)
+    match s.kind {
+        .Call => {
+            // The contract of the node where the call runs. Who runs this flow may place it elsewhere: that is not known here.
+            let own = f.node.clone() ?? ""
+            let node: str = if !s.node.is_empty() { s.node.clone() } else if !own.is_empty() { own } else { "local" }
+            let m = env.catalog.method_on(s.call, node)
+            for k in args {
+                let want: Option<flow_types.TypeRef> = .None
+                if m is .Some(x) { for p in x.params { if p.name == k { want = .Some(reflex.catalog.from_wire(p.type_ref)) } } }
+                slot(g, mut u, "$loc/args/$k", arg_of(s, k), want)
+            }
+            if !s.key.is_empty() { slot(g, mut u, "$loc/key", s.key, .Some(flow_types.TypeRef.string())) }
+            if !s.expect.is_empty() { slot(g, mut u, "$loc/expect", s.expect, yes) }
+        }
+        .Transform => { let want = type_or_none(mut g, s.r#type); slot(g, mut u, "$loc/expr", s.expr, want) }
+        .Validate => slot(g, mut u, "$loc/expr", s.expr, .None),
+        .Foreach | .Flow | .Loop => {
+            if s.kind == .Foreach { slot(g, mut u, "$loc/expr", s.expr, .None) }
+            let theirs: Vec<reflex.define.InputDef> = match env.flows.get_view_str(s.body) { .Some(b) => callee_inputs(b, env, depth), .None => [] }
+            for k in args {
+                let want: Option<flow_types.TypeRef> = .None
+                for x in theirs { if x.name == k { want = type_or_none(mut g, x.r#type); break } }
+                slot(g, mut u, "$loc/args/$k", arg_of(s, k), want)
+            }
+            if !s.until.is_empty() { slot(g, mut u, "$loc/until", s.until, yes) }
+        }
+        .Branch => { for k in 0..s.arms.len() { if !s.arms[k].expr.is_empty() { slot(g, mut u, "$loc/arms/$k/expr", s.arms[k].expr, yes) } } }
+        .Join => { let want = type_or_none(mut g, s.r#type); for k in 0..s.arms.len() { slot(g, mut u, "$loc/arms/$k/expr", s.arms[k].expr, want) } }
+    }
+    if !s.r#guard.is_empty() { slot(g, mut u, "$loc/guard", s.r#guard, yes) }
+}
+
+pub fn arg_of(s: reflex.define.Step, k: str) -> str { match s.args.get_view_str(k) { .Some(v) => v.to_owned(), .None => "" } }
+priv fn has_input(f: reflex.define.Flow, name: str) -> bool { for x in f.inputs { if x.name == name { return true } }; false }
+/// The first step with this id.
+priv fn step_at(f: reflex.define.Flow, id: str) -> Option<u64> { for i in 0..f.steps.len() { if f.steps[i].id == id { return .Some(i) } }; .None }
+
+priv fn clash(name: str, step: u64) -> reflex.check.Diagnostic {
+    reflex.check.problem(.NAMECLASH, name, "/steps/$step/id", "'$name' is both a step and an input").suggest("Rename the step or the input (in.<name> always means the input).")
+}
+
+/// A name that is nearly this one: then this one is probably a slip of the pen.
+priv fn near(known: Vec<str>, names: Vec<str>, name: str) -> Option<str> {
+    let best: Option<(u64, str)> = .None
+    let all: Vec<str> = [k.clone() for k in known]
+    for n in names { if n != name { all.push(n.clone()) } }
+    for k in all {
+        if k.len() < 4 || name.len() < 4 { continue }
+        let n = distance(k, name)
+        if n < 1 || n > 2 { continue }
+        let better = match best { .Some(b) => n < b.0 || (n == b.0 && std.text.cmp(k, b.1) == .Less), .None => true }
+        if better { best = .Some((n, k.clone())) }
+    }
+    match best { .Some(b) => .Some(b.1.clone()), .None => .None }
+}
+
+priv fn suspicious(f: reflex.define.Flow, u: Uses, used: Vec<Use>, name: str, to: str) -> reflex.check.Diagnostic {
+    let right: str = if step_at(f, to).is_some() { to.clone() } else { "in.$to" }
+    let w = reflex.check.caution(.INPUTSUSPICIOUS, "", used[0].loc, "'$name' became a new input — did you mean '$to'?").suggest("Rename the reference to '$to', or declare input '$name'.")
+    let seen: Vec<str> = []
+    for x in used {
+        if seen.contains(x.loc) { continue }
+        seen.push(x.loc.clone())
+        for s in u.srcs { if s.0 == x.loc { w = w.fix(.Replace, x.loc, quote(replace_ident(s.1, "in.$name", right)), "Use $to"); break } }
+    }
+    w
+}
+
+priv fn conflict(name: str, loc: str, sites: Vec<(str, str)>) -> reflex.check.Diagnostic {
+    let texts: Vec<str> = ["${s.1} at ${s.0}" for s in sites]
+    let e = reflex.check.problem(.INPUTTYPECONFLICT, "", loc, "input '$name' is used as different types: ${std.text.join(texts, ", ")}").suggest("Declare input '$name' with the type you mean.")
+    for s in sites { e = e.see(s.0) }
+    let t = sites[0].1.clone()
+    e.fix(.Add, "/inputs/-", "name = ${std.json.encode(name)}\ntype = ${std.json.encode(t)}\nrequired = true", "Declare $name as $t")
+}
+
+/// One type for all uses: that which fits everywhere. Without one: that of the default, else a text. When no type fits
+/// all, the places that do not agree come along.
+priv fn unify(mut g: flow_types.TypeGraph, used: Vec<Use>, preset: str) -> (str, Vec<(str, str)>) {
+    let typed: Vec<(str, flow_types.TypeRef, str)> = []
+    for x in used { if x.ty is .Some(t) { if type_string(g, t) is .Some(s) { typed.push((x.loc.clone(), t.clone(), s)) } } }
+    if typed.is_empty() { return (literal_type(preset), []) }
+    for a in typed {
+        let fits = true
+        for b in typed { if !flow_types.is_assignable(g, a.1, b.1) { fits = false; break } }
+        if fits { return (a.2.clone(), []) }
+    }
+    let sites: Vec<(str, str)> = []
+    for a in typed {
+        let known = false
+        for s in sites { if s.1 == a.2 { known = true } }
+        if !known { sites.push((a.0.clone(), a.2.clone())) }
+    }
+    (typed[0].2.clone(), sites)
+}
+
+priv fn literal_type(lit: str) -> str {
+    let t: str = std.text.trim(lit)
+    if t.is_empty() { return "string" }
+    if t == "true" || t == "false" { return "bool" }
+    let n: Option<i64> = try std.text.parse_i64(t)
+    if n.is_some() { return "int" }
+    let x: Option<f64> = try std.num.parse_f64(t)
+    if x.is_some() { "number" } else { "string" }
+}
+
+/// The text of a type, when reading that text gives the same type.
+pub fn type_string(g: flow_types.TypeGraph, t: flow_types.TypeRef) -> Option<str> {
+    let .Some(base) = id_string(g, t.id, 0) else { return .None }
+    let s: str = if t.nullable { "$base?" } else { base.clone() }
+    // A name or a builtin reads back as itself without a copy of all types.
+    let copy = g.clone()
+    let back: Option<flow_types.TypeRef> = try flow_types.parse_type(mut copy, s)
+    match back { .Some(b) => if b.id == t.id { .Some(s) } else { .None }, .None => .None }
+}
+
+priv fn id_string(g: flow_types.TypeGraph, id: str, depth: u64) -> Option<str> {
+    if depth > 6 { return .None }
+    if flow_types.is_builtin(id) { return .Some(id.clone()) }
+    let .Some(d) = g.get(id) else { return .None }
+    if !id.contains("#") && !id.starts_with("[") && !id.starts_with("{") { return .Some(id.clone()) }
+    match d.kind {
+        .List { elem } => match part_string(g, elem, depth) { .Some(s) => .Some("[$s]"), .None => .None },
+        .Map { value } => match part_string(g, value, depth) { .Some(s) => .Some("{string: $s}"), .None => .None },
+        _ => .Some(flow_types.render_ref(g, flow_types.TypeRef.of(id))),
+    }
+}
+priv fn part_string(g: flow_types.TypeGraph, r: flow_types.TypeRef, depth: u64) -> Option<str> {
+    match id_string(g, r.id, depth + 1) { .Some(s) => if r.nullable { .Some("$s?") } else { .Some(s.clone()) }, .None => .None }
+}
+
+priv fn is_in(n: cel.Node) -> bool { match n.e { .Ident { name } => name == "in", _ => false } }
+priv fn use_of(mut u: Uses, name: str, loc: str, ty: Option<flow_types.TypeRef>) { u.found.push(Use { name: name.clone(), loc: loc.clone(), ty: ty.clone() }) }
+
+/// Goes through an expression that stands where `want` is asked for.
+priv fn walk(g: flow_types.TypeGraph, n: cel.Node, want: Option<flow_types.TypeRef>, loc: str, mut u: Uses) {
+    let yes: Option<flow_types.TypeRef> = .Some(flow_types.TypeRef.bool())
+    match n.e {
+        .Lit { .. } | .Ident { .. } => (),
+        .Select { operand, field } => if is_in(operand.view()) { use_of(mut u, field, loc, want) } else { walk(g, operand.view(), .None, loc, mut u) },
+        // `has(in.x)` and `in.?x` use the input and say nothing about its type.
+        .Has { operand, field } => if is_in(operand.view()) { use_of(mut u, field, loc, .None) } else { walk(g, operand.view(), .None, loc, mut u) },
+        .OptSelect { operand, field } => if is_in(operand.view()) { use_of(mut u, field, loc, .None) } else { walk(g, operand.view(), .None, loc, mut u) },
+        .Index { operand, index } => { walk(g, operand.view(), .None, loc, mut u); walk(g, index.view(), .None, loc, mut u) }
+        .OptIndex { operand, index } => { walk(g, operand.view(), .None, loc, mut u); walk(g, index.view(), .None, loc, mut u) }
+        .Call { target, func, args } => {
+            if target is .Some(t) { walk(g, t.view(), .None, loc, mut u) }
+            // `text('<tag>', s)` is `s`.
+            if func == "text" && target.is_none() && args.len() == 2 { walk(g, args[1], want, loc, mut u) }
+            else { for a in args { walk(g, a, .None, loc, mut u) } }
+        }
+        .List { items } => {
+            let elem: Option<flow_types.TypeRef> = match want { .Some(w) => g.list_elem(w), .None => .None }
+            for x in items { walk(g, x, elem, loc, mut u) }
+        }
+        .Map { entries } => {
+            let kind: Option<flow_types.TypeKind> = match want { .Some(w) => g.kind(w), .None => .None }
+            for x in entries {
+                walk(g, x.key, .None, loc, mut u)
+                walk(g, x.value, wanted_value(kind, x.key), loc, mut u)
+            }
+        }
+        .Unary { op, e } => walk(g, e.view(), if op == .Not { yes.clone() } else { .None }, loc, mut u),
+        .Binary { op, l, r } => {
+            let w: Option<flow_types.TypeRef> = if op == .And || op == .Or { yes.clone() } else { .None }
+            walk(g, l.view(), w, loc, mut u)
+            walk(g, r.view(), w, loc, mut u)
+        }
+        .Cond { c, t, f } => { walk(g, c.view(), yes, loc, mut u); walk(g, t.view(), want, loc, mut u); walk(g, f.view(), want, loc, mut u) }
+        .Comprehension { kind, range, body, .. } => {
+            walk(g, range.view(), .None, loc, mut u)
+            walk(g, body.view(), if kind == .Map || kind == .SortBy || kind == .CountBy { .None } else { yes.clone() }, loc, mut u)
+        }
+        .Bind { init, body, .. } => { walk(g, init.view(), .None, loc, mut u); walk(g, body.view(), want, loc, mut u) }
+        .Comprehension2 { kind, range, filter, body, .. } => {
+            walk(g, range.view(), .None, loc, mut u)
+            if filter is .Some(p) { walk(g, p.view(), yes, loc, mut u) }
+            walk(g, body.view(), if kind == .All || kind == .Exists || kind == .ExistsOne { yes.clone() } else { .None }, loc, mut u)
+        }
+        .Fold { range, init, step, .. } => { walk(g, range.view(), .None, loc, mut u); walk(g, init.view(), want, loc, mut u); walk(g, step.view(), want, loc, mut u) }
+    }
+}
+
+/// The type that a record or map asks for under this key.
+priv fn wanted_value(kind: Option<flow_types.TypeKind>, key: cel.Node) -> Option<flow_types.TypeRef> {
+    let .Some(k) = kind else { return .None }
+    match k {
+        .Record { fields, .. } => { if text_of(key) is .Some(name) { for f in fields { if f.name == name { return .Some(f.ty.clone()) } } }; .None }
+        .Map { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+/// A literal text.
+pub fn text_of(n: cel.Node) -> Option<str> { if n.e is .Lit { lit } { if lit is .Str { value } { return .Some(value.clone()) } }; .None }

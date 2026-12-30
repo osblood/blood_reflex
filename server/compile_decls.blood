@@ -1,0 +1,177 @@
+/// The shape of the steps, and the helpers and inputs that a flow declares.
+namespace reflex.compiler
+
+/// The keys that a step has set, in the order of the document.
+priv fn set_keys(s: reflex.define.Step) -> Vec<str> {
+    let v: Vec<str> = []
+    if !s.call.is_empty() { v.push("call") }
+    if !s.node.is_empty() { v.push("node") }
+    if s.args.len() > 0 { v.push("args") }
+    if !s.key.is_empty() { v.push("key") }
+    if !s.expect.is_empty() { v.push("expect") }
+    if !s.expr.is_empty() { v.push("expr") }
+    if !s.r#type.is_empty() { v.push("type") }
+    if !s.arms.is_empty() { v.push("arms") }
+    if !s.branch.is_empty() { v.push("branch") }
+    if !s.body.is_empty() { v.push("body") }
+    if s.max_items != 0 { v.push("max_items") }
+    if s.concurrency != 0 { v.push("concurrency") }
+    if s.mode.is_some() { v.push("mode") }
+    if !s.until.is_empty() { v.push("until") }
+    if s.delay_ms != 0 { v.push("delay_ms") }
+    v
+}
+
+priv fn keys_for(k: reflex.define.StepKind) -> Vec<str> {
+    match k {
+        .Call => ["call", "node", "args", "key", "expect"],
+        .Transform | .Validate => ["expr", "type"],
+        .Branch => ["arms"],
+        .Join => ["branch", "arms", "type"],
+        .Foreach => ["expr", "body", "node", "args", "max_items", "concurrency", "mode"],
+        .Flow => ["body", "node", "args"],
+        .Loop => ["body", "node", "args", "until", "max_items", "delay_ms"],
+    }
+}
+
+priv fn missing_keys(s: reflex.define.Step) -> Vec<str> {
+    let v: Vec<str> = []
+    match s.kind {
+        .Call => { if s.call.is_empty() { v.push("call") } }
+        .Transform => { if s.expr.is_empty() { v.push("expr") } }
+        .Branch => { if s.arms.is_empty() { v.push("arms") } }
+        .Join => { if s.branch.is_empty() { v.push("branch") }; if s.arms.is_empty() { v.push("arms") } }
+        .Foreach => { if s.expr.is_empty() { v.push("expr") }; if s.body.is_empty() { v.push("body") } }
+        .Validate => { if s.expr.is_empty() { v.push("expr") }; if s.r#type.is_empty() { v.push("type") } }
+        .Flow => { if s.body.is_empty() { v.push("body") } }
+        .Loop => { if s.body.is_empty() { v.push("body") }; if s.until.is_empty() { v.push("until") } }
+    }
+    v
+}
+
+/// An id that may stand there, close to the one that may not.
+priv fn mended_id(id: str) -> str {
+    let out = ""
+    for ch in std.text.lower(id).chars() {
+        let n = ch.to_u64()
+        let plain = (n >= 97 && n <= 122) || (n >= 48 && n <= 57)
+        if plain { out.push_char(ch) } else { out.push("_") }
+    }
+    if out.is_empty() || !std.text.is_ascii_lower(out.byte(0)) { out = "s_$out" }
+    if is_reserved(out) { "${out}_step" } else { out }
+}
+
+priv fn shape(mut c: Work, u: Unit) {
+    let f = u.flow.clone()
+    if !valid_id(f.name) { c.d.push(reflex.check.problem(.DOCINVALID, "", "/name", "Flow name '${f.name}' must match [a-z][a-z0-9_]*")) }
+    if f.dsl_version != 0 && f.dsl_version != 1 {
+        c.d.push(reflex.check.problem(.DSLVERSION, "", "/dsl_version", "dsl_version ${f.dsl_version} is not supported").suggest("Use dsl_version = 1 or leave it out.").fix(.Replace, "/dsl_version", "1", "Use DSL version 1"))
+    }
+    for i in 0..f.steps.len() {
+        let s = f.steps[i].clone()
+        let loc = "/steps/$i"
+        if !valid_id(s.id) || is_reserved(s.id) {
+            let fixed = mended_id(s.id)
+            c.d.push(reflex.check.problem(.BADSTEPID, s.id, "$loc/id", "step id '${s.id}' must match [a-z][a-z0-9_]* and not be in/err/item/index or a function namespace (math/lists/sets/cel)").fix(.Replace, "$loc/id", "\"$fixed\"", "Rename to $fixed"))
+            c.info[i].broken = true
+        }
+        if c.idx.lookup_str(s.id) is .Some(prev) {
+            c.d.push(reflex.check.problem(.DUPLICATESTEP, s.id, "$loc/id", "step id '${s.id}' is used twice").see("/steps/$prev"))
+            c.info[i].broken = true
+            continue
+        }
+        c.idx.insert(s.id.clone(), i)
+        let kind = kind_name(s.kind)
+        let allowed = keys_for(s.kind)
+        for k in set_keys(s) { if !allowed.contains(k) {
+            c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, "$loc/$k", "a $kind step does not use '$k'").fix(.Remove, "$loc/$k", "", "Remove '$k'"))
+        } }
+        for k in missing_keys(s) {
+            c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, "$loc/$k", "a $kind step needs '$k'"))
+            c.info[i].broken = true
+        }
+        if s.kind == .Branch { shape_of_arms(mut c, s, loc) }
+    }
+}
+
+priv fn shape_of_arms(mut c: Work, s: reflex.define.Step, loc: str) {
+    let n = s.arms.len()
+    for k in 0..n {
+        let a = s.arms[k].clone()
+        if a.expr.is_empty() && k + 1 != n { c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, "$loc/arms/$k/expr", "only the last arm may be the else-arm (expr = \"\")")) }
+        if !valid_id(a.name) { c.d.push(reflex.check.problem(.DOCINVALID, s.id, "$loc/arms/$k/name", "arm name '${a.name}' must match [a-z][a-z0-9_]*")) }
+    }
+    if n > 0 && !s.arms[n - 1].expr.is_empty() {
+        c.d.push(reflex.check.caution(.BRANCHNOTEXHAUSTIVE, s.id, "$loc/arms", "no else-arm: when no condition holds, every gated step is skipped").suggest("Add an arm with expr = \"\" last."))
+    }
+}
+
+priv fn read_type(mut c: Work, s: str, step: str, loc: str) -> Option<flow_types.TypeRef> {
+    let t: Option<flow_types.TypeRef> = .None
+    try { t = .Some(flow_types.parse_type(mut c.g, s)?) } catch { e => { c.d.push(reflex.check.problem(.DOCINVALID, step, loc, e.message()).types("a type string", s)) } }
+    t
+}
+
+/// The helpers, in order: each may call those before it. One that is wrong is left out, so who calls it hears that it is
+/// not known, and not of types that do not fit.
+priv fn declare_functions(mut c: Work, u: Unit) {
+    let seen: Vec<str> = []
+    for k in 0..u.flow.functions.len() {
+        let f = u.flow.functions[k].clone()
+        let loc = "/functions/$k"
+        let taken = cel.is_function(f.name) || is_reserved(f.name) || f.name == "has" || f.name == "true" || f.name == "false" || f.name == "null"
+        if !valid_id(f.name) || taken { c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/name", "function name '${f.name}' must match [a-z][a-z0-9_]* and not be a builtin or reserved name")); continue }
+        if seen.contains(f.name) { c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/name", "function '${f.name}' is declared twice")); continue }
+        seen.push(f.name.clone())
+        let params: Vec<cel.Var> = []
+        let names: Vec<str> = []
+        let good = true
+        for j in 0..f.params.len() {
+            let p = f.params[j].clone()
+            if !valid_id(p.name) || names.contains(p.name) {
+                c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/params/$j/name", "parameter name '${p.name}' must be a unique [a-z][a-z0-9_]*"))
+                good = false
+                continue
+            }
+            names.push(p.name.clone())
+            match read_type(mut c, p.r#type, "", "$loc/params/$j/type") { .Some(t) => params.push(cel.Var.new(p.name, t)), .None => { good = false } }
+        }
+        let result = read_type(mut c, f.result, "", "$loc/result")
+        if !good { continue }
+        let .Some(r) = result else { continue }
+        let def = cel.Function { name: f.name.clone(), params, result: r.clone(), body: f.body.clone() }
+        let before = c.functions.clone()
+        try {
+            let _ = cel.check_function(mut c.g, before, def, c.cel_limits)?
+            c.functions.push(def.clone())
+        } catch { cel.CelErrors { errors } => { for e in errors { c.d.push(reflex.check.problem(reflex.check.code_of(e.code), "", "$loc/body", "function '${f.name}': ${e.message}")) } } }
+    }
+}
+
+priv fn declare_inputs(mut c: Work, u: Unit) {
+    let fields: Vec<flow_types.Field> = []
+    let seen: Vec<str> = []
+    for k in 0..u.flow.inputs.len() {
+        let x = u.flow.inputs[k].clone()
+        let loc = "/inputs/$k"
+        if !valid_id(x.name) { c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/name", "input name '${x.name}' must match [a-z][a-z0-9_]*")); continue }
+        if seen.contains(x.name) { c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/name", "input '${x.name}' is declared twice")); continue }
+        seen.push(x.name.clone())
+        if x.r#type.is_empty() {
+            c.d.push(reflex.check.problem(.DOCINVALID, "", "$loc/type", "input '${x.name}' needs a type").fix(.Replace, "$loc/type", "\"string\"", "Declare it as string"))
+            continue
+        }
+        let .Some(t) = read_type(mut c, x.r#type, "", "$loc/type") else { continue }
+        if !x.r#default.is_empty() {
+            try { let _ = cel.compile(mut c.g, x.r#default, [], cel.Expected.of(t), c.cel_limits)? } catch { cel.CelErrors { errors } => { for e in errors {
+                c.d.push(reflex.check.problem(reflex.check.code_of(e.code), "", "$loc/default", if e.code == "CEL_UNKNOWN_VAR" { "defaults must be literals" } else { e.message.clone() }))
+            } } }
+        }
+        let fd = flow_types.Field.new(x.name, t, x.required || !x.r#default.is_empty())
+        fd.description = x.description.clone()
+        fields.push(fd)
+    }
+    let id = "${if u.flow.name.is_empty() { "flow" } else { u.flow.name.clone() }}#in"
+    c.g.insert(flow_types.TypeDef.new(id, "inputs", .Record { fields, closed: true }))
+    c.in_ty = flow_types.TypeRef.of(id)
+}

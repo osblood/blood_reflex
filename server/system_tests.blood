@@ -39,7 +39,7 @@ priv fn remembering(all: std.sync.Mutex<reflex.Kept>) {
 }
 
 test "the last requests are kept, a run is taken once, and what is old is asked again" {
-    let all: std.sync.Mutex<reflex.Kept> = std.sync.Mutex.new(reflex.nothing_kept(7))
+    let all: std.sync.Mutex<reflex.Kept> = std.sync.Mutex.new(reflex.nothing_kept(7, []))
     remembering(all)
     let _ = std.sync.Mutex.into_inner(move all)
 }

@@ -1,0 +1,249 @@
+/// Looks at the text of expressions: names in it, literals, and how a mistake in it is put right.
+namespace reflex.compiler
+
+pub const RESERVED: [str; 4] = ["in", "err", "item", "index"]
+
+pub fn valid_id(s: str) -> bool {
+    if s.is_empty() || !std.text.is_ascii_lower(s.byte(0)) { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '_' { return false } }
+    true
+}
+
+pub fn is_reserved(s: str) -> bool { for r in RESERVED { if r == s { return true } }; for n in cel.NAMESPACES { if n == s { return true } }; false }
+
+/// The word of an enum on the wire, from its JSON.
+pub fn unquoted(json: str) -> str { if json.len() < 2 { "" } else { json[1..json.len() - 1].clone() } }
+
+/// What stands before and after the first `sep`.
+pub fn cut(s: str, sep: str) -> Option<(str, str)> {
+    let at: Option<u64> = try s.find(sep)
+    match at { .Some(i) => .Some((s[0..i].clone(), s[i + sep.len()..].clone())), .None => .None }
+}
+/// The same for the last one.
+pub fn cut_last(s: str, sep: str) -> Option<(str, str)> {
+    let at: Option<u64> = try std.text.rfind(s, sep)
+    match at { .Some(i) => .Some((s[0..i].clone(), s[i + sep.len()..].clone())), .None => .None }
+}
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+priv fn count_byte(s: str, b: u8) -> u64 { let n = 0u64; for i in 0..s.len() { if s.byte(i) == b { n += 1 } }; n }
+priv fn stands_at(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for i in 0..word.len() { if s.byte(at + i) != word.byte(i) { return false } }
+    true
+}
+
+/// `["a", "b"]`
+pub fn quoted_list(xs: Vec<str>) -> str { let q: Vec<str> = [std.json.encode(x) for x in xs]; "[${std.text.join(q, ", ")}]" }
+pub fn quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Where a value in a record ends: at the next `,` or the bracket that closes the record.
+priv fn value_end(src: str, off: u64) -> u64 {
+    let depth = 0u64
+    let i = off
+    let quoted = 0u8
+    while i < src.len() {
+        let c = src.byte(i)
+        if quoted != 0 { if c == '\\' { i += 1 } else if c == quoted { quoted = 0 } }
+        else if c == '\'' || c == '"' { quoted = c }
+        else if c == '(' || c == '[' || c == '{' { depth += 1 }
+        else if c == ')' || c == ']' || c == '}' { if depth == 0 { return i }; depth -= 1 }
+        else if c == ',' && depth == 0 { return i }
+        i += 1
+    }
+    src.len()
+}
+
+priv const THING_NAMES: [str; 20] = ["id", "sid", "key", "name", "path", "url", "uri", "doc", "collection", "page", "repo", "service", "file", "dir", "bucket", "table", "database", "db", "job", "slug"]
+
+/// A field that says which thing is meant, such as a document. Others only say how, such as `quality`.
+priv fn names_a_thing(k: str) -> bool {
+    for n in THING_NAMES { if n == k { return true } }
+    for s in ["_id", "_sid", "_key", "_name", "_path"] { if k.ends_with(s) { return true } }
+    false
+}
+
+priv fn skip_spaces(s: str, from: u64) -> u64 { let j = from; while j < s.len() && std.text.is_ascii_space(s.byte(j)) { j += 1 }; j }
+
+/// The texts in an argument, each with the field that it goes to: that in a record, or the param when it is all there is.
+priv fn named_literals(param: str, src: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let key: Option<str> = .None
+    let i = 0u64
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == '\'' || c == '"' {
+            let start = i + 1
+            let j = start
+            while j < src.len() && src.byte(j) != c { j += if src.byte(j) == '\\' { 2 } else { 1 } }
+            let end = if j < src.len() { j } else { src.len() }
+            let lit: str = src[start..end].clone()
+            i = j + 1
+            let next = skip_spaces(src, i)
+            if next < src.len() && src.byte(next) == ':' { key = .Some(lit); i = next + 1; continue }
+            if key is .Some(k) { out.push((k.clone(), lit)) } else if std.text.trim(src).len() == lit.len() + 2 { out.push((param.clone(), lit)) }
+            key = .None
+        } else if std.text.is_ascii_alpha(c) || c == '_' {
+            let start = i
+            while i < src.len() && is_word(src.byte(i)) { i += 1 }
+            let word: str = src[start..i].clone()
+            let next = skip_spaces(src, i)
+            let sets = next < src.len() && (src.byte(next) == ':' || (src.byte(next) == '=' && !(next + 1 < src.len() && src.byte(next + 1) == '=')))
+            if sets { key = .Some(word); i = next + 1 } else { key = .None }
+        } else {
+            if c == ',' || c == '{' || c == '}' || c == '[' || c == ']' { key = .None }
+            i += 1
+        }
+    }
+    out
+}
+
+/// What is in a text of one literal, when nothing in it is escaped.
+priv fn string_literal(s: str) -> Option<str> {
+    if s.len() < 2 { return .None }
+    let q = s.byte(0)
+    if (q != '\'' && q != '"') || s.byte(s.len() - 1) != q { return .None }
+    let inner: str = s[1..s.len() - 1].clone()
+    if inner.contains("\\") || inner.contains("'") || inner.contains("\"") { .None } else { .Some(inner) }
+}
+
+/// Puts another name where `old` stands as a whole name.
+pub fn replace_ident(src: str, old: str, new: str) -> str {
+    let out = ""
+    let i = 0u64
+    let copied = 0u64
+    while i < src.len() {
+        let free = i == 0 || (!is_word(src.byte(i - 1)) && src.byte(i - 1) != '.')
+        let end = i + old.len()
+        if !old.is_empty() && free && stands_at(src, i, old) && (end >= src.len() || !is_word(src.byte(end))) {
+            out.push(src[copied..i])
+            out.push(new)
+            i = end
+            copied = end
+        } else { i += 1 }
+    }
+    out.push(src[copied..])
+    out
+}
+
+/// How many letters differ between two names.
+pub fn distance(a: str, b: str) -> u64 {
+    let (x, y) = (flow_types.chars_of(a), flow_types.chars_of(b))
+    let row: Vec<u64> = [j for j in 0..y.len() + 1]
+    for i in 0..x.len() {
+        let next: Vec<u64> = [i + 1]
+        for j in 0..y.len() {
+            let n = row[j] + if x[i] == y[j] { 0u64 } else { 1u64 }
+            if row[j + 1] + 1 < n { n = row[j + 1] + 1 }
+            if next[j] + 1 < n { n = next[j] + 1 }
+            next.push(n)
+        }
+        row = next
+    }
+    row[y.len()]
+}
+
+/// Whether the text of a field says what its empty value means, so that a person need not fill it.
+priv fn documents_empty(text: str) -> bool {
+    let d = std.text.lower(text)
+    for k in ["\"\" =", "\"\" means", "'' =", "[] =", "[] means", "{} =", "0 =", "0 means", "false =", "empty =", "empty means", "empty matches", "empty field", "no filter", "omit", "= none", "= default", "= server default"] {
+        if d.contains(k) { return true }
+    }
+    false
+}
+
+priv fn is_ref(b: u8) -> bool { is_word(b) || b == '.' || b == '[' || b == ']' }
+
+/// All of the reference around a place, such as `a.b.c`, and where it begins.
+priv fn token_at(src: str, off: u64) -> Option<(u64, str)> {
+    if off > src.len() { return .None }
+    let start = off
+    while start > 0 && is_ref(src.byte(start - 1)) { start -= 1 }
+    let end = start
+    while end < src.len() && is_ref(src.byte(end)) { end += 1 }
+    while end > start && src.byte(end - 1) == '.' { end -= 1 }
+    if end == start { .None } else { .Some((start, src[start..end].clone())) }
+}
+
+/// `has(a.b) && has(a.b.c)`, from what may be absent to the whole reference.
+priv fn guard_chain(absent: str, full: str) -> str {
+    let path = absent.clone()
+    let out: Vec<str> = ["has($path)"]
+    let rest: str = if full.starts_with(absent) { full[absent.len()..].clone() } else { "" }
+    for seg in rest.split(".") { if !seg.is_empty() { path = "$path.$seg"; out.push("has($path)") } }
+    std.text.join(out, " && ")
+}
+
+/// The text to write in place of what is wrong. Who reads "guard it" tries again and again; who reads the text uses it.
+priv fn guard_hint(code: str, message: str, src: str, off: u64) -> str {
+    let .Some(found) = token_at(src, off) else { return "" }
+    let (begin, t) = (found.0, found.1.clone())
+    let base: str = t.split("[")[0].clone()
+    if count_byte(t, '[') > count_byte(t, ']') {
+        // The reference stopped at a space in `[in.col + 1]`: take all of the brackets.
+        let depth = 0u64
+        for i in begin..src.len() {
+            if src.byte(i) == '[' { depth += 1 }
+            else if src.byte(i) == ']' && depth > 0 { depth -= 1; if depth == 0 { t = src[begin..i + 1].clone(); break } }
+        }
+    }
+    if code == "EMPTY_LIST_INDEX" || message.contains("too short for this index") {
+        let n = 0u64
+        if cut_last(t, "[") is .Some(p) { n = std.text.parse_u64(std.text.trim_matches(p.1, "]")) ?? 0 }
+        return " — write `size($base) > $n ? $t : <default>` instead of `$t`, or filter the list first"
+    }
+    if message.contains("may be absent") || message.contains("guard with has()") {
+        if message.contains("map() result") || t.ends_with(".map") || src.contains(".map(") {
+            return " — a map() over values that may be absent: filter first, e.g. `xs.filter(x, has(x.f)).map(x, x.f)`"
+        }
+        if t.contains(".") {
+            // Guard from the part that the message names: `a.b.c` may be optional too, and `has()` of what is there does no harm.
+            let absent = t.clone()
+            let named = false
+            if cut(message, " may be absent") is .Some(p) {
+                let words = p.0.split(" ")
+                let w: str = words[words.len() - 1].clone()
+                if w.contains(".") && t.starts_with(w) { absent = w; named = true }
+            }
+            if !named && message.starts_with("has() operand") { if cut_last(t, ".") is .Some(p) { absent = p.0.clone() } }
+            return " — write `${guard_chain(absent, t)} ? $t : <default>` instead of `$t`"
+        }
+    }
+    if message.contains("may be null") || message.contains("!= null") {
+        if src.contains(".map(") { return " — a map() over values that may be null: filter first, e.g. `xs.filter(x, x.f != null).map(x, x.f)`" }
+        return " — write `$t != null ? $t : <default>` instead of `$t`"
+    }
+    ""
+}
+
+/// The script that a step has in it: `bash -c`, `python3 x.py`, `curl https://…`. A word alone is only text.
+priv fn embedded_script(text: str) -> Option<str> {
+    let lower = std.text.lower(text)
+    let words: Vec<str> = []
+    let start = 0u64
+    for i in 0..lower.len() + 1 {
+        let ends = i == lower.len()
+        if !ends { let b = lower.byte(i); ends = std.text.is_ascii_space(b) || b == '\'' || b == '"' || b == ',' || b == '{' || b == '}' || b == '(' || b == ')' || b == '[' || b == ']' || b == '=' || b == ':' }
+        if ends { if i > start { words.push(lower[start..i].clone()) }; start = i + 1 }
+    }
+    for i in 1..words.len() {
+        let (w, next) = (words[i - 1].clone(), words[i].clone())
+        let hit: Option<str> = match w {
+            "interpreter" => script_kind(next),
+            "bash" | "sh" => if next == "-c" { script_kind(w) } else { .None },
+            "python" | "python3" => if next == "-c" || next == "-m" || next.ends_with(".py") { script_kind(w) } else { .None },
+            "node" => if next == "-e" { script_kind(w) } else { .None },
+            "curl" => if next.starts_with("-") || next == "http" || next == "https" { .Some("curl") } else { .None },
+            _ => .None,
+        }
+        if hit.is_some() { return hit }
+    }
+    .None
+}
+priv fn script_kind(w: str) -> Option<str> { match w { "bash" => .Some("bash"), "sh" => .Some("sh"), "python" | "python3" => .Some("python"), "node" | "js" => .Some("js/node"), _ => .None } }
+
+/// `24 h`, `90 min`, `45 s`
+priv fn human_ms(ms: u64) -> str {
+    let s = ms / 1000
+    if s >= 3600 && s % 3600 == 0 { "${s / 3600} h" } else if s >= 60 && s % 60 == 0 { "${s / 60} min" } else if s > 0 { "$s s" } else { "$ms ms" }
+}

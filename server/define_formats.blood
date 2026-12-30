@@ -1,0 +1,32 @@
+/// The text formats that are written by hand, between their own library and the flow as it is stored.
+namespace reflex.define
+
+/// The stored flow as the library of hflow has it. Both have the same names, so JSON carries it over.
+pub fn lang_flow(f: Flow) -> flow_lang.Flow fails { Misshapen } {
+    std.json.decode<flow_lang.Flow>(std.json.encode(f)) catch { e => fail Misshapen { lines: ["/: $e"] } }
+}
+
+pub fn stored_flow(f: flow_lang.Flow) -> Flow fails { Misshapen } {
+    // What the text does not say, and a stored flow must have.
+    let text = "{\"status\":\"draft\",${std.json.encode(f)[1..]}"
+    std.json.decode<Flow>(text) catch { e => fail Misshapen { lines: ["/: $e"] } }
+}
+
+/// A text in hflow: its flow, and where in the text each part of it stands.
+pub struct Read { pub flow: Flow, pub places: flow_lang.SourceMap }
+
+/// Each error with its place: `<path>: <message> @<line>:<column>`.
+pub fn read_hflow(text: str) -> Read fails { Misshapen } {
+    let p = flow_lang.parse(text) catch { flow_lang.Refused { errors } => {
+        let lines: Vec<str> = []
+        for e in errors {
+            let at = flow_lang.line_col(text, e.span.start)
+            let path: str = if e.path.is_empty() { "/" } else { e.path.clone() }
+            lines.push("$path: ${e.message} @${at.0}:${at.1}")
+        }
+        fail Misshapen { lines }
+    } }
+    Read { flow: stored_flow(p.flow)?, places: p.map.clone() }
+}
+
+pub fn hflow_of(f: Flow) -> str fails { Misshapen } { flow_lang.print(lang_flow(f)?) }

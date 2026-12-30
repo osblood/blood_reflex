@@ -19,11 +19,20 @@ priv const LOG_MEMORY: u64 = 8
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
 /// Whether a call may keep a transaction open. Not when it waits for another service, and not when it only writes files.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/check/check_") }
+
+/// Rows that only this service writes, and lists that would read everything at once.
+priv fn refuse(m: rpcbin.Method, who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
+    for kind in ["plan", "run", "step_run", "flow_revision"] {
+        if m.full.ends_with("/${kind}_list_full") { fail store.refused("${kind}_list_full reads every $kind row and is not offered: use ${kind}_find (indexed filter), ${kind}_page_full (a window) or ${kind}_list (ids)") }
+    }
+    if !who.box && !who.admin && (m.full.ends_with("/plan_set") || m.full.ends_with("/plan_delete")) { fail reflex.forbidden("plans are produced by check and never edited") }
+}
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
 priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        refuse(methods[index], who)?
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
         try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
             rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
@@ -174,7 +183,11 @@ priv fn run_server(server: rpcbin.Server, log_files: event_log.Files, start: eve
 priv fn serve(name: str, file: str, about: command_line.About) -> u8
     needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
-    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(nothing_kept(now()))
+    let key = reflex.compiler.load_or_make_key("${std.path.parent(file) ?? "."}/plan.key") catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: plan.key: $kind"); return 1 },
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("$name: no random numbers for plan.key"); return 1 },
+    }
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(nothing_kept(now(), key))
     let code = serve_with(kept, name, file, about)
     let _ = std.sync.Mutex.into_inner(move kept)
     code

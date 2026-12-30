@@ -55,3 +55,8 @@ test "a model never reads the message of an error" {
     assert run_error_for_model("list", "a/b/c", "application", -32602) == "step `list` (a/b/c) failed: application error (code -32602) — message withheld: this run is sealed (contract only)"
     assert run_error_for_model("", "", "", 0).starts_with("step `?` failed: unknown error —")
 }
+
+test "a policy is hashed as Rust writes it: keys in order, nothing for what is absent" {
+    let p = reflex.research.MethodPolicy { effect: .Mutating, idempotency: .Unknown, timeout_ms: 5 }
+    assert policy_text(p) == "{\"capabilities\":[],\"effect\":\"mutating\",\"idempotency\":\"unknown\",\"idempotency_param\":\"\",\"max_concurrency\":0,\"redact\":[],\"retry_attempts\":0,\"timeout_ms\":5}"
+}

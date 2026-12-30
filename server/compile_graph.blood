@@ -1,0 +1,222 @@
+/// Who waits for whom: from the names in the expressions, `after` and `when`. The answer is an order in which they can run.
+namespace reflex.compiler
+
+/// An expression of a step. `role`: arg, key, expect, expr, body_arg, until, cond, join or guard. `arm`: that of a join.
+priv struct Place { loc: str, src: str, role: str, arm: str = "" }
+
+priv fn places(s: reflex.define.Step, i: u64) -> Vec<Place> {
+    let loc = "/steps/$i"
+    let v: Vec<Place> = []
+    if s.kind == .Transform || s.kind == .Validate || s.kind == .Foreach { v.push(Place { loc: "$loc/expr", src: s.expr.clone(), role: "expr" }) }
+    if runs_on_a_node(s.kind) { for k in reflex.catalog.sorted(s.args) { v.push(Place { loc: "$loc/args/$k", src: arg_of(s, k), role: if s.kind == .Foreach { "body_arg" } else { "arg" } }) } }
+    if s.kind == .Call && !s.key.is_empty() { v.push(Place { loc: "$loc/key", src: s.key.clone(), role: "key" }) }
+    if s.kind == .Call && !s.expect.is_empty() { v.push(Place { loc: "$loc/expect", src: s.expect.clone(), role: "expect" }) }
+    if (s.kind == .Flow || s.kind == .Loop) && !s.until.is_empty() { v.push(Place { loc: "$loc/until", src: s.until.clone(), role: "until" }) }
+    if s.kind == .Branch { for k in 0..s.arms.len() { if !s.arms[k].expr.is_empty() { v.push(Place { loc: "$loc/arms/$k/expr", src: s.arms[k].expr.clone(), role: "cond" }) } } }
+    if s.kind == .Join { for k in 0..s.arms.len() { v.push(Place { loc: "$loc/arms/$k/expr", src: s.arms[k].expr.clone(), role: "join", arm: s.arms[k].name.clone() }) } }
+    if !s.r#guard.is_empty() { v.push(Place { loc: "$loc/guard", src: s.r#guard.clone(), role: "guard" }) }
+    v
+}
+
+priv fn closest_step(c: Work, name: str) -> Option<str> {
+    let best: Option<(u64, str)> = .None
+    for k in reflex.catalog.sorted(c.idx) {
+        let n = distance(k, name)
+        let most = if k.len() / 3 > 2 { k.len() / 3 } else { 2 }
+        let better = match best { .Some(b) => n < b.0, .None => true }
+        if n <= most && better { best = .Some((n, k.clone())) }
+    }
+    match best { .Some(b) => .Some(b.1.clone()), .None => .None }
+}
+
+priv fn wait_for(mut deps: Vec<Dep>, step: str, kind: str, arm: str) {
+    for d in deps { if d.step == step && d.kind == kind && d.arm == arm { return () } }
+    deps.push(Dep { step: step.clone(), kind: kind.clone(), arm: arm.clone() })
+}
+
+/// The step that counts for its id: with two of the same id, the first.
+priv fn counts(c: Work, s: reflex.define.Step, i: u64) -> bool { c.idx.lookup_str(s.id) == .Some(i) }
+
+priv fn graph(mut c: Work, u: Unit) -> Vec<u64> {
+    let n = u.flow.steps.len()
+    for i in 0..n {
+        let s = u.flow.steps[i].clone()
+        if !counts(c, s, i) { continue }
+        let deps: Vec<Dep> = []
+        let gates: Vec<(str, str)> = []
+        for p in places(s, i) { read_names(mut c, u, i, s, p, mut deps) }
+        for k in 0..s.after.len() {
+            let a = s.after[k].clone()
+            if c.idx.contains_str(a) && a != s.id { wait_for(mut deps, a, "order", ""); c.edges.push(edge(a, s.id, .Order, "/steps/$i/after/$k")) }
+            else { c.d.push(reflex.check.problem(.UNKNOWNSTEP, s.id, "/steps/$i/after/$k", "after: no step '$a'")) }
+        }
+        for k in 0..s.when.len() { read_gate(mut c, u, s, s.when[k], "/steps/$i/when/$k", mut deps, mut gates) }
+        if s.kind == .Join && !s.branch.is_empty() { read_join(mut c, u, i, s, mut deps) }
+        check_phases(mut c, u, i, s, deps)
+        c.info[i].deps = deps
+        c.info[i].gates = gates
+    }
+    for i in 0..n { let k = u.flow.steps[i].kind; c.info[i].err = k != .Branch && k != .Join }
+    for i in 0..n { for d in c.info[i].deps.clone() { if d.kind == "error" {
+        let j = c.idx.lookup_str(d.step) ?? 0
+        if !c.info[j].err { c.d.push(reflex.check.problem(.ERROUTCOMENONE, u.flow.steps[i].id, "/steps/$i", "'${d.step}' is a ${kind_name(u.flow.steps[j].kind)} step and has no failure outcome")) }
+    } } }
+    in_order(mut c, u)
+}
+
+/// The names in one expression: inputs, errors of steps, and results of steps.
+priv fn read_names(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, p: Place, mut deps: Vec<Dep>) {
+    if std.text.trim(p.src).is_empty() {
+        if p.role == "join" { c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, p.loc, "a join arm needs an expression")) }
+        return ()
+    }
+    let refs = cel.parse_refs(p.src) catch { cel.CelError { code, offset, message } => {
+        c.d.push(reflex.check.problem(reflex.check.code_of(code), s.id, p.loc, "$message (at offset $offset)").types("", p.src))
+        c.info[i].broken = true
+        return ()
+    } }
+    for r in refs {
+        let root = r.root.clone()
+        if root == "in" {
+            let .Some(f) = r.field else { continue }
+            if has_input(u.flow, f) { c.edges.push(edge("", s.id, .Data, p.loc)) }
+            else { c.d.push(reflex.check.problem(.UNKNOWNINPUT, s.id, p.loc, "no input named '$f'").suggest("Declare it under [[inputs]].").fix(.Add, "/inputs/-", "name = \"$f\"\ntype = \"string\"\nrequired = true", "Declare input $f (check its type)")) }
+        } else if root == "err" {
+            let .Some(f) = r.field else { continue }
+            if c.idx.contains_str(f) {
+                wait_for(mut deps, f, "error", "")
+                // A step that cleans up reads the failure, and the run fails all the same.
+                if phase_name(s) == "main" { c.handled.insert(f.clone()) }
+                c.edges.push(edge(f, s.id, .Error, p.loc))
+            } else {
+                let d = reflex.check.problem(.UNKNOWNSTEP, s.id, p.loc, "err.$f: no step '$f'")
+                if closest_step(c, f) is .Some(x) { d = d.fix(.Replace, p.loc, quote(replace_ident(p.src, "err.$f", "err.$x")), "Use err.$x") }
+                c.d.push(d)
+            }
+        } else if (root == "item" || root == "index") && (p.role == "body_arg" || p.role == "until") { continue }
+        else if p.role == "expect" && root == s.id { continue }
+        else if c.idx.contains_str(root) {
+            if root == s.id { c.d.push(reflex.check.problem(.CYCLE, s.id, p.loc, "step '$root' reads its own result")); c.info[i].broken = true; continue }
+            let joins = p.role == "join"
+            wait_for(mut deps, root, if joins { "join" } else { "data" }, p.arm)
+            c.edges.push(edge(root, s.id, if joins { .Join } else { .Data }, p.loc))
+        } else if root != "item" && root != "index" {
+            let d = reflex.check.problem(.UNKNOWNSTEP, s.id, p.loc, "'$root' is not a step, input or reserved name")
+            if closest_step(c, root) is .Some(x) { d = d.fix(.Replace, p.loc, quote(replace_ident(p.src, root, x)), "Use $x") }
+            c.d.push(d)
+        }
+    }
+}
+
+/// `<branch>.<arm>`, or `<step>.ok` and `<step>.failed`.
+priv fn read_gate(mut c: Work, u: Unit, s: reflex.define.Step, w: str, loc: str, mut deps: Vec<Dep>, mut gates: Vec<(str, str)>) {
+    let .Some(parts) = cut(w, ".") else { c.d.push(reflex.check.problem(.DOCINVALID, s.id, loc, "gate '$w' must be \"<branch>.<arm>\"")); return () }
+    let (b, a) = (parts.0.clone(), parts.1.clone())
+    let .Some(j) = c.idx.lookup_str(b) else { c.d.push(reflex.check.problem(.UNKNOWNSTEP, s.id, loc, "no branch '$b'")); return () }
+    let x = u.flow.steps[j].clone()
+    if x.kind == .Branch {
+        let arms: Vec<str> = [y.name.clone() for y in x.arms]
+        if !arms.contains(a) { c.d.push(reflex.check.problem(.UNKNOWNSTEP, s.id, loc, "branch '$b' has no arm '$a' (arms: ${std.text.join(arms, ", ")})")); return () }
+        for g in gates { if g.0 == b && g.1 != a { c.d.push(reflex.check.problem(.UNREACHABLESTEP, s.id, loc, "gated on two arms of '$b': it can never run")); return () } }
+        wait_for(mut deps, b, "gate", a)
+        gates.push((b.clone(), a.clone()))
+        c.edges.push(edge(b, s.id, .Gate, loc))
+    } else if x.kind != .Join && a == "failed" {
+        wait_for(mut deps, b, "error", "")
+        if phase_name(s) == "main" { c.handled.insert(b.clone()) }
+        c.edges.push(edge(b, s.id, .Error, loc))
+    } else if x.kind != .Join && a == "ok" {
+        wait_for(mut deps, b, "data", "")
+        c.edges.push(edge(b, s.id, .Data, loc))
+    } else { c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, loc, "'$b' is not a branch step (on any other step a gate is '$b.ok' or '$b.failed')")) }
+}
+
+priv fn read_join(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, mut deps: Vec<Dep>) {
+    let at = "/steps/$i/branch"
+    let .Some(j) = c.idx.lookup_str(s.branch) else { c.d.push(reflex.check.problem(.UNKNOWNSTEP, s.id, at, "no branch '${s.branch}'")); return () }
+    let x = u.flow.steps[j].clone()
+    let mine: Vec<str> = names_of(s.arms)
+    if x.kind == .Join { c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, at, "'${s.branch}' is a join: it cannot be joined")); return () }
+    if x.kind == .Branch {
+        wait_for(mut deps, s.branch, "data", "")
+        c.edges.push(edge(s.branch, s.id, .Gate, at))
+        let theirs = names_of(x.arms)
+        let missing: Vec<str> = [y.clone() for y in theirs if !mine.contains(y)]
+        let extra: Vec<str> = [y.clone() for y in mine if !theirs.contains(y)]
+        if !missing.is_empty() || !extra.is_empty() { c.d.push(reflex.check.problem(.JOININCOMPLETE, s.id, "/steps/$i/arms", "join of '${s.branch}' must cover exactly its arms; missing ${quoted_list(missing)}, unknown ${quoted_list(extra)}")) }
+        return ()
+    }
+    // How a step ended: `failed` takes care of its failure.
+    if s.arms.len() != 2 || !mine.contains("ok") || !mine.contains("failed") {
+        c.d.push(reflex.check.problem(.KINDMISMATCH, s.id, "/steps/$i/arms", "'${s.branch}' is not a branch: a join of how it ended has exactly the arms 'ok' and 'failed'"))
+    }
+    wait_for(mut deps, s.branch, "outcome", "")
+    if phase_name(s) == "main" { c.handled.insert(s.branch.clone()) }
+    c.edges.push(edge(s.branch, s.id, .Gate, at))
+}
+/// The names of arms, in order and each once.
+priv fn names_of(arms: Vec<reflex.define.Arm>) -> Vec<str> { let v: Vec<str> = [a.name.clone() for a in arms]; v.sort(); v.dedup(); v }
+
+/// A step that cleans up reads main steps and those of its own phase. A main step reads none of them.
+priv fn check_phases(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, deps: Vec<Dep>) {
+    let mine = phase_name(s)
+    for d in deps {
+        let .Some(j) = c.idx.lookup_str(d.step) else { continue }
+        let theirs = phase_name(u.flow.steps[j])
+        if theirs == "main" || theirs == mine { continue }
+        c.d.push(reflex.check.problem(.PHASEDEP, s.id, "/steps/$i", if mine == "main" { "'${s.id}' is a main step and reads '${d.step}', a $theirs step: cleanup runs after the main steps" } else { "'${s.id}' is a $mine step and reads '${d.step}', a $theirs step" }).see("/steps/$j"))
+    }
+}
+
+/// Each step after those that it waits for, and else in the order of the document. Steps in a circle are left out.
+priv fn in_order(mut c: Work, u: Unit) -> Vec<u64> {
+    let n = u.flow.steps.len()
+    let left: Vec<u64> = []
+    let readers: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for i in 0..n {
+        let count = 0u64
+        for d in c.info[i].deps { if c.idx.lookup_str(d.step) is .Some(j) { count += 1; readers[j].push(i) } }
+        left.push(count)
+    }
+    let order: Vec<u64> = []
+    let done: Vec<bool> = [!counts(c, u.flow.steps[i], i) for i in 0..n]
+    let waiting: Vec<u64> = [i for i in 0..n if left[i] == 0 && !done[i]]
+    while !waiting.is_empty() {
+        // The first one in the document.
+        let at = 0u64
+        for k in 1..waiting.len() { if waiting[k] < waiting[at] { at = k } }
+        let i = waiting[at]
+        waiting[at] = waiting[waiting.len() - 1]
+        waiting.truncate(waiting.len() - 1)
+        order.push(i)
+        done[i] = true
+        for j in readers[i] { left[j] -= 1; if left[j] == 0 && !done[j] { waiting.push(j) } }
+    }
+    let stuck: Vec<str> = [u.flow.steps[i].id.clone() for i in 0..n if !done[i]]
+    if !stuck.is_empty() { c.d.push(circle(c, stuck)) }
+    order
+}
+
+priv fn place_of(c: Work, id: str) -> str { "/steps/${c.idx.lookup_str(id) ?? 0}" }
+
+/// Some of the steps that are stuck only wait behind the circle: follow who waits for whom until a step comes back.
+priv fn circle(c: Work, stuck: Vec<str>) -> reflex.check.Diagnostic {
+    let path: Vec<str> = [stuck[0].clone()]
+    let round: Vec<str> = []
+    while round.is_empty() {
+        let next: Option<str> = .None
+        let i = c.idx.lookup_str(path[path.len() - 1]) ?? 0
+        for d in c.info[i].deps { if stuck.contains(d.step) { next = .Some(d.step.clone()); break } }
+        let .Some(x) = next else { round = path.clone(); break }
+        for k in 0..path.len() { if path[k] == x { round = [path[m].clone() for m in k..path.len()]; round.push(x.clone()); break } }
+        path.push(x.clone())
+    }
+    let behind: Vec<str> = [x.clone() for x in stuck if !round.contains(x)]
+    let more = if behind.is_empty() { "" } else { " (also blocked behind it: ${std.text.join(behind, ", ")})" }
+    let d = reflex.check.problem(.CYCLE, round[0], place_of(c, round[0]), "dependency cycle: ${std.text.join(round, " → ")}$more").suggest("Remove one reference or after entry; iteration belongs in a foreach body.")
+    let members: Vec<str> = round.clone()
+    members.sort()
+    members.dedup()
+    for m in members { if m != round[0] { d = d.see(place_of(c, m)) } }
+    d
+}

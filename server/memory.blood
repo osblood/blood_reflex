@@ -19,9 +19,13 @@ pub struct Kept {
     priv embedder: Option<(str, i64)> = .None,
     /// The runs that go on in this program.
     priv active: Map<str, bool>,
+    /// Signs the plans of this server.
+    priv key: Vec<u8> = [],
+    /// By service: the hash of what it carries, and its flows.
+    priv carried: Map<str, (str, Vec<reflex.define.Flow>)>,
 }
 
-pub fn nothing_kept(started: i64) -> Kept { Kept { started, settings: Map.new(), active: Map.new() } }
+pub fn nothing_kept(started: i64, key: Vec<u8>) -> Kept { Kept { started, settings: Map.new(), active: Map.new(), carried: Map.new(), key: key.clone() } }
 
 pub shareable service Memory {
     fn started() -> i64
@@ -39,6 +43,10 @@ pub shareable service Memory {
     fn release(run: str)
     fn is_active(run: str) -> bool
     fn active() -> u64
+    fn signing_key() -> Vec<u8>
+    /// The flows that a service carries, when they were read from what has this hash.
+    fn carried(r#service: str, hash: str) -> Option<Vec<reflex.define.Flow>>
+    fn keep_carried(r#service: str, hash: str, flows: Vec<reflex.define.Flow>)
 }
 
 pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
@@ -68,6 +76,11 @@ pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
     fn release(run: str) { all.with { mut k => let _ = k.active.remove(run) } }
     fn is_active(run: str) -> bool { all.with { mut k => k.active.contains(run) } }
     fn active() -> u64 { all.with { mut k => k.active.len() } }
+    fn signing_key() -> Vec<u8> { all.with { mut k => k.key.clone() } }
+    fn carried(r#service: str, hash: str) -> Option<Vec<reflex.define.Flow>> {
+        all.with { mut k => match k.carried.lookup(r#service) { .Some(c) => if c.0 == hash { Option.Some(c.1.clone()) } else { Option.None }, .None => Option.None } }
+    }
+    fn keep_carried(r#service: str, hash: str, flows: Vec<reflex.define.Flow>) { all.with { mut k => let _ = k.carried.insert(r#service.clone(), (hash.clone(), flows.clone())) } }
 }
 
 /// A setting of this service, from the secrets of hero_router. "" when it is not set, or when hero_router is away.

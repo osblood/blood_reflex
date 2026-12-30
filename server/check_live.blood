@@ -1,11 +1,92 @@
 /// What the domain `check` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.check
 
-pub layer CheckApi.Live: CheckApi {
-    fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_flow")? }
-    fn check_document(req: CheckDocumentArgs) -> CheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_document")? }
-    fn check_expression(req: ExprCheckArgs) -> ExprCheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_expression")? }
-    fn check_compat(req: CompatArgs) -> CompatResult fails { rpcbin.Fault } { rpcbin.not_made("check_compat")? }
+priv fn type_of(t: TypeRef) -> flow_types.TypeRef { let x = flow_types.TypeRef.of(t.type_id); x.nullable = t.nullable; x }
+
+/// The types that these ids name, with those of the domains they are in.
+priv fn graph_with(ids: Vec<str>) -> flow_types.TypeGraph needs { sql.Db, store.Place, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
+    reflex.catalog.contracts(reflex.catalog.type_targets(ids), store.all<reflex.research.PolicyOverlay>()?).catalog.graph.clone()
+}
+
+priv fn expression(req: ExprCheckArgs) -> ExprCheckResult needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
+    let ids: Vec<str> = [v.type_ref.type_id.clone() for v in req.vars]
+    if req.expected is .Some(t) { ids.push(t.type_id.clone()) }
+    let g = graph_with(ids)?
+    let vars: Vec<cel.Var> = [cel.Var.new(v.name, type_of(v.type_ref)) for v in req.vars]
+    for v in vars { if !g.contains(v.ty.id) { fail store.refused("variable ${v.name}: unknown type ${v.ty.id}") } }
+    let want = cel.Expected {}
+    if req.expected is .Some(t) { want.ty = .Some(type_of(t)) }
+    let l = reflex.system.limits()
+    let limits = cel.Limits { max_cost: std.num.max(l.cel_cost_limit, 1), max_depth: std.num.max(l.cel_max_depth, 1), max_input_bytes: std.num.max(l.max_payload_bytes, 1) }
+    let c = cel.compile(mut g, req.expression, vars, want, limits) catch { cel.CelErrors { errors } => return ExprCheckResult { diagnostics: [problem(code_of(e.code), "", "@${e.offset}", e.message) for e in errors] } }
+    ExprCheckResult { valid: true, rendered: flow_types.render_ref(g, c.result), result_type: .Some(TypeRef { type_id: c.result.id.clone(), nullable: c.result.nullable }), cost: c.static_cost }
+}
+
+priv fn compat(req: CompatArgs) -> CompatResult needs { sql.Db, store.Place, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
+    let s = type_of(req.source)
+    let t = type_of(req.target)
+    let g = graph_with([s.id.clone(), t.id.clone()])?
+    for id in [s.id.clone(), t.id.clone()] { if !g.contains(id) { fail store.refused("unknown type $id") } }
+    flow_types.assignable(g, s, t) catch { flow_types.Incompat { kind, path, detail } => {
+        return CompatResult { diagnostics: [problem(code_of(kind.code()), "", "/${std.text.join(path, "/")}", detail).types(flow_types.render_ref(g, t), flow_types.render_ref(g, s))] }
+    } }
+    CompatResult { assignable: true }
+}
+
+/// A session at hero_router.
+priv fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "hero_router: $text" } }
+}
+
+/// Checks a flow with what hero_router says now.
+pub fn check_now(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let peer = router_at()?
+    let out: Result<CheckResult, rpcbin.Fault> = try {
+        provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { check_one(f, keep_it, sealed)? }
+    }
+    reflex.close_at(peer)
+    out?
+}
+
+/// A stored flow, or one that a service carries.
+priv fn flow_named(sid: str) -> reflex.define.Flow needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
+    if reflex.define.service_of(sid) is .Some(_) {
+        let peer = router_at()?
+        let all = provide { reflex.router_services.ServicesCalls.Remote(peer) } { reflex.define.carried() }
+        reflex.close_at(peer)
+        for f in all { if f.sid == Option.Some(sid.clone()) { return f.clone() } }
+        fail reflex.missing("no running service carries the flow '$sid'")
+    }
+    let f: Option<reflex.define.Flow> = store.find<reflex.define.Flow>(sid) ?? .None
+    match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
+}
+
+pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+    fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { check_now(flow_named(flow_sid)?, true, false)? }
+    fn check_document(req: CheckDocumentArgs) -> CheckResult fails { rpcbin.Fault } {
+        let places: Option<flow_lang.SourceMap> = .None
+        let f: reflex.define.Flow = try {
+            if req.format == reflex.define.DocFormat.Hflow { let r = reflex.define.read_hflow(req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { reflex.define.parse_document(req.format, req.content)? }
+        } catch { reflex.define.Misshapen { lines } => return unreadable(lines) }
+        if req.save { rpcbin.not_made<()>("check_document with save")? }
+        let r = check_now(reflex.define.document_of(f), req.store != Option.Some(false), req.sealed ?? false)?
+        if places is .Some(p) { put_places(req.content, p, mut r) }
+        r
+    }
+    fn check_expression(req: ExprCheckArgs) -> ExprCheckResult fails { rpcbin.Fault } {
+        let peer = router_at()?
+        let out: Result<ExprCheckResult, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { expression(req)? } }
+        reflex.close_at(peer)
+        out?
+    }
+    fn check_compat(req: CompatArgs) -> CompatResult fails { rpcbin.Fault } {
+        let peer = router_at()?
+        let out: Result<CompatResult, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { compat(req)? } }
+        reflex.close_at(peer)
+        out?
+    }
     fn check_codes() -> std.Vec<DiagCodeInfo> fails { rpcbin.Fault } { all_codes() }
     fn check_autofix(req: AutofixArgs) -> AutofixResult fails { rpcbin.Fault } { rpcbin.not_made("check_autofix")? }
     fn check_complete(req: CompleteArgs) -> CompleteResult fails { rpcbin.Fault } { rpcbin.not_made("check_complete")? }

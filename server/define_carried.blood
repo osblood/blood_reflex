@@ -1,0 +1,79 @@
+/// The flows that the running services carry in their programs. hero_router knows them, so one is checked and run from
+/// there, always the one of the version that runs. Its id is its path, `<service>/flows/<name>`. It cannot be changed here.
+namespace reflex.define
+
+/// The service of a flow id that is a path.
+pub fn service_of(id: str) -> Option<str> {
+    let p = id.split("/")
+    if p.len() == 3 && p[1] == "flows" && !p[0].is_empty() && !p[2].is_empty() { .Some(p[0].clone()) } else { .None }
+}
+
+/// The format of a flow file by its name: `<name>.<format>`.
+priv fn format_of(file: str) -> Option<DocFormat> {
+    if file.ends_with(".hflow") { return .Some(.Hflow) }
+    if file.ends_with(".jsflow") { return .Some(.Jsflow) }
+    if file.ends_with(".pyflow") { return .Some(.Pyflow) }
+    if file.ends_with(".tomlflow") { .Some(.Tomlflow) } else { .None }
+}
+
+/// One file of a flow, read. A flow of another name than its folder is none.
+pub fn carried_flow(r#service: str, name: str, format: DocFormat, text: str) -> Flow fails { Misshapen } {
+    let f = parse_document(format, text)?
+    if f.name != name { fail Misshapen { lines: ["it is a flow named ${f.name}"] } }
+    f.sid = .Some("${r#service}/flows/$name")
+    f.revision = 1
+    f
+}
+
+priv fn read_carried(s: reflex.router_services.ServiceMetadata) -> Vec<Flow> needs { reflex.router_services.ServicesCalls, std.sys.Stdio } {
+    let out: Vec<Flow> = []
+    for b in s.flows {
+        // The format is not in the list: the usual one first.
+        let why = ""
+        let found = false
+        for ending in ["hflow", "tomlflow", "jsflow", "pyflow"] {
+            let path = "services/${s.r#service}/flows/${b.name}/${b.name}.$ending"
+            let got: Result<rpcbin.Bin, rpcbin.Fault> = try reflex.router_services.ServicesCalls.metadata_file(reflex.router_services.MetadataFileRef { r#service: s.r#service.clone(), path: path.clone() })
+            let .Ok(file) = got else { if got is .Err(e) { why = e.text.clone() }; continue }
+            found = true
+            let text = std.text.from_utf8_lossy(file.bytes)
+            let format = format_of(path) ?? DocFormat.Hflow
+            let read: Result<Flow, Misshapen> = try carried_flow(s.r#service, b.name, format, text)
+            match read { .Ok(f) => out.push(f.clone()), .Err(e) => std.sys.Stdio.eprintln("reflex: $path: ${std.text.join(e.lines, "; ")}") }
+            break
+        }
+        if !found { std.sys.Stdio.eprintln("reflex: the flow ${b.name} of ${s.r#service}: $why") }
+    }
+    out
+}
+
+/// The flows of the services that run now. One that cannot be read is said on stderr and left out.
+pub fn carried() -> Vec<Flow> needs { reflex.router_services.ServicesCalls, reflex.Memory, std.sys.Stdio } {
+    let running = reflex.router_services.ServicesCalls.metadata_list("") catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: services.metadata_list: $text"); return [] } }
+    let out: Vec<Flow> = []
+    for s in running {
+        if s.flows.is_empty() { continue }
+        let known = reflex.Memory.carried(s.r#service, s.hash)
+        let flows: Vec<Flow> = match known { .Some(k) => k, .None => { let r = read_carried(s); reflex.Memory.keep_carried(s.r#service, s.hash, r); r } }
+        for f in flows { out.push(f.clone()) }
+    }
+    out
+}
+
+/// One per name. A flow that a service carries (`of`, its id) runs what it was made with: those of its own service, then of
+/// the others, then the stored ones. For any other flow the stored ones come first.
+pub fn merged(stored: Vec<Flow>, carried: Vec<Flow>, of: str) -> Vec<Flow> {
+    let order: Vec<Flow> = []
+    match service_of(of) {
+        .Some(own) => {
+            for f in carried { if service_of(f.sid.clone() ?? "") == Option.Some(own.clone()) { order.push(f.clone()) } }
+            for f in carried { if service_of(f.sid.clone() ?? "") != Option.Some(own.clone()) { order.push(f.clone()) } }
+            for f in stored { order.push(f.clone()) }
+        }
+        .None => { for f in stored { order.push(f.clone()) }; for f in carried { order.push(f.clone()) } }
+    }
+    let names: Map<str, bool> = Map.new()
+    let out: Vec<Flow> = []
+    for f in order { if !names.contains(f.name) { names.insert(f.name.clone(), true); out.push(f.clone()) } }
+    out
+}

@@ -42,18 +42,38 @@ pub fn Catalog.method_on(c: Catalog, id: str, node: str) -> Option<reflex.resear
     shared
 }
 
+/// The keys in the order of the alphabet, and none without a value: Rust hashes a policy in this form.
+priv fn in_order(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let at: Map<str, u64> = Map.new()
+            for i in 0..keys.len() { at.insert(keys[i].clone(), i) }
+            let o = std.json.object()
+            for k in sorted(at) { let i = at.lookup(k) ?? 0; if values[i] is .Null {} else { o.push(k, in_order(values[i])) } }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+pub fn policy_text(p: reflex.research.MethodPolicy) -> str {
+    let text = std.json.encode(p)
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return text }
+    in_order(v).encode()
+}
+
 /// Of every contract and policy: a plan says with it what it was made with.
 pub fn Catalog.hash(c: Catalog) -> str {
     let all = ""
     for id in sorted(c.methods) {
         let .Some(m) = c.methods.get_view_str(id) else { continue }
-        all.push(id); all.push(m.schema_hash); all.push(std.text.join(m.nodes, ",")); all.push(std.json.encode(m.policy))
+        all.push(id); all.push(m.schema_hash); all.push(std.text.join(m.nodes, ",")); all.push(policy_text(m.policy))
     }
     for node in sorted(c.node_methods) {
         let .Some(ms) = c.node_methods.get_view_str(node) else { continue }
         for id in sorted(ms) {
             let .Some(m) = ms.get_view_str(id) else { continue }
-            all.push("$node:$id"); all.push(m.schema_hash); all.push(std.json.encode(m.policy))
+            all.push("$node:$id"); all.push(m.schema_hash); all.push(policy_text(m.policy))
         }
     }
     half_hash(all)

@@ -1,0 +1,71 @@
+/// Which contracts a flow needs: its own calls, those of its sub-flows, and of the stored flows that it runs.
+namespace reflex.catalog
+
+/// Steps still to look at. `node`: where they were placed, "" when nothing said so. `owner`: the flow whose sub-flows they may name.
+priv struct Todo { steps: Vec<reflex.define.Step>, node: str, name: str, owner: Vec<reflex.define.SubFlow> }
+
+/// `(node, method id)` of every call. A flow that is run inherits the place of the step that runs it; its own `node` counts
+/// only when nothing above it said one. The compiler has the same rule.
+pub fn call_targets(f: reflex.define.Flow, flows: Vec<reflex.define.Flow>) -> Vec<(str, str)> {
+    let subs: Vec<reflex.define.SubFlow> = f.subflows.clone() ?? []
+    let header: str = f.node.clone() ?? ""
+    let todo: Vec<Todo> = [Todo { steps: f.steps.clone(), node: header.clone(), name: f.name.clone(), owner: subs.clone() }]
+    for d in subs {
+        let own: str = d.node.clone() ?? ""
+        todo.push(Todo { steps: d.steps.clone(), node: if own.is_empty() { header.clone() } else { own }, name: d.name.clone(), owner: subs.clone() })
+    }
+    let seen: Map<str, bool> = Map.new()
+    let known: Map<str, bool> = Map.new()
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < todo.len() {
+        let t = todo[at].clone()
+        at += 1
+        let key = "${t.name}\n${t.node}"
+        if seen.contains(key) { continue }
+        seen.insert(key, true)
+        for s in t.steps {
+            let placed: str = if s.node.is_empty() { t.node.clone() } else { s.node.clone() }
+            if s.call.contains("/") {
+                let node: str = if placed.is_empty() { LOCAL } else { placed.clone() }
+                let one = "$node\n${s.call}"
+                if !known.contains(one) { known.insert(one, true); out.push((node, s.call.clone())) }
+            }
+            if s.body.is_empty() { continue }
+            // A sub-flow of the flow that the step is in, else of the document, else a stored flow.
+            let inner: Option<reflex.define.SubFlow> = .None
+            let owner = t.owner.clone()
+            for d in t.owner { if inner is .None && d.name == s.body { inner = .Some(d.clone()) } }
+            if inner is .None { for d in subs { if inner is .None && d.name == s.body { inner = .Some(d.clone()); owner = subs.clone() } } }
+            if inner is .Some(d) {
+                let own: str = d.node.clone() ?? ""
+                todo.push(Todo { steps: d.steps.clone(), node: if placed.is_empty() { own } else { placed }, name: d.name.clone(), owner })
+                continue
+            }
+            for b in flows { if b.name == s.body {
+                let own: str = b.node.clone() ?? ""
+                todo.push(Todo { steps: b.steps.clone(), node: if placed.is_empty() { own } else { placed.clone() }, name: b.name.clone(), owner: b.subflows.clone() ?? [] })
+                break
+            } }
+        }
+    }
+    out
+}
+
+/// The marks that stand within the id of a type.
+priv fn is_joint(c: std.text.Char) -> bool { for m in "_/#.@-".chars() { if m == c { return true } }; false }
+
+/// The domains that a type names, as targets: `[hero_db/kv/Entry]` needs `hero_db/kv`.
+pub fn type_targets(ids: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for id in ids {
+        let word = ""
+        for c in "$id ".chars() {
+            if std.text.is_alphanumeric(c) || is_joint(c) { word.push_char(c); continue }
+            let path = word.split("#")[0].split("/")
+            if path.len() >= 3 { out.push((LOCAL.clone(), "${path[0]}/${path[1]}/_")) }
+            word = ""
+        }
+    }
+    out
+}

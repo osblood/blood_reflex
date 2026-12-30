@@ -1,0 +1,329 @@
+/// What needs all steps: values that only some arms have, the limits, the outputs, and the plan.
+namespace reflex.compiler
+
+/// The most attempts of one step. Who waits longer writes a loop.
+pub const MAX_RETRY: u32 = 20
+
+priv fn check_availability(mut c: Work, u: Unit) {
+    for i in 0..u.flow.steps.len() {
+        let s = u.flow.steps[i].clone()
+        if !counts(c, s, i) { continue }
+        for d in c.info[i].deps.clone() {
+            if d.kind != "data" && d.kind != "error" && d.kind != "join" { continue }
+            let .Some(j) = c.idx.lookup_str(d.step) else { continue }
+            for g in all_arms(c, u, j) {
+                if c.info[i].gates.contains(g) || (d.kind == "join" && s.branch == g.0 && d.arm == g.1) { continue }
+                c.d.push(reflex.check.problem(.BRANCHNOTTAKEN, s.id, "/steps/$i", "'${d.step}' only exists on arm '${g.0}.${g.1}', but '${s.id}' is not gated on it")
+                    .suggest("Add when = [\"${g.0}.${g.1}\"], or read it through a join of '${g.0}'.").see("/steps/$j"))
+            }
+        }
+    }
+}
+
+/// Work that nobody looks at: a step that only reads, and whose answer goes nowhere. A flow without outputs is run for
+/// what it does.
+priv fn warn_unused(mut c: Work, u: Unit) {
+    if u.flow.outputs.is_empty() { return () }
+    let read: Set<str> = Set.new()
+    for x in c.info { for d in x.deps { read.insert(d.step.clone()) } }
+    for e in c.edges { if e.to.is_empty() { read.insert(e.r#from.clone()) } }
+    for i in 0..u.flow.steps.len() {
+        let s = u.flow.steps[i].clone()
+        if !counts(c, s, i) || phase_name(s) != "main" || read.contains(s.id) { continue }
+        let reads_only = match c.info[i].method { .Some(m) => s.kind == .Call && !reflex.catalog.is_mutating(m.policy), .None => false }
+        if s.kind != .Transform && !reads_only { continue }
+        c.d.push(reflex.check.caution(.STEPUNUSED, s.id, "/steps/$i", "'${s.id}' is computed, but no step and no output reads it").suggest("Read '${s.id}' where its data is needed (an output or a later step), or remove it."))
+    }
+}
+
+priv fn warn_scripts(mut c: Work, u: Unit) {
+    for i in 0..u.flow.steps.len() {
+        let s = u.flow.steps[i].clone()
+        let text = s.expr.clone()
+        for k in reflex.catalog.sorted(s.args) { text.push(" $k=${arg_of(s, k)}") }
+        if embedded_script(text) is .Some(kind) {
+            c.d.push(reflex.check.caution(.EMBEDDEDSCRIPT, s.id, "/steps/$i", "step '${s.id}' embeds $kind, which bypasses OpenRPC type-checking")
+                .suggest("Call a typed OpenRPC service method through hero_router (local or remote peer) instead of embedding bash, sh, curl, python, or js."))
+        }
+    }
+}
+
+/// Two calls that name the same thing, one of which changes it, and neither waits for the other.
+priv fn warn_unordered(mut c: Work, u: Unit, order: Vec<u64>) {
+    let calls: Vec<(u64, bool, Vec<(str, str)>)> = []
+    let before: Map<str, Vec<str>> = Map.new()
+    for i in order {
+        let s = u.flow.steps[i].clone()
+        let all: Vec<str> = []
+        for d in c.info[i].deps {
+            if !all.contains(d.step) { all.push(d.step.clone()) }
+            if before.get_view_str(d.step) is .Some(more) { for x in more { if !all.contains(x) { all.push(x.clone()) } } }
+        }
+        before.insert(s.id.clone(), all)
+        let .Some(m) = c.info[i].method else { continue }
+        let names: Vec<(str, str)> = []
+        for k in reflex.catalog.sorted(s.args) { for x in named_literals(k, arg_of(s, k)) { if names_a_thing(x.0) && x.1.len() >= 3 { names.push(x.clone()) } } }
+        names.sort()
+        if !names.is_empty() { calls.push((i, m.policy.effect == .Mutating, names)) }
+    }
+    for a in 0..calls.len() { for b in a + 1..calls.len() {
+        let (x, y) = (calls[a].0, calls[b].0)
+        let (wx, wy) = (calls[a].1, calls[b].1)
+        if !wx && !wy { continue }
+        let (idx, idy) = (u.flow.steps[x].id.clone(), u.flow.steps[y].id.clone())
+        if waits(before, idx, idy) || waits(before, idy, idx) { continue }
+        for n in calls[a].2 {
+            if !calls[b].2.contains(n) { continue }
+            // Who reads waits for who writes; of two that write, the later one waits.
+            let (at, on) = if wx && !wy { (y, x) } else if wy && !wx { (x, y) } else if x > y { (x, y) } else { (y, x) }
+            let (id, other) = (u.flow.steps[at].id.clone(), u.flow.steps[on].id.clone())
+            c.d.push(reflex.check.caution(.UNORDEREDWRITE, id, "/steps/$at/after", "'$id' and '$other' both name ${n.0} '${n.1}' and '$other' changes it, but neither waits for the other: they run at the same time")
+                .fix(.Add, "/steps/$at/after/-", quote(other), "Run '$id' after '$other'").see("/steps/$on"))
+            break
+        }
+    } }
+}
+priv fn waits(before: Map<str, Vec<str>>, id: str, on: str) -> bool { match before.get_view_str(id) { .Some(v) => v.contains(on), .None => false } }
+
+priv fn output_exprs(mut c: Work, u: Unit) -> Vec<POutput> {
+    let outs: Vec<POutput> = []
+    let vars = names_for(mut c, u, u.flow.steps.len())
+    for k in 0..u.flow.outputs.len() {
+        let o = u.flow.outputs[k].clone()
+        let loc = "/outputs/$k/expr"
+        if std.text.trim(o.expr).is_empty() { c.d.push(reflex.check.problem(.OUTPUTUNBOUND, "", loc, "output '${o.name}' has no expression")); continue }
+        if blocked(c, u, o.expr) { continue }
+        let refs: Vec<cel.Reference> = cel.parse_refs(o.expr) catch { _ => [] }
+        for r in refs {
+            let .Some(j) = c.idx.lookup_str(r.root) else { continue }
+            if r.root == "in" || r.root == "err" { continue }
+            c.edges.push(edge(r.root, "", .Data, loc))
+            let theirs = phase_name(u.flow.steps[j])
+            if theirs != "main" { c.d.push(reflex.check.problem(.PHASEDEP, "", loc, "output '${o.name}' reads '${r.root}', a $theirs step: outputs read main steps only").see("/steps/$j")) }
+            let arms = all_arms(c, u, j)
+            if !arms.is_empty() {
+                c.d.push(reflex.check.problem(.BRANCHNOTTAKEN, "", loc, "output '${o.name}' reads '${r.root}', which only exists on arm '${arms[0].0}.${arms[0].1}'").suggest("Output a join of '${arms[0].0}' instead."))
+            }
+        }
+        // The outputs see all steps. What the first step may count on is what the Rust compiler gives them.
+        if check_expr(mut c, u, 0, loc, o.expr, vars, cel.Expected { ty: .None, allow_absent: true }, "") is .Some(e) { outs.push(POutput { name: o.name.clone(), expr: e.clone() }) }
+    }
+    outs
+}
+
+/// A limit of the flow, when it is tighter than that of the system.
+priv fn tighter(mut c: Work, name: str, own: u64, system: u64) -> u64 {
+    if own == 0 { return system }
+    if system > 0 && own > system {
+        c.d.push(reflex.check.problem(.LIMITEXCEEDED, "", "/limits/$name", "$name = $own is looser than the system limit $system").fix(.Replace, "/limits/$name", "$system", "Use the system limit $system"))
+        return system
+    }
+    own
+}
+
+priv fn count_steps(p: CompiledPlan) -> u64 { let n = p.steps.len(); for k in p.bodies.keys() { if p.bodies.get_view_str(k) is .Some(b) { n += count_steps(b) } }; n }
+
+priv fn bounds(mut c: Work, u: Unit, env: Env) -> PLimits {
+    let l = env.limits.clone()
+    let eff = PLimits {
+        max_parallel: if l.max_parallel > 0 { l.max_parallel } else { 16 }, run_timeout_ms: l.run_timeout_ms, call_timeout_ms: or_usual(l.call_timeout_ms, 30000), max_foreach_items: l.max_foreach_items,
+        max_payload_bytes: or_usual(l.max_payload_bytes, 16777216), cel_cost_limit: c.cel_limits.max_cost, cel_max_depth: c.cel_limits.max_depth,
+    }
+    if u.flow.limits is .Some(own) {
+        eff.max_parallel = tighter(mut c, "max_parallel", own.max_parallel.to_u64(), eff.max_parallel.to_u64()).to_u32()
+        eff.run_timeout_ms = tighter(mut c, "run_timeout_ms", own.run_timeout_ms, eff.run_timeout_ms)
+        eff.max_foreach_items = tighter(mut c, "max_foreach_items", own.max_foreach_items.to_u64(), eff.max_foreach_items.to_u64()).to_u32()
+        eff.max_payload_bytes = tighter(mut c, "max_payload_bytes", own.max_payload_bytes, eff.max_payload_bytes)
+    }
+    let total = u.flow.steps.len()
+    for k in c.bodies.keys() { if c.bodies.get_view_str(k) is .Some(b) { total += count_steps(b) } }
+    let most = l.max_steps.to_u64()
+    if most > 0 && total > most { c.d.push(reflex.check.problem(.LIMITEXCEEDED, "", "/steps", "$total steps (bodies included) exceed the system limit $most")) }
+    for i in 0..u.flow.steps.len() {
+        let s = u.flow.steps[i].clone()
+        bound_foreach(mut c, i, s, eff)
+        if s.kind == .Loop { bound_loop(mut c, u, i, s, eff) }
+        if s.retry is .Some(r) { if r.max_attempts > 1 { check_retry(mut c, i, s, r.max_attempts) } }
+    }
+    eff
+}
+
+priv fn bound_foreach(mut c: Work, i: u64, s: reflex.define.Step, eff: PLimits) {
+    let .Some(found) = c.info[i].foreach else { return () }
+    let x = found.clone()
+    let at = "/steps/$i/max_items"
+    let most = eff.max_foreach_items
+    if x.max_items == 0 {
+        if most == 0 { c.d.push(reflex.check.problem(.FOREACHUNBOUNDED, s.id, at, "no max_items and no system limit: the foreach is unbounded").fix(.Add, at, "100", "Cap at 100 items")) }
+        x.max_items = most
+    } else if most > 0 && x.max_items > most {
+        c.d.push(reflex.check.problem(.LIMITEXCEEDED, s.id, at, "max_items ${x.max_items} exceeds the limit $most").fix(.Replace, at, "$most", "Use $most"))
+    }
+    // Not set: as many at the same time as the run allows. One after the other is 1, which every sequential form writes.
+    if x.concurrency == 0 { x.concurrency = if eff.max_parallel > 0 { eff.max_parallel } else { 1 } }
+    c.info[i].foreach = .Some(x)
+}
+
+priv fn bound_loop(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, eff: PLimits) {
+    let at = "/steps/$i/max_items"
+    let most = eff.max_foreach_items
+    let rounds: Option<u32> = match c.info[i].sub { .Some(x) => .Some(x.max_iterations), .None => .None }
+    if rounds is .Some(n) {
+        if n > 0 && most > 0 && n > most {
+            c.d.push(reflex.check.problem(.LIMITEXCEEDED, s.id, at, "max_items $n exceeds the limit $most (max_foreach_items bounds loop iterations too)").fix(.Replace, at, "$most", "Use $most"))
+        }
+        if n == 0 {
+            c.d.push(reflex.check.problem(.LOOPUNBOUNDED, s.id, at, "a loop needs max_items (hflow: `max N`): the most iterations it may run").fix(.Add, at, "20", "Stop after 20 iterations"))
+        }
+    }
+    // Only in the flow that is run: a loop in a body also ends with the step that runs it.
+    let timed = s.timeout_ms > 0 || match u.flow.limits { .Some(l) => l.run_timeout_ms > 0, .None => false }
+    if u.stack.len() != 1 || timed { return () }
+    let end = if eff.run_timeout_ms > 0 { "the system run timeout (${human_ms(eff.run_timeout_ms)})" } else { "nothing else (the system sets no run timeout)" }
+    c.d.push(reflex.check.caution(.LOOPNOTIMELIMIT, s.id, "/steps/$i/timeout_ms", "loop '${s.id}' has no timeout and the flow no `limits timeout`: it is bounded only by its ${rounds ?? 0} rounds and $end")
+        .suggest("Bound it in time: `timeout <d>` on the loop step (hflow: `timeout 30m`), or `limits timeout <d>` on the flow.")
+        .fix(.Add, "/steps/$i/timeout_ms", "1800000", "Stop the loop after 30 minutes"))
+}
+
+priv fn check_retry(mut c: Work, i: u64, s: reflex.define.Step, n: u32) {
+    let safe = match c.info[i].method { .Some(m) => reflex.catalog.retry_safe(m.policy, key_bound(s, m)), .None => false }
+    if !safe {
+        let why = match c.info[i].method {
+            .Some(m) => "${m.method_id} is ${unquoted(std.json.encode(m.policy.idempotency))} (${unquoted(std.json.encode(m.policy.effect))}): retrying may repeat its effect",
+            .None => "retry applies to call steps only",
+        }
+        c.d.push(reflex.check.caution(.RETRYUNSAFE, s.id, "/steps/$i/retry", "$why; 1 attempt will be used").fix(.Replace, "/steps/$i/retry/max_attempts", "1", "Use a single attempt"))
+    } else if n > MAX_RETRY {
+        c.d.push(reflex.check.caution(.RETRYCAPPED, s.id, "/steps/$i/retry/max_attempts", "retry $n exceeds the cap of $MAX_RETRY attempts per step, so only $MAX_RETRY are made; to poll for longer, write a loop step (`loop`, `max $n`, `delay …`, the call, `until <done>`)")
+            .fix(.Replace, "/steps/$i/retry/max_attempts", "$MAX_RETRY", "Retry at most $MAX_RETRY times"))
+    }
+}
+
+/// How often a step is tried. A call that may be sent twice gets three attempts when the flow says nothing.
+priv fn retry_of(s: reflex.define.Step, method: Option<reflex.research.CatalogMethod>) -> PRetry {
+    let .Some(m) = method else { return PRetry {} }
+    if !reflex.catalog.retry_safe(m.policy, key_bound(s, m)) { return PRetry {} }
+    if s.retry is .Some(r) { return PRetry { max_attempts: within(r.max_attempts), delay_ms: r.delay_ms, backoff: r.backoff, max_delay_ms: r.max_delay_ms } }
+    let n = if m.policy.retry_attempts > 0 { within(m.policy.retry_attempts) } else { 3 }
+    if n > 1 { PRetry { max_attempts: n, delay_ms: 1000, backoff: true, max_delay_ms: 30000 } } else { PRetry {} }
+}
+priv fn within(n: u32) -> u32 { if n < 1 { 1 } else if n > MAX_RETRY { MAX_RETRY } else { n } }
+
+pub fn CompiledPlan.depth(p: CompiledPlan) -> u32 {
+    let most = 0u32
+    for k in p.bodies.keys() { if p.bodies.get_view_str(k) is .Some(b) { let n = b.depth() + 1; if n > most { most = n } } }
+    most
+}
+
+/// The methods that the flows within call, and what they need.
+priv fn pins_of_body(env: Env, p: CompiledPlan, mut pinned: Vec<reflex.check.PinnedMethod>, mut caps: Vec<str>) {
+    for s in p.steps { if s.call is .Some(k) {
+        pin(mut pinned, k.method_id, k.node, k.schema_hash)
+        if env.catalog.methods.get_view_str(k.method_id) is .Some(m) { for x in m.policy.capabilities { if !caps.contains(x) { caps.push(x.clone()) } } }
+    } }
+    for k in reflex.catalog.sorted(p.bodies) { if p.bodies.get_view_str(k) is .Some(b) { pins_of_body(env, b, mut pinned, mut caps) } }
+}
+priv fn pin(mut pinned: Vec<reflex.check.PinnedMethod>, method_id: str, node: str, schema_hash: str) {
+    for p in pinned { if p.method_id == method_id && p.node == node { return () } }
+    pinned.push(reflex.check.PinnedMethod { method_id: method_id.clone(), node: node.clone(), schema_hash: schema_hash.clone() })
+}
+
+priv fn emit(mut c: Work, u: Unit, env: Env, order: Vec<u64>, limits: PLimits) -> Output {
+    let outputs = output_exprs(mut c, u)
+    warn_unused(mut c, u)
+    warn_scripts(mut c, u)
+    let f = u.flow.clone()
+    let out = Output {}
+    for x in f.inputs { let t: Option<flow_types.TypeRef> = try flow_types.parse_type(mut c.g, x.r#type); if t is .Some(ty) { out.inputs.push(reflex.check.InferredType { location: "/inputs/${x.name}", rendered: c.g.render(ty), type_ref: on_wire(ty) }) } }
+    for o in outputs { out.outputs.push(reflex.check.InferredType { location: "/outputs/${o.name}", rendered: "${c.g.render(o.expr.result)}${if o.expr.optional { "?" } else { "" }}", type_ref: on_wire(o.expr.result) }) }
+    let level: Map<str, u32> = Map.new()
+    let steps: Vec<PStep> = []
+    let caps: Vec<str> = []
+    for i in order {
+        let s = f.steps[i].clone()
+        let x = c.info[i].clone()
+        let deep = 0u32
+        for d in x.deps { if level.lookup_str(d.step) is .Some(n) { if n + 1 > deep { deep = n + 1 } } }
+        level.insert(s.id.clone(), deep)
+        let retry = retry_of(s, x.method)
+        // The time of a step that runs a flow is that of a whole run, so it counts only when it is written.
+        let timeout = if s.timeout_ms > 0 { s.timeout_ms } else if s.kind == .Flow || s.kind == .Loop { 0 } else { match x.method { .Some(m) => or_usual(m.policy.timeout_ms, limits.call_timeout_ms), .None => limits.call_timeout_ms } }
+        let changes = false
+        if x.method is .Some(m) {
+            changes = reflex.catalog.is_mutating(m.policy)
+            for k in m.policy.capabilities { if !caps.contains(k) { caps.push(k.clone()) } }
+            pin(mut out.pinned, m.method_id, call_node(u, s), m.schema_hash)
+        }
+        let ok_type: flow_types.TypeRef = match x.ok { .Some(t) => t.clone(), .None => flow_types.TypeRef.void() }
+        let on: Vec<str> = [d.step.clone() for d in x.deps]
+        on.sort()
+        on.dedup()
+        let handled = c.handled.contains(s.id)
+        let err_type: Option<flow_types.TypeRef> = if x.err { .Some(flow_types.TypeRef.of(ERROR_TYPE)) } else { .None }
+        out.nodes.push(reflex.check.PlanNode {
+            step_id: s.id.clone(), kind: s.kind, method_id: s.call.clone(), label: if s.label.is_empty() { s.id.clone() } else { s.label.clone() }, depends_on: on, level: deep, ok_type: on_wire(ok_type),
+            err_type: if x.err && handled { .Some(on_wire(flow_types.TypeRef.of(ERROR_TYPE))) } else { .None }, max_attempts: retry.max_attempts, timeout_ms: timeout, mutating: changes, gated: !x.gates.is_empty(),
+        })
+        let phase = phase_name(s)
+        steps.push(PStep {
+            id: s.id.clone(), kind: kind_name(s.kind), label: s.label.clone(), deps: x.deps.clone(), gates: x.gates.clone(), r#guard: x.r#guard.clone(), ok_type, err_type, handled, timeout_ms: timeout, retry,
+            call: x.call.clone(), expr: x.expr.clone(), target: x.target.clone(), arms: x.arms.clone(), branch: s.branch.clone(), foreach: x.foreach.clone(), sub: x.sub.clone(), phase: if phase == "main" { "" } else { phase },
+        })
+    }
+    for k in reflex.catalog.sorted(c.bodies) { if c.bodies.get_view_str(k) is .Some(b) { pins_of_body(env, b, mut out.pinned, mut caps) } }
+    caps.sort()
+    out.capabilities = caps
+    warn_unordered(mut c, u, order)
+    out.diagnostics = reflex.check.by_severity(c.d)
+    out.edges = c.edges.clone()
+    out.types = c.types.clone()
+    if reflex.check.has_error(c.d) { return out }
+    let types = types_of(c, steps, outputs)
+    let inputs: Vec<PInput> = []
+    for x in f.inputs { if plan_input(mut c, x) is .Some(y) { inputs.push(y.clone()) } }
+    out.plan = .Some(CompiledPlan {
+        flow_name: f.name.clone(), flow_revision: f.revision, dsl_version: 1, compiler_version: reflex.system.COMPILER.clone(), cel_version: reflex.system.CEL.clone(), catalog_hash: env.catalog.hash(),
+        inputs, outputs, steps, on_failure: if f.on_failure == .Some(.Continue) { "continue" } else { "fail_fast" }, inflight: if f.inflight == .Some(.Abandon) { "abandon" } else { "let_finish" },
+        limits, types, bodies: c.bodies.clone(),
+    })
+    out
+}
+
+priv fn plan_input(mut c: Work, x: reflex.define.InputDef) -> Option<PInput> {
+    let got: Option<flow_types.TypeRef> = try flow_types.parse_type(mut c.g, x.r#type)
+    let .Some(ty) = got else { return .None }
+    let preset = ""
+    if !x.r#default.is_empty() {
+        let e: Option<cel.Compiled> = try cel.compile(mut c.g, x.r#default, [], cel.Expected.of(ty), c.cel_limits)
+        let .Some(k) = e else { return .None }
+        let v: Option<std.json.Value> = cel.evaluate(k, cel.Values.empty(), c.cel_limits) catch { _ => .None }
+        let .Some(j) = v else { return .None }
+        preset = flow_types.canonical(j).encode()
+    }
+    .Some(PInput { name: x.name.clone(), ty: ty.clone(), required: x.required, r#default: preset })
+}
+
+/// Only the types that the plan uses.
+priv fn types_of(c: Work, steps: Vec<PStep>, outputs: Vec<POutput>) -> flow_types.TypeGraph {
+    let roots: Set<str> = Set.new()
+    roots.insert(c.in_ty.id.clone())
+    for s in steps {
+        roots.insert(s.ok_type.id.clone())
+        if s.err_type is .Some(t) { roots.insert(t.id.clone()) }
+        if s.target is .Some(t) { roots.insert(t.id.clone()) }
+        if s.call is .Some(k) {
+            roots.insert(k.result.id.clone())
+            for a in k.args { if a.ty is .Some(t) { roots.insert(t.id.clone()) }; roots.insert(a.expr.result.id.clone()) }
+            if k.expect is .Some(e) { roots.insert(e.result.id.clone()) }
+        }
+        if s.expr is .Some(e) { roots.insert(e.result.id.clone()) }
+        if s.r#guard is .Some(e) { roots.insert(e.result.id.clone()) }
+        for a in s.arms { if a.expr is .Some(e) { roots.insert(e.result.id.clone()) } }
+        if s.foreach is .Some(x) { for a in x.args { roots.insert(a.expr.result.id.clone()) } }
+        if s.sub is .Some(x) { for a in x.args { roots.insert(a.expr.result.id.clone()) }; if x.until is .Some(e) { roots.insert(e.result.id.clone()) } }
+    }
+    for o in outputs { roots.insert(o.expr.result.id.clone()) }
+    let types = flow_types.TypeGraph.new()
+    for r in roots.items() { for id in c.g.closure(r) { if !types.contains(id) { if c.g.get(id) is .Some(d) { types.insert(d.to_owned()) } } } }
+    types
+}

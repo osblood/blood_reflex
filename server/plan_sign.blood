@@ -31,3 +31,19 @@ pub fn is_signed(document: str, issuer: str, key: [u8]) -> bool {
     if issuer.is_empty() { return false }
     match unsigned(document, issuer) { .Some(t) => same(issuer, hmac_hex(key, t)), .None => false }
 }
+
+/// The key of this server, from its folder. It is made when it is not there, and only we can read it. A new key makes every
+/// stored plan void, so that is said. One that is there and cannot be read stays: then we do not start.
+pub fn load_or_make_key(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    if std.sys.Fs.exists(path)? {
+        let old = std.sys.Fs.read(path)?
+        if old.len() >= 32 { return old }
+        std.sys.Stdio.eprintln("reflex: $path is too short; writing a new key (stored plans signed with the old one no longer load)")
+        std.sys.Fs.remove(path)?
+    }
+    let key = std.sys.Random.bytes(64)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, key)?
+    key
+}

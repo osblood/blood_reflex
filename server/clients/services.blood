@@ -1,0 +1,81 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.router_services
+
+/// One flow a service carries
+@derive(rpcbin.Wire, std.Json)
+pub struct FlowBrief {
+    pub name: str = "",
+    pub title: str = "",
+    /// what it does
+    pub line: str = "",
+    /// folder in the metadata, "services/<name>/flows/<flow>"
+    pub path: str,
+}
+
+/// One happ (app with screens) a service carries, in happs/ or happs2/
+@derive(rpcbin.Wire, std.Json)
+pub struct HappBrief {
+    pub name: str = "",
+    /// e.g. "hero.notes"
+    pub id: str,
+    pub title: str = "",
+    /// what it is for
+    pub line: str = "",
+    pub icon: str = "",
+    /// where a launcher lists it
+    pub group: str = "",
+    /// e.g. "test"
+    pub stage: str = "",
+    /// first view, path in the happ
+    pub entry: str = "",
+    /// true=comes with every Hero
+    pub core: bool = false,
+    /// flows it runs: "flows/<name>" of its own service, or "<service>/flows/<name>"
+    pub flows: std.Vec<str> = [],
+}
+
+/// One file in the metadata of a service
+@derive(rpcbin.Wire, std.Json)
+pub struct MetadataFileRef {
+    /// ""=this Hero
+    pub hero: str = "",
+    pub r#service: str = "",
+    /// as metadata_file_list gives it
+    pub path: str,
+}
+
+/// What a running service carries in its program: all it takes to call it, show its happs and run its flows
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceMetadata {
+    /// name on the sockets
+    pub r#service: str = "",
+    pub title: str = "",
+    /// what it is for
+    pub line: str = "",
+    /// ""=absent
+    pub version: str = "",
+    /// git commit, hex; ""=built with changes that are in no commit
+    pub commit: str = "",
+    /// of its metadata files, 64 hex; ""=it carries none
+    pub hash: str = "",
+    /// of its interface
+    pub spec_hash: str = "",
+    pub domains: std.Vec<str> = [],
+    /// total across domains
+    pub methods: u32 = 0,
+    /// of happs/: for Hero Navigator
+    pub happs: std.Vec<HappBrief> = [],
+    /// of happs2/: for the Blood Navigator
+    pub happs2: std.Vec<HappBrief> = [],
+    pub flows: std.Vec<FlowBrief> = [],
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "services")
+pub shareable service ServicesCalls {
+    fn metadata_list(hero: str) -> std.Vec<ServiceMetadata> fails { rpcbin.Fault }
+    fn metadata_file(req: MetadataFileRef) -> rpcbin.Bin fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 2] = [("services", "metadata_list", "7d800e01a08fed5e"), ("services", "metadata_file", "3f6adb9273c73993")]

@@ -1,0 +1,330 @@
+/// Each kind of step: what it gives, and what the plan needs to run it.
+namespace reflex.compiler
+
+priv fn transform_step(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    if blocked(c, u, s.expr) { return .None }
+    let want: Option<flow_types.TypeRef> = .None
+    if !s.r#type.is_empty() { want = read_type(mut c, s.r#type, s.id, "/steps/$i/type"); if want.is_none() { return .None } }
+    let vars = names_for(mut c, u, i)
+    let e = check_expr(mut c, u, i, "/steps/$i/expr", s.expr, vars, cel.Expected { ty: want }, "")
+    let t: Option<flow_types.TypeRef> = match e { .Some(x) => .Some(x.result.clone()), .None => .None }
+    c.info[i].expr = e
+    t
+}
+
+priv fn branch_step(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let vars = names_for(mut c, u, i)
+    let ok = true
+    let arms: Vec<PArm> = []
+    for k in 0..s.arms.len() {
+        let a = s.arms[k].clone()
+        if a.expr.is_empty() { arms.push(PArm { name: a.name.clone() }); continue }
+        if blocked(c, u, a.expr) { ok = false; continue }
+        let e = check_expr(mut c, u, i, "/steps/$i/arms/$k/expr", a.expr, vars, yes_or_no(), "")
+        if e.is_some() { arms.push(PArm { name: a.name.clone(), expr: e }) } else { ok = false }
+    }
+    c.info[i].arms = arms
+    if ok { .Some(flow_types.TypeRef.string()) } else { .None }
+}
+
+priv fn call_step(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let .Some(m) = c.info[i].method.clone() else { return .None }
+    let loc = "/steps/$i"
+    let vars = names_for(mut c, u, i)
+    let args: Vec<PArg> = []
+    let ok = true
+    for p in m.params {
+        let ty = reflex.catalog.from_wire(p.type_ref)
+        let at = "$loc/args/${p.name}"
+        if s.args.contains_str(p.name) {
+            let src = arg_of(s, p.name)
+            if blocked(c, u, src) { ok = false; continue }
+            if complete_record(c, u, s.id, at, src, ty) is .Some(d) { c.d.push(d.clone()) }
+            match check_arg(mut c, u, i, at, src, vars, cel.Expected { ty: .Some(ty.clone()), allow_absent: !p.required }, p.name) {
+                .Some(e) => args.push(PArg { name: p.name.clone(), position: p.position, required: p.required, expr: e.clone(), ty: .Some(ty.clone()) }),
+                .None => { ok = false }
+            }
+        } else if p.required {
+            let d = reflex.check.problem(.MISSINGARG, s.id, at, "${s.call} requires '${p.name}'").types(c.g.render(ty), "")
+            if candidate(mut c, u, i, ty, vars) is .Some(x) { d = d.fix(.Add, at, "\"$x\"", "Bind ${p.name} = $x") }
+            c.d.push(d)
+            ok = false
+        }
+    }
+    let key: Option<cel.Compiled> = .None
+    if !s.key.is_empty() {
+        if !blocked(c, u, s.key) { key = check_expr(mut c, u, i, "$loc/key", s.key, vars, cel.Expected.of(flow_types.TypeRef.string()), "") }
+        if key.is_none() { ok = false }
+    }
+    let carries = key_param(s, m)
+    if key.is_some() && carries.is_empty() {
+        c.d.push(reflex.check.caution(.RETRYUNSAFE, s.id, "$loc/key", "${m.method_id} has no idempotency parameter to carry the key; it is ignored and the call is not retried").fix(.Remove, "$loc/key", "", "Remove the key"))
+    }
+    let back: Option<PRestore> = match m.policy.restore {
+        .Some(r) => .Some(PRestore { id_param: r.id_param.clone(), read_method: r.read_method.clone(), version_field: r.version_field.clone(), restore_method: r.restore_method.clone(), restore_id_param: r.restore_id_param.clone(), restore_version_param: r.restore_version_param.clone(), restore_wrap: r.restore_wrap.clone() }),
+        .None => .None,
+    }
+    let result = reflex.catalog.from_wire(m.result)
+    c.info[i].call = .Some(PCall {
+        method_id: m.method_id.clone(), r#service: m.r#service.clone(), domain: reflex.catalog.segment(m.method_id, 1), rpc_name: m.rpc_name.clone(), node: call_node(u, s), schema_hash: m.schema_hash.clone(),
+        by_position: m.param_style == .ByPosition, args, key, key_param: carries, result: result.clone(), mutating: reflex.catalog.is_mutating(m.policy),
+        idempotency: unquoted(std.json.encode(m.policy.idempotency)), max_concurrency: m.policy.max_concurrency, redact: m.policy.redact.clone(), restore: back,
+    })
+    if ok { .Some(result) } else { .None }
+}
+
+/// Something that the step may use and that fits.
+priv fn candidate(mut c: Work, u: Unit, i: u64, want: flow_types.TypeRef, vars: Vec<cel.Var>) -> Option<str> {
+    let all: Vec<str> = ["in.${x.name}" for x in u.flow.inputs]
+    for v in vars {
+        if v.name == "in" || v.name == "err" || v.name == "item" || v.name == "index" || c.idx.lookup_str(v.name) == .Some(i) { continue }
+        all.push(v.name.clone())
+        if c.g.kind(v.ty) is .Some(k) { if k is .Record { fields, .. } { for f in fields { if f.required { all.push("${v.name}.${f.name}") } } } }
+    }
+    for x in all { if tried(mut c, x, vars, cel.Expected.of(want), .None).is_some() { return .Some(x.clone()) } }
+    .None
+}
+
+priv fn validate_step(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    if blocked(c, u, s.expr) { return .None }
+    let .Some(target) = read_type(mut c, s.r#type, s.id, "/steps/$i/type") else { return .None }
+    let vars = names_for(mut c, u, i)
+    let .Some(e) = check_expr(mut c, u, i, "/steps/$i/expr", s.expr, vars, cel.Expected { ty: .None, allow_absent: true }, "") else { return .None }
+    let (has, wants) = (kind_of(c.g, e.result), kind_of(c.g, target))
+    // A text may be JSON: it is read first when the flow runs.
+    let may = has == wants || has == "string" || has == "union" || wants == "union" || (has == "int" && wants == "number") || flow_types.is_assignable(c.g, e.result, target)
+    if !may {
+        let (a, b) = (c.g.render(e.result), c.g.render(target))
+        c.d.push(reflex.check.problem(.TYPEMISMATCH, s.id, "/steps/$i/type", "a $a value can never be a $b").types(b, a))
+        return .None
+    }
+    c.info[i].expr = .Some(e.clone())
+    c.info[i].target = .Some(target.clone())
+    .Some(target.non_null())
+}
+
+priv fn join_step(mut c: Work, u: Unit, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let declared: Option<flow_types.TypeRef> = .None
+    if !s.r#type.is_empty() { declared = read_type(mut c, s.r#type, s.id, "/steps/$i/type"); if declared.is_none() { return .None } }
+    let vars = names_for(mut c, u, i)
+    let arms: Vec<PArm> = []
+    let result = declared.clone()
+    let ok = true
+    for k in 0..s.arms.len() {
+        let a = s.arms[k].clone()
+        let at = "/steps/$i/arms/$k/expr"
+        if a.expr.is_empty() || blocked(c, u, a.expr) { ok = false; continue }
+        let .Some(e) = check_expr(mut c, u, i, at, a.expr, vars, cel.Expected { ty: declared.clone() }, "") else { ok = false; continue }
+        if declared.is_none() {
+            let before = result.clone()
+            match before {
+                .None => { result = .Some(e.result.clone()) }
+                .Some(prev) => if !flow_types.is_assignable(c.g, e.result, prev) {
+                    if flow_types.is_assignable(c.g, prev, e.result) { result = .Some(e.result.clone()) }
+                    else {
+                        c.d.push(reflex.check.problem(.TYPEMISMATCH, s.id, at, "join arms have no common type (${c.g.render(prev)} vs ${c.g.render(e.result)})").suggest("Declare `type` on the join, or make the arms agree."))
+                        ok = false
+                    }
+                },
+            }
+        }
+        arms.push(PArm { name: a.name.clone(), expr: .Some(e.clone()) })
+    }
+    c.info[i].arms = arms
+    if ok { result } else { .None }
+}
+
+priv fn foreach_step(mut c: Work, u: Unit, env: Env, mut memo: Memo, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let at = "/steps/$i/expr"
+    if blocked(c, u, s.expr) { return .None }
+    let vars = names_for(mut c, u, i)
+    let .Some(items) = check_expr(mut c, u, i, at, s.expr, vars, cel.Expected.infer(), "") else { return .None }
+    let .Some(elem) = c.g.list_elem(items.result) else {
+        let is = c.g.render(items.result)
+        c.d.push(reflex.check.problem(.TYPEMISMATCH, s.id, at, "foreach needs a list, got $is").types("[T]", is))
+        return .None
+    }
+    vars.push(cel.Var.new("item", elem))
+    vars.push(cel.Var.new("index", flow_types.TypeRef.int()))
+    let .Some(bp) = body_plan(mut c, u, env, mut memo, i, s, .FOREACHBODY, vars) else { return .None }
+    let (args, ok) = body_args(mut c, u, i, s, bp, vars, "item")
+    let one = outputs_record(mut c, bp)
+    let collects = s.mode == .Some(.Collect)
+    if collects {
+        one = c.g.record_of([flow_types.Field.new("ok", flow_types.TypeRef.bool(), true), flow_types.Field.new("value", one, false), flow_types.Field.new("error", flow_types.TypeRef.of(ERROR_TYPE), false)])
+    }
+    let result = c.g.list_of(one)
+    c.info[i].expr = .Some(items.clone())
+    c.info[i].foreach = .Some(PForeach { body: body_key(u, s), args, max_items: s.max_items, concurrency: s.concurrency, mode: if collects { "collect" } else { "fail_fast" } })
+    c.bodies.insert(body_key(u, s), bp.clone())
+    if ok { .Some(result) } else { .None }
+}
+
+/// The types that the arguments give to inputs of a flow within the document that have none: the inputs of a block are
+/// the names that it takes from around it.
+priv fn given_types(c: Work, s: reflex.define.Step, mut body: reflex.define.Flow, vars: Vec<cel.Var>) {
+    for k in 0..body.inputs.len() {
+        let name = body.inputs[k].name.clone()
+        if !body.inputs[k].r#type.is_empty() || !s.args.contains_str(name) { continue }
+        let g = c.g.clone()
+        let got: Option<cel.Compiled> = try cel.compile_with(mut g, arg_of(s, name), vars, c.functions, cel.Expected.infer(), c.cel_limits)
+        let .Some(e) = got else { continue }
+        let t = g.render(e.result)
+        if e.optional && !t.ends_with("?") { t.push("?") }
+        if t.contains("…") { continue }
+        let back: Option<flow_types.TypeRef> = try flow_types.parse_type(mut g, t)
+        if back.is_some() { body.inputs[k].r#type = t }
+    }
+}
+
+priv fn too_deep(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, deepest: u32, most: u32) {
+    c.d.push(reflex.check.problem(.FLOWDEPTH, s.id, "/steps/$i/body", "'${s.body}' nests Flows $deepest levels deep (${std.text.join(u.stack, " → ")} → ${s.body}); the limit is $most").suggest("Flatten the chain: inline a level of called Flows into its caller."))
+}
+
+/// Compiles the flow that a step runs. `code`: how a flow that is missing or wrong is reported.
+priv fn body_plan(mut c: Work, u: Unit, env: Env, mut memo: Memo, i: u64, s: reflex.define.Step, code: reflex.check.DiagCode, vars: Vec<cel.Var>) -> Option<CompiledPlan> {
+    let at = "/steps/$i/body"
+    if u.stack.contains(s.body) { c.d.push(reflex.check.problem(code, s.id, at, "'${s.body}' is recursive (${std.text.join(u.stack, " → ")} → ${s.body})")); return .None }
+    // The flow that is checked is at depth 0.
+    let depth = u.stack.len().to_u32()
+    let most = max_depth(env.limits)
+    // One of this document first. Its key says so: a stored flow may have the same name.
+    let own: Option<u64> = .None
+    for n in 0..u.scope.subs.len() { if u.scope.subs[n].name == s.body { own = .Some(n); break } }
+    let key = if own.is_some() { "${u.scope.doc}::${body_key(u, s)}" } else { body_key(u, s) }
+    let body: Option<reflex.define.Flow> = .None
+    if own is .Some(n) {
+        let b = u.scope.subs[n].clone()
+        given_types(c, s, mut b, vars)
+        let types: Vec<str> = [x.r#type.clone() for x in b.inputs]
+        key = "$key|${std.text.join(types, ",")}"
+        body = .Some(b)
+    }
+    if memo.bodies.get_view_str(key) is .Some(k) {
+        match k {
+            .Good { plan } => {
+                let bp = plan.clone()
+                let total = depth + bp.depth()
+                if total > most { too_deep(mut c, u, i, s, total, most); return .None }
+                c.g.extend(bp.types)
+                return .Some(bp)
+            }
+            .Bad { why } => { c.d.push(reflex.check.problem(code, s.id, at, "'${s.body}' does not compile: $why")); return .None }
+        }
+    }
+    if depth > most { too_deep(mut c, u, i, s, depth, most); return .None }
+    if own.is_none() { if env.flows.get_view_str(s.body) is .Some(b) { body = .Some(b.to_owned()) } }
+    let .Some(b) = body else {
+        c.d.push(reflex.check.problem(code, s.id, at, "no Flow named '${s.body}'").suggest("Name an existing Flow (flow_list), or create it first."))
+        return .None
+    }
+    let stack = u.stack.clone()
+    stack.push(s.body.clone())
+    let scope = if own.is_some() { u.scope.clone() } else { scope_of(b) }
+    let out = compile_nested(b, env, stack, mut memo, step_node(u, s), scope)
+    if own is .Some(n) { for d in out.diagnostics { if d.code != .INPUTINFERRED { c.d.push(rebase(d, n, s.body)) } } }
+    if out.plan is .Some(p) {
+        let bp = p.clone()
+        // It is saved with its document, so it cannot be out of date by itself.
+        if own.is_some() { bp.source_hash = "" }
+        memo.bodies.insert(key, .Good { plan: bp.clone() })
+        c.g.extend(bp.types)
+        return .Some(bp)
+    }
+    let first: Vec<str> = []
+    for d in out.diagnostics {
+        if !d.is_error() { continue }
+        if d.code == .FLOWDEPTH { c.d.push(reflex.check.problem(.FLOWDEPTH, s.id, at, "'${s.body}' nests too deep: ${d.message}")); return .None }
+        if first.len() < 3 { first.push("${unquoted(std.json.encode(d.code))} ${d.location}: ${d.message}") }
+    }
+    let why = std.text.join(first, "; ")
+    // What is wrong in a flow of this document is said by each flow that runs it, with the way that led there.
+    if own.is_none() { memo.bodies.insert(key, .Bad { why: why.clone() }) }
+    c.d.push(reflex.check.problem(code, s.id, at, "'${s.body}' does not compile: $why"))
+    .None
+}
+
+/// The arguments of a step against the inputs of the flow that it runs. `bind`: what we propose for one that is missing.
+priv fn body_args(mut c: Work, u: Unit, i: u64, s: reflex.define.Step, bp: CompiledPlan, vars: Vec<cel.Var>, bind: str) -> (Vec<PArg>, bool) {
+    let args: Vec<PArg> = []
+    let ok = true
+    let names: Vec<str> = [x.name.clone() for x in bp.inputs]
+    for name in reflex.catalog.sorted(s.args) { if !names.contains(name) {
+        let at = "/steps/$i/args/$name"
+        c.d.push(reflex.check.problem(.UNKNOWNARG, s.id, at, "'${s.body}' has no input '$name' (inputs: ${std.text.join(names, ", ")})").fix(.Remove, at, "", "Remove '$name'"))
+        ok = false
+    } }
+    for k in 0..bp.inputs.len() {
+        let (name, ty) = (bp.inputs[k].name.clone(), bp.inputs[k].ty.clone())
+        let needed = bp.inputs[k].required && bp.inputs[k].r#default.is_empty()
+        let at = "/steps/$i/args/$name"
+        if s.args.contains_str(name) {
+            let src = arg_of(s, name)
+            if blocked(c, u, src) { ok = false; continue }
+            match check_arg(mut c, u, i, at, src, vars, cel.Expected { ty: .Some(ty.clone()), allow_absent: !needed }, name) {
+                .Some(e) => args.push(PArg { name: name.clone(), position: k.to_u32(), required: bp.inputs[k].required, expr: e.clone(), ty: .Some(ty.clone()) }),
+                .None => { ok = false }
+            }
+        } else if needed {
+            let d = reflex.check.problem(.MISSINGARG, s.id, at, "'${s.body}' requires input '$name'").types(c.g.render(ty), "")
+            let x: Option<str> = if bind.is_empty() { candidate(mut c, u, i, ty, vars) } else { .Some(bind.clone()) }
+            if x is .Some(v) { d = d.fix(.Add, at, quote(v), "Bind $name = $v") }
+            c.d.push(d)
+            ok = false
+        }
+    }
+    (args, ok)
+}
+
+priv fn outputs_record(mut c: Work, bp: CompiledPlan) -> flow_types.TypeRef { c.g.record_of([flow_types.Field.new(o.name, o.expr.result, !o.expr.optional) for o in bp.outputs]) }
+
+priv fn flow_step(mut c: Work, u: Unit, env: Env, mut memo: Memo, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let vars = names_for(mut c, u, i)
+    let .Some(bp) = body_plan(mut c, u, env, mut memo, i, s, .FLOWBODY, vars) else { return .None }
+    let (args, ok) = body_args(mut c, u, i, s, bp, vars, "")
+    let result = outputs_record(mut c, bp)
+    c.info[i].sub = .Some(PSub { body: body_key(u, s), args, feeds: [] })
+    c.bodies.insert(body_key(u, s), bp.clone())
+    if ok { .Some(result) } else { .None }
+}
+
+/// Runs a flow again and again. Its inputs are the state: an output with the name of an input goes in at the next round.
+/// `until` sees the state as `item` and the round as `index`.
+priv fn loop_step(mut c: Work, u: Unit, env: Env, mut memo: Memo, i: u64, s: reflex.define.Step) -> Option<flow_types.TypeRef> {
+    let vars = names_for(mut c, u, i)
+    let .Some(bp) = body_plan(mut c, u, env, mut memo, i, s, .FLOWBODY, vars) else { return .None }
+    let (args, ok) = body_args(mut c, u, i, s, bp, vars, "")
+    let state = c.g.record_of([flow_types.Field.new(x.name, x.ty, s.args.contains_str(x.name) || !x.r#default.is_empty()) for x in bp.inputs])
+    let feeds: Vec<str> = []
+    for o in bp.outputs {
+        for x in bp.inputs {
+            if x.name != o.name { continue }
+            if !o.expr.optional && flow_types.is_assignable(c.g, o.expr.result, x.ty) { feeds.push(o.name.clone()); break }
+            let (is, wants) = ("${c.g.render(o.expr.result)}${if o.expr.optional { "?" } else { "" }}", c.g.render(x.ty))
+            c.d.push(reflex.check.problem(.FLOWBODY, s.id, "/steps/$i/body", "output '${o.name}' of '${s.body}' ($is) cannot feed its input '${x.name}' ($wants)").types(wants, is))
+            ok = false
+            break
+        }
+    }
+    if feeds.is_empty() {
+        c.d.push(reflex.check.caution(.FLOWBODY, s.id, "/steps/$i/body", "no output of '${s.body}' is named like one of its inputs, so the state never changes between iterations").suggest("Give the body an output with the name of the input it updates."))
+    }
+    vars.push(cel.Var.new("item", state))
+    vars.push(cel.Var.new("index", flow_types.TypeRef.int()))
+    let until: Option<cel.Compiled> = .None
+    if !blocked(c, u, s.until) { until = check_expr(mut c, u, i, "/steps/$i/until", s.until, vars, yes_or_no(), "") }
+    if until.is_none() { ok = false }
+    c.info[i].sub = .Some(PSub { body: body_key(u, s), args, until, max_iterations: s.max_items, delay_ms: s.delay_ms, feeds })
+    c.bodies.insert(body_key(u, s), bp.clone())
+    if ok { .Some(state) } else { .None }
+}
+
+/// The arms that have to be chosen for a step to have a value: its own, and those of what it reads. A join always has one.
+priv fn arms_needed(c: Work, u: Unit, i: u64, mut seen: Vec<u64>, mut out: Vec<(str, str)>) {
+    for g in c.info[i].gates { if !out.contains(g) { out.push(g.clone()) } }
+    if seen.contains(i) { return () }
+    seen.push(i)
+    if u.flow.steps[i].kind == .Join { return () }
+    for d in c.info[i].deps { if d.kind == "data" || d.kind == "error" { if c.idx.lookup_str(d.step) is .Some(j) { arms_needed(c, u, j, mut seen, mut out) } } }
+}
+priv fn all_arms(c: Work, u: Unit, i: u64) -> Vec<(str, str)> { let seen: Vec<u64> = []; let out: Vec<(str, str)> = []; arms_needed(c, u, i, mut seen, mut out); out.sort(); out }
