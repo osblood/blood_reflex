@@ -18,7 +18,7 @@ flow hero_door_proxy "A public door's Hero side: hero_proxy's gateway listener a
 folder god_supernode
 
 input hero: string            # the Hero: a router remote of the node this runs on
-input name: string            # the public name, e.g. utribe.gw.granite.geomind.io
+input name: string            # the public name, e.g. gw.example.org
 input home: string            # the app's mount, served at the name's root, e.g. /local/hero_education/ui/
 input services: string        # comma-separated services the door reaches, e.g. hero_education,hero_drive
 input port: int = 9997        # the listener the gateway forwards to

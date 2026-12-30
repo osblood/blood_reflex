@@ -6,15 +6,15 @@
 # its config.json (when it ships one) must be JSON, and an anonymous call to
 # its API must answer. A new name waits for its certificate (`tries` x 5 s).
 # This is the check that catches a bare name landing anywhere but the app
-# (2026-10-19: market.granite.geomind.io/ went to the router's admin page).
+# (for example, when market.example.org/ went to the router's admin page).
 #
 # Placed by the caller (curl from the box: `node god_supernode`, an org flow's default).
 flow door_probe "A public door read the way a person opens it: the bare name lands on the app and the app boots"
 folder god_supernode
 
 input name: string               # the public name
-input home: string               # the page the bare name must end on, e.g. /local/granite_marketplace/ui/
-input api: string = ''           # an RPC path an anonymous visitor may call, e.g. /local/granite_marketplace/api/main/rpc ("" = none)
+input home: string               # the page the bare name must end on, e.g. /local/hero_cloud_marketplace/ui/
+input api: string = ''           # an RPC path an anonymous visitor may call, e.g. /local/hero_cloud_marketplace/api/main/rpc ("" = none)
 input api_method: string = ''    # ... and the method, e.g. customer_whoami
 input tries: int = 30             # the page read every 5 s until it answers 200 (a new name waits for its certificate)
 
