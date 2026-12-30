@@ -1,0 +1,7 @@
+[
+ {
+  "domain": "check",
+  "method": "check_codes",
+  "params": {}
+ }
+]

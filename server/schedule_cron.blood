@@ -1,0 +1,290 @@
+/// Cron lines: read as the `cron` crate of Rust reads them, with its errors, and the moments at which they fire. In UTC.
+///
+/// Seven fields: seconds, minutes, hours, days of the month, months, days of the week (1 is Sunday), years. A line of five
+/// is a crontab, where 0 and 7 are Sunday. A day must fit both the month and the week.
+namespace reflex.schedule
+
+pub struct Bad { pub text: str }
+
+priv struct Field { title: str, low: u64, high: u64, any: bool }
+
+/// For each field which values are meant, from its lowest on.
+pub struct Cron { priv sets: Vec<Vec<bool>> }
+
+priv struct Reader { s: str, at: u64 }
+
+/// One part of a list: `*`, `5`, `1-5`, `mon-fri`, each with `/step` or without.
+priv struct Part { all: bool = false, first: str = "", last: Option<str> = .None, named: bool = false, step: Option<u64> = .None }
+
+priv const FIRST_YEAR: u64 = 1970
+priv const LAST_YEAR: u64 = 2100
+priv const DAY: i64 = 86400
+
+priv fn fields() -> Vec<Field> {
+    [
+        Field { title: "Seconds", low: 0, high: 59, any: false },
+        Field { title: "Minutes", low: 0, high: 59, any: false },
+        Field { title: "Hours", low: 0, high: 23, any: false },
+        Field { title: "Days of Month", low: 1, high: 31, any: true },
+        Field { title: "Months", low: 1, high: 12, any: false },
+        Field { title: "Days of Week", low: 1, high: 7, any: true },
+        Field { title: "Years", low: FIRST_YEAR, high: LAST_YEAR, any: false },
+    ]
+}
+
+// The line as it is read.
+
+priv fn words(s: str) -> Vec<str> { [w.clone() for w in s.replace("\t", " ").replace("\n", " ").split(" ") if !w.is_empty()] }
+
+priv fn number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 10 { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    match n { .Some(x) => if x <= 4294967295 { .Some(x) } else { .None }, .None => .None }
+}
+
+/// The days of one part of a crontab, with 1 for Sunday; nothing when it is no number.
+priv fn week_days(part: str) -> Option<Vec<u64>> {
+    let cut = part.split("/")
+    if cut.len() > 2 { return .None }
+    let step: u64 = 1
+    if cut.len() == 2 {
+        let .Some(n) = number(cut[1]) else { return .None }
+        if n == 0 { return .None }
+        step = n
+    }
+    let ends = cut[0].split("-")
+    let low: u64 = 0
+    let high: u64 = 6
+    if ends.len() == 2 {
+        let .Some(a) = number(ends[0]) else { return .None }
+        let .Some(b) = number(ends[1]) else { return .None }
+        low = a
+        high = b
+    } else if cut[0] != "*" {
+        let .Some(a) = number(cut[0]) else { return .None }
+        low = a
+        high = if cut.len() == 2 { 6 } else { a }
+    }
+    if low > high || high > 7 { return .None }
+    let out: Vec<u64> = []
+    let d = low
+    while d <= high { out.push(d % 7 + 1); d += step }
+    .Some(out)
+}
+
+priv fn week_field(field: str) -> str {
+    if field == "*" || field == "?" { return field.clone() }
+    let days: Vec<u64> = []
+    let rest: Vec<str> = []
+    for part in field.split(",") {
+        if week_days(part) is .Some(some) { for d in some { if !days.contains(d) { days.push(d) } } } else { rest.push(part.clone()) }
+    }
+    days.sort()
+    let out = ["$d" for d in days]
+    for r in rest { out.push(r.clone()) }
+    std.text.join(out, ",")
+}
+
+/// The line with seven fields: a crontab gets seconds and a year, a line of six a year.
+pub fn normalized(line: str) -> str {
+    let f = words(line)
+    if f.len() == 5 { return "0 ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${week_field(f[4])} *" }
+    if f.len() == 6 { return "${std.text.join(f, " ")} *" }
+    std.text.join(f, " ")
+}
+
+// The grammar. Spaces may stand after each piece, and none is needed between two fields.
+
+priv fn spaces(mut r: Reader) { while r.at < r.s.len() && r.s.byte(r.at) == ' ' { r.at += 1 } }
+
+priv fn takes(mut r: Reader, c: u8) -> bool {
+    if r.at >= r.s.len() || r.s.byte(r.at) != c { return false }
+    r.at += 1
+    spaces(mut r)
+    true
+}
+
+priv fn run_of(mut r: Reader, letters: bool) -> str {
+    let start = r.at
+    while r.at < r.s.len() {
+        let c = r.s.byte(r.at)
+        if letters != std.text.is_ascii_alpha(c) || (!letters && (c < '0' || c > '9')) { break }
+        r.at += 1
+    }
+    let out = r.s[start..r.at].clone()
+    if !letters && number(out) is .None { r.at = start; return "" }
+    if !out.is_empty() { spaces(mut r) }
+    out
+}
+
+priv fn part(mut r: Reader, any: bool) -> Option<Part> {
+    let p = Part {}
+    if takes(mut r, '*') || (any && takes(mut r, '?')) { p.all = true } else {
+        p.first = run_of(mut r, false)
+        if p.first.is_empty() { p.first = run_of(mut r, true); p.named = true }
+        if p.first.is_empty() { return .None }
+        let before = r.at
+        if takes(mut r, '-') {
+            let last = run_of(mut r, p.named)
+            if last.is_empty() { r.at = before } else { p.last = .Some(last) }
+        }
+    }
+    let before = r.at
+    if takes(mut r, '/') {
+        let step = number(run_of(mut r, false))
+        if step is .None { r.at = before } else { p.step = step }
+    }
+    .Some(p)
+}
+
+priv fn list(mut r: Reader, any: bool) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let .Some(first) = part(mut r, any) else { return out }
+    out.push(first)
+    while true {
+        let before = r.at
+        if !takes(mut r, ',') { break }
+        if part(mut r, any) is .Some(p) { out.push(p) } else { r.at = before; break }
+    }
+    out
+}
+
+// What is meant.
+
+priv fn named_value(f: Field, word: str) -> u64 fails { Bad } {
+    let w = std.text.ascii_lower_str(word)
+    if f.title == "Months" {
+        return match w {
+            "jan" | "january" => 1, "feb" | "february" => 2, "mar" | "march" => 3, "apr" | "april" => 4, "may" => 5, "jun" | "june" => 6,
+            "jul" | "july" => 7, "aug" | "august" => 8, "sep" | "september" => 9, "oct" | "october" => 10, "nov" | "november" => 11, "dec" | "december" => 12,
+            _ => fail Bad { text: "'$word' is not a valid month name." },
+        }
+    }
+    if f.title == "Days of Week" {
+        return match w {
+            "sun" | "sunday" => 1, "mon" | "monday" => 2, "tue" | "tues" | "tuesday" => 3, "wed" | "wednesday" => 4,
+            "thu" | "thurs" | "thursday" => 5, "fri" | "friday" => 6, "sat" | "saturday" => 7,
+            _ => fail Bad { text: "'$word' is not a valid day of the week." },
+        }
+    }
+    fail Bad { text: "The '${f.title}' field does not support using names. '$word' specified." }
+}
+
+priv fn value(f: Field, p: Part, word: str) -> u64 fails { Bad } { if p.named { named_value(f, word)? } else { number(word) ?? 0 } }
+
+priv fn put(f: Field, p: Part, mut set: Vec<bool>) fails { Bad } {
+    let low = f.low
+    let high = f.high
+    if !p.all {
+        low = value(f, p, p.first)?
+        if p.last is .Some(last) {
+            high = value(f, p, last)?
+            let what = if p.named { "Invalid named range" } else { "Invalid range" }
+            if low > high || low < f.low || high > f.high { fail Bad { text: "$what for ${f.title}: ${p.first}-$last" } }
+        } else {
+            if low > f.high { fail Bad { text: "${f.title} must be less than ${f.high}. ('$low' specified.)" } }
+            if low < f.low { fail Bad { text: "${f.title} must be greater than or equal to ${f.low}. ('$low' specified.)" } }
+            if p.step is .None { high = low }
+        }
+    }
+    let step = p.step ?? 1
+    if step == 0 { fail Bad { text: "range step cannot be zero" } }
+    if step > f.high { fail Bad { text: "${f.title} must be between 1 and ${f.high}. ('$step' specified.)" } }
+    let v = low
+    while v <= high { set[v - f.low] = true; v += step }
+}
+
+priv fn wrong(line: str, place: u64, text: str) -> Bad { Bad { text: "$line\n${std.text.join(Vec.filled(place, " "), "")}^\n$text" } }
+
+priv fn short_form(word: str) -> Option<str> {
+    match word {
+        "@yearly" => .Some("0 0 0 1 1 * *"), "@monthly" => .Some("0 0 0 1 * * *"), "@weekly" => .Some("0 0 0 * * 1 *"),
+        "@daily" => .Some("0 0 0 * * * *"), "@hourly" => .Some("0 0 * * * * *"), _ => .None,
+    }
+}
+
+pub fn read_cron(text: str) -> Cron fails { Bad } {
+    let line = normalized(text)
+    if line.starts_with("@") {
+        let w = words(line)
+        let .Some(full) = short_form(w[0]) else { fail wrong(line, 0, "") }
+        if w.len() > 1 { fail wrong(line, w[0].len() + 1, "") }
+        return read_cron(full)?
+    }
+    let r = Reader { s: line.clone(), at: 0 }
+    let sets: Vec<Vec<bool>> = []
+    for f in fields() {
+        let start = r.at
+        let year = f.title == "Years"
+        let set: Vec<bool> = Vec.filled(f.high - f.low + 1, false)
+        let parts = list(mut r, f.any)
+        if parts.is_empty() && !year { fail wrong(line, start, "") }
+        let ok = !parts.is_empty()
+        for p in parts {
+            put(f, p, mut set) catch { Bad { text } => {
+                if !year { fail wrong(line, start, text) }
+                ok = false
+            } }
+        }
+        // The year may be left out. One that is wrong is then something more behind the line.
+        if !ok { r.at = start; set = Vec.filled(f.high - f.low + 1, true) }
+        sets.push(set)
+    }
+    if r.at < line.len() { fail wrong(line, r.at, "") }
+    Cron { sets }
+}
+
+// When it fires.
+
+priv fn has(c: Cron, field: u64, low: u64, v: u64) -> bool { v >= low && v - low < c.sets[field].len() && c.sets[field][v - low] }
+
+priv struct Day { year: i64, month: u64, day: u64 }
+
+/// The date of a day since 1970, after Howard Hinnant's `civil_from_days`. Only for days from 1970 on.
+priv fn day_of(days: i64) -> Day {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    Day { year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month: month.to_u64(), day: (doy - (153 * mp + 2) / 5 + 1).to_u64() }
+}
+
+/// The first second of a day, at or after `from`, that fits.
+priv fn in_day(c: Cron, from: i64) -> Option<i64> {
+    let h0 = (from / 3600).to_u64()
+    let m0 = (from % 3600 / 60).to_u64()
+    let s0 = (from % 60).to_u64()
+    for h in h0..24 {
+        if !has(c, 2, 0, h) { continue }
+        for m in (if h == h0 { m0 } else { 0 })..60 {
+            if !has(c, 1, 0, m) { continue }
+            for s in (if h == h0 && m == m0 { s0 } else { 0 })..60 {
+                if has(c, 0, 0, s) { return .Some((h * 3600 + m * 60 + s).to_i64()) }
+            }
+        }
+    }
+    .None
+}
+
+/// The first moment after `after`; nothing when it never fires again.
+pub fn Cron.next(c: Cron, after: i64) -> Option<i64> {
+    let from = if after < 0 { 0 } else { after + 1 }
+    let day = from / DAY
+    let rest = from % DAY
+    while true {
+        let d = day_of(day)
+        if d.year > LAST_YEAR.to_i64() { return .None }
+        // 1 January 1970 was a Thursday: 5.
+        let week = ((day + 4) % 7).to_u64() + 1
+        if has(c, 6, FIRST_YEAR, d.year.to_u64()) && has(c, 4, 1, d.month) && has(c, 3, 1, d.day) && has(c, 5, 1, week) {
+            if in_day(c, rest) is .Some(s) { return .Some(day * DAY + s) }
+        }
+        day += 1
+        rest = 0
+    }
+    .None
+}

@@ -1,0 +1,64 @@
+/// The tests of the Rust schedule, and the errors of cron lines as Rust gives them.
+namespace reflex.schedule
+
+priv fn policy(cron: str, interval_ms: u32) -> SchedulePolicy { SchedulePolicy { cron: cron.clone(), interval_ms, start_time: reflex.at(0), end_time: reflex.at(0) } }
+
+priv fn error_of(line: str) -> str { let _ = read_cron(line) catch { Bad { text } => return text }; "" }
+
+test "the days of a crontab are translated" {
+    assert normalized("0 3 * * 1-5") == "0 0 3 * * 2,3,4,5,6 *"
+    assert normalized("0 3 * * 0") == "0 0 3 * * 1 *"
+    assert normalized("*/5 * * * * *") == "*/5 * * * * * *"
+    assert normalized("0 0 * * mon,3") == "0 0 0 * * 4,mon *"
+}
+
+test "a cron line fires at its next moment, never when it is saved" {
+    let p = policy("* * * * *", 0)
+    let now: i64 = 1700000430
+    let next = next_on_save(p, now, 0)
+    assert next % 60 == 0 && next > now && next - now <= 60
+    assert next_after_fire(p, next) == next + 60
+}
+
+test "an interval fires at once, and then every interval" {
+    let p = policy("", 90000)
+    assert next_on_save(p, 1000, 0) == 1000
+    assert next_after_fire(p, 1000) == 1090
+    assert next_on_save(p, 1010, 1000) == 1090
+    assert next_on_save(p, 2000, 1000) == 2000
+}
+
+test "nothing fires outside its time" {
+    let p = policy("* * * * *", 0)
+    p.start_time = reflex.at(1700003600)
+    assert next_on_save(p, 1700000000, 0) >= 1700003600
+    p.start_time = reflex.at(0)
+    p.end_time = reflex.at(1700000010)
+    assert next_on_save(p, 1700000020, 0) == 0
+    assert upcoming(policy("0 3 * * *", 0), 1700000000, 3).len() == 3
+}
+
+test "a policy that fires nothing or cannot be read is refused" {
+    assert (try check_policy(policy("", 0))).is_err()
+    assert (try check_policy(policy("not a cron", 0))).is_err()
+    assert (try check_policy(policy("0 3 * * *", 0))).is_ok()
+}
+
+test "names" {
+    assert reflex.plain_name("test_every_minute") && reflex.plain_name("hero.update-1")
+    assert !reflex.plain_name("Bad") && !reflex.plain_name("_x") && !reflex.plain_name("")
+}
+
+test "the errors are those of Rust" {
+    assert error_of("61 * * * *") == "0 61 * * * * *\n  ^\nMinutes must be less than 59. ('61' specified.)"
+    assert error_of("1,,2 * * * *") == "0 1,,2 * * * * *\n   ^\n"
+    assert error_of("* * * *") == "* * * *\n       ^\n"
+    assert error_of("0 0 0 * * mon-3 *") == "0 0 0 * * mon-3 *\n             ^\n"
+    assert error_of("0 3 * * fri-mon") == "0 0 3 * * fri-mon *\n          ^\nInvalid named range for Days of Week: fri-mon"
+}
+
+test "a day that comes once in four years, and one that never comes" {
+    let leap = read_cron("0 0 29 2 *")?
+    assert leap.next(1798608460) == .Some(1835395200)
+    assert read_cron("0 0 31 2 *")?.next(1798608460) == .None
+}

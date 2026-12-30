@@ -1,13 +1,109 @@
-/// What the domain `schedule` does. This file is yours: `oschema` made it once, and never writes it again.
+/// Flows on a timer: the schedules that people keep. What fires them is not written yet, since a run cannot be started.
 namespace reflex.schedule
 
-pub layer ScheduleApi.Live: ScheduleApi {
-    fn schedule_save(req: ScheduleSaveArgs) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_save")? }
-    fn schedule_remove(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("schedule_remove")? }
-    fn schedule_enable(name: str) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_enable")? }
-    fn schedule_disable(name: str) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_disable")? }
+priv fn find(key: str) -> Schedule needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let k = std.text.trim(key)
+    for s in store.having<Schedule>([store.word_cell("name", k)])? { if s.name == k { return s.clone() } }
+    let by_sid: Option<Schedule> = store.find<Schedule>(k) ?? .None
+    match by_sid { .Some(s) => s, .None => fail reflex.missing("no schedule '$k'") }
+}
+
+/// Who set it: nothing for this Hero, and never nothing for another.
+priv fn owner_of(who: rpcbin.SessionInfo) -> str {
+    if who.box { return "" }
+    if who.router_key is .Some(k) { return k.clone() }
+    if who.user_key is .Some(k) { return k.clone() }
+    "anonymous"
+}
+
+priv fn is_admin(who: rpcbin.SessionInfo) -> bool { who.box || who.admin }
+
+priv fn may_change(who: rpcbin.SessionInfo, s: Schedule) -> bool { is_admin(who) || s.owner == owner_of(who) }
+
+priv fn must_change(who: rpcbin.SessionInfo, s: Schedule) fails { rpcbin.Fault } {
+    if !may_change(who, s) { fail reflex.forbidden("schedule '${s.name}' belongs to ${if s.owner.is_empty() { "the box" } else { s.owner }}") }
+}
+
+priv fn admins_start(who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
+    if !is_admin(who) { fail reflex.forbidden("only this box itself and its administrators may start or schedule flows") }
+}
+
+priv fn has_flow(name: str) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for f in store.having<reflex.define.Flow>([store.word_cell("name", name)])? { if f.name == name { return true } }
+    (store.find<reflex.define.Flow>(name) ?? .None).is_some()
+}
+
+pub layer ScheduleApi.Live: ScheduleApi needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } {
+    fn schedule_save(req: ScheduleSaveArgs) -> Schedule fails { rpcbin.Fault } {
+        let who = rpcbin.Caller.who()
+        admins_start(who)?
+        let name = std.text.trim(req.name)
+        if !reflex.plain_name(name) { fail store.refused("schedule name '$name' must match [a-z0-9][a-z0-9_.-]*") }
+        check_policy(req.policy)?
+        let flow = std.text.trim(req.flow)
+        if !has_flow(flow)? { fail reflex.missing("no Flow '$flow'") }
+        let acts_for = std.text.trim(req.acts_for ?? "")
+        let old: Option<Schedule> = try find(name)
+        let person: str = match who.user_key { .Some(k) => k.clone(), .None => "" }
+        let s = old ?? Schedule { policy: req.policy.clone(), owner: owner_of(who), acts_for: person, next_run: reflex.at(0), last_run: reflex.at(0) }
+        must_change(who, s)?
+        s.name = name
+        s.flow = flow
+        s.inputs = req.inputs.clone()
+        if !acts_for.is_empty() { s.acts_for = acts_for }
+        s.node = std.text.trim(req.node ?? "")
+        s.policy = req.policy.clone()
+        s.enabled = req.enabled ?? true
+        if req.tags is .Some(tags) { s.tags = tags.clone() }
+        s.next_run = reflex.at(if s.enabled { next_on_save(s.policy, reflex.now(), s.last_run.secs) } else { 0 })
+        store.put<Schedule>(s)?
+    }
+    fn schedule_remove(name: str) -> bool fails { rpcbin.Fault } {
+        let s = find(name)?
+        must_change(rpcbin.Caller.who(), s)?
+        store.delete<Schedule>(s.sid ?? "")?
+    }
+    fn schedule_enable(name: str) -> Schedule fails { rpcbin.Fault } {
+        let who = rpcbin.Caller.who()
+        admins_start(who)?
+        let s = find(name)?
+        must_change(who, s)?
+        check_policy(s.policy)?
+        s.enabled = true
+        s.next_run = reflex.at(next_on_save(s.policy, reflex.now(), s.last_run.secs))
+        store.put<Schedule>(s)?
+    }
+    fn schedule_disable(name: str) -> Schedule fails { rpcbin.Fault } {
+        let s = find(name)?
+        must_change(rpcbin.Caller.who(), s)?
+        s.enabled = false
+        s.next_run = reflex.at(0)
+        store.put<Schedule>(s)?
+    }
     fn schedule_trigger(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("schedule_trigger")? }
-    fn schedule_clean() -> u64 fails { rpcbin.Fault } { rpcbin.not_made("schedule_clean")? }
-    fn schedule_next(req: ScheduleNextArgs) -> std.Vec<rpcbin.Time> fails { rpcbin.Fault } { rpcbin.not_made("schedule_next")? }
-    fn cron_check(req: CronCheckArgs) -> CronCheck fails { rpcbin.Fault } { rpcbin.not_made("cron_check")? }
+    fn schedule_clean() -> u64 fails { rpcbin.Fault } {
+        let who = rpcbin.Caller.who()
+        let gone: u64 = 0
+        for s in store.all<Schedule>()? {
+            if (s.enabled && s.next_run.secs > 0) || !may_change(who, s) { continue }
+            if store.delete<Schedule>(s.sid ?? "")? { gone += 1 }
+        }
+        gone
+    }
+    fn schedule_next(req: ScheduleNextArgs) -> std.Vec<rpcbin.Time> fails { rpcbin.Fault } {
+        let s = find(req.name)?
+        if s.enabled { upcoming(s.policy, s.next_run.secs, count_of(req.count)) } else { [] }
+    }
+    fn cron_check(req: CronCheckArgs) -> CronCheck fails { rpcbin.Fault } {
+        let line = normalized(req.cron)
+        let cron = read_cron(req.cron) catch { Bad { text } => return CronCheck { valid: false, error: text, normalized: line } }
+        let out = CronCheck { valid: true, normalized: line }
+        let t = reflex.now()
+        while out.next.len() < count_of(req.count) {
+            let .Some(n) = cron.next(t) else { break }
+            out.next.push(reflex.at(n))
+            t = n
+        }
+        out
+    }
 }

@@ -1,5 +1,5 @@
 /// The types of a flow: the graph of schemas, whether a value fits, and how a type is written. Pure.
 Package {
     name: "flow_types"
-    deps: []
+    deps: [Dep { name: "regex", source: .Blood }]
 }

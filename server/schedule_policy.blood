@@ -1,0 +1,44 @@
+/// When a schedule fires: its cron line, its interval, and the time between which it may.
+namespace reflex.schedule
+
+/// Whole seconds, at least one.
+priv fn interval_of(p: SchedulePolicy) -> i64 { (p.interval_ms.to_i64() + 999) / 1000 }
+
+/// The first moment after `after` by its cron line, or `due` by its interval. 0: never.
+priv fn first_fire(p: SchedulePolicy, after: i64, due: Option<i64>) -> i64 {
+    let best: Option<i64> = .None
+    if !std.text.trim(p.cron).is_empty() {
+        let cron: Option<Cron> = try read_cron(p.cron)
+        if cron is .Some(c) { best = c.next(std.num.max(after, p.start_time.secs - 1)) }
+    }
+    if due is .Some(d) {
+        let t = std.num.max(d, p.start_time.secs)
+        best = .Some(match best { .Some(b) => std.num.min(b, t), .None => t })
+    }
+    match best { .Some(t) => if p.end_time.secs > 0 && t > p.end_time.secs { 0 } else { t }, .None => 0 }
+}
+
+/// As it is saved or switched on: an interval fires at once when it never did.
+priv fn next_on_save(p: SchedulePolicy, now: i64, last: i64) -> i64 {
+    let due: Option<i64> = if p.interval_ms == 0 { .None } else if last > 0 { .Some(std.num.max(last + interval_of(p), now)) } else { .Some(now) }
+    first_fire(p, now, due)
+}
+
+priv fn next_after_fire(p: SchedulePolicy, now: i64) -> i64 { first_fire(p, now, if p.interval_ms > 0 { .Some(now + interval_of(p)) } else { .None }) }
+
+/// The next `count` moments, from `next` on.
+priv fn upcoming(p: SchedulePolicy, next: i64, count: u64) -> Vec<rpcbin.Time> {
+    let out: Vec<rpcbin.Time> = []
+    let t = next
+    while t > 0 && out.len() < count { out.push(reflex.at(t)); t = next_after_fire(p, t) }
+    out
+}
+
+priv fn count_of(n: Option<u32>) -> u64 { let c = (n ?? 0).to_u64(); if c == 0 { 3 } else { std.num.min(c, 50) } }
+
+priv fn check_policy(p: SchedulePolicy) fails { rpcbin.Fault } {
+    let has_cron = !std.text.trim(p.cron).is_empty()
+    if !has_cron && p.interval_ms == 0 { fail store.refused("policy fires nothing: give a cron line or an interval_ms") }
+    if has_cron { let _ = read_cron(p.cron) catch { Bad { text } => fail store.refused("cron '${p.cron}': $text") } }
+    if p.end_time.secs > 0 && p.start_time.secs > p.end_time.secs { fail store.refused("policy start_time is after its end_time") }
+}

@@ -1,0 +1,21 @@
+/// Small things that every domain uses: the time, and the refusals that have a code of their own.
+namespace reflex
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+pub fn at(secs: i64) -> rpcbin.Time { rpcbin.Time { secs } }
+
+pub fn missing(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: text.clone() } }
+
+pub fn forbidden(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 4, code: -32054, text: text.clone() } }
+
+/// `[a-z0-9][a-z0-9_.-]*`: the name of a schedule or a profile.
+pub fn plain_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !letter && (i == 0 || (c != '_' && c != '.' && c != '-')) { return false }
+    }
+    true
+}

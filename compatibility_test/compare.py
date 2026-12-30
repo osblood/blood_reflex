@@ -5,7 +5,8 @@
 
 It starts target/hreflex under the name test_blood_reflex, with a new database, and stops it. The Rust service that
 runs here is only read: a step that writes says so with `"writes": true`, and is asked of the Blood service alone.
-A step is {"domain", "method", "params"}; "skip" names keys of the answer that may differ, such as times.
+A step is {"domain", "method", "params"}; "skip" names keys of the answer that may differ, such as times, and
+"clock" says that the answer depends on the second at which it is asked.
 """
 import concurrent.futures, json, os, pathlib, subprocess, sys, time
 
@@ -60,7 +61,13 @@ def check(step):
     if step.get("writes"):
         return None if ("error" in mine) == bool(step.get("refused")) else f"answer: {json.dumps(mine)[:300]}"
     skip = set(step.get("skip", []))
-    return first_difference(without(ask("hero_reflex", step), skip), without(mine, skip))
+    # An answer that depends on the second: both are asked again when a second went by between them.
+    for _ in range(4 if step.get("clock") else 1):
+        said = first_difference(without(ask("hero_reflex", step), skip), without(mine, skip))
+        if not said:
+            return None
+        mine = ask(name, step)
+    return said
 
 
 def main():
@@ -92,7 +99,7 @@ def main():
             wrong = [s for s in steps if s["said"]]
             bad += len(wrong)
             print(f"{f.stem:12} {len(steps) - len(wrong)} of {len(steps)} the same")
-            for s in wrong:
+            for s in wrong[:12]:
                 print(f"   {s['method']} {json.dumps(s.get('params', {}))[:120]}\n      rust | blood  {s['said']}")
     finally:
         server.terminate()
