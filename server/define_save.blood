@@ -1,0 +1,132 @@
+/// Saves a flow: by its name, with a revision, and with a new check of all that run it.
+namespace reflex.define
+
+/// So many flows that run a changed one are checked again.
+priv const RECHECK_MOST: u64 = 64
+
+pub fn bad_name(name: str) -> rpcbin.Fault { store.refused("/name: Flow name '$name' must match [a-z][a-z0-9_]*") }
+
+/// Who is written down as the author: nobody for this Hero itself.
+pub fn author() -> str needs { rpcbin.Caller } {
+    if rpcbin.Caller.who().box { return "" }
+    let s = reflex.catalog.caller().subject
+    if s.is_empty() { "anonymous" } else { s.clone() }
+}
+
+pub fn refuse_carried(f: Flow) fails { rpcbin.Fault } {
+    if service_of(f.sid.clone() ?? "") is .Some(s) { fail store.refused("'${f.name}' comes with $s and changes with it; clone it to have your own") }
+}
+
+/// A stored flow, or one that a running service carries.
+pub fn load_flow(sid: str) -> Flow needs { sql.Db, store.Place, reflex.router_services.ServicesCalls, reflex.Memory, std.sys.Stdio } fails { rpcbin.Fault } {
+    if service_of(sid) is .Some(_) {
+        for f in carried() { if f.sid == Option.Some(sid.clone()) { return f.clone() } }
+        fail reflex.missing("no Flow '$sid' in a service that runs here")
+    }
+    stored(sid)?
+}
+
+pub fn stored(sid: str) -> Flow needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let f: Option<Flow> = store.find<Flow>(sid) ?? .None
+    match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
+}
+
+/// The text by which two flows are the same one, without what the server keeps for itself.
+priv fn canonical(f: Flow) -> str { let d = document_of(f); d.revision = 0; d.status = .Draft; d.last_plan = ""; d.author = ""; dump(d) }
+
+pub fn same_document(a: Flow, b: Flow) -> bool { canonical(a) == canonical(b) }
+
+/// A text says nothing about places on the canvas: those of steps that are still there stay.
+priv fn kept_places(old: Vec<NodeLayout>, steps: Vec<Step>) -> Vec<NodeLayout> {
+    let out: Vec<NodeLayout> = []
+    for l in old { for s in steps { if s.id == l.step { out.push(l.clone()); break } } }
+    out
+}
+
+priv fn keep_places(mut f: Flow, old: Flow) {
+    if f.layout.is_empty() { f.layout = kept_places(old.layout, f.steps) }
+    let .Some(subs) = f.subflows.clone() else { return () }
+    let before: Vec<SubFlow> = old.subflows.clone() ?? []
+    let out: Vec<SubFlow> = []
+    for s in subs {
+        let d = s.clone()
+        if d.layout.is_empty() { for o in before { if o.name == d.name { d.layout = kept_places(o.layout, d.steps); break } } }
+        out.push(d)
+    }
+    f.subflows = .Some(out)
+}
+
+pub fn write_revision(sid: str, f: Flow, note: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let document = dump(document_of(f))
+    let hash = reflex.compiler.content_hash(document)
+    let _ = store.set<FlowRevision>(FlowRevision { flow_sid: sid.clone(), flow_name: f.name.clone(), revision: f.revision, content_hash: hash, document, author: f.author.clone(), note: note.clone() })?
+}
+
+/// One transaction: the flow and its revision.
+priv fn write(f: Flow, note: str) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { let sid = store.set<Flow>(f)?; write_revision(sid, f, note)?; sid } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+/// The inputs that a flow uses and does not declare, or declares without a type, with the types that their use asks for.
+priv fn with_inputs(f: Flow, flows: Vec<Flow>) -> Flow needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
+    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)
+    let by_name: Map<str, Flow> = Map.new()
+    for x in flows { by_name.insert(x.name.clone(), document_of(x)) }
+    let r = reflex.compiler.infer(f, reflex.compiler.Env { catalog: c.catalog, caller: reflex.catalog.Caller { trusted: true }, limits: reflex.system.limits(), flows: by_name })
+    let out = f.clone()
+    if r.inputs is .Some(i) { out.inputs = i.clone() }
+    out
+}
+
+/// What a save gives: which flow it is, and its revision.
+pub struct Saved { pub sid: str, pub revision: u32 }
+
+/// Makes a flow, or replaces the one of that name. The same document again writes nothing, and checks nothing.
+/// Once a flow is sealed it stays so, whatever its text says.
+pub fn save_flow(flow: Flow, overwrite: bool, sealed: bool, note: str) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    if !reflex.compiler.valid_id(flow.name) { fail bad_name(flow.name) }
+    refuse_carried(flow)?
+    let flows = store.all<Flow>()?
+    let old: Option<Flow> = .None
+    for x in flows { if x.name == flow.name { old = .Some(x.clone()); break } }
+    // A new name on a stored flow: it is renamed where it is.
+    if old is .None { if flow.sid is .Some(sid) { old = store.find<Flow>(sid) ?? .None } }
+    let f = with_inputs(flow, flows)?
+    if old is .Some(o) {
+        if !overwrite && f.sid != o.sid { fail store.refused("a Flow named '${f.name}' exists; set overwrite = true to replace it") }
+        f.sid = o.sid.clone()
+        f.revision = o.revision + 1
+        f.created_at = o.created_at.clone()
+        keep_places(mut f, o)
+        if o.sealed { f.sealed = true }
+    } else {
+        f.sid = .None
+        f.revision = 1
+    }
+    f.status = .Draft
+    f.last_plan = ""
+    f.author = author()
+    if sealed { f.sealed = true }
+    if old is .Some(o) { if o.status != .Archived && same_document(f, o) { return Saved { sid: o.sid.clone() ?? "", revision: o.revision } } }
+    let sid = write(f, note)?
+    recheck(f.name, sealed)?
+    Saved { sid, revision: f.revision }
+}
+
+/// A flow was changed: all that run it were checked with the old one.
+priv fn recheck(name: str, sealed: bool)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let flows = store.all<Flow>()?
+    for caller in all_callers_of([runs_of(f) for f in flows], name, RECHECK_MOST) { for f in flows { if f.name == caller {
+        let _ = reflex.check.check_one(f, true, sealed) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: re-check of $caller after $name changed: $text"); reflex.check.CheckResult {} } }
+        break
+    } } }
+}

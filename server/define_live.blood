@@ -1,11 +1,6 @@
 /// The flows that are kept: their text in every form, their revisions, and which flow runs which.
 namespace reflex.define
 
-priv fn flow_at(sid: str) -> Flow needs { sql.Db, store.Place } fails { rpcbin.Fault } {
-    let f: Option<Flow> = store.find<Flow>(sid) ?? .None
-    match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
-}
-
 /// Without what the server keeps for itself.
 pub fn document_of(f: Flow) -> Flow { let d = f.clone(); d.sid = .None; d.created_at = .None; d.updated_at = .None; d }
 
@@ -74,10 +69,61 @@ priv fn revisions(flow_sid: str) -> Vec<FlowRevision> needs { sql.Db, store.Plac
     all
 }
 
-pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place } {
-    fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } { rpcbin.not_made("flow_import")? }
+/// A flow that others run cannot go.
+pub fn refuse_delete(sid: str) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all: Vec<Runs> = [runs_of(f) for f in store.all<Flow>()?]
+    for r in all { if r.sid == sid {
+        let callers = callers_of(all, r.name)
+        if !callers.is_empty() { fail store.refused("'${r.name}' is run by ${callers_text(callers)}; change or remove those steps first") }
+    } }
+}
+
+/// Tags say nothing about what a flow does: a new revision, but its check still counts. A name that is not there refuses all.
+priv fn tag(req: FlowTagArgs) -> u32 needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } fails { rpcbin.Fault } {
+    let set: Option<Vec<str>> = match req.set { .Some(t) => .Some(plain_tags(t, "set")?), .None => .None }
+    let add = plain_tags(req.add.clone() ?? [], "add")?
+    let remove = plain_tags(req.remove.clone() ?? [], "remove")?
+    let flows = store.all<Flow>()?
+    let which: Vec<Flow> = []
+    let sids: Vec<str> = []
+    for x in req.flow_sids {
+        let key = std.text.trim(x)
+        let found: Option<Flow> = .None
+        for f in flows { if f.sid == Option.Some(key.clone()) || f.name == key { found = .Some(f.clone()); break } }
+        let .Some(f) = found else { fail reflex.missing("no Flow '$key'") }
+        let sid: str = f.sid.clone() ?? ""
+        if !sids.contains(sid) { sids.push(sid); which.push(f) }
+    }
+    let changed: u32 = 0
+    for f in which {
+        let tags = retagged(f.tags, set, add, remove)
+        if tags == f.tags { continue }
+        let n = f.clone()
+        n.tags = tags
+        n.revision += 1
+        n.author = author()
+        let sid = store.set<Flow>(n)?
+        write_revision(sid, n, "tags")?
+        changed += 1
+    }
+    changed
+}
+
+pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+    fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } {
+        let places: Option<flow_lang.SourceMap> = .None
+        let f: Flow = try {
+            if req.format == .Hflow { let r = read_hflow(req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { parse_document(req.format, req.content)? }
+        } catch { Misshapen { lines } => return FlowImportResult { flow_sid: "", errors: lines } }
+        let wrong = syntax_errors(f, req.content, places)
+        if !wrong.is_empty() { return FlowImportResult { flow_sid: "", errors: wrong } }
+        let saved = change(.Import { flow: f, overwrite: req.overwrite, sealed: false, note: req.note.clone() }) catch {
+            rpcbin.Fault { status, code, text, data } => { if code == -32602 { return FlowImportResult { flow_sid: "", errors: [text] } }; fail rpcbin.Fault { status, code, text, data } }
+        }
+        FlowImportResult { flow_sid: saved.sid, revision: saved.revision }
+    }
     fn flow_export(req: FlowExportArgs) -> str fails { rpcbin.Fault } {
-        let now = flow_at(req.flow_sid)?
+        let now = flow_anywhere(req.flow_sid)?
         let f = document_of(now)
         if req.revision > 0 && req.revision != now.revision {
             let old: Option<FlowRevision> = .None
@@ -91,20 +137,31 @@ pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place } {
         let f = parse_document(req.r#from, req.content) catch { Misshapen { lines } => return FlowConvertResult { errors: lines } }
         FlowConvertResult { content: print_document(req.to, document_of(f), false)? }
     }
-    fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_clone")? }
-    fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_rename")? }
-    fn flow_remove(flow_sid: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_remove")? }
+    fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Clone { req: req.clone() })?.sid)? }
+    fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Rename { req: req.clone() })?.sid)? }
+    fn flow_remove(flow_sid: str) -> bool fails { rpcbin.Fault } {
+        let f = flow_anywhere(flow_sid)?
+        refuse_carried(f)?
+        refuse_delete(flow_sid)?
+        store.delete<Flow>(flow_sid)?
+    }
     fn flow_caller_list(name: str) -> std.Vec<FlowCaller> fails { rpcbin.Fault } { callers_of([runs_of(f) for f in store.all<Flow>()?], name) }
     fn flow_revision_list_by_flow(flow_sid: str) -> std.Vec<FlowRevision> fails { rpcbin.Fault } { revisions(flow_sid)? }
-    fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_upsert")? }
-    fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_remove")? }
-    fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_rename")? }
-    fn flow_layout_set(req: LayoutSetArgs) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_layout_set")? }
-    fn flow_tag(req: FlowTagArgs) -> u32 fails { rpcbin.Fault } { rpcbin.not_made("flow_tag")? }
-    fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("subflow_promote")? }
+    fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Upsert { req: req.clone() })?.sid)? }
+    fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Remove { req: req.clone() })?.sid)? }
+    fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { stored(change(.RenameStep { req: req.clone() })?.sid)? }
+    fn flow_layout_set(req: LayoutSetArgs) -> bool fails { rpcbin.Fault } {
+        let f = flow_anywhere(req.flow_sid)?
+        refuse_carried(f)?
+        f.layout = req.layout.clone()
+        let _ = store.set<Flow>(f)?
+        true
+    }
+    fn flow_tag(req: FlowTagArgs) -> u32 fails { rpcbin.Fault } { tag(req)? }
+    fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Promote { req: req.clone() })?.sid)? }
     fn flow_schema() -> str fails { rpcbin.Fault } { SCHEMA.clone() }
     fn flow_check(req: FlowCheckArgs) -> CheckedFlow fails { rpcbin.Fault } { rpcbin.not_made("flow_check")? }
     fn flow_checked_list() -> std.Vec<CheckedFlow> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_list")? }
     fn flow_checked_match(request: str) -> std.Vec<CheckedMatch> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_match")? }
-    fn flow_overview(req: FlowOverviewArgs) -> std.Vec<FlowOverview> fails { rpcbin.Fault } { rpcbin.not_made("flow_overview")? }
+    fn flow_overview(req: FlowOverviewArgs) -> std.Vec<FlowOverview> fails { rpcbin.Fault } { overview(req)? }
 }

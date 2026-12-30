@@ -1,0 +1,73 @@
+/// The list of flows for a person: what each is for, what it runs, and how its last run went.
+namespace reflex.define
+
+/// The words of a question, in small letters.
+pub fn query_words(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in "$q ".chars() {
+        if std.text.is_alphanumeric(c) || c.to_u64() == 95 { word.push_char(c); continue }
+        if !word.is_empty() { out.push(std.text.lower(word)); word = "" }
+    }
+    out
+}
+
+/// `folder` is `want` or stands in it. "" wants all.
+pub fn in_folder(folder: str, want: str) -> bool { let w = std.text.trim_matches(want, "/"); w.is_empty() || folder == w || folder.starts_with("$w/") }
+
+/// The newest run is the one that has not begun yet, else the one that began last.
+priv fn is_newer(a: reflex.run.Run, b: reflex.run.Run) -> bool {
+    let x: i64 = if a.started_at.secs == 0 { 9223372036854775807 } else { a.started_at.secs }
+    let y: i64 = if b.started_at.secs == 0 { 9223372036854775807 } else { b.started_at.secs }
+    if x == y { (a.sid.clone() ?? "") > (b.sid.clone() ?? "") } else { x > y }
+}
+
+pub fn outline_of(plan_sid: str) -> Vec<OutlineStep> needs { sql.Db, store.Place } {
+    if plan_sid.is_empty() { return [] }
+    let p: Option<reflex.check.Plan> = store.find<reflex.check.Plan>(plan_sid) ?? .None
+    match p { .Some(x) => [OutlineStep { id: n.step_id.clone(), label: n.label.clone(), kind: n.kind, level: n.level, after: n.depends_on.clone() } for n in x.nodes], .None => [] }
+}
+
+priv fn has_words(f: Flow, words: Vec<str>) -> bool {
+    if words.is_empty() { return true }
+    let all = std.text.lower("${f.name} ${f.name.replace("_", " ")} ${f.title} ${f.description} ${f.folder.replace("/", " ")} ${std.text.join(f.tags, " ")}")
+    for w in words { if !all.contains(w) { return false } }
+    true
+}
+
+priv fn last_activity(o: FlowOverview) -> i64 { match o.last_run { .Some(r) => std.num.max(r.started_at.secs, o.saved_at.secs), .None => o.saved_at.secs } }
+
+pub fn overview(q: FlowOverviewArgs) -> Vec<FlowOverview> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let counts: Map<str, u32> = Map.new()
+    let last: Map<str, reflex.run.Run> = Map.new()
+    for r in store.all<reflex.run.Run>()? {
+        counts.insert(r.flow_sid.clone(), (counts.lookup(r.flow_sid) ?? 0) + 1)
+        let newest = match last.lookup(r.flow_sid) { .Some(b) => is_newer(r, b), .None => true }
+        if newest { last.insert(r.flow_sid.clone(), r.clone()) }
+    }
+    let words = query_words(q.query)
+    let out: Vec<FlowOverview> = []
+    for f in store.all<Flow>()? {
+        if (f.status == .Archived && !q.archived) || !in_folder(f.folder, q.folder) || !has_words(f, words) { continue }
+        let sid: str = f.sid.clone() ?? ""
+        let calls: Vec<str> = []
+        for s in runs_of(f).steps { if !calls.contains(s.1) { calls.push(s.1.clone()) } }
+        calls.sort()
+        let run: Option<LastRun> = match last.lookup(sid) {
+            .Some(r) => .Some(LastRun {
+                run_sid: r.sid.clone() ?? "", status: store.word(r.status), started_at: r.started_at, finished_at: r.finished_at,
+                asked: match r.origin { .Some(o) => std.text.trim(o.request), .None => "" }, label: std.text.trim(r.label),
+            }),
+            .None => .None,
+        }
+        let saved: Option<i64> = try std.num.parse_i64(f.updated_at.clone() ?? "")
+        out.push(FlowOverview {
+            sid: sid.clone(), name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), folder: f.folder.clone(), tags: f.tags.clone(), status: f.status,
+            revision: f.revision, steps: f.steps.len().to_u32(), outline: if q.outline { outline_of(f.last_plan) } else { [] }, calls, runs: counts.lookup(sid) ?? 0, last_run: run,
+            saved_at: rpcbin.Time { secs: saved ?? 0 },
+        })
+    }
+    out.sort_by() { a, b => let x = last_activity(a); let y = last_activity(b); if x == y { a.name.cmp(b.name) } else { y.cmp(x) } }
+    if q.limit > 0 && out.len() > q.limit.to_u64() { out.truncate(q.limit.to_u64()) }
+    out
+}

@@ -1,0 +1,58 @@
+/// The Rust tests of `define` for callers and tags, and those of our own for the changes within a flow.
+namespace reflex.define
+
+priv fn runs(name: str, steps: Vec<(str, str)>) -> Runs { Runs { sid: "sid_$name", name: name.clone(), steps: steps.clone() } }
+priv fn s(a: str, b: str) -> (str, str) { (a.clone(), b.clone()) }
+
+test "callers are found, also through others, and a circle ends" {
+    let all: Vec<Runs> = [
+        runs("leaf", []), runs("mid", [s("a", "leaf"), s("b", "leaf")]), runs("top", [s("m", "mid")]), runs("other", [s("x", "leaf")]),
+        runs("c1", [s("s", "c2")]), runs("c2", [s("s", "c1")]),
+    ]
+    let direct = callers_of(all, "leaf")
+    assert direct.len() == 2 && direct[0].name == "mid" && direct[1].name == "other"
+    assert callers_text(direct) == "mid (steps a, b), other (step x)"
+    assert std.text.join(all_callers_of(all, "leaf", 64), " ") == "mid other top"
+    assert std.text.join(all_callers_of(all, "leaf", 2), " ") == "mid other"
+    assert std.text.join(all_callers_of(all, "c1", 64), " ") == "c2"
+    assert callers_of(all, "top").is_empty()
+}
+
+test "tags are written in one way, and keep their order" {
+    let t = try plain_tags(["Ops", " nightly-sync ", "ops", ""], "add")
+    let .Ok(x) = t else { assert false; return () }
+    assert std.text.join(x, " ") == "ops nightly_sync"
+    assert (try plain_tags(["9lives"], "add")) is .Err(_)
+    let now: Vec<str> = ["a", "b"]
+    assert std.text.join(retagged(now, .None, ["c", "a"], ["b"]), " ") == "a c"
+    assert std.text.join(retagged(now, .Some(["x"]), [], []), " ") == "x"
+    assert retagged(now, .Some([]), [], []).is_empty()
+}
+
+priv fn read(text: str) -> Flow { let r = try read_hflow(text); match r { .Ok(x) => x.flow.clone(), .Err(_) => Flow { status: .Draft } } }
+
+const TWO: str = "flow test_same \"a probe\"\n\ninput n: int\n\nfirst = n + 1\nsecond = first * 2\n\noutput out = second\n"
+
+test "a save of the stored document is seen as no change" {
+    let new = read(TWO)
+    let old = new.clone()
+    old.sid = .Some("0a01"); old.revision = 7; old.status = .Valid; old.last_plan = "0b01"; old.author = "someone"
+    assert same_document(new, old)
+    assert !same_document(read(TWO.replace("n + 1", "n + 2")), old)
+    new.sealed = true
+    assert !same_document(new, old)
+}
+
+test "a step gets another name, or goes with all that read it" {
+    let f = read(TWO)
+    assert std.text.join(readers_of(f, "first"), " ") == "second" && std.text.join(readers_of(f, "second"), " ") == "output out"
+    let r = with_step_renamed(f, "first", "begin")
+    assert r.steps[0].id == "begin" && r.steps[1].expr == "begin * 2"
+    let w = without_step(f, "second")
+    assert w.steps.len() == 1 && w.outputs.is_empty()
+}
+
+test "words and folders of a question" {
+    assert std.text.join(query_words("Run the_big, FLOW!"), " ") == "run the_big flow"
+    assert in_folder("a/b", "a") && in_folder("a", "/a/") && in_folder("x", "") && !in_folder("ab", "a")
+}

@@ -34,7 +34,7 @@ priv fn compat(req: CompatArgs) -> CompatResult needs { sql.Db, store.Place, ref
 }
 
 /// A session at hero_router.
-priv fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+pub fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
     reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "hero_router: $text" } }
 }
 
@@ -50,28 +50,18 @@ pub fn check_now(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckRes
     out?
 }
 
-/// A stored flow, or one that a service carries.
-priv fn flow_named(sid: str) -> reflex.define.Flow needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
-    if reflex.define.service_of(sid) is .Some(_) {
-        let peer = router_at()?
-        let all = provide { reflex.router_services.ServicesCalls.Remote(peer) } { reflex.define.carried() }
-        reflex.close_at(peer)
-        for f in all { if f.sid == Option.Some(sid.clone()) { return f.clone() } }
-        fail reflex.missing("no running service carries the flow '$sid'")
-    }
-    let f: Option<reflex.define.Flow> = store.find<reflex.define.Flow>(sid) ?? .None
-    match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
-}
-
 pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
-    fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { check_now(flow_named(flow_sid)?, true, false)? }
+    fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { check_now(reflex.define.flow_anywhere(flow_sid)?, true, false)? }
     fn check_document(req: CheckDocumentArgs) -> CheckResult fails { rpcbin.Fault } {
         let places: Option<flow_lang.SourceMap> = .None
         let f: reflex.define.Flow = try {
             if req.format == reflex.define.DocFormat.Hflow { let r = reflex.define.read_hflow(req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { reflex.define.parse_document(req.format, req.content)? }
         } catch { reflex.define.Misshapen { lines } => return unreadable(lines) }
-        if req.save { rpcbin.not_made<()>("check_document with save")? }
-        let r = check_now(reflex.define.document_of(f), req.store != Option.Some(false), req.sealed ?? false)?
+        let sealed = req.sealed ?? false
+        let doc = reflex.define.document_of(f)
+        // A flow that is saved gets its plan, so then it is always stored.
+        if req.save { doc = reflex.define.stored(reflex.define.change(.Import { flow: doc.clone(), overwrite: true, sealed, note: "check_document" })?.sid)? }
+        let r = check_now(doc, req.save || req.store != Option.Some(false), sealed)?
         if places is .Some(p) { put_places(req.content, p, mut r) }
         r
     }

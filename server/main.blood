@@ -19,10 +19,21 @@ priv const LOG_MEMORY: u64 = 8
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
 /// Whether a call may keep a transaction open. Not when it waits for another service, and not when it only writes files.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/check/check_") }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/check/check_") && !is_change(m) }
+
+/// The changes of a flow ask hero_router for contracts. They write in short transactions of their own.
+priv fn is_change(m: rpcbin.Method) -> bool {
+    for name in ["flow_import", "flow_clone", "flow_rename", "flow_step_upsert", "flow_step_remove", "flow_step_rename", "subflow_promote"] { if m.full.ends_with("/define/$name") { return true } }
+    false
+}
+
+/// The params of a method that takes one row.
+@derive(rpcbin.Wire)
+priv struct OneRow { pub sid: str }
 
 /// Rows that only this service writes, and lists that would read everything at once.
-priv fn refuse(m: rpcbin.Method, who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
+priv fn refuse(m: rpcbin.Method, who: rpcbin.SessionInfo, params: Vec<u8>) needs { sql.Db, store.Place } fails { rpcbin.Fault, rpcbin.Malformed } {
+    if m.full.ends_with("/define/flow_delete") { reflex.define.refuse_delete(rpcbin.unpack<OneRow>(params.clone())?.sid)? }
     for kind in ["plan", "run", "step_run", "flow_revision"] {
         if m.full.ends_with("/${kind}_list_full") { fail store.refused("${kind}_list_full reads every $kind row and is not offered: use ${kind}_find (indexed filter), ${kind}_page_full (a window) or ${kind}_list (ids)") }
     }
@@ -32,7 +43,7 @@ priv fn refuse(m: rpcbin.Method, who: rpcbin.SessionInfo) fails { rpcbin.Fault }
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
 priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
-        refuse(methods[index], who)?
+        refuse(methods[index], who, params)?
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
         try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
             rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },

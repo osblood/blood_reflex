@@ -1,0 +1,156 @@
+/// The methods that change a stored flow. Each ends in a save, which asks hero_router for the contracts of the calls.
+namespace reflex.define
+
+/// What is to be done.
+pub enum Change {
+    Import { flow: Flow, overwrite: bool, sealed: bool, note: str },
+    Clone { req: FlowCloneArgs },
+    Rename { req: FlowRenameArgs },
+    Upsert { req: StepUpsertArgs },
+    Remove { req: StepRemoveArgs },
+    RenameStep { req: StepRenameArgs },
+    Promote { req: SubflowPromoteArgs },
+}
+
+priv fn is_named(name: str) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } { for f in store.all<Flow>()? { if f.name == name { return true } }; false }
+
+/// The same flow, to be saved in its own place.
+priv fn with_sid(f: Flow) -> Flow { let d = document_of(f); d.sid = f.sid.clone(); d }
+
+priv fn rename(req: FlowRenameArgs) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    if !reflex.compiler.valid_id(req.name) { fail bad_name(req.name) }
+    let f = load_flow(req.flow_sid)?
+    let old = f.name.clone()
+    if old == req.name { return Saved { sid: req.flow_sid.clone(), revision: f.revision } }
+    if is_named(req.name)? { fail store.refused("a Flow named '${req.name}' exists") }
+    let flows = store.all<Flow>()?
+    let callers = callers_of([runs_of(x) for x in flows], old)
+    if !callers.is_empty() && !req.update_callers { fail store.refused("'$old' is run by ${callers_text(callers)}; set update_callers = true to rewrite them") }
+    let mine = with_body_renamed(with_sid(f), old, req.name)
+    mine.name = req.name.clone()
+    let saved = save_flow(mine, true, false, "rename")?
+    for c in callers { for x in flows { if x.name == c.name {
+        let again = save_flow(with_body_renamed(with_sid(x), old, req.name), true, false, "follow rename $old → ${req.name}")?
+        // One that was checked stays checked.
+        if x.status != .Draft { let _ = reflex.check.check_one(stored(again.sid)?, true, false) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: check of ${x.name} after a rename: $text"); reflex.check.CheckResult {} } } }
+        break
+    } } }
+    saved
+}
+
+priv fn promote(req: SubflowPromoteArgs) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let f = load_flow(req.flow_sid)?
+    let rest: Vec<SubFlow> = []
+    let taken: Option<SubFlow> = .None
+    for d in f.subflows.clone() ?? [] { if taken is .None && d.name == req.name { taken = .Some(d.clone()) } else { rest.push(d.clone()) } }
+    let .Some(sub) = taken else { fail store.refused("'${f.name}' has no sub-flow '${req.name}'") }
+    if is_named(req.name)? { fail store.refused("a stored Flow named '${req.name}' exists; rename the sub-flow first") }
+    refuse_carried(f)?
+    let left = with_sid(f)
+    left.subflows = if rest.is_empty() { .None } else { .Some(rest) }
+    // It takes the helpers of the document with it: it may call them.
+    let saved = save_flow(reflex.compiler.subflow_to_flow(left, sub), false, false, "promoted from ${f.name}")?
+    let _ = save_flow(left, true, false, "sub-flow ${req.name} promoted")?
+    saved
+}
+
+priv fn upsert(req: StepUpsertArgs) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let f = load_flow(req.flow_sid)?
+    let id = req.step.id.clone()
+    if !reflex.compiler.valid_id(id) { fail store.refused("step id '$id' must match [a-z][a-z0-9_]*") }
+    let there = false
+    let steps: Vec<Step> = []
+    for s in f.steps { if s.id == id && !there { there = true; steps.push(req.step.clone()) } else { steps.push(s.clone()) } }
+    if !there { steps.push(req.step.clone()) }
+    f.steps = steps
+    save_flow(f, true, false, "upsert step $id")?
+}
+
+priv fn remove_step(req: StepRemoveArgs) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let f = load_flow(req.flow_sid)?
+    let id = req.step_id.clone()
+    let there = false
+    for s in f.steps { if s.id == id { there = true } }
+    if !there { fail reflex.missing("no step '$id'") }
+    let readers = readers_of(f, id)
+    if !readers.is_empty() && !req.cascade { fail store.refused("'$id' is referenced by ${std.text.join(readers, ", ")}; set cascade = true to clear those references") }
+    save_flow(without_step(f, id), true, false, "remove step $id")?
+}
+
+priv fn rename_step(req: StepRenameArgs) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let f = load_flow(req.flow_sid)?
+    let old = req.r#from.clone()
+    let new = req.to.clone()
+    if !reflex.compiler.valid_id(new) || reflex.compiler.is_reserved(new) { fail store.refused("'$new' is not a valid step id") }
+    let there = false
+    for s in f.steps { if s.id == new { fail store.refused("a step '$new' already exists") }; if s.id == old { there = true } }
+    if !there { fail reflex.missing("no step '$old'") }
+    save_flow(with_step_renamed(f, old, new), true, false, "rename $old → $new")?
+}
+
+priv fn done(c: Change) -> Saved
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    match c {
+        .Import { flow, overwrite, sealed, note } => save_flow(document_of(flow), overwrite, sealed, note)?,
+        .Clone { req } => {
+            let f = document_of(load_flow(req.flow_sid)?)
+            if is_named(req.name)? { fail store.refused("a Flow named '${req.name}' exists") }
+            f.name = req.name.clone()
+            save_flow(f, false, false, "clone")?
+        }
+        .Rename { req } => rename(req)?,
+        .Upsert { req } => upsert(req)?,
+        .Remove { req } => remove_step(req)?,
+        .RenameStep { req } => rename_step(req)?,
+        .Promote { req } => promote(req)?,
+    }
+}
+
+/// Does it, with a session at hero_router.
+pub fn change(c: Change) -> Saved needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault } {
+    let peer = reflex.check.router_at()?
+    let out: Result<Saved, rpcbin.Fault> = try {
+        provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { done(c)? }
+    }
+    reflex.close_at(peer)
+    out?
+}
+
+/// A flow that may be carried by a service, for a method that only reads.
+pub fn flow_anywhere(sid: str) -> Flow needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
+    if service_of(sid) is .None { return stored(sid)? }
+    let peer = reflex.check.router_at()?
+    let out: Result<Flow, rpcbin.Fault> = try { provide { reflex.router_services.ServicesCalls.Remote(peer) } { load_flow(sid)? } }
+    reflex.close_at(peer)
+    out?
+}
+
+/// The expressions of a flow that cannot be read. An import refuses these. The rest is for the check, which knows the contracts.
+pub fn syntax_errors(f: Flow, text: str, places: Option<flow_lang.SourceMap>) -> Vec<str> {
+    let env = reflex.compiler.Env { catalog: reflex.catalog.Catalog.new([]), caller: reflex.catalog.Caller {}, limits: reflex.system.usual_limits(), flows: Map.new() }
+    let out: Vec<str> = []
+    for d in reflex.compiler.compile(document_of(f), env).diagnostics {
+        if d.code != .CELSYNTAX { continue }
+        let path: str = if d.location.is_empty() { "/" } else { d.location.clone() }
+        let at: Option<flow_lang.Span> = match places { .Some(p) => p.find(d.location), .None => .None }
+        out.push(match at { .Some(s) => { let lc = flow_lang.line_col(text, s.start); "$path: ${d.message} @${lc.0}:${lc.1}" }, .None => "$path: ${d.message}" })
+    }
+    out
+}

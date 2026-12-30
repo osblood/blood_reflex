@@ -4,7 +4,7 @@ namespace reflex.system
 /// Every run ends: 24 hours. 0 once meant that it need not.
 priv const RUN_MS: u64 = 86400000
 
-priv fn usual_limits() -> SystemLimits {
+pub fn usual_limits() -> SystemLimits {
     SystemLimits {
         max_parallel: 16, max_runs_active: 64, run_timeout_ms: RUN_MS, call_timeout_ms: 30000, max_steps: 1000, max_foreach_items: 10000, max_payload_bytes: 16777216,
         cel_cost_limit: 1000000, cel_max_depth: 32, event_retention_days: 90, max_depth: .Some(8), history_keep_hours: .Some(24),

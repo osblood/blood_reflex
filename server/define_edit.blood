@@ -1,0 +1,126 @@
+/// Changes within a flow, without the store: steps that go or get another name, flows that get another name, tags.
+namespace reflex.define
+
+/// Whether an expression reads the step `id`, or its error.
+priv fn reads(src: str, id: str) -> bool {
+    if src.is_empty() { return false }
+    let refs: Option<Vec<cel.Reference>> = try cel.parse_refs(src)
+    for r in refs ?? [] { if r.root == id || (r.root == "err" && r.field == Option.Some(id.clone())) { return true } }
+    false
+}
+
+/// `step` of `step.arm`.
+priv fn step_of(when: str) -> str { let p = when.split("."); p[0].clone() }
+
+priv fn step_reads(s: Step, id: str) -> bool {
+    for v in s.args.values() { if reads(v, id) { return true } }
+    for e in [s.expr.clone(), s.key.clone(), s.guard.clone(), s.expect.clone(), s.until.clone()] { if reads(e, id) { return true } }
+    for a in s.arms { if reads(a.expr, id) { return true } }
+    for w in s.when { if step_of(w) == id { return true } }
+    s.after.contains(id) || s.branch == id
+}
+
+/// The steps and outputs that need the step `id`.
+pub fn readers_of(f: Flow, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in f.steps { if s.id != id && step_reads(s, id) { out.push(s.id.clone()) } }
+    for o in f.outputs { if reads(o.expr, id) { out.push("output ${o.name}") } }
+    out
+}
+
+/// `e` when it does not read the step.
+priv fn unless(e: str, id: str) -> str { if reads(e, id) { "" } else { e.clone() } }
+
+/// The flow without a step, and without all that read it.
+pub fn without_step(f: Flow, id: str) -> Flow {
+    let out = f.clone()
+    out.steps = []
+    for x in f.steps {
+        if x.id == id { continue }
+        let s = x.clone()
+        s.after = [a.clone() for a in x.after if a != id]
+        s.when = [w.clone() for w in x.when if step_of(w) != id]
+        s.args = Map.new()
+        for k in x.args.keys() { let v = x.args.lookup(k) ?? ""; if !reads(v, id) { s.args.insert(k.clone(), v) } }
+        s.expr = unless(x.expr, id); s.key = unless(x.key, id); s.guard = unless(x.guard, id); s.expect = unless(x.expect, id); s.until = unless(x.until, id)
+        s.arms = [Arm { name: a.name.clone(), expr: unless(a.expr, id) } for a in x.arms]
+        if s.branch == id { s.branch = "" }
+        out.steps.push(s)
+    }
+    out.outputs = [o.clone() for o in f.outputs if !reads(o.expr, id)]
+    out.layout = [l.clone() for l in f.layout if l.step != id]
+    out
+}
+
+priv fn renamed(src: str, old: str, new: str) -> str {
+    if src.is_empty() { return "" }
+    reflex.compiler.replace_ident(reflex.compiler.replace_ident(src, "err.$old", "err.$new"), old, new)
+}
+
+priv fn other(x: str, old: str, new: str) -> str { if x == old { new.clone() } else { x.clone() } }
+
+/// The flow with another name for a step, everywhere that it is read.
+pub fn with_step_renamed(f: Flow, old: str, new: str) -> Flow {
+    let out = f.clone()
+    out.steps = []
+    for x in f.steps {
+        let s = x.clone()
+        s.id = other(x.id, old, new)
+        s.args = Map.new()
+        for k in x.args.keys() { s.args.insert(k.clone(), renamed(x.args.lookup(k) ?? "", old, new)) }
+        s.expr = renamed(x.expr, old, new); s.key = renamed(x.key, old, new); s.guard = renamed(x.guard, old, new); s.expect = renamed(x.expect, old, new); s.until = renamed(x.until, old, new)
+        s.arms = [Arm { name: a.name.clone(), expr: renamed(a.expr, old, new) } for a in x.arms]
+        s.after = [other(a, old, new) for a in x.after]
+        s.when = [if w.starts_with("$old.") { "$new${w[old.len()..]}" } else { w.clone() } for w in x.when]
+        s.branch = other(x.branch, old, new)
+        out.steps.push(s)
+    }
+    out.outputs = [OutputDef { name: o.name.clone(), expr: renamed(o.expr, old, new), description: o.description.clone() } for o in f.outputs]
+    out.layout = [NodeLayout { step: other(l.step, old, new), x: l.x, y: l.y } for l in f.layout]
+    out
+}
+
+priv fn steps_running(steps: Vec<Step>, old: str, new: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for x in steps { let s = x.clone(); s.body = other(x.body, old, new); out.push(s) }
+    out
+}
+
+/// The flow with its steps that run `old` running `new`. A sub-flow of its own named `old` is what they mean then: no change.
+pub fn with_body_renamed(f: Flow, old: str, new: str) -> Flow {
+    let subs: Vec<SubFlow> = f.subflows.clone() ?? []
+    for d in subs { if d.name == old { return f.clone() } }
+    let out = f.clone()
+    out.steps = steps_running(f.steps, old, new)
+    if f.subflows is .Some(_) {
+        let changed: Vec<SubFlow> = []
+        for d in subs { let x = d.clone(); x.steps = steps_running(d.steps, old, new); changed.push(x) }
+        out.subflows = .Some(changed)
+    }
+    out
+}
+
+/// `a (steps x, y), b (step z)`.
+pub fn callers_text(cs: Vec<FlowCaller>) -> str {
+    std.text.join(["${c.name} (step${if c.steps.len() == 1 { "" } else { "s" }} ${std.text.join(c.steps, ", ")})" for c in cs], ", ")
+}
+
+/// Tags as they are kept: small letters, `_` for `-` and blanks, each once.
+pub fn plain_tags(tags: Vec<str>, field: str) -> Vec<str> fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for x in tags {
+        let t = ""
+        for c in std.text.lower(std.text.trim(x)).chars() { if c.to_u64() == 45 || std.text.is_whitespace(c) { t.push("_") } else { t.push_char(c) } }
+        if t.is_empty() { continue }
+        if !reflex.compiler.valid_id(t) { fail store.refused("/$field: tag '$t' must match [a-z][a-z0-9_]*") }
+        if !out.contains(t) { out.push(t) }
+    }
+    out
+}
+
+/// First `set` in place of what is there, then `add`, then `remove`.
+pub fn retagged(now: Vec<str>, set: Option<Vec<str>>, add: Vec<str>, remove: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = set.clone() ?? now.clone()
+    for t in add { if !all.contains(t) { all.push(t.clone()) } }
+    [t.clone() for t in all if !remove.contains(t)]
+}
