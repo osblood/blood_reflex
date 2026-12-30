@@ -1,0 +1,85 @@
+/// The literals of a request that code knows for certain: numbers, paths, dates. With their kind in their place, two
+/// requests for one task look the same.
+namespace reflex.cache
+
+pub struct Slot {
+    pub start: u64,
+    pub end: u64,
+    pub text: str,
+    /// `int`, `float`, `duration`, `size`, `date`, `path`, `url`, `email`, `host`, `version`, `id`, or `string` for what is in quotes.
+    pub kind: str,
+    pub list: bool = false,
+}
+
+/// The first ones win.
+priv const DETECTORS: [(str, str); 12] = [
+    ("string", "\"[^\"\\n]+\"|`[^`\\n]+`|(?:^|\\s)'[^'\\n]+'"),
+    ("url", r"(?i)\bhttps?://[^\s]+[^\s.,;:!?)]"),
+    ("email", r"(?i)\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"),
+    ("path", r"(?:^|\s)(?:~|\.{1,2})?/[\w.\-/]*[\w\-/]"),
+    ("host", r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"),
+    ("version", r"(?i)\bv?\d+\.\d+\.\d+(?:-[\w.]+)?\b"),
+    ("date", r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?\b"),
+    ("size", r"(?i)\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb|bytes)\b"),
+    ("duration", r"(?i)\b\d+\s*(?:ms|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b|\b\d+[smhdw]\b"),
+    ("id", r"\b(?:[0-9a-f]*\d[0-9a-f]*[a-f][0-9a-f]*|[0-9a-f]*[a-f][0-9a-f]*\d[0-9a-f]*)\b"),
+    ("float", r"\b\d+\.\d+\b"),
+    ("int", r"(?i)\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b"),
+]
+
+priv fn matcher(pattern: str) -> regex.Matcher fails { regex.Refused } { regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true, budget: .Runtime })? }
+
+/// Every place of a pattern, as Rust finds them: the first way that fits, not the longest. A test holds that each pattern
+/// is a good one.
+priv fn places(pattern: str, s: str) -> Vec<(u64, u64)> {
+    let m = matcher(pattern) catch { regex.Refused { .. } => return [] }
+    let out: Vec<(u64, u64)> = []
+    for c in m.captures_all(s) { if c.group(0) is .Some(g) { out.push(g) } }
+    out
+}
+
+/// What stands between two items of an enumeration.
+priv fn is_gap(text: str) -> bool {
+    let t = std.text.lower(std.text.trim(text))
+    t == "," || t == ";" || t == "and" || t == "&" || (t.starts_with(",") && std.text.trim(t[1..]) == "and")
+}
+
+/// The literals in their order. Those of one kind in an enumeration are one.
+pub fn slots(request: str) -> Vec<Slot> {
+    let found: Vec<Slot> = []
+    for (kind, pattern) in DETECTORS {
+        for (from, end) in places(pattern, request) {
+            // Some take the space before them.
+            let start = past_space(request, from)
+            if kind == "id" && end - start < 8 { continue }
+            if found.any({ s => start < s.end && s.start < end }) { continue }
+            found.push(Slot { start, end, text: request[start..end].clone(), kind: kind.clone() })
+        }
+    }
+    found.sort_by() { a, b => a.start.cmp(b.start) }
+    let out: Vec<Slot> = []
+    for s in found {
+        let n = out.len()
+        if n > 0 && out[n - 1].kind == s.kind && is_gap(request[out[n - 1].end..s.start]) {
+            out[n - 1].end = s.end
+            out[n - 1].text = request[out[n - 1].start..s.end].clone()
+            out[n - 1].list = true
+            continue
+        }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// The request with `{kind}` for each literal, `[kind]` for a list, folded.
+pub fn masked(request: str, slots: Vec<Slot>) -> str {
+    let out = ""
+    let last: u64 = 0
+    for s in slots {
+        out.push(request[last..s.start])
+        out.push(if s.list { "[${s.kind}]" } else { "{${s.kind}}" })
+        last = s.end
+    }
+    out.push(request[last..])
+    fold(out)
+}

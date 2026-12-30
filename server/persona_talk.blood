@@ -1,0 +1,194 @@
+/// A talk with the models of a step. When one is slow, the next is asked at the same time and the first answer counts.
+namespace reflex.compose
+
+/// How long an answer may take before the next model is asked too.
+priv const SLOW_NS: u64 = 20000000000
+/// No call is started with less time than this.
+priv const LEAST_NS: u64 = 3000000000
+/// The most of a prompt and an answer in the record of a call.
+priv const MOST_KEPT: u64 = 24000
+
+pub fn cut(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[0..std.text.floor_char_boundary(s, most)]}…" } }
+
+/// The turns so far, and the route that gave the last answer: its provider still has the turns before, so the next one goes
+/// there first and pays only for what is new.
+pub struct Talk { priv turns: Vec<reflex.aimodels.AiChatMessage> = [], priv route: Option<u64> = .None }
+
+priv struct Tried { route: u64, text: Result<str, str>, call: Option<ModelCall> }
+
+/// How long a call may take: its own time, or what is left of the ask.
+pub fn time_for(own_s: u32, now: u64, until: u64) -> u32 fails { Trouble } {
+    if until == 0 { return own_s }
+    let left = if until > now { until - now } else { 0 }
+    if left < LEAST_NS { fail Trouble { text: "the ask's deadline is reached: no new model call is started" } }
+    std.num.min(own_s.to_u64(), left / 1000000000).to_u32()
+}
+
+/// Why an answer cannot be compared with others: it does not say what it took. Free ones do not have to.
+pub fn unmeasured(free: bool, tokens_in: u32, tokens_out: u32, cost: Option<f64>) -> Option<str> {
+    if free { return .None }
+    if tokens_in == 0 || tokens_out == 0 { return .Some("the reply has no usage") }
+    if cost is .None { return .Some("the reply's usage has no cost and the model has no list price") }
+    .None
+}
+
+/// A call that is over, on the trace.
+pub fn tell_call(c: ModelCall, reply: str, shown: str) needs { reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    reflex.trace.note_call(c)
+    let usage: str = if reflex.models.is_ours(c.model) { "own hardware" } else { "${c.input_tokens}+${c.output_tokens} tokens (${c.cached_tokens} cached) · $$${std.text.fmt_f64_fixed(c.cost_usd, 5)}" }
+    let head = "← ${if c.tier.is_empty() { "-" } else { c.tier }} ${c.purpose}: ${if shown.is_empty() { c.model } else { shown }} · ${c.latency_ms} ms · $usage${if c.upstream.is_empty() { "" } else { " via ${c.upstream}" }}"
+    if c.error.is_empty() { reflex.trace.emit("call", "info", head, reply) } else { reflex.trace.emit("call", "error", "$head · FAILED: ${c.error}", c.error) }
+}
+
+/// What the trace shows of a call: only the turns that it has not shown before.
+priv fn shown_of(turns: Vec<reflex.aimodels.AiChatMessage>) -> (str, u64) {
+    let last = turns.len() - 1
+    let before: u64 = 0
+    for t in turns[0..last] { before += t.content.len() }
+    if last == 0 { return (turns[0].content.clone(), 0) }
+    if last == 1 && turns[0].role == "system" { return ("── system ──\n${turns[0].content}\n\n── user ──\n${turns[1].content}", before) }
+    ("(turn ${(turns.len() + 1) / 2} of a conversation, $before chars before it)\n\n${turns[last].content}", before)
+}
+
+/// One call. An answer that was cut off, that has no text, or that does not say what it cost is an error.
+priv fn attempt(tier: reflex.models.Tier, route: u64, what: str, turns: Vec<reflex.aimodels.AiChatMessage>, json: bool) -> Tried
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let r = tier.routes[route].clone()
+    let (user, before) = shown_of(turns)
+    reflex.trace.emit("call", "info", "→ ${tier.label} $what: calling ${r.shown()} (${user.len()} chars new, $before cached)", user)
+    let most = tier.most_tokens(4096)
+    let began = std.sys.Clock.now()
+    let secs = time_for(tier.timeout_s, began, reflex.trace.Asking.ask().until_ns) catch { Trouble { text } => return Tried { route, text: .Err("${tier.label} $what: $text"), call: .None } }
+    let got = reflex.models.ask(reflex.models.Question { route: r.name.clone(), turns: turns.clone(), max_tokens: most, temperature: tier.temperature, top_p: tier.top_p, thinking: store.word(tier.thinking), json, timeout_s: secs })
+    let call = ModelCall { purpose: what.clone(), model: r.name.clone(), tier: tier.label.clone(), latency_ms: ((std.sys.Clock.now() - began) / 1000000).to_u32(), request: cut(user, MOST_KEPT) }
+    let text: Result<str, str> = match got {
+        .Err(e) => .Err(e),
+        .Ok(a) => {
+            call.model = reflex.models.model_of(a.call)
+            call.input_tokens = a.call.input_tokens
+            call.output_tokens = a.call.output_tokens
+            call.cached_tokens = a.call.cached_tokens
+            call.response = cut(a.text, MOST_KEPT)
+            call.upstream = a.call.upstream.clone()
+            // hero_router says what a call cost, and else its lists do. What it says to be 0 and is on no list is 0.
+            call.cost_usd = if a.call.cost_usd > 0.0 { a.call.cost_usd } else { reflex.models.cost_of([call.model.clone(), r.name.clone()], call.input_tokens, call.output_tokens) ?? a.call.cost_usd }
+            let free = r.name == "fast" || r.name == "fastprompt" || reflex.models.is_ours(call.model) || reflex.models.is_ours(r.name)
+            let why = unmeasured(free, call.input_tokens, call.output_tokens, .Some(call.cost_usd))
+            // Some models think when they were told not to. The answer is what comes after.
+            let parts = a.text.split("</think>")
+            let said = parts[parts.len() - 1].clone()
+            if why is .Some(w) { .Err(w) } else if a.finish_reason == "length" { .Err("the reply hit max_tokens ($most) and was cut off") } else if std.text.trim(said).is_empty() { .Err("no text") } else { .Ok(said) }
+        }
+    }
+    let out: Result<str, str> = match text { .Ok(t) => .Ok(t), .Err(e) => { call.error = "${tier.label} $what: $e"; .Err(call.error.clone()) } }
+    tell_call(call, match out { .Ok(t) => t.clone(), .Err(_) => "" }, r.shown())
+    Tried { route, text: out, call: .Some(call) }
+}
+
+/// The routes in this order until one answers. After `slow_ns` without an answer the next starts beside it.
+priv fn race(answers: std.sync.Channel<Tried>, tier: reflex.models.Tier, what: str, turns: Vec<reflex.aimodels.AiChatMessage>, order: Vec<u64>, json: bool, slow_ns: u64, mut calls: Vec<ModelCall>) -> Result<(u64, str), str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    let won: Option<(u64, str)> = .None
+    let errors: Vec<str> = []
+    scope {
+        let out = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let next: u64 = 0
+        let going: u64 = 0
+        while won is .None {
+            if going == 0 {
+                if next == order.len() { break }
+                let route = order[next]
+                out.push_linear(fork { let _ = std.sync.Channel.send(answers, attempt(tier, route, what, turns, json)) })
+                next += 1
+                going += 1
+            }
+            // With no model left to ask there is nothing to do but wait.
+            let wait: u64 = if next < order.len() { slow_ns } else { 3600000000000 }
+            match std.sync.Channel.recv_timeout(answers, wait) {
+                .Ok(t) => {
+                    going -= 1
+                    if t.call is .Some(c) { calls.push(c.clone()) }
+                    match t.text { .Ok(x) => { won = .Some((t.route, x.clone())) }, .Err(e) => errors.push(e.clone()) }
+                },
+                .Err(_) => if next < order.len() {
+                    let route = order[next]
+                    reflex.trace.warn("round", "$what: no answer after ${slow_ns / 1000000000} s, asking ${tier.routes[route].name} in parallel, the first reply wins")
+                    out.push_linear(fork { let _ = std.sync.Channel.send(answers, attempt(tier, route, what, turns, json)) })
+                    next += 1
+                    going += 1
+                },
+            }
+        }
+        for t in move out { std.tasks.Task.cancel(move t) }
+    }
+    match won { .Some(w) => .Ok(w), .None => .Err(std.text.join(errors, "; ")) }
+}
+
+/// One turn: what is new is added, and the answer. When nobody answers, the talk is as it was.
+pub fn converse(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, what: str, mut talk: Talk, system: str, user: str, json: bool) -> str
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    converse_after(mut calls, tier, what, mut talk, system, user, json, SLOW_NS)?
+}
+
+pub fn converse_after(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, what: str, mut talk: Talk, system: str, user: str, json: bool, slow_ns: u64) -> str
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    if tier.routes.is_empty() { fail Trouble { text: "${tier.label} $what: the tier has no model" } }
+    if talk.turns.is_empty() && !system.is_empty() { talk.turns.push(reflex.models.system(system)) }
+    talk.turns.push(reflex.models.user(user))
+    let order: Vec<u64> = []
+    if talk.route is .Some(r) { order.push(r) }
+    for i in 0..tier.routes.len() { if !order.contains(i) { order.push(i) } }
+    let a = reflex.trace.Asking.ask()
+    a.step = "${tier.label} $what"
+    let answers: std.sync.Channel<Tried> = std.sync.Channel.unbounded()
+    let got = provide { reflex.trace.Asking.For(a) } { race(answers, tier, what, talk.turns, order, json, slow_ns, mut calls) }
+    std.sync.Channel.release(move answers)
+    match got {
+        .Ok(w) => { talk.turns.push(reflex.models.assistant(w.1)); talk.route = .Some(w.0); w.1.clone() },
+        .Err(e) => { let _ = talk.turns.try_pop(); fail Trouble { text: e } },
+    }
+}
+
+/// One question on its own.
+pub fn chat(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, what: str, user: str, json: bool) -> str
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let talk = Talk {}
+    converse(mut calls, tier, what, mut talk, "", user, json)?
+}
+
+/// Where the object that starts at `from` ends, by its braces.
+priv fn object_end(s: str, from: u64) -> Option<u64> {
+    let deep: u64 = 0
+    let quoted = false
+    let i = from
+    while i < s.len() {
+        let b = std.text.byte(s, i)
+        if quoted { if b == 92 { i += 1 } else if b == 34 { quoted = false } }
+        else if b == 34 { quoted = true }
+        else if b == 123 || b == 91 { deep += 1 }
+        else if b == 125 || b == 93 { deep -= 1; if deep == 0 { return .Some(i + 1) } }
+        i += 1
+    }
+    .None
+}
+
+/// The first JSON object in an answer. What a model writes before or after it does not matter.
+pub fn json_object(what: str, text: str) -> std.json.Value fails { Trouble } {
+    let bad = false
+    for i in 0..text.len() {
+        if std.text.byte(text, i) != 123 { continue }
+        if object_end(text, i) is .Some(z) {
+            let v: Option<std.json.Value> = try std.json.Value.parse(text[i..z])
+            if v is .Some(x) { return x.clone() }
+        }
+        bad = true
+    }
+    fail Trouble { text: "$what: ${if bad { "bad JSON" } else { "no JSON object in the reply" }}: ${std.json.encode(first_chars(text, 300))}" }
+}
+
+pub fn text_at(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }

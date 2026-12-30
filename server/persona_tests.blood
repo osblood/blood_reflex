@@ -1,0 +1,253 @@
+/// Asking as a persona: the library, the lints, the choice of services, the talk with models, and all of it with made-up ones.
+namespace reflex.compose
+
+/// The outside world of a test. A flow with `bad` in it does not check.
+priv layer Ground.Told: Ground {
+    fn services() -> Result<Vec<Here>, str> { .Ok([Here { name: "hero_proc", status: "healthy", domains: ["jobs", "logs"] }, Here { name: "hero_db", status: "inactive", error: "off", domains: ["kvs"] }]) }
+    fn interface(module: str, domain: str) -> Result<str, str> { .Ok("# $module\n$module.$domain.job_list(sid: str) -> [str]  # all jobs\n") }
+    fn check(doc: str) -> Result<reflex.check.CheckResult, str> {
+        if !doc.contains("bad") { return .Ok(reflex.check.CheckResult { valid: true }) }
+        .Ok(reflex.check.CheckResult { diagnostics: [reflex.check.Diagnostic { code: .CELUNKNOWNVAR, severity: .Error, message: "unknown bad", line: 2, suggestion: "good" }] })
+    }
+    fn references(request: str, live: Vec<str>) -> (Vec<FlowReference>, str) { ([], "\n\n# Before\n\nnone") }
+}
+
+/// Answers from a list, in order; a model named `slow` never answers in time.
+priv layer reflex.models.Models.Listed(answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>): reflex.models.Models needs { std.sys.Clock } {
+    fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> {
+        asked.with { mut l => l.push(a.clone()) }
+        if a.name == "slow" { std.sys.Clock.sleep(std.time.Duration { ns: 400000000 }); return .Ok(reflex.aimodels.AiChatResult { call: reflex.models.record_of("slow"), text: "late" }) }
+        if a.name == "broken" { return .Err("broken") }
+        let admin = a.messages[0].content.contains("select_system") || a.messages[0].content.contains("\"services\"")
+        let text = if admin { "{\"services\": []}" } else { answers.with { mut l => if l.is_empty() { "" } else { let t = l[0].clone(); l = l[1..].to_vec(); t } } }
+        let r = reflex.models.record_of(a.name)
+        r.input_tokens = 10
+        r.output_tokens = 5
+        r.cost_usd = 0.001
+        .Ok(reflex.aimodels.AiChatResult { call: r, text })
+    }
+    fn rerank(a: reflex.aimodels.AiRerankArgs) -> Result<reflex.aimodels.AiRerankResult, str> { .Err("no") }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> { .Err("no") }
+    fn known(name: str) -> Option<bool> { .Some(true) }
+    fn chain(name: str) -> Vec<str> { [name.clone()] }
+    fn step(profile: str, step: reflex.ai_profile.AiStepName) -> Result<reflex.ai_profile.AiStepResolved, str> {
+        .Ok(reflex.ai_profile.AiStepResolved { profile: "p", step, models: [if store.word(step).starts_with("escalate") { "strong" } else { "small" }], merge: .First, thinking: .Low, rounds: 2, passes: 1, timeout_s: 9 })
+    }
+    fn prices() -> Result<Map<str, (f64, f64)>, str> { .Err("no") }
+}
+
+priv fn asked_with(q: PersonaArgs, a: reflex.trace.Ask, said: Vec<str>) -> (PersonaResult, Vec<reflex.aimodels.AiChatArgs>) needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<TraceEvent> = std.sync.Channel.unbounded()
+    let answers = std.sync.Mutex.new(said.clone())
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let kept = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let out = in_world(q, a, book, lines, answers, asked, kept)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move answers)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    std.sync.Channel.release(move lines)
+    (out, std.sync.Mutex.into_inner(move asked))
+}
+
+priv fn in_world(q: PersonaArgs, a: reflex.trace.Ask, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<TraceEvent>, answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>, kept: std.sync.Mutex<reflex.Kept>) -> PersonaResult needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    provide { reflex.Router.At(rpcbin.router()), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(a), Ground.Told, reflex.models.Models.Listed(answers, asked) } { run_persona(q) }
+}
+
+priv const PICK: str = "{\"parts\": [{\"text\": \"list the jobs\", \"module\": \"hero_proc\", \"domains\": [\"jobs\"]}]}"
+priv const GOOD: str = "```hflow\nflow a \"t\"\nn = hero_proc.jobs.job_list(sid='x')\noutput n\n```"
+priv const BAD: str = "flow a \"t\"\nbad = 1\noutput bad"
+
+test "a request becomes a flow: choose, write, repair" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (r, asked) = asked_with(PersonaArgs { request: "list the jobs" }, reflex.trace.Ask {}, [PICK, BAD, GOOD])
+        assert r.status == .Valid && r.error == ""
+        assert r.parts.len() == 1 && r.writer == "draft" && r.attempts.len() == 2 && r.attempts[0].errors == ["line 2: CEL_UNKNOWN_VAR: unknown bad"]
+        assert r.flow.starts_with("flow a") && !r.offered_domains.contains("hero_db.kvs") && r.offered_domains.contains("hero_proc.jobs")
+        // The admin check, the choice, the draft and one repair.
+        assert r.calls.len() == 4 && r.input_tokens == 40 && r.profile == "p"
+        let fix = asked[asked.len() - 1].clone()
+        // The repair is a turn of the same talk: what came before is as it was sent.
+        assert fix.messages.len() == 4 && fix.messages[0].role == "system" && fix.messages[2].content == BAD && fix.messages[3].content.contains("the line is: bad = 1\n  suggestion: good")
+        assert fix.messages[0].content.contains("## hero_proc.jobs") && fix.messages[0].content.ends_with("# Before\n\nnone")
+    }
+}
+
+test "a stronger model starts again when the first does not get there" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (r, asked) = asked_with(PersonaArgs { request: "list the jobs" }, reflex.trace.Ask {}, [PICK, BAD, BAD, GOOD])
+        assert r.status == .Valid && r.writer == "escalate" && r.attempts.len() == 3
+        let last = asked[asked.len() - 1].clone()
+        assert last.name == "strong" && last.messages.len() == 2
+        // Prose twice is not a flow, at every step.
+        let (n, _) = asked_with(PersonaArgs { request: "x" }, reflex.trace.Ask {}, [PICK, "I cannot.", "I cannot.", "No.", "No.", "No.", "No."])
+        assert n.status == .Never && n.attempts.len() == 0
+    }
+}
+
+test "what cannot be done ends before a flow is written" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        assert asked_with(PersonaArgs {}, reflex.trace.Ask {}, []).0.error == "request is empty"
+        assert asked_with(PersonaArgs { request: "x", persona: "nobody" }, reflex.trace.Ask {}, []).0.error.starts_with("no persona \"nobody\"; there are: ")
+        let fenced = reflex.trace.Ask { fence: reflex.trace.Fence { services: ["hero_code"] } }
+        let (r, asked) = asked_with(PersonaArgs { request: "x" }, fenced, [])
+        assert r.status == .Unavailable && asked.is_empty() && r.error.ends_with("inside the services this ask may reach")
+        let late = asked_with(PersonaArgs { request: "x" }, reflex.trace.Ask { until_ns: 1 }, [PICK]).0
+        assert late.status == .Error && late.error == "intent select: the ask's deadline is reached: no new model call is started"
+        // The value that the run needs is not in the request.
+        let open = "flow a \"t\"\ninput repo: string\nn = hero_proc.jobs.job_list(sid=repo)\noutput n"
+        let (o, _) = asked_with(PersonaArgs { request: "x", runs_next: .Some(true) }, reflex.trace.Ask {}, [PICK, open, "# again\n$open"])
+        assert o.status == .Error && o.error.starts_with("can't continue: I cannot figure out which repo to use") && o.attempts.len() == 2
+    }
+}
+
+test "the judge sends a flow back" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let no = "{\"ok\": false, \"reason\": \"too few\", \"fix\": \"add more\"}"
+        let (r, asked) = asked_with(PersonaArgs { request: "x", expect: "all" }, reflex.trace.Ask {}, [PICK, GOOD, no, GOOD])
+        // The same flow comes back, so it runs and its outcome is judged.
+        assert r.status == .Valid && r.verdicts.len() == 1 && !r.verdicts[0].ok && r.attempts[0].errors == ["verifier: too few"]
+        assert asked[asked.len() - 1].messages[3].content.starts_with("# The verifier says this file does not do what the person expects\n\ntoo few\n\nWhat to change: add more")
+    }
+}
+
+priv fn talks(slow_ns: u64) -> (str, Vec<ModelCall>, u64) needs { std.sys.Clock, std.tasks.Tasks } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<TraceEvent> = std.sync.Channel.unbounded()
+    let answers = std.sync.Mutex.new(["hello <think>x</think>first"].to_vec())
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let kept = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let began = std.sys.Clock.now()
+    let out = talk_in(slow_ns, book, lines, answers, asked, kept)
+    let ms = (std.sys.Clock.now() - began) / 1000000
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move answers)
+    let _ = std.sync.Mutex.into_inner(move asked)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    std.sync.Channel.release(move lines)
+    (out.0.clone(), out.1.clone(), ms)
+}
+priv fn talk_in(slow_ns: u64, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<TraceEvent>, answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>, kept: std.sync.Mutex<reflex.Kept>) -> (str, Vec<ModelCall>) needs { std.sys.Clock, std.tasks.Tasks } {
+    let tier = reflex.models.Tier { step: .Draft, label: "draft", routes: [reflex.models.Route { name: "broken" }, reflex.models.Route { name: "slow" }, reflex.models.Route { name: "small" }] }
+    let calls: Vec<ModelCall> = []
+    let talk = Talk {}
+    let text: str = provide { reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Listed(answers, asked) } {
+        converse_after(mut calls, tier, "draft", mut talk, "", "hi", false, slow_ns) catch { Trouble { text } => "failed: $text" }
+    }
+    (text, calls)
+}
+
+test "a slow model does not hold up the next one" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (text, calls, _) = talks(50000000)
+        assert text == "first" && calls.len() == 2 && calls[0].error == "draft draft: broken" && calls[1].model == "small"
+    }
+}
+
+test "the first JSON object counts" {
+    let v = json_object("v", "{\"ok\": true, \"reason\": \"a } b\"}\nWe need JSON. {not json} {\"ok\": false}")?
+    assert v.get("ok")?.as_bool() == Option.Some(true)
+    assert json_object("s", "Here:\n```json\n{\"parts\": [1, {\"a\": 2}]}\n```")?.get("parts")?.len() == 2
+    assert (try { json_object("x", "none")?; "" } catch { Trouble { text } => text }) == "x: no JSON object in the reply: \"none\""
+    assert (try { json_object("x", "{broken")?; "" } catch { Trouble { text } => text }).contains("bad JSON")
+}
+
+test "the library is as it should be" {
+    let all = personas()?
+    assert all.len() >= 5 && module_in(modules()?, "hero_collab") is .None
+    let dev = persona("code_developer")?
+    assert menu(dev).starts_with("## hero_code\n") && menu(dev).contains("\n- jobs: ")
+    assert rules()?.contains("hero_code.collections") && user_notes([PersonaPart { module: "hero_code", domains: ["collections"] }]).contains("list")
+    let db = with_system(dev, ["hero_db"])?
+    assert menu(db).contains("- system: [admin of hero_db itself] ")
+    assert persona("")?.modules.len() == modules()?.len()
+}
+
+test "a page that is wrong is refused" {
+    let m = parse_module("x.md", "x", "## x\n\nwhat it\ndoes\n\n- a\n  - one\n- b\n  - two\n")?
+    assert m.description == "what it does" && m.domains.len() == 2 && m.domains[1].purposes == ["two"]
+    for t in ["## y\n\nd\n- a\n  - p\n", "## x\n", "## x\n\nd\n", "## x\n\nd\n- a\n", "## x\n\nd\n- a\n  - p\n- a\n  - q\n", "## x\n\n- a\n  - p\n", "## x\n\nd\n  - p\n", "## x\n\nd\n- a\n  - p\nUI:\n"] {
+        assert (try { parse_module("x.md", "x", t)?; false } catch { Trouble { .. } => true })
+    }
+    let r = parse_rules("i.md", m, "\n## a\n\nrule one\n\n> tell\n\n## b\nrule two\n")?
+    assert r.lookup("x.a") == Option.Some("rule one\n\n> tell") && r.lookup("x.b") == Option.Some("rule two")
+    for t in ["intro\n## a\nr\n", "## c\nr\n", "## a\n\n## b\nr\n", "## a\nr\n## a\ns\n"] { assert (try { parse_rules("i.md", m, t)?; false } catch { Trouble { .. } => true }) }
+}
+
+test "prompts have a place for each value" {
+    assert fill("t", "a {{x}} {{Y}} b", [("x", "1")])? == "a 1 {{Y}} b"
+    assert (try { fill("t", "a {{x}}", [])?; false } catch { Trouble { .. } => true }) && (try { fill("t", "a", [("x", "1")])?; false } catch { Trouble { .. } => true })
+}
+
+test "neighbours in one service are one part, and a fence hides domains" {
+    let parts: Vec<PersonaPart> = [PersonaPart { text: t.clone(), module: "hero_proc", domains: ["jobs"] } for t in ["a", "b", "c", "d", "e", "f"]]
+    parts.push(PersonaPart { text: "g", module: "hero_db", domains: ["kvs"] })
+    parts.push(PersonaPart { text: "h", module: "hero_proc", domains: ["logs"] })
+    let m = merge_neighbours(parts)
+    assert m.len() == 3 && m[0].text == "a; b; c; d; e; f" && m[0].domains == ["jobs"]
+    let f: Vec<Vec<str>> = [["hero_proc/jobs/service_logs", "hero_db/kvs/*"]]
+    assert domain_in_fence("hero_proc", "jobs", f) && !domain_in_fence("hero_proc", "logs", f) && domain_in_fence("hero_code", "repos", f) && domain_in_fence("hero_proc", "logs", [["hero_proc/*"]])
+    let p = PersonaInfo { name: "t", modules: [PersonaModule { name: "hero_broker_ai", domains: [PersonaDomain { name: "chat" }] }, PersonaModule { name: "hero_router", domains: [PersonaDomain { name: "aimodels" }, PersonaDomain { name: "catalog" }] }] }
+    let s = live(p, .None, reflex.trace.Fence {}, .Some(reflex.catalog.ai_services("")))
+    assert s.modules.len() == 1 && s.modules[0].domains.len() == 1 && s.modules[0].domains[0].name == "catalog"
+}
+
+test "a service that does not run is named" {
+    let parts: Vec<PersonaPart> = [PersonaPart { module: "a", domains: ["x"] }, PersonaPart { module: "b", domains: ["y"] }, PersonaPart { module: "c", domains: ["z"] }]
+    let why = not_running(parts, [Here { name: "a", status: "healthy", domains: ["q"] }, Here { name: "b", status: "inactive", error: "off", seen: .Some(5) }]) ?? ""
+    assert why.contains("a runs, but does not serve a.x (it serves: q); b is not running on this machine (hero_router status: inactive, error: off, last healthy at 5 (unix seconds)); c is not loaded")
+}
+
+test "a domain that is named by its text" {
+    let m = PersonaModule { name: "p", domains: [PersonaDomain { name: "jobs", purposes: ["read the log lines of one job"] }, PersonaDomain { name: "logs", purposes: ["search, count and follow"] }] }
+    assert domain_named(m, "logs: search") == "logs" && domain_named(m, "read the log lines of one job") == "jobs" && domain_named(m, "search, count") == "logs" && domain_named(m, "else") == "else"
+}
+
+test "a flow in an answer" {
+    assert extract("```hflow\nflow a \"t\"\n```")? == "flow a \"t\"\n" && extract("```\nflow a \"t\"\n```\n\n```hflow\nflow b \"u\"\n```")? == "flow a \"t\"\n\nflow b \"u\"\n"
+    assert extract("Here is it:\n\nflow a \"t\"\nx = 1")? == "flow a \"t\"\nx = 1\n" && !starts_as_flow(extract("I can't fix this.")?) && starts_as_flow("# c\nflow a\n")
+}
+
+test "what the checker takes but is not what was asked" {
+    let doc = "ranked = counts.sortBy(c, -c.n)\noutput top = ranked.slice(0, 5)\n"
+    assert top_n_cuts_ties(doc, "top 5. Ties are shown") == Option.Some("slice(0, 5)") && top_n_cuts_ties(doc, "top 5") is .None
+    assert top_n_cuts_ties("top = ranked.filter(r, size(ranked.filter(o, o.n > r.n)) < count)\noutput top = top.slice(0, 20)\n", "ties are shown") is .None
+    let w = "input date: string = 'x'\ncutoff = int(timestamp('2026-11-18T00:00:00Z')) - 5\noutput since = date\n"
+    assert window_start_is_an_input(w) == Option.Some(("since", "date")) && window_start_is_an_input(w.replace("since = date", "since = cutoff")) is .None
+    assert unix_literals("since = 1792195200\nn = 100", "logs") == ["1792195200"] && unix_literals("o = f(id: '1712345678')", "order 1712345678").is_empty()
+    let paged = "flow a \"x\"\ndone = loop p(page=1) until item.last < 100\n\nflow p \"one\"\ninput page: int\nres = s.d.list(req={page=page})\noutput page = page + 1\n"
+    assert pages_one_by_one(paged) && !pages_one_by_one(paged.replace("= loop", "= each"))
+    let each = "flow a \"x\"\nper = each issues -> c(issue=item)\n\nflow c \"comments\"\nnums = lists.range(1, 21)\npages = each nums -> cp(page=item)\n"
+    assert pages_per_item(each) && !pages_per_item(each.replace("nums = lists.range(1, 21)", "nums = 1"))
+}
+
+priv fn flow_with(d: str) -> str { "flow p \"P\"\n\ninput $d\n\nps = a.b.c(x=1)\noutput ps\n" }
+
+test "a made-up default is not a value" {
+    for d in ["''", "\"\"", "'default'", "'<collection>'", "'your_collection'", "0"] { assert made_up(d, "List my slides") }
+    assert !made_up("'talks'", "x") && !made_up("'default'", "in the default collection")
+    assert made_up_inputs(flow_with("collection: string = ''"), "x") == ["collection"] && made_up_inputs(flow_with("collection?: string = ''"), "x").is_empty()
+    assert unfed_inputs(flow_with("repos: [string]")) == ["repos"] && unfed_inputs(flow_with("repos: [string] = ['a']")).is_empty()
+}
+
+test "a writer that repeats itself is stuck" {
+    let a = error_key(["line 3: unknown 'item' (at offset 0)"])
+    assert a == error_key(["line 3: unknown 'item' (at offset 7)"])
+    let seen: Vec<(str, str)> = [("flow a\nx = 1", a.clone())]
+    assert stuck(seen, "flow a\nx = 1\n", a) == Option.Some("the same file again") && stuck(seen, "flow a\nx = 2", a) is .None
+    seen.push(("flow a\nx = 2", a.clone()))
+    assert stuck(seen, "flow a\nx = 3", a) == Option.Some("the same errors a third time")
+}
+
+test "a no without a change is judged again" {
+    assert unexplained(Verdict {}) && !unexplained(Verdict { fix: "remove" }) && !unexplained(Verdict { ok: true }) && demotes_entry(Verdict { fix: "x" }) && !demotes_entry(Verdict {})
+    assert asks_no_change("The flow correctly implements it. No changes are necessary.") && !asks_no_change("Change the filter") && !asks_no_change("")
+}
+
+test "the time and the calls of a flow" {
+    assert now_text(1792281600) == "2026-10-18T00:00:00Z (Sunday)"
+    assert calls_in("r = hero_x.issue.issue_list(req={a='b'})\nn = size(r)\nl = hero_proc.jobs.logs (req=1)\n").len() == 2
+    assert method_of("a.b.c(sid: str) -> X") == Option.Some(("a", "b")) && method_of("# a.b.c(") is .None && method_of("Job = {sid: string}") is .None
+    assert unmeasured(false, 10, 5, .None) is .Some(_) && unmeasured(false, 0, 5, .Some(0.1)) is .Some(_) && unmeasured(true, 0, 0, .None) is .None
+    assert time_for(300, 0, 0)? == 300 && time_for(300, 0, 60000000000)? == 60
+}

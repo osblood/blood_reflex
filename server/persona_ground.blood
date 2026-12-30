@@ -1,0 +1,70 @@
+/// What who writes a flow needs from outside: which services run here, how they are called, the checker, and flows of before.
+namespace reflex.compose
+
+/// A service as hero_router sees it.
+pub struct Here { pub name: str, pub status: str, pub error: str = "", pub seen: Option<i64> = .None, pub domains: Vec<str> = [] }
+
+pub service Ground {
+    fn services() -> Result<Vec<Here>, str>
+    /// The methods and types of a domain, as `interface.hflow`.
+    fn interface(module: str, domain: str) -> Result<str, str>
+    /// Nothing of the flow is saved but its plan.
+    fn check(doc: str) -> Result<reflex.check.CheckResult, str>
+    /// Flows that were made here for requests like this one, and what the writer is told of them.
+    fn references(request: str, live: Vec<str>) -> (Vec<FlowReference>, str)
+}
+
+/// Who asks, within the fence of the ask.
+pub fn asker() -> reflex.catalog.Caller needs { rpcbin.Caller, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } {
+    let who = reflex.catalog.caller()
+    let f = reflex.trace.Asking.ask().fence
+    who.read_only = f.read_only
+    who.services = f.services.clone()
+    who.methods = f.methods.clone()
+    if f.sealed { who.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
+    who
+}
+
+/// The checker for who asks.
+pub fn check_text(doc: str) -> reflex.check.CheckResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let r = reflex.define.read_script(.Hflow, doc) catch { reflex.define.Misshapen { lines } => return reflex.check.unreadable(lines) }
+    let who = asker()
+    let peer = reflex.check.router_at()?
+    let got: Result<reflex.check.CheckResult, rpcbin.Fault> = try {
+        provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { reflex.check.check_as(reflex.define.document_of(r.flow), true, false, who)? }
+    }
+    reflex.close_at(peer)
+    let out = got?
+    reflex.check.put_places(doc, r.places, mut out)
+    out
+}
+
+pub layer Ground.Live: Ground
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking }
+{
+    fn services() -> Result<Vec<Here>, str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
+        let r: Result<Vec<reflex.router_persona.ServiceEntry>, rpcbin.Fault> = try { provide { reflex.router_persona.ServicesCalls.Remote(peer) } { reflex.router_persona.ServicesCalls.service_list()? } }
+        reflex.close_at(peer)
+        match r {
+            .Ok(all) => .Ok([Here { name: s.service_id.clone(), status: store.word(s.status), error: s.error.clone(), seen: match s.last_seen_healthy_at { .Some(t) => .Some(t.secs), .None => .None }, domains: s.domains.clone() } for s in all]),
+            .Err(e) => .Err("hero_router services.list: ${e.text}"),
+        }
+    }
+    fn interface(module: str, domain: str) -> Result<str, str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
+        let r: Result<str, rpcbin.Fault> = try { provide { reflex.router_persona.CodegenCalls.Remote(peer) } { reflex.router_persona.CodegenCalls.hflow_interface(reflex.router_persona.CodegenArgs { r#service: module.clone(), domain: .Some(domain.clone()) })? } }
+        reflex.close_at(peer)
+        match r {
+            .Ok(t) => .Ok(t),
+            .Err(e) => { let why = "$module.$domain codegen.hflow_interface: ${e.text}"; .Err(if e.code == -32602 { "$module.$domain is not served by hero_router (the module does not run here): $why" } else { why }) },
+        }
+    }
+    fn check(doc: str) -> Result<reflex.check.CheckResult, str> {
+        let r: Result<reflex.check.CheckResult, rpcbin.Fault> = try check_text(doc)
+        match r { .Ok(c) => .Ok(c), .Err(e) => .Err("check: ${e.text}") }
+    }
+    fn references(request: str, live: Vec<str>) -> (Vec<FlowReference>, str) { ([], "") }
+}

@@ -1,0 +1,115 @@
+/// A written flow gets inputs in place of the values that a request gave.
+namespace reflex.cache
+
+/// A value of a request that becomes an input.
+pub struct Lifted {
+    pub name: str,
+    /// As hflow writes it.
+    pub kind: str,
+    pub value: std.json.Value,
+    pub secret: bool = false,
+}
+
+/// Whether what is at `at` is a sign of a word. False at the end.
+priv fn word_at(s: str, at: u64) -> bool { at < s.len() && is_word(s.decode_char(at).c) }
+
+/// `name` in place of each `old` that stands behind `=`, `,`, a bracket or a space, and is not the start of a longer word.
+priv fn swap_plain(line: str, old: str, name: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let d = line.decode_char(i)
+        let next = i + d.len
+        out.push_char(d.c)
+        i = next
+        let opens = d.c == '=' || d.c == ',' || d.c == '(' || d.c == '[' || std.text.is_whitespace(d.c)
+        if opens && line[next..].starts_with(old) && !word_at(line, next + old.len()) { out.push(name); i = next + old.len() }
+    }
+    out
+}
+
+/// `[a, b]` of the texts in a list, each in this quote.
+priv fn quoted_list(items: buf<std.json.Value>, quote: str) -> str {
+    let out: Vec<str> = []
+    for i in 0..items.len() { if items[i].as_str() is .Some(s) { out.push("$quote$s$quote") } }
+    "[${std.text.join(out, ", ")}]"
+}
+
+priv fn swapped(line: str, a: Lifted) -> str {
+    match a.value {
+        .Str { value } => if value.is_empty() { line.clone() } else { line.replace("\"$value\"", a.name).replace("'$value'", a.name) },
+        .Number { value } => swap_plain(line, value.text, a.name),
+        .Bool { value } => swap_plain(line, if value { "true" } else { "false" }, a.name),
+        .List { items } => if items.len() == 0 { line.clone() } else { line.replace(quoted_list(items, "\""), a.name).replace(quoted_list(items, "'"), a.name) },
+        _ => line.clone(),
+    }
+}
+
+/// As a default is written here: only `'` is escaped.
+priv fn default_of(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => "'${value.replace("'", "\\'")}'",
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(if items[i] is .Str { value } { "'${value.replace("'", "\\'")}'" } else { items[i].encode() }) }
+            "[${std.text.join(out, ", ")}]"
+        },
+        .Number { .. } | .Bool { .. } => v.encode(),
+        _ => "''",
+    }
+}
+
+priv fn starts_flow(line: str) -> bool { std.text.trim_start(line).starts_with("flow ") }
+/// These options of a step take a number that is written there, not an input.
+priv fn is_option(line: str) -> bool { let t = std.text.trim_start(line); t.starts_with("parallel ") || t.starts_with("max ") || t.starts_with("timeout ") }
+
+/// The name in `input NAME: …`.
+priv fn input_name(rest: str) -> str {
+    let n: u64 = 0
+    while n < rest.len() && rest.byte(n) != ':' && rest.byte(n) != '=' && rest.byte(n) != ' ' { n += 1 }
+    std.text.trim(rest[0..n])
+}
+
+/// The flow with an input for each value, and the name of the input where the value was. Only in the main flow: a helper
+/// flow has no such input. Nothing when a value is not in the flow.
+pub fn lift_inputs(hflow: str, args: Vec<Lifted>) -> Option<str> {
+    if args.is_empty() { return .Some(hflow.clone()) }
+    let lines = hflow.lines()
+    let head: u64 = 0
+    while head < lines.len() && !starts_flow(lines[head]) { head += 1 }
+    if head == lines.len() { return .None }
+
+    let there: Set<str> = Set.new()
+    let at = head + 1
+    for i in head + 1..lines.len() {
+        let t = std.text.trim(lines[i])
+        if t.is_empty() || t.starts_with("#") { continue }
+        if !t.starts_with("input ") { break }
+        let _ = there.insert(input_name(t[6..]))
+        at = i + 1
+    }
+    let split = at
+    while split < lines.len() && !starts_flow(lines[split]) { split += 1 }
+    let body: Vec<str> = [l.clone() for l in lines[at..split]]
+
+    let inputs: Vec<str> = []
+    for a in args {
+        if there.contains(a.name) { continue }
+        let found = false
+        for i in 0..body.len() {
+            if is_option(body[i]) { continue }
+            let next = swapped(body[i], a)
+            if next != body[i] { body[i] = next; found = true }
+        }
+        if !found { return .None }
+        inputs.push(if a.secret { "input ${a.name}: ${a.kind}" } else { "input ${a.name}: ${a.kind} = ${default_of(a.value)}" })
+    }
+
+    let out: Vec<str> = [l.clone() for l in lines[0..at]]
+    if !inputs.is_empty() {
+        if !std.text.trim(lines[at - 1]).is_empty() { out.push("") }
+        for i in inputs { out.push(i.clone()) }
+    }
+    for part in [std.text.join(body, "\n"), std.text.join([l.clone() for l in lines[split..]], "\n")] { if !part.is_empty() { out.push(part.clone()) } }
+    .Some("${std.text.join(out, "\n")}\n")
+}

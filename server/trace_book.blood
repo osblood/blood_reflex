@@ -99,6 +99,20 @@ pub layer Trace.In(book: std.sync.Mutex<Book>, lines: std.sync.Channel<reflex.co
     fn forget() -> u64 { book.with { mut b => let n = b.events.len() - b.gone; b.events = []; b.gone = 0; b.bytes = 0; n } }
 }
 
+/// What the flows of an ask may call. It is only ever made tighter.
+pub struct Fence {
+    pub read_only: bool = false,
+    /// None named: all.
+    pub services: Vec<str> = [],
+    /// Lists of globs, and each list must let a call through.
+    pub methods: Vec<Vec<str>> = [],
+    /// No data of a run may reach a model. It changes no right.
+    pub sealed: bool = false,
+}
+
+/// Something that came out within limits holds for this caller only.
+pub fn Fence.limited(f: Fence) -> bool { f.read_only || !f.services.is_empty() || !f.methods.is_empty() }
+
 /// What the work that goes on now belongs to, for everything below it.
 pub struct Ask {
     /// "" outside a trace.
@@ -111,6 +125,11 @@ pub struct Ask {
     pub step_model: str = "",
     /// Under what the requests to models are kept.
     pub step: str = "",
+    pub fence: Fence = Fence {},
+    /// The flow that is written is run right after, with no inputs.
+    pub will_run: bool = false,
+    /// By the clock that only goes on: no call of a model goes past it. 0 is no end.
+    pub until_ns: u64 = 0,
 }
 
 pub shareable service Asking { fn ask() -> Ask }

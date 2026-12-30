@@ -1,0 +1,158 @@
+/// The text work of the cache: what makes two requests the same, and the key of an entry. Only code, no model.
+namespace reflex.cache
+
+/// Bent quotes made straight.
+pub fn straight(s: str) -> str { s.replace("\u{2018}", "'").replace("\u{2019}", "'").replace("\u{201c}", "\"").replace("\u{201d}", "\"") }
+
+priv fn one_spaced(s: str) -> str { std.text.join(std.text.split_whitespace(s), " ") }
+
+/// Without `.`, `?`, `!` and spaces at its end.
+priv fn unstopped(s: str) -> str {
+    let n = s.len()
+    while n > 0 && (s.byte(n - 1) == '.' || s.byte(n - 1) == '?' || s.byte(n - 1) == '!' || s.byte(n - 1) == ' ') { n -= 1 }
+    s[0..n].clone()
+}
+
+/// Two spellings of one text are the same here: small letters, straight quotes, single spaces, no stop at the end.
+pub fn fold(s: str) -> str { unstopped(one_spaced(std.text.lower(straight(s)))) }
+
+/// The parts of a text that have only signs of which `keep` is true.
+priv fn parts_of(s: str, keep: std.text.Char -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for c in s.chars() {
+        if keep(c) { now.push_char(c); continue }
+        if !now.is_empty() { out.push(now); now = "" }
+    }
+    if !now.is_empty() { out.push(now) }
+    out
+}
+
+/// Words that say nothing when two requests are compared.
+priv const FILLER: [str; 49] = [
+    "the", "and", "for", "that", "which", "who", "with", "are", "was", "were", "is", "of", "in", "on", "to", "a", "an", "or", "it", "its", "be", "by", "at", "as", "from", "this", "those",
+    "these", "them", "they", "their", "each", "every", "all", "any", "give", "show", "tell", "list", "please", "me", "what", "how", "many", "much", "do", "does", "did", "have",
+]
+
+priv fn content_words(s: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let words = parts_of(std.text.lower(s)) { c => std.text.is_alphanumeric(c) || c == '_' || c == '-' || c == '/' }
+    for w in words {
+        if w.len() < 2 || w == "has" { continue }
+        let filler = false
+        for f in FILLER { if f == w { filler = true } }
+        if !filler { let _ = out.insert(w.clone()) }
+    }
+    out
+}
+
+/// A number, or a name with `_` or `/`.
+priv fn is_literal(w: str) -> bool {
+    for i in 0..w.len() { let c = w.byte(i); if (c >= '0' && c <= '9') || c == '_' || c == '/' { return true } }
+    false
+}
+
+/// Whether `request` asks what `stored` asked in other words: seven of ten words are in both, and no number or name is in
+/// one of them only. A second question of the same turn shares the question of the person, but not this.
+pub fn same_ask(stored: str, request: str) -> bool {
+    let a = content_words(stored)
+    let b = content_words(request)
+    if a.len() == 0 || b.len() == 0 { return false }
+    let shared: u64 = 0
+    for w in a.items_view() { if b.contains(w) { shared += 1 } else if is_literal(w) { return false } }
+    for w in b.items_view() { if !a.contains(w) && is_literal(w) { return false } }
+    let least: f32 = 0.7
+    shared.to_f32() / (a.len() + b.len() - shared).to_f32() >= least
+}
+
+priv const POLITE_START: [str; 20] = [
+    "could you please ", "would you please ", "can you please ", "i would like to ", "please, ", "please ", "pls, ", "pls ", "could you ", "would you ", "can you ", "will you ",
+    "i want to ", "i need to ", "hello, ", "hello ", "hey, ", "hey ", "hi, ", "hi ",
+]
+priv const POLITE_END: [str; 8] = [", thank you", " thank you", ", thanks", " thanks", ", please", " please", ", pls", " pls"]
+
+priv fn is_word(c: u32) -> bool { c == '_' || regex.is_word_scalar(c) }
+
+/// How far what starts at `at` keeps its capitals: a text in quotes, a URL or a path. Nothing when nothing does.
+priv fn kept_until(s: str, at: u64) -> Option<u64> {
+    let c = s.byte(at)
+    if c == '"' || c == '`' {
+        let i = at + 1
+        while i < s.len() && s.byte(i) != c && s.byte(i) != '\n' { i += 1 }
+        return if i < s.len() && s.byte(i) == c && i > at + 1 { .Some(i + 1) } else { .None }
+    }
+    let i = at
+    let url = false
+    if c == 'h' {
+        let rest: view str = s[at..]
+        i = if rest.starts_with("https://") { at + 8 } else if rest.starts_with("http://") { at + 7 } else { return .None }
+        url = true
+    } else if c == '~' || c == '.' || c == '/' { i = at + 1 } else { return .None }
+    let start = i
+    while i < s.len() {
+        let d = s.decode_char(i)
+        let x = d.c
+        let more = if url { !(std.text.is_whitespace(x) || x == ',' || x == ';' || x == ')' || x == '>' || x == ']') } else { is_word(x) || x == '.' || x == '/' || x == '-' }
+        if !more { break }
+        i += d.len
+    }
+    if i > start { .Some(i) } else { .None }
+}
+
+/// Small letters, but not where a capital counts.
+priv fn lower_kept(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) < 128 && kept_until(s, i) is .Some(end) {
+            out.push(std.text.lower(s[from..i]))
+            out.push(s[i..end])
+            from = end
+            i = end
+        } else { i += 1 }
+    }
+    out.push(std.text.lower(s[from..]))
+    out
+}
+
+priv fn has_two_words(s: str) -> bool { std.text.split_whitespace(s).len() >= 2 }
+
+/// Without one polite wrapping, when enough is left. Nothing when there is none.
+priv fn less_polite(s: str) -> Option<str> {
+    let low = std.text.lower(s)
+    for p in POLITE_START { if low.starts_with(p) { let rest = std.text.trim_start(s[p.len()..]); if has_two_words(rest) { return .Some(rest) } } }
+    for p in POLITE_END { if low.ends_with(p) { let rest = std.text.trim_end(s[0..s.len() - p.len()]); if has_two_words(rest) { return .Some(rest) } } }
+    .None
+}
+
+/// The form in which a request is looked up: spaces, quotes, stops and politeness do not count, and capitals only in
+/// quotes, URLs and paths.
+pub fn normalize_prompt(raw: str) -> str {
+    let clean = ""
+    for c in raw.chars() {
+        if c == 0x200b || c == 0x200c || c == 0x200d || c == 0xfeff { continue }
+        if c == 0x2018 || c == 0x2019 { clean.push("'") }
+        else if c == 0x201c || c == 0x201d { clean.push("\"") }
+        else if c == 0x2013 || c == 0x2014 { clean.push("-") }
+        else { clean.push_char(c) }
+    }
+    let spaced = one_spaced(clean)
+    for stop in [",", ".", "?", "!", ":", ";"] { spaced = spaced.replace(" $stop", stop) }
+    let s = unstopped(std.text.trim(lower_kept(spaced)))
+    while less_polite(s) is .Some(x) { s = x }
+    unstopped(s)
+}
+
+pub fn sha(s: str) -> str { let h = std.crypto.Sha256.new(); h.update(std.bytes.of_str(s)); rpcbin.hex(h.finish()) }
+
+/// The general form with the kind of each argument in place of its name, folded: what two requests for one task share.
+pub fn typed_canonical(canonical: str, sig: Vec<CacheArg>) -> str {
+    fold(filled(canonical) { name =>
+        let out = "{$name}"
+        for a in sig { if a.name == name { let slot = role_slot(store.word(a.role)); out = if a.list { "[$slot]" } else { "{$slot}" }; break } }
+        out
+    })
+}
+
+pub fn cache_key(ns: str, canonical: str, sig: Vec<CacheArg>) -> str { sha("$ns\n${typed_canonical(canonical, sig)}") }

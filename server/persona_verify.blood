@@ -1,0 +1,105 @@
+/// A model judges a flow, or what it returned, against what was asked.
+namespace reflex.compose
+
+/// The most of an output that the judge sees.
+priv const MOST_OUTPUT: u64 = 8000
+
+/// A no without a change to make: 8 of 10 of those were wrong.
+pub fn unexplained(v: Verdict) -> bool { !v.ok && std.text.trim(v.fix).is_empty() }
+
+/// Whether a no counts against the entry of the cache that the flow came from.
+pub fn demotes_entry(v: Verdict) -> bool { !v.ok && !unexplained(v) }
+
+/// "No changes are needed" beside a no: the judge contradicts itself, and a writer would send the same flow again.
+pub fn asks_no_change(fix: str) -> bool {
+    let f = std.text.lower(fix)
+    let said: Vec<str> = ["no change", "nothing to change", "no modification", "no fix is needed", "no fix needed", "no fix is required", "correctly implements"]
+    for s in said { if f.contains(s) { return true } }
+    false
+}
+
+/// The lines of the methods that a flow calls, as their service explains them: what one leaves out needs no filter.
+pub fn called_methods(flow: str) -> str needs { Ground } {
+    let calls = calls_in(flow)
+    let texts: Map<str, str> = Map.new()
+    for (m, d, _) in calls {
+        if texts.contains("$m.$d") { continue }
+        match Ground.interface(m, d) { .Ok(t) => { let _ = texts.insert("$m.$d", t) }, .Err(_) => return "" }
+    }
+    let lines: Vec<str> = []
+    for (m, d, name) in calls {
+        for l in std.text.lines(texts.lookup("$m.$d") ?? "") { let t = std.text.trim(l); if t.starts_with("$m.$d.$name(") { lines.push(t); break } }
+    }
+    if lines.is_empty() { return "" }
+    "# The methods this flow calls\n\nTheir signatures and what each one returns, from the service's own domain file. A method that already leaves something out (\"never pull requests\") needs no filter for it.\n\n```\n${std.text.join(lines, "\n")}\n```"
+}
+
+priv fn judge(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, request: str, expect: str, flow: str, outcome: str) -> Verdict
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let stage: str = if outcome.is_empty() { "flow" } else { "outcome" }
+    let user = fill("verify.md", PROMPT_VERIFY, [
+        ("request", request.clone()), ("expect", expect.clone()), ("flow", std.text.trim_end(flow)), ("methods", called_methods(flow)),
+        ("outcome", if outcome.is_empty() { "(The flow has not run yet: judge the flow itself.)" } else { outcome.clone() }),
+    ])?
+    let v = json_object("verifier $stage", chat(mut calls, tier, "verify $stage", user, true)?)?
+    let ok = match v.get_view("ok") { .Some(x) => x.as_bool() ?? false, .None => false }
+    let fix = text_at(v, "fix")
+    reflex.trace.emit("verdict", if ok { "info" } else { "warn" }, "verifier on the $stage: ${if ok { "ok" } else { "NOT ok" }} — ${text_at(v, "reason")}", if v.get_view("fix") is .Some(_) { "change: $fix" } else { "" })
+    let out = Verdict { stage: stage.clone(), ok, reason: std.text.trim(text_at(v, "reason")), fix: std.text.trim(fix), model: if calls.is_empty() { "" } else { calls[calls.len() - 1].model.clone() } }
+    if !ok && asks_no_change(out.fix) {
+        reflex.trace.info("verdict", "the verifier on the $stage said no but asked for no change: taken as ok")
+        out.ok = true
+        out.reason = "${out.reason} (said no, but asked for no change: ${out.fix})"
+    }
+    out
+}
+
+/// What counts after a no without a change was judged again.
+pub fn settle(first: Verdict, again: Result<Verdict, str>) -> Verdict needs { reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    match again {
+        .Ok(v) => {
+            reflex.trace.emit("verdict", if v.ok { "info" } else { "warn" }, "unexplained refusal (${first.reason}) judged again: ${if v.ok { "ok, the outcome passes" } else { "refused again" }}",
+                "first: NOT ok, no change named — ${first.reason}\nsecond: ${if v.ok { "ok" } else { "NOT ok" }} — ${v.reason}")
+            v.clone()
+        },
+        .Err(e) => { reflex.trace.warn("verdict", "re-judge of an unexplained refusal failed: $e"); first.clone() },
+    }
+}
+
+/// One verdict. A no on an outcome that names no change gets a second look, by another model when there is one.
+priv fn judge_once(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, request: str, expect: str, flow: str, outcome: str) -> Verdict
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let first = judge(mut calls, tier, request, expect, flow, outcome)?
+    if outcome.is_empty() || !unexplained(first) { return first }
+    let again: Result<Verdict, str> = try { .Ok(judge(mut calls, reflex.models.other_model_first(tier), request, expect, flow, outcome)?) } catch { Trouble { text } => .Err(text) }
+    settle(first, again)
+}
+
+/// Judges the flow, and what it returned when `outcome` is not "". With more passes most of them decide, and as many yes as
+/// no is a no. A sealed request never shows a model what came back.
+pub fn verify(mut calls: Vec<ModelCall>, request: str, expect: str, flow: str, outcome: str) -> Verdict
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let shown: str = if reflex.trace.Asking.ask().fence.sealed { "" } else { outcome }
+    let tier = reflex.models.step_tier(.Verify)
+    if tier.passes <= 1 { return judge_once(mut calls, tier, request, expect, flow, shown)? }
+    let got: Vec<Verdict> = []
+    let errors: Vec<str> = []
+    for _ in 0..tier.passes { try { got.push(judge_once(mut calls, tier, request, expect, flow, shown)?) } catch { Trouble { text } => errors.push(text) } }
+    if got.is_empty() { fail Trouble { text: std.text.join(errors, "; ") } }
+    let yes: u64 = 0
+    for v in got { if v.ok { yes += 1 } }
+    let ok = yes * 2 > got.len()
+    reflex.trace.info("verdict", "${got.len()} judges on the ${if shown.is_empty() { "flow" } else { "outcome" }}: $yes yes, ${got.len() - yes} no → ${if ok { "ok" } else { "NOT ok" }}")
+    for v in got { if v.ok == ok { let out = v.clone(); out.reason = "${v.reason} ($yes of ${got.len()} judges said yes)"; return out } }
+    got[0].clone()
+}
+
+/// What the judge sees of a run.
+pub fn outcome_section(status: str, error: str, schema: str, data: str) -> str {
+    if status != "succeeded" { return "# The run did not succeed ($status)\n\n$error" }
+    let d: str = if data.len() > MOST_OUTPUT { "${data[0..std.text.floor_char_boundary(data, MOST_OUTPUT)]}\n… (cut)" } else { data.clone() }
+    "# What the run returned\n\nThe output types:\n\n```\n$schema\n```\n\nThe output (JSON):\n\n```json\n$d\n```"
+}

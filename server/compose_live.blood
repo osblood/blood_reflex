@@ -1,11 +1,27 @@
 /// What the domain `compose` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.compose
 
-pub layer ComposeApi.Live: ComposeApi needs { reflex.trace.Trace } {
+/// The persona of a call, with what it asks for in place of the active profile.
+priv fn as_persona(req: PersonaArgs) -> PersonaResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models }
+{
+    let a = reflex.trace.Asking.ask()
+    a.trace = reflex.trace.Trace.begin("persona")
+    a.profile = std.text.trim(req.profile)
+    a.step_model = std.text.trim(req.model ?? "")
+    let name = a.trace.clone()
+    let out = provide { reflex.trace.Asking.For(a) } { provide { Ground.Live } { run_persona(req) } }
+    reflex.trace.Trace.end(name)
+    out
+}
+
+pub layer ComposeApi.Live: ComposeApi
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models }
+{
     fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { rpcbin.not_made("compose_scoped")? }
     fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { rpcbin.not_made("compose_bench_prompts")? }
-    fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { rpcbin.not_made("compose_personas")? }
-    fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { rpcbin.not_made("compose_persona")? }
+    fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { personas() catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } } }
+    fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { as_persona(req) }
     fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { rpcbin.not_made("compose_verify")? }
     fn compose_ask(req: AskArgs) -> AskResult fails { rpcbin.Fault } { rpcbin.not_made("compose_ask")? }
     fn compose_trace(req: TraceArgs) -> TracePage fails { rpcbin.Fault } { reflex.trace.Trace.page(req) }

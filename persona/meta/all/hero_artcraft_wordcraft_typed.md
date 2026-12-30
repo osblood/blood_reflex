@@ -1,0 +1,57 @@
+## hero_artcraft_wordcraft_typed
+
+Word processor: create a document or open an uploaded one and edit it directly, like an office app. Type and select text, find and replace, format characters and paragraphs, use styles and themes, lay out pages, add tables, pictures, charts and equations, build contents and footnotes, track changes and comment, and save as DOCX, ODT, RTF, HTML, Markdown, PDF or PNG.
+
+- typed_wordcraft
+  - start here: create a new document, open a file or import an uploaded one, list and find open documents, and close them
+  - save or download the document as DOCX, ODT, RTF, HTML, Markdown, PDF, text or PNG, render a page as a picture, and count its words
+  - only the document itself; to change what is in it use the typed_wordcraft_ editing domains
+- typed_wordcraft_text
+  - type text at the cursor, new paragraphs, line, page and column breaks, delete characters or words, and insert special characters (dash, ©, ™, nonbreaking space)
+  - move the cursor (by character, word, line, paragraph, page, start or end) and select a word, sentence, line, paragraph, range, the n-th match of some text, or everything
+- typed_wordcraft_edit
+  - undo and redo, cut, copy and paste (also as plain text or from the clipboard list), and copy formatting with the format painter
+  - find, find next and replace all across the document, and go to a page, bookmark or heading
+  - read the document text, one paragraph, the selection or the page layout, and replace the whole text at once
+- typed_wordcraft_char
+  - character formatting of the selection: font, size, bold, italic, underline, strikethrough, colour, highlight, caps, sub/superscript, spacing, effects, change case and clear formatting
+  - install, list and remove your own font files
+- typed_wordcraft_para
+  - paragraph formatting: alignment, indents, line and paragraph spacing, borders, shading, tabs, keep together and page break before
+  - bullet, numbered and multilevel lists, list levels and restarting numbers; apply Normal or Heading 1-3, move or sort paragraphs
+- typed_wordcraft_styles
+  - create, change, rename, delete, list and apply styles, copy styles from another document, inspect which styles and direct formatting apply
+  - document design: theme, theme colours and fonts, style sets, watermark, page colour and page borders
+- typed_wordcraft_page
+  - page layout per section: margins, orientation, paper size, columns, section breaks, vertical alignment, line numbers, hyphenation and page number format
+  - header and footer settings (different first page, odd and even, link to previous, distance); their content is written in typed_wordcraft_insert
+- typed_wordcraft_insert
+  - add new things at the cursor: page break, blank or cover page, table, picture, icon, shape, text box, chart, SmartArt, WordArt, equation, symbol, date, drop cap, signature line
+  - hyperlinks, bookmarks, cross-references, fields, document properties, headers, footers and page numbers, and text from another file
+  - only inserting; to change a table use typed_wordcraft_table, a picture or shape typed_wordcraft_drawing, a chart, SmartArt or equation typed_wordcraft_graphics
+- typed_wordcraft_table
+  - edit an existing table: add or delete rows and columns, merge and split cells, select cells, rows or columns
+  - table styles, borders, shading, cell alignment and margins, column width, row height, autofit, repeat header row, sort, formulas, and convert between text and table
+- typed_wordcraft_drawing
+  - change pictures already in the document: size, crop, brightness and colour, effects, transparency, remove background, border, style, alt text, replace or reset
+  - shapes, text boxes, canvases and WordArt: fill, outline, effects, change shape; and arrange objects: wrap text, position, rotate, align, bring forward or send back, group and ungroup
+- typed_wordcraft_graphics
+  - edit equations: type in them, add fractions, roots and symbols, display or inline, numbering
+  - edit SmartArt (items, layout, colours) and charts (type, data, title, legend, data labels), and draw or erase ink with pen, pencil and highlighter
+- typed_wordcraft_outline
+  - heading levels and the Outline view: promote, demote, move headings up or down, expand, collapse and show levels
+  - field codes: show codes, change a field's code, lock, unlock or unlink fields, go to the next field; update all fields is in typed_wordcraft_references
+- typed_wordcraft_references
+  - table of contents, table of figures and index (insert, update, remove), footnotes and endnotes, captions, citations, sources and bibliography, and update all fields
+  - mail merge: recipients, merge fields, address block, greeting line, preview and finish, envelopes and labels
+- typed_wordcraft_review
+  - comments (add, reply, edit, resolve, delete, list) and tracked changes (turn on, accept, reject, list, markup), compare or combine two documents, restrict editing
+  - spelling and grammar issues and suggestions, dictionary, thesaurus, language, word count
+  - macros, AutoCorrect, keyboard and ribbon customisation, command search, and attaching templates
+- typed_wordcraft_view
+  - how the document is shown: print, web, draft, outline and read mode, zoom, one or multiple pages, ruler, gridlines, formatting marks, dark mode, focus and full screen
+  - show or hide the navigation, styles, comments and accessibility panes, split the window, and read the text aloud
+- typed_wordcraft_file
+  - document file settings: properties and author, password, protection, versions and recovery, autosave, privacy, options, accessibility check and compatibility
+  - export a PDF or page PNG with options, print, templates; and content controls (text, check box, drop-down, date picker) for forms
+  - to create, open, save or download a document use typed_wordcraft

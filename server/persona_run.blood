@@ -1,0 +1,213 @@
+/// A request asked as a persona becomes one checked flow: choose the services, see that they run, write, check, repair.
+namespace reflex.compose
+
+/// The persona as it can be served now, and what runs here. Nothing when none of its services does; `out.error` says so.
+priv fn live_persona(mut out: PersonaResult) -> Option<(PersonaInfo, Option<Vec<Here>>)>
+    needs { Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } fails { Trouble }
+{
+    if std.text.trim(out.request).is_empty() { fail Trouble { text: "request is empty" } }
+    let here: Option<Vec<Here>> = match Ground.services() { .Ok(l) => .Some(l), .Err(_) => .None }
+    let p = live_now(persona(out.persona)?, here)
+    if p.modules.is_empty() {
+        out.error = "none of the services of persona ${p.name} runs on this machine${if reflex.trace.Asking.ask().fence.services.is_empty() { "" } else { " inside the services this ask may reach" }}"
+        return .None
+    }
+    .Some((p, here))
+}
+
+priv fn live_now(p: PersonaInfo, here: Option<Vec<Here>>) -> PersonaInfo needs { reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } {
+    let f = reflex.trace.Asking.ask().fence
+    let ai: Option<reflex.catalog.AiServices> = if f.sealed { .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) } else { .None }
+    live(p, here, f, ai)
+}
+
+/// The services of a persona that run here.
+pub fn live_modules(name: str) -> Vec<str> needs { Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } fails { Trouble } {
+    let here: Option<Vec<Here>> = match Ground.services() { .Ok(l) => .Some(l), .Err(_) => .None }
+    [m.name.clone() for m in live_now(persona(name)?, here).modules]
+}
+
+priv fn offers(p: PersonaInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in p.modules { for d in m.domains { out.push("${m.name}.${d.name}") } }
+    out
+}
+
+priv struct Chosen { parts: Result<Vec<PersonaPart>, str>, system: Vec<str>, calls: Vec<ModelCall>, refs: (Vec<FlowReference>, str) }
+
+priv fn choose(tier: reflex.models.Tier, p: PersonaInfo, request: str) -> (Result<Vec<PersonaPart>, str>, Vec<ModelCall>)
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    let calls: Vec<ModelCall> = []
+    let r: Result<Vec<PersonaPart>, str> = try { .Ok(select(mut calls, tier, p, request)?) } catch { Trouble { text } => .Err(text) }
+    (r, calls)
+}
+
+priv fn choose_system(tier: reflex.models.Tier, offered: Vec<str>, request: str) -> (Vec<str>, Vec<ModelCall>)
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    let calls: Vec<ModelCall> = []
+    let r: Vec<str> = select_system(mut calls, tier, offered, request) catch { Trouble { text } => { reflex.trace.warn("select", "admin check: $text"); [] } }
+    (r, calls)
+}
+
+/// Three things at the same time: the services, whether one of them is to be managed itself, and flows of before.
+priv fn choose_all(tier: reflex.models.Tier, p: PersonaInfo, offered: Vec<str>, request: str, with_references: bool) -> Chosen
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    scope {
+        let a = fork { choose(tier, p, request) }
+        let b = fork { choose_system(tier, offered, request) }
+        let refs: (Vec<FlowReference>, str) = if with_references { references_for(request, [m.name.clone() for m in p.modules]) } else { ([], "") }
+        let (parts, calls) = std.tasks.Task.join_ok(move a)
+        let (system, more) = std.tasks.Task.join_ok(move b)
+        let all = calls.clone()
+        for c in more { all.push(c.clone()) }
+        Chosen { parts, system, calls: all, refs }
+    }
+}
+
+pub fn references_for(request: str, live: Vec<str>) -> (Vec<FlowReference>, str) needs { Ground, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let r = Ground.references(request, live)
+    let ms = (std.sys.Clock.now() - began) / 1000000
+    if !r.0.is_empty() { reflex.trace.info("references", "${r.0.len()} reference flow(s) in $ms ms: ${std.text.join(["${x.kind} ${x.name} (${std.text.fmt_f64_fixed(x.score.to_f64(), 2)})" for x in r.0], ", ")}") }
+    r
+}
+
+/// The parts of the request with their services, in `out`. Whether they all run here; if not, `out.error` says which not. Also
+/// what the writer is told of flows of before.
+priv fn select_into(mut out: PersonaResult, p: PersonaInfo, here: Option<Vec<Here>>, with_references: bool) -> (bool, str)
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net } fails { Trouble }
+{
+    let began = std.sys.Clock.now()
+    out.offered_domains = offers(p)
+    let tier = reflex.models.step_tier(.Intent)
+    reflex.trace.info("select", "persona ${p.name}: selecting the domains (one step${if tier.passes > 1 { ", ${tier.passes} passes" } else { "" }}) for: ${first_chars(out.request, 300)}")
+    let offered: Vec<str> = match here { .Some(l) => [s.name.clone() for s in l if s.status == "healthy"], .None => [m.name.clone() for m in system_pages()?] }
+    let c = choose_all(tier, p, offered, out.request, with_references)
+    for x in c.calls { out.calls.push(x.clone()) }
+    out.system_services = c.system.clone()
+    out.references = c.refs.0.clone()
+    let parts = c.parts.clone()
+    if !c.system.is_empty() {
+        reflex.trace.info("select", "an admin action on ${std.text.join(c.system, ", ")}: selecting again with their system domains")
+        let q = live_now(with_system(persona(out.persona)?, c.system)?, here)
+        out.offered_domains = offers(q)
+        let (again, calls) = choose(tier, q, out.request)
+        for x in calls { out.calls.push(x.clone()) }
+        parts = again.clone()
+    }
+    out.select_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    match parts { .Ok(x) => { out.parts = x.clone() }, .Err(e) => { reflex.trace.error("select", e); fail Trouble { text: e.clone() } } }
+    reflex.trace.info("select", "${out.parts.len()} part(s): ${std.text.join(["${x.text} → ${x.module}.${std.text.join(x.domains, "+")}" for x in out.parts], " | ")}")
+    let bad: Option<str> = match Ground.services() { .Ok(l) => not_running(out.parts, l), .Err(e) => .Some(e) }
+    out.select_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    if bad is .Some(e) { reflex.trace.error("select", "not available: $e"); out.error = e; return (false, "") }
+    (true, c.refs.1.clone())
+}
+
+/// All that the writer is told: the domains, flows of before, what the person wants, and what this flow may not do.
+priv fn brief(mut out: PersonaResult, w: Wish, before: str) -> str needs { Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } fails { Trouble } {
+    let began = std.sys.Clock.now()
+    let (base, n) = context(out.parts, out.request)?
+    out.context_chars = n.to_u32()
+    out.context_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    base.push(before)
+    let expect = std.text.trim(w.expect)
+    if !expect.is_empty() { base.push("\n\n# The expected outcome (what the person counts as a correct result)\n\n$expect") }
+    let inputs = std.text.trim(w.inputs)
+    if !inputs.is_empty() {
+        base.push("\n\n# Inputs the flow must declare\n\nThe flow MUST declare exactly these inputs, with these defaults, and read them (`in.<name>` or the bare name) wherever the request's values are used. Never write those values as literals in the steps: the flow is run again later with other values.\n\n```\n$inputs\n```")
+    }
+    let f = reflex.trace.Asking.ask().fence
+    if !f.services.is_empty() { base.push("\n\n# Services\n\nThis flow may call ONLY methods of these services: ${std.text.join(f.services, ", ")}. Any other is refused by the check (SERVICE_NOT_ALLOWED).") }
+    for m in f.methods {
+        base.push("\n\n# Methods\n\nFor the services named here, the flow may call ONLY these methods (`service/domain/method`, `*` = any): ${std.text.join(m, ", ")}. Any other method of those services is refused by the check (SERVICE_NOT_ALLOWED).")
+    }
+    if f.sealed {
+        base.push("\n\n# Sealed\n\nThis flow is sealed: no data it reads may reach a model. It may NOT call any AI service (${std.text.join(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES")).entries(), ", ")}): such a call is refused by the check (AI_SERVICE_SEALED). Read the data from the services that hold it and return it as it is; never summarise, classify or rewrite it with a model.")
+    }
+    if f.read_only {
+        base.push("\n\n# Read only\n\nThis flow runs with no person to approve it: it may call ONLY methods that read. Any method that creates, changes, starts, stops, restarts or deletes something is refused by the check (MUTATING_NOT_ALLOWED). When the request cannot be done by reading, write the flow that reads what is needed (for example, what would be changed) and nothing more.")
+    }
+    let feedback = std.text.trim(w.feedback)
+    if !feedback.is_empty() { base.push("\n\n# A previous flow for this request ran, but its outcome was wrong\n\n```\n${w.previous}```\n\nThe verifier said: $feedback\n\nWrite a new flow that gets it right.") }
+    base
+}
+
+priv fn draft_into(mut out: PersonaResult, w: Wish, before: str) -> PersonaStatus
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net } fails { Trouble }
+{
+    let base = brief(mut out, w, before)?
+    let began = std.sys.Clock.now()
+    let r: Result<PersonaStatus, str> = try { .Ok(draft_all(base, w, mut out)?) } catch { Trouble { text } => .Err(text) }
+    out.draft_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    match r { .Ok(s) => s, .Err(e) => fail Trouble { text: e } }
+}
+
+priv fn run_into(mut out: PersonaResult, w: Wish) -> PersonaStatus
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net } fails { Trouble }
+{
+    let .Some((p, here)) = live_persona(mut out)? else { return .Unavailable }
+    let (runs, before) = select_into(mut out, p, here, !w.select_only)?
+    if !runs { return .Unavailable }
+    if w.select_only { return .Valid }
+    draft_into(mut out, w, before)?
+}
+
+priv fn started(persona: str, request: str) -> PersonaResult needs { reflex.models.Models, reflex.trace.Asking } {
+    let a = reflex.trace.Asking.ask()
+    let profile: str = if !a.profile.is_empty() { a.profile.clone() } else { match reflex.models.Models.step("", .Draft) { .Ok(s) => s.profile.clone(), .Err(_) => "" } }
+    PersonaResult { persona: persona.clone(), request: request.clone(), status: .Error, trace_id: a.trace.clone(), profile }
+}
+
+/// The time it took and what its calls used in all.
+priv fn ended(mut out: PersonaResult, r: Result<PersonaStatus, str>, began: u64) needs { std.sys.Clock } {
+    match r { .Ok(s) => { out.status = s }, .Err(e) => { out.status = .Error; out.error = e.clone() } }
+    for c in out.calls { out.input_tokens += c.input_tokens; out.cached_tokens += c.cached_tokens; out.output_tokens += c.output_tokens; out.cost_usd += c.cost_usd }
+    out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+}
+
+priv fn wish_of(q: PersonaArgs) -> Wish { Wish { expect: q.expect.clone(), fixes: std.num.min(q.fixes, 5), previous: q.previous.clone(), feedback: q.feedback.clone(), inputs: q.inputs.clone(), select_only: q.select_only ?? false } }
+
+/// Never an error of the call: what went wrong is in the answer, with the calls that were made.
+pub fn run_persona(q: PersonaArgs) -> PersonaResult
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let began = std.sys.Clock.now()
+    let out = started(q.persona, q.request)
+    reflex.trace.info("profile", "running on AI profile ${out.profile}")
+    let a = reflex.trace.Asking.ask()
+    a.will_run = q.runs_next ?? false
+    let r: Result<PersonaStatus, str> = try { provide { reflex.trace.Asking.For(a) } { .Ok(run_into(mut out, wish_of(q))?) } } catch { Trouble { text } => .Err(text) }
+    ended(mut out, r, began)
+    out
+}
+
+/// Only the services and domains of a request.
+pub fn choose_parts(q: PersonaArgs) -> PersonaResult
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let began = std.sys.Clock.now()
+    let out = started(q.persona, q.request)
+    let r: Result<PersonaStatus, str> = try { .Ok(run_into(mut out, Wish { select_only: true })?) } catch { Trouble { text } => .Err(text) }
+    ended(mut out, r, began)
+    out
+}
+
+/// The flow for parts that are chosen already. Also what the request leaves open, when that is why there is none.
+pub fn draft_parts(q: PersonaArgs, parts: Vec<PersonaPart>, refs: (Vec<FlowReference>, str)) -> (PersonaResult, Option<str>)
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let began = std.sys.Clock.now()
+    let out = started(q.persona, q.request)
+    out.parts = parts.clone()
+    out.references = refs.0.clone()
+    let w = wish_of(q)
+    w.select_only = false
+    let r: Result<PersonaStatus, str> = if parts.is_empty() { .Err("no parts: nothing was chosen to draft with") } else { try { .Ok(draft_into(mut out, w, refs.1)?) } catch { Trouble { text } => .Err(text) } }
+    ended(mut out, r, began)
+    let open: Option<str> = if r is .Err(e) { if e.starts_with(UNRESOLVED) { .Some(e[UNRESOLVED.len()..].clone()) } else { .None } } else { .None }
+    (out, open)
+}

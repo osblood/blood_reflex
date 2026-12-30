@@ -1,0 +1,144 @@
+/// Texts with `{name}` in them: filling them in, and reading the values back out of a request that has the same words.
+namespace reflex.cache
+
+/// Where the names in brackets are: from `{` to behind `}`.
+priv fn names_at(t: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) != '{' { i += 1; continue }
+        let j = i + 1
+        while j < t.len() && ((t.byte(j) >= 'a' && t.byte(j) <= 'z') || t.byte(j) == '_' || (j > i + 1 && std.text.is_ascii_digit(t.byte(j)))) { j += 1 }
+        if j > i + 1 && j < t.len() && t.byte(j) == '}' { out.push((i, j + 1)); i = j + 1 } else { i += 1 }
+    }
+    out
+}
+
+pub fn placeholders(t: str) -> Vec<str> { [t[p.0 + 1..p.1 - 1].clone() for p in names_at(t)] }
+
+/// The text with what `f` gives for each name, brackets and all.
+pub fn filled(t: str, f: str -> str) -> str {
+    let out = ""
+    let last: u64 = 0
+    for p in names_at(t) {
+        out.push(t[last..p.0])
+        out.push(f(t[p.0 + 1..p.1 - 1].clone()))
+        last = p.1
+    }
+    out.push(t[last..])
+    out
+}
+
+/// A name without a value stays.
+pub fn substitute(t: str, vals: Map<str, str>) -> str { filled(t) { n => vals.lookup(n) ?? "{$n}" } }
+/// Other names, all at once.
+pub fn renamed(t: str, names: Map<str, str>) -> str { filled(t) { n => "{${names.lookup(n) ?? n}}" } }
+
+/// A piece of a wording.
+priv enum Piece {
+    /// At least so many spaces, and as many as there are.
+    Space { least: u64 },
+    Word { signs: Vec<std.text.Char> },
+    /// At least one sign, and no more than needed.
+    Any,
+    /// Stops, as many as there are.
+    Stops,
+}
+
+priv fn folded(s: str) -> Vec<std.text.Char> { [std.text.fold_char(c) for c in s.chars()] }
+
+/// The words between two names: any spaces between them.
+priv fn put_literal(lit: str, mut out: Vec<Piece>) {
+    if lit.is_empty() { return () }
+    let words = std.text.split_whitespace(straight(lit))
+    if words.is_empty() { out.push(.Space { least: 1 }); return () }
+    out.push(.Space { least: if std.text.trim_start(lit).len() < lit.len() { 1 } else { 0 } })
+    for i in 0..words.len() {
+        if i > 0 { out.push(.Space { least: 1 }) }
+        out.push(.Word { signs: folded(words[i]) })
+    }
+    out.push(.Space { least: if std.text.trim_end(lit).len() < lit.len() { 1 } else { 0 } })
+}
+
+/// Where a piece that starts at `at` ends at first.
+priv fn first_end(p: Piece, s: Vec<std.text.Char>, at: u64) -> Option<u64> {
+    let i = at
+    match p {
+        .Space { least } => { while i < s.len() && std.text.is_whitespace(s[i]) { i += 1 }; if i - at >= least { .Some(i) } else { .None } },
+        .Stops => { while i < s.len() && (s[i] == '.' || s[i] == '?' || s[i] == '!') { i += 1 }; .Some(i) },
+        .Any => if at < s.len() { .Some(at + 1) } else { .None },
+        .Word { signs } => {
+            if at + signs.len() > s.len() { return .None }
+            for k in 0..signs.len() { if s[at + k] != signs[k] { return .None } }
+            .Some(at + signs.len())
+        },
+    }
+}
+
+/// Where it can end after it ended at `end`.
+priv fn next_end(p: Piece, from: u64, end: u64, all: u64) -> Option<u64> {
+    match p {
+        .Space { least } => if end > from + least { .Some(end - 1) } else { .None },
+        .Stops => if end > from { .Some(end - 1) } else { .None },
+        .Any => if end < all { .Some(end + 1) } else { .None },
+        .Word { .. } => .None,
+    }
+}
+
+/// Where each `Any` is when the pieces are the whole of `s`: the first way that fits, as a regular expression finds it.
+priv fn fit(pieces: Vec<Piece>, s: Vec<std.text.Char>) -> Option<Vec<(u64, u64)>> {
+    let ends: Vec<(u64, u64)> = []
+    // From here on with these pieces it was tried and does not fit.
+    let dead: Set<u64> = Set.new()
+    let at: u64 = 0
+    while true {
+        let k = ends.len()
+        let go: Option<u64> = if k == pieces.len() {
+            if at == s.len() { break }
+            .None
+        } else if dead.contains(at * pieces.len() + k) { .None } else { first_end(pieces[k], s, at) }
+        if go is .Some(e) { ends.push((at, e)); at = e; continue }
+        // Back to the last piece that can end elsewhere.
+        let found = false
+        while !found && ends.len() > 0 {
+            let n = ends.len() - 1
+            let last = ends[n]
+            ends.truncate(n)
+            match next_end(pieces[n], last.0, last.1, s.len()) {
+                .Some(e) => { ends.push((last.0, e)); at = e; found = true },
+                .None => { let _ = dead.insert(last.0 * pieces.len() + n) },
+            }
+        }
+        if !found { return .None }
+    }
+    .Some([ends[k] for k in 0..ends.len() if pieces[k] is .Any])
+}
+
+/// The values by name when the request is worded as the template: case and spaces do not count. A name that is there twice
+/// must have the same value twice.
+pub fn align(template: str, request: str) -> Option<Map<str, str>> {
+    let pieces: Vec<Piece> = [.Space { least: 0 }]
+    let names: Vec<str> = []
+    let last: u64 = 0
+    for p in names_at(template) {
+        put_literal(template[last..p.0].clone(), mut pieces)
+        pieces.push(.Any)
+        names.push(template[p.0 + 1..p.1 - 1].clone())
+        last = p.1
+    }
+    put_literal(template[last..].clone(), mut pieces)
+    for x in [Piece.Space { least: 0 }, .Stops, .Space { least: 0 }] { pieces.push(x.clone()) }
+    let s = straight(request)
+    let signs: Vec<std.text.Char> = [c for c in s.chars()]
+    let .Some(found) = fit(pieces, [std.text.fold_char(c) for c in signs]) else { return .None }
+    let out: Map<str, str> = Map.new()
+    for i in 0..names.len() {
+        let v = ""
+        for c in signs[found[i].0..found[i].1] { v.push_char(c) }
+        v = std.text.trim(v)
+        if v.is_empty() { return .None }
+        if out.lookup(names[i]) is .Some(was) && was != v { return .None }
+        let _ = out.insert(names[i].clone(), v)
+    }
+    .Some(out)
+}

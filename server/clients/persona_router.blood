@@ -1,0 +1,121 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.router_persona
+
+/// Which service (and domain) to generate for; the service must be live
+@derive(rpcbin.Wire, std.Json)
+pub struct CodegenArgs {
+    /// service_id, name, or title (via services.service_list)
+    pub r#service: str = "",
+    /// ?=all domains aggregated
+    pub domain: std.Option<str> = .None,
+}
+
+/// how the service is declared: checkout=local repo manifest, registry=the build farm's service registry, undeclared=only found running
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DeclaredFrom {
+    Checkout,
+    Registry,
+    Undeclared,
+}
+
+/// A discovered service with its cached OpenRPC spec and health
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceEntry {
+    /// "<svc>" for rpc.sock; "<svc>_<sock>" for others
+    pub service_id: str,
+    /// display name from the OpenRPC info
+    pub title: str = "",
+    /// ""=absent
+    pub version: str = "",
+    /// ""=absent
+    pub description: str = "",
+    pub source_kind: SourceKind,
+    /// socket path, file path, or URL
+    pub source: str = "",
+    /// protocols it answers
+    pub protocols: std.Vec<ServiceProtocol> = [],
+    pub status: ServiceStatus,
+    /// last health probe
+    pub last_checked_at: rpcbin.Time,
+    /// ?=never healthy
+    pub last_seen_healthy_at: std.Option<rpcbin.Time> = .None,
+    /// ""=none cached
+    pub openrpc_json: str = "",
+    /// total across domains
+    pub methods_count: u32 = 0,
+    /// ""=ok
+    pub error: str = "",
+    /// true=manual/built-in
+    pub pinned: bool = false,
+    /// SSE streams
+    pub sse: std.Vec<SseDescriptor> = [],
+    /// API domain names
+    pub domains: std.Vec<str> = [],
+    pub declared_from: DeclaredFrom,
+    /// ""=undeclared
+    pub declared_manifest: str = "",
+    /// false=declared in registry but repo not on this box
+    pub declared_repo_cloned: bool = false,
+}
+
+/// protocol the service speaks
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceProtocol {
+    Openrpc,
+    Rest,
+    Web,
+    Unknown,
+}
+
+/// healthy=probe ok, unhealthy=socket answers but probe fails, inactive=socket dead, non_rpc=no OpenRPC (web/other), unknown=not yet checked
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceStatus {
+    Healthy,
+    Unhealthy,
+    Inactive,
+    NonRpc,
+    Unknown,
+}
+
+/// where the spec comes from: socket=live unix socket, file=spec file, url=remote URL
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SourceKind {
+    Socket,
+    File,
+    Url,
+}
+
+/// SSE stream a service offers
+@derive(rpcbin.Wire, std.Json)
+pub struct SseDescriptor {
+    /// "<service>/<domain>"
+    pub channel: str = "",
+    /// "main" if single-domain
+    pub domain: str = "",
+    /// socket-relative path
+    pub endpoint: str = "",
+    /// ""=unfiltered
+    pub filter_key: str = "",
+    /// when the stream was last observed
+    pub last_seen: rpcbin.Time,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "services")
+pub shareable service ServicesCalls {
+    fn service_list() -> std.Vec<ServiceEntry> fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "codegen")
+pub shareable service CodegenCalls {
+    fn hflow_interface(req: CodegenArgs) -> str fails { rpcbin.Fault }
+    fn hflow_instructions(req: CodegenArgs) -> str fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 3] = [("services", "service_list", "7d01fe8696f46311"), ("codegen", "hflow_interface", "ca75d7ad6415e8cb"), ("codegen", "hflow_instructions", "7bdfe0ed4d15be19")]

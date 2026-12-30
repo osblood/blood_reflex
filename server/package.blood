@@ -15,7 +15,9 @@ Package {
         Dep { name: "flow_py" },
         Dep { name: "json_wire" },
         Dep { name: "event_log", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "regex", source: .Blood },
         Dep { name: "toml", source: .Blood },
+        Dep { name: "md", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
     ]

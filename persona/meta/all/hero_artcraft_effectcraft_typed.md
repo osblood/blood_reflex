@@ -1,0 +1,75 @@
+## hero_artcraft_effectcraft_typed
+
+Motion graphics and compositing: build animated compositions from solid, text, shape, camera and light layers, animate them with keyframes, masks, tracking and expressions, add effects and layer styles, render frames as images and export animations as Lottie. It cannot load video footage from disk or encode movies; cutting video is hero_artcraft_filmcraft_typed.
+
+- typed_effectcraft
+  - create a motion-graphics project, open one from disk or import a project or Lottie animation as bytes, list and find projects, save or download them, close them
+  - render one frame of the active composition as PNG (any time, scale 0.01 to 4) and export it as Lottie JSON or dotLottie
+  - this is the file manager only: every other typed_effectcraft_* domain edits the project and takes the id this one returns
+- typed_effectcraft_comp
+  - create compositions, change their size, frame rate, duration, work area and renderer, crop them, and read a composition's settings and layers
+  - save a frame inside the project as PNG, PSD or EXR or copy it, composition presets, VR environments, preview playback options
+- typed_effectcraft_layer
+  - add solid, null and adjustment layers or a project item as a layer; select, rename, comment, parent, blend mode, track matte, quality and layer switches
+  - arrange, align, distribute, nudge, transform and precompose layers, and show a layer's property tree with its property paths
+  - text and shape layers are typed_effectcraft_text_shape, cameras and lights typed_effectcraft_camera, layer timing typed_effectcraft_layer_time
+- typed_effectcraft_text_shape
+  - add text layers and set their text, font, character and paragraph style, edit text at the caret, list fonts, add text animators, selectors and text animation presets
+  - add shape layers and shape items, draw shapes and pen paths, set fill and stroke, dashes, taper and wave
+- typed_effectcraft_camera
+  - add camera, light, 3D model and primitive layers and change their settings; orbit, pan and dolly the camera, stereo rigs, orbit nulls, focus links
+  - the 3D camera tracker: analyse and solve a shot, pick track points, set a ground plane, create a camera, text, solids or nulls at tracked points
+- typed_effectcraft_prop
+  - read or set any layer or effect property (keyed when animated), turn its stopwatch on, add a key at the current time, set, pick-whip or bake expressions, separate position dimensions
+  - rename, enable, duplicate, reorder or remove property groups; save and apply animation presets, reveal animated properties
+- typed_effectcraft_keys
+  - select, move, nudge, copy, paste, delete, reverse and scale existing keyframes, and read their values and interpolation
+  - easy ease, hold, velocity, spatial tangents, key labels; Wiggler, Smoother, motion sketch, audio to keyframes; adding a key to a property is typed_effectcraft_prop
+- typed_effectcraft_time
+  - move the current time: to a time, frame or timecode, step frames, jump to start, end, work area, layer In/Out, next or previous key
+  - list, edit, add, delete and convert composition and layer markers
+- typed_effectcraft_layer_time
+  - move and trim layer In and Out points, slip layers, sequence and stagger layers in time
+  - time-stretch and reverse layers, time remapping, freeze frames, frame blending; add, lock or delete layer markers
+- typed_effectcraft_mask
+  - draw rectangle, ellipse, polygon, star or point masks, edit their vertices and feather points, set mode, invert, feather, opacity, expansion and lock
+  - mask interpolation, edit shape paths (group, convert to Bezier, free transform), create nulls from paths
+- typed_effectcraft_fx
+  - list the effect catalogue and apply effects to layers; remove, toggle, reorder, duplicate, copy, paste and reset them, load effect plug-ins; effect parameter values are set with typed_effectcraft_prop
+  - paint, clone and eraser strokes, liquify, content-aware fill, puppet pins, 3D material options, expression errors
+- typed_effectcraft_layer_style
+  - add drop shadow, inner shadow, outer and inner glow, bevel and emboss, satin, colour or gradient overlay and stroke styles; list, toggle and remove styles, set the global light
+- typed_effectcraft_track
+  - motion tracking and stabilising: create a tracker, set its points and target, analyse, apply the track to a layer, check progress
+  - track masks and faces, Warp Stabilizer, Object Matte, face tracking models
+- typed_effectcraft_footage
+  - check for missing or changed footage items and relink them; show a footage item in the Footage panel, set its In/Out, overlay or insert it into the composition
+  - layer source info, auto-trace masks from a channel, scene-cut detection, align video to data, content-aware fill layers, Roto Brush segmentation and its models
+- typed_effectcraft_import
+  - add placeholders and solids, merge another project, import a timeline file or a Lottie animation as a composition
+  - interpret, replace, reload and relink footage items, set or create proxies; run, install and list scripts
+  - it cannot bring video, audio or image files from disk into the project; cutting footage is hero_artcraft_filmcraft_typed
+- typed_effectcraft_file
+  - work on the open project: project settings and bit depth, save copies and XML copies, increment and save, revert, auto-save and recovery
+  - collect files, consolidate or remove unused footage, reduce the project, find missing footage, effects or fonts, watch-folder rendering, export the composition as a timeline file or Lottie
+  - creating, opening, saving to disk and downloading a project is typed_effectcraft
+- typed_effectcraft_edit
+  - undo and redo, browse and jump in the edit history; cut, copy, paste (also SVG as a shape layer, reversed keys, text formatting), clear and duplicate
+  - split layers, lift or extract the work area, select all, colour labels, purge caches
+- typed_effectcraft_project_render
+  - Project panel items: folders, select, rename, move, label, comment, delete, duplicate, where an item is used, project summary
+  - the render queue: queue a composition, render settings, output modules and path, render, stop, templates and formats; pre-renders, background jobs, disk cache
+- typed_effectcraft_essential
+  - Essential Graphics: turn properties into template controls, mirrors, links, groups and media replacements; override controls on an instance, push or revert overrides
+  - export, import and read .ectemplate files; project templates: list, create from, save as, delete
+- typed_effectcraft_view_3d_guides
+  - switch the 3D view (active camera, front, top, custom views), frame the selected or all layers, set view cameras, a locked viewer
+  - add, move, remove, import and export guides; grid, rulers and snapping to them
+- typed_effectcraft_view_display
+  - viewer resolution, layout, region of interest, snapping, channels, exposure, colour management and output simulation, snapshots, fast previews, zoom
+- typed_effectcraft_panels
+  - run JavaScript against the project and drive script windows (click buttons, set controls)
+  - browse folders in the Media Browser, read file info, favourites; Lumetri scope statistics of a frame; web app browser storage
+- typed_effectcraft_app
+  - list every command with its parameters, run several commands as one undo step, read the editor state and the app's capabilities
+  - app settings (read, change, reset, such as auto-save), keyboard shortcuts and presets, workspaces and panels, help links, system report, in-app tutorials

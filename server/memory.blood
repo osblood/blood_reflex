@@ -27,6 +27,8 @@ pub struct Kept {
     priv carried: Map<str, (str, Vec<reflex.define.Flow>)>,
     /// Plans that can be used again, by all that they depend on.
     priv plans: Map<str, str>,
+    /// What models cost, and until when that counts.
+    priv prices: Option<(Map<str, (f64, f64)>, i64)> = .None,
 }
 
 pub fn nothing_kept(started: i64, key: Vec<u8>) -> Kept { Kept { started, settings: Map.new(), active: Map.new(), out: Map.new(), carried: Map.new(), plans: Map.new(), key: key.clone() } }
@@ -60,6 +62,9 @@ pub shareable service Memory {
     fn kept_plan(key: str) -> Option<str>
     /// Keeps it, or forgets it when `plan` is "". Gives all of them as JSON when that changed something.
     fn keep_plan(key: str, plan: str, most: u64) -> Option<str>
+    /// Dollars for a token in and a token out, by model.
+    fn prices(now: i64) -> Option<Map<str, (f64, f64)>>
+    fn keep_prices(list: Map<str, (f64, f64)>, until: i64)
 }
 
 pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
@@ -111,6 +116,8 @@ pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
         all.with { mut k => match k.carried.lookup(r#service) { .Some(c) => if c.0 == hash { Option.Some(c.1.clone()) } else { Option.None }, .None => Option.None } }
     }
     fn keep_carried(r#service: str, hash: str, flows: Vec<reflex.define.Flow>) { all.with { mut k => let _ = k.carried.insert(r#service.clone(), (hash.clone(), flows.clone())) } }
+    fn prices(now: i64) -> Option<Map<str, (f64, f64)>> { all.with { mut k => match k.prices.clone() { .Some(p) => if now < p.1 { Option.Some(p.0.clone()) } else { Option.None }, .None => Option.None } } }
+    fn keep_prices(list: Map<str, (f64, f64)>, until: i64) { all.with { mut k => k.prices = Option.Some((list.clone(), until)) } }
     fn kept_plan(key: str) -> Option<str> { all.with { mut k => k.plans.lookup(key) } }
     fn keep_plan(key: str, plan: str, most: u64) -> Option<str> {
         all.with { mut k =>

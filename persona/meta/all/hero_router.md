@@ -1,0 +1,49 @@
+## hero_router
+
+The front door for every Hero service. Discover which services and methods are reachable, call them on this or other machines, expose them as tools for AI agents, pick AI models, keep the secrets and settings of this Hero, message other routers, and decide which other routers may reach this box over the overlay network and what they may call.
+
+- services
+  - list the services the router discovered, and read one service's docs and API spec (not process state: that is hero_proc)
+  - rescan, re-probe or remove stale service entries
+- servicedir
+  - browse the catalog of installable services and the deployments that group them
+  - build, install, start or stop a service or a whole deployment, and watch the job output
+- catalog
+  - look up the services, domains and methods available on this or a remote machine
+  - read a method's inputs and outputs
+- intent
+  - look up what each module, domain and method does
+  - find the best matching call for a request
+- codegen
+  - generate Python and JavaScript clients and flow interfaces from a service spec
+- aimodels
+  - set up AI model providers, model aliases and their speed requirements
+  - test model performance and ask a model through an alias: chat, embeddings, transcription, speech, images and video
+- secrets
+  - store, read, find and delete the secrets and settings of this Hero, which services get when they start
+  - rotate or revoke a secret, see which services use it and who read or changed it
+  - export secrets to an encrypted bundle and restore them from one
+- users
+  - manage the people who may use this Hero by their master key, their access rules, their connected devices, and what the directory admits
+- lazy
+  - see which services sleep when idle, their wake and sleep history, and wake or put a lazy service to sleep now
+- deployer
+  - register remote nodes reached over SSH or the router bus, bootstrap them and deploy Hero service stacks
+- droppool
+  - create and join shared blob pools across routers, manage pool members, and store or read content-addressed drops
+- messages
+  - publish messages to other routers on a topic
+  - subscribe to topics and receive or stream incoming messages
+- mycelium
+  - turn the router's own embedded overlay transport on or off, set its configuration and test latency to another router (the machine's standalone overlay node is the mycelium module)
+  - see connected overlay peers and resolve an overlay address (naming remote routers is remoting)
+- remoting
+  - add other routers by key and name them, set this router's name, description and location, and see its admins
+  - grant other routers which services and domains they may call here, check whether a key may call something, and see what you may do on a remote router
+- usage
+  - see two days of calls in and out per router and service, including refused calls, and the recent bus callers; only this router's own door: the shared directory of users and Hero-OSes is hero_directory
+- sshkeys
+  - add or remove the public keys allowed to log into this machine over SSH
+- vault
+  - list, create, update, archive and remove vaults (named sets of Git and Foundry repositories)
+  - inspect the collections and OSIS instances a vault offers, and create a service's OSIS instance in a vault

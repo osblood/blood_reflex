@@ -1,0 +1,222 @@
+/// A reply as a flow, and what is said about a flow that the checker takes but that does not do what was asked.
+namespace reflex.compose
+
+/// What is in the fences, or else the reply from its `flow` line on.
+pub fn extract(text: str) -> str fails { Trouble } {
+    let blocks: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let a: Option<u64> = try std.text.find_from(text, "```", at)
+        let .Some(open) = a else { break }
+        let l: Option<u64> = try std.text.find_from(text, "\n", open + 3)
+        let .Some(line) = l else { break }
+        if std.text.split_whitespace(text[open + 3..line]).len() > 1 { break }
+        let z: Option<u64> = try std.text.find_from(text, "```", line + 1)
+        let .Some(close) = z else { break }
+        blocks.push(std.text.trim(text[line + 1..close]))
+        at = close + 3
+    }
+    let doc = std.text.join(blocks, "\n\n")
+    if blocks.is_empty() {
+        doc = std.text.trim(text)
+        let lines = std.text.lines(doc)
+        for i in 0..lines.len() { if lines[i].starts_with("flow ") { doc = std.text.join(lines[i..].to_vec(), "\n"); break } }
+    }
+    if doc.is_empty() { fail Trouble { text: "the reply holds no hflow" } }
+    "$doc\n"
+}
+
+/// Whether its first line that says something is `flow <name>`. Else it is prose.
+pub fn starts_as_flow(doc: str) -> bool {
+    for l in std.text.lines(doc) { let t = std.text.trim(l); if !t.is_empty() && !t.starts_with("#") { return t.starts_with("flow ") } }
+    false
+}
+
+priv const NOT_A_FILE: str = "# Your reply is not an hflow file\n\nIt holds prose and no `flow` line, so nothing could be checked. Reply with ONLY the file, in one ```hflow fence, its first line `flow <name> \"<title>\"`. If you think the request or the feedback cannot be followed, return your previous file unchanged: a file is always answered, never an explanation."
+
+/// What a writer is told of a check: one line for each error, and the same with all that is known to repair it. A step that
+/// nobody uses counts as an error here: the answer is then read from somewhere else.
+pub fn errors_of(c: reflex.check.CheckResult, doc: str) -> (Vec<str>, str) {
+    let source = std.text.lines(doc)
+    let short: Vec<str> = []
+    let long: Vec<str> = []
+    for d in c.diagnostics {
+        let code = store.word(d.code)
+        if d.severity != .Error && code != "STEP_UNUSED" { continue }
+        short.push("line ${d.line}: $code: ${d.message}")
+        long.push("- line ${d.line}: $code: ${d.message}")
+        let n = d.line.to_u64()
+        if n > 0 && n <= source.len() { long.push("  the line is: ${std.text.trim(source[n - 1])}") }
+        if !d.expected.is_empty() || !d.actual.is_empty() { long.push("  expected ${d.expected}, got ${d.actual}") }
+        if !d.suggestion.is_empty() { long.push("  suggestion: ${d.suggestion}") }
+        for f in d.fixes { if !f.title.is_empty() { long.push("  fix: ${f.title}") } }
+    }
+    (short, std.text.join(long, "\n"))
+}
+
+/// Whether a list is read one page after another: a loop whose helper gives its page to a call, and returns the next one.
+pub fn pages_one_by_one(doc: str) -> bool {
+    let (looped, given, next) = (false, false, false)
+    for l in std.text.lines(doc) {
+        let t = std.text.join(std.text.split_whitespace(l), "")
+        if t.contains("=loop") { looped = true }
+        if t.contains("page=page") { given = true }
+        if t.starts_with("outputpage=") && t.contains("page+1") { next = true }
+    }
+    looped && given && next
+}
+
+/// Whether twenty pages are read for each item of a list: 30 issues are then 600 calls.
+pub fn pages_per_item(doc: str) -> bool {
+    let flows: Vec<(str, Vec<str>)> = []
+    for l in std.text.lines(doc) {
+        let t = std.text.trim(l)
+        if t.starts_with("flow ") { let w = std.text.split_whitespace(t); flows.push((if w.len() > 1 { w[1].clone() } else { "" }, [])) } else if !flows.is_empty() { let i = flows.len() - 1; flows[i].1.push(t) }
+    }
+    let paging: Vec<str> = []
+    for f in flows { for l in f.1 { if l.contains("lists.range(") && !paging.contains(f.0) { paging.push(f.0.clone()) } } }
+    for f in flows {
+        // What are numbers of pages in this flow.
+        let ranges: Vec<str> = [std.text.trim(l.split("=")[0]) for l in f.1 if l.contains("lists.range(")]
+        for l in f.1 {
+            let e = l.split("= each ")
+            if e.len() < 2 { continue }
+            let c = e[1].split("->")
+            if c.len() < 2 { continue }
+            let over = std.text.trim(c[0])
+            if !ranges.contains(over) && !over.contains("lists.range") && paging.contains(std.text.trim(std.text.trim(c[1]).split("(")[0])) { return true }
+        }
+    }
+    false
+}
+
+/// The runs of digits in a text.
+priv fn numbers_in(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: Option<u64> = .None
+    for i in 0..s.len() + 1 {
+        let digit = i < s.len() && std.text.byte(s, i) >= 48 && std.text.byte(s, i) <= 57
+        if digit { if from is .None { from = .Some(i) } } else if from is .Some(a) { out.push(s[a..i].clone()); from = .None }
+    }
+    out
+}
+
+/// Unix times from 2020 to 2033 that are not in the request: the writer worked them out, and small models do that wrong.
+pub fn unix_literals(doc: str, request: str) -> Vec<str> {
+    let given = numbers_in(request)
+    let out: Vec<str> = []
+    for w in numbers_in(doc) {
+        if w.len() != 10 || given.contains(w) || out.contains(w) { continue }
+        let n: Option<u64> = try std.text.parse_u64(w)
+        if n is .Some(x) { if x >= 1577836800 && x < 2000000000 { out.push(w.clone()) } }
+    }
+    out
+}
+
+/// `slice(0, N)` in a flow.
+priv fn slice_in(doc: str) -> Option<str> {
+    let at: u64 = 0
+    loop {
+        let i: Option<u64> = try std.text.find_from(doc, ".slice(", at)
+        let .Some(a) = i else { return .None }
+        at = a + 7
+        let j: Option<u64> = try std.text.find_from(doc, ")", at)
+        let .Some(z) = j else { return .None }
+        let parts = doc[at..z].clone().split(",")
+        if parts.len() == 2 && std.text.trim(parts[0]) == "0" && is_word(std.text.trim(parts[1])) { return .Some(doc[a + 1..z + 1].clone()) }
+    }
+}
+
+priv fn is_word(s: str) -> bool {
+    for i in 0..s.len() { if !word_byte(std.text.byte(s, i)) { return false } }
+    !s.is_empty()
+}
+priv fn word_byte(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 }
+
+/// A ranking cut at exactly N while the request speaks of ties: who ties with the last one is then hidden.
+pub fn top_n_cuts_ties(doc: str, asked: str) -> Option<str> {
+    let a = std.text.lower(asked)
+    if !a.contains(" tie") && !a.contains("tied") { return .None }
+    for l in std.text.lines(doc) { if l.contains("filter(") && ((l.contains(">=") && l.contains("].")) || (l.contains("size(") && l.contains(" < "))) { return .None } }
+    slice_in(doc)
+}
+
+/// An output that by its name is where a window starts, but gives back an input while the flow computes another start.
+pub fn window_start_is_an_input(doc: str) -> Option<(str, str)> {
+    let starts: Vec<str> = ["since", "from", "start", "start_date", "from_date", "window_start", "cutoff", "after"]
+    let inputs: Vec<str> = []
+    let computed = false
+    for l in std.text.lines(doc) {
+        let t = std.text.trim(l)
+        if t.starts_with("input ") { inputs.push(std.text.trim(t[6..].clone().split(":")[0])) }
+        if l.contains("timestamp(") && l.contains(" - ") { computed = true }
+    }
+    if !computed { return .None }
+    for l in std.text.lines(doc) {
+        let t = std.text.trim(l)
+        if !t.starts_with("output ") { continue }
+        let i: Option<u64> = try t.find("=")
+        let .Some(n) = i else { continue }
+        let name = std.text.trim(t[7..std.num.max(n, 7)])
+        let value = std.text.trim(t[n + 1..])
+        if starts.contains(name) && inputs.contains(value) { return .Some((name, value)) }
+    }
+    .None
+}
+
+priv fn inputs_in(doc: str) -> Vec<reflex.define.InputDef> { let f: Option<reflex.define.Flow> = try reflex.define.parse_document(.Hflow, doc); match f { .Some(x) => x.inputs.clone(), .None => [] } }
+
+/// Inputs that must be given and have no default: a flow that is run with none stops at them.
+pub fn unfed_inputs(doc: str) -> Vec<str> { [i.name.clone() for i in inputs_in(doc) if i.required && std.text.trim(i.r#default).is_empty()] }
+
+/// A default for a value that nobody gave: empty, zero, or a word that stands for something else and is not in the request.
+pub fn made_up(value: str, request: str) -> bool {
+    let d = std.text.trim(value)
+    let nothing: Vec<str> = ["0", "0.0", "[]", "{}", "null", "none"]
+    if nothing.contains(d) { return true }
+    if d.len() < 2 || !((d.starts_with("'") && d.ends_with("'")) || (d.starts_with("\"") && d.ends_with("\""))) { return false }
+    let t = std.text.lower(std.text.trim(d[1..d.len() - 1]))
+    if t.is_empty() { return true }
+    let words: Vec<str> = ["default", "none", "null", "nil", "unknown", "placeholder", "todo", "tbd", "xxx", "example", "changeme", "n/a"]
+    (words.contains(t) || t.starts_with("your_") || (t.starts_with("<") && t.ends_with(">"))) && !std.text.lower(request).contains(t)
+}
+
+/// The inputs with such a default, but for those that say with `?` that they may be left out.
+pub fn made_up_inputs(doc: str, request: str) -> Vec<str> {
+    let optional: Vec<str> = []
+    for l in std.text.lines(doc) { let t = std.text.trim(l); if t.starts_with("input ") { let r = std.text.trim(t[6..]); let i: Option<u64> = try r.find("?"); if i is .Some(n) { optional.push(r[0..n].clone()) } } }
+    [i.name.clone() for i in inputs_in(doc) if !i.r#default.is_empty() && made_up(i.r#default, request) && !optional.contains(i.name)]
+}
+
+/// How an error starts that no model can repair: the request does not say what the flow needs.
+pub const UNRESOLVED: str = "can't continue: "
+
+pub fn unresolved(names: Vec<str>) -> str {
+    "${UNRESOLVED}I cannot figure out which ${std.text.join(names, " / ")} to use — the request does not say. Name it in the request and ask again."
+}
+
+/// Every `service.domain.method(` in a flow, once.
+pub fn calls_in(flow: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    let keys: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let i: Option<u64> = try std.text.find_from(flow, "(", at)
+        let .Some(open) = i else { break }
+        at = open + 1
+        let z = open
+        while z > 0 && is_space(std.text.byte(flow, z - 1)) { z -= 1 }
+        let a = z
+        while a > 0 && (word_byte(std.text.byte(flow, a - 1)) || std.text.byte(flow, a - 1) == 46) { a -= 1 }
+        let p = flow[a..z].clone().split(".")
+        if p.len() < 3 { continue }
+        let t = p[p.len() - 3..].to_vec()
+        if !is_name(t[0]) || !is_name(t[1]) || !is_name(t[2]) { continue }
+        let k = std.text.join(t, ".")
+        if !keys.contains(k) { keys.push(k) }
+    }
+    keys.sort_by { x, y => x.cmp(y) }
+    for k in keys { let t = k.split("."); out.push((t[0].clone(), t[1].clone(), t[2].clone())) }
+    out
+}
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }

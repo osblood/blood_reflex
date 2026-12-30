@@ -1,0 +1,244 @@
+/// The library in persona/meta: a page for each of our services with its domains, the personas that group them, and rules for
+/// who writes a flow. A page that is not as it should be is refused, with its line.
+namespace reflex.compose
+
+/// Why an answer of a model, or the library, is of no use.
+pub struct Trouble { pub text: str }
+
+priv const MOST_DESCRIPTION: u64 = 400
+
+/// A line that is not empty, with its number.
+priv struct Line { n: u64, text: str }
+
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        let letter = b >= 97 && b <= 122
+        if !letter && (i == 0 || !((b >= 48 && b <= 57) || b == 95)) { return false }
+    }
+    true
+}
+
+pub fn first_chars(s: str, most: u64) -> str {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if (std.text.byte(s, i) & 192) != 128 { if n == most { return s[0..i].clone() }; n += 1 }
+        i += 1
+    }
+    s.clone()
+}
+
+priv fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if (std.text.byte(s, i) & 192) != 128 { n += 1 } }
+    n
+}
+
+/// The description below `## <name>`, and the lines after it.
+priv fn header(path: str, name: str, text: str) -> (str, Vec<Line>) fails { Trouble } {
+    let words: Vec<str> = []
+    let rest: Vec<Line> = []
+    let seen = false
+    let n: u64 = 0
+    for raw in std.text.lines(text) {
+        n += 1
+        let l = std.text.trim_end(raw)
+        if std.text.trim(l).is_empty() { continue }
+        if !seen {
+            seen = true
+            if l != "## $name" { fail Trouble { text: "$path:$n: the first line must be \"## $name\" (the file name), got ${std.json.encode(l)}" } }
+            if !is_name(name) { fail Trouble { text: "$path: the name \"$name\" is not [a-z][a-z0-9_]*" } }
+        } else if rest.is_empty() && !l.starts_with("-") { words.push(std.text.trim(l)) } else { rest.push(Line { n, text: l }) }
+    }
+    if !seen { fail Trouble { text: "$path: empty file" } }
+    if words.is_empty() { fail Trouble { text: "$path: no description under the heading" } }
+    (std.text.join(words, " "), rest)
+}
+
+/// One paragraph, then `- <domain>` lines, each with its `  - <purpose>` lines.
+pub fn parse_module(path: str, name: str, text: str) -> PersonaModule fails { Trouble } {
+    let (description, rest) = header(path, name, text)?
+    if count_chars(description) > MOST_DESCRIPTION { fail Trouble { text: "$path: the description is ${count_chars(description)} characters (max $MOST_DESCRIPTION)" } }
+    let domains: Vec<PersonaDomain> = []
+    for l in rest {
+        if l.text.starts_with("- ") {
+            let d = std.text.trim(l.text[2..])
+            if !is_name(d) { fail Trouble { text: "$path:${l.n}: domain name \"$d\" is not [a-z][a-z0-9_]*" } }
+            for x in domains { if x.name == d { fail Trouble { text: "$path:${l.n}: domain \"$d\" is listed twice" } } }
+            domains.push(PersonaDomain { name: d })
+        } else if l.text.starts_with("  - ") {
+            if domains.is_empty() { fail Trouble { text: "$path:${l.n}: a purpose line with no domain above it" } }
+            let last = domains.len() - 1
+            domains[last].purposes.push(std.text.trim(l.text[4..]))
+        } else { fail Trouble { text: "$path:${l.n}: unexpected line ${std.json.encode(l.text)}" } }
+    }
+    if domains.is_empty() { fail Trouble { text: "$path: no domains" } }
+    for d in domains { if d.purposes.is_empty() || d.purposes.contains("") { fail Trouble { text: "$path: domain \"${d.name}\" has no purpose line" } } }
+    PersonaModule { name: name.clone(), description, domains }
+}
+
+pub fn module_in(all: Vec<PersonaModule>, name: str) -> Option<PersonaModule> {
+    for m in all { if m.name == name { return .Some(m.clone()) } }
+    .None
+}
+
+pub fn has_domain(m: PersonaModule, name: str) -> bool {
+    for d in m.domains { if d.name == name { return true } }
+    false
+}
+
+priv fn parse_persona(path: str, name: str, text: str, modules: Vec<PersonaModule>) -> PersonaInfo fails { Trouble } {
+    let (description, rest) = header(path, name, text)?
+    let list: Vec<PersonaModule> = []
+    for l in rest {
+        if !l.text.starts_with("- ") { fail Trouble { text: "$path:${l.n}: unexpected line ${std.json.encode(l.text)} (a persona lists modules as \"- <module>\")" } }
+        let m = std.text.trim(l.text[2..])
+        let .Some(module) = module_in(modules, m) else { fail Trouble { text: "$path:${l.n}: module \"$m\" has no file in meta/all" } }
+        if module_in(list, m) is .Some(_) { fail Trouble { text: "$path:${l.n}: module \"$m\" is listed twice" } }
+        list.push(module)
+    }
+    if list.is_empty() { fail Trouble { text: "$path: no modules" } }
+    PersonaInfo { name: name.clone(), description, modules: list }
+}
+
+/// Every service that has a page, by name.
+pub fn modules() -> Vec<PersonaModule> fails { Trouble } { [parse_module("meta/all/${p.0}.md", p.0, p.1)? for p in pages_in("all")] }
+
+pub fn personas() -> Vec<PersonaInfo> fails { Trouble } {
+    let all = modules()?
+    [parse_persona("meta/persona/${p.0}.md", p.0, p.1, all)? for p in pages_in("persona")]
+}
+
+/// The domains that manage a service itself: logs, jobs, settings. They are not on its page.
+pub fn system_pages() -> Vec<PersonaModule> fails { Trouble } {
+    let all = modules()?
+    let out: Vec<PersonaModule> = []
+    for p in pages_in("service_system_instructions") {
+        let path = "meta/service_system_instructions/${p.0}.md"
+        let page = parse_module(path, p.0, p.1)?
+        let .Some(module) = module_in(all, p.0) else { fail Trouble { text: "$path: module \"${p.0}\" has no file in meta/all" } }
+        for d in page.domains { if has_domain(module, d.name) { fail Trouble { text: "$path: domain \"${d.name}\" is also on the module's meta/all page" } } }
+        out.push(page)
+    }
+    out
+}
+
+/// The persona with the system domains of these services. Each says whose they are, so that they go only to the part of the
+/// request that is about that service itself.
+pub fn with_system(p: PersonaInfo, services: Vec<str>) -> PersonaInfo fails { Trouble } {
+    let pages = system_pages()?
+    let out = p.clone()
+    for s in services {
+        let .Some(page) = module_in(pages, s) else { fail Trouble { text: "\"$s\" has no file in meta/service_system_instructions" } }
+        for i in 0..page.domains.len() { page.domains[i].purposes[0] = "[admin of $s itself] ${page.domains[i].purposes[0]}" }
+        let there = false
+        for i in 0..out.modules.len() { if out.modules[i].name == s { there = true; for d in page.domains { out.modules[i].domains.push(d.clone()) } } }
+        if !there { out.modules.push(page) }
+    }
+    out
+}
+
+/// A text for each `## <domain>` of a module, under `<module>.<domain>`.
+pub fn parse_rules(path: str, module: PersonaModule, text: str) -> Map<str, str> fails { Trouble } {
+    let out: Map<str, str> = Map.new()
+    let domain = ""
+    let at: u64 = 0
+    let body: Vec<str> = []
+    let n: u64 = 0
+    let lines = std.text.lines(text)
+    lines.push("## ")
+    for l in lines {
+        n += 1
+        if !l.starts_with("## ") {
+            if !domain.is_empty() { body.push(std.text.trim_end(l)) } else if !std.text.trim(l).is_empty() { fail Trouble { text: "$path:$n: text before the first \"## <domain>\" section" } }
+            continue
+        }
+        if !domain.is_empty() {
+            let t = std.text.trim(std.text.join(body, "\n"))
+            if t.is_empty() { fail Trouble { text: "$path:$at: the section \"$domain\" is empty" } }
+            if out.contains("${module.name}.$domain") { fail Trouble { text: "$path:$at: the section \"$domain\" is there twice" } }
+            let _ = out.insert("${module.name}.$domain", t)
+        }
+        domain = std.text.trim(l[3..])
+        at = n
+        body = []
+        if n < lines.len() && !has_domain(module, domain) { fail Trouble { text: "$path:$n: \"$domain\" is not a domain of ${module.name} in meta/all" } }
+    }
+    out
+}
+
+/// What who writes a flow is told about a domain, under `<module>.<domain>`.
+pub fn rules() -> Map<str, str> fails { Trouble } {
+    let all = modules()?
+    let out: Map<str, str> = Map.new()
+    for p in pages_in("domain_instructions") {
+        let path = "meta/domain_instructions/${p.0}.md"
+        let .Some(module) = module_in(all, p.0) else { fail Trouble { text: "$path: module \"${p.0}\" has no file in meta/all" } }
+        for (k, v) in parse_rules(path, module, p.1)?.entries() { let _ = out.insert(k.clone(), v.clone()) }
+    }
+    out
+}
+
+/// Every module and domain that the parts name, once, in order.
+pub fn chosen(parts: Vec<PersonaPart>) -> Vec<(str, str)> {
+    let keys: Vec<str> = []
+    for p in parts { for d in p.domains { let k = "${p.module}.$d"; if !keys.contains(k) { keys.push(k) } } }
+    keys.sort_by { a, b => a.cmp(b) }
+    let out: Vec<(str, str)> = []
+    for k in keys { let x = k.split("."); out.push((x[0].clone(), x[1].clone())) }
+    out
+}
+
+/// The `>` lines in the rules of the chosen domains: what a person is told when the request leaves something open.
+pub fn user_notes(parts: Vec<PersonaPart>) -> str {
+    let all: Map<str, str> = rules() catch { Trouble { .. } => return "" }
+    let notes: Vec<str> = []
+    for (m, d) in chosen(parts) {
+        for l in std.text.lines(all.lookup("$m.$d") ?? "") { if l.starts_with(">") { let t = std.text.trim(l[1..]); if !t.is_empty() { notes.push(t) } } }
+    }
+    if notes.is_empty() { "" } else { " ${std.text.join(notes, " ")}" }
+}
+
+/// No name is a persona of all services: the menu still has only what runs here and what the caller may reach.
+pub fn persona(name: str) -> PersonaInfo fails { Trouble } {
+    if std.text.trim(name).is_empty() { return PersonaInfo { name: "any_service", description: "Any Hero service on this machine: pick the ones the request needs.", modules: modules()? } }
+    let all = personas()?
+    for p in all { if p.name == name { return p.clone() } }
+    fail Trouble { text: "no persona \"$name\"; there are: ${std.text.join([p.name.clone() for p in all], ", ")}" }
+}
+
+pub fn domain_lines(m: PersonaModule) -> str { std.text.join(["- ${d.name}: ${std.text.join(d.purposes, "; ")}" for d in m.domains], "\n") }
+
+/// What is chosen from.
+pub fn menu(p: PersonaInfo) -> str { std.text.join(["## ${m.name}\n${m.description}\n${domain_lines(m)}" for m in p.modules], "\n\n") }
+
+/// Puts a value in each `{{key}}`. A key without a place, or a place without a value, is refused.
+pub fn fill(name: str, template: str, vars: Vec<(str, str)>) -> str fails { Trouble } {
+    for v in vars { if !template.contains("{{${v.0}}}") { fail Trouble { text: "prompt $name has no {{${v.0}}}" } } }
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let i: Option<u64> = try std.text.find_from(template, "{{", at)
+        let .Some(a) = i else { break }
+        let j: Option<u64> = try std.text.find_from(template, "}}", a + 2)
+        let .Some(z) = j else { break }
+        out.push(template[at..a])
+        let key = template[a + 2..z].clone()
+        if is_key(key) {
+            let value: Option<str> = .None
+            for v in vars { if v.0 == key { value = .Some(v.1.clone()) } }
+            let .Some(t) = value else { fail Trouble { text: "prompt $name has a placeholder with no value: $key" } }
+            out.push(t)
+        } else { out.push(template[a..z + 2]) }
+        at = z + 2
+    }
+    out.push(template[at..])
+    out
+}
+
+priv fn is_key(s: str) -> bool {
+    for i in 0..s.len() { let b = std.text.byte(s, i); if !((b >= 97 && b <= 122) || b == 95) { return false } }
+    !s.is_empty()
+}

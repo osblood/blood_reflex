@@ -1,0 +1,65 @@
+## hero_artcraft_vectorcraft_typed
+
+Vector illustration: create an illustration or open an SVG, PDF or other artwork, draw shapes, paths and text, paint fills, strokes and gradients, transform, group, layer and style objects, and export as SVG, PDF, PNG and more. Every command of the illustration app is a call of its own. For AI-drawn figures from a brief, use hero_doc_generator's svg.
+
+- typed_vectorcraft
+  - start here: create a new illustration, open a file or uploaded bytes, list and find the open documents, save to a file, download as SVG, PDF, PNG or native, and close it
+  - gives the document id every other domain needs; to change what is drawn use the sibling domains
+- typed_vectorcraft_shape_path
+  - draw rectangles, ellipses, polygons, stars, lines, spirals, arcs, grids and free paths
+  - edit path geometry: anchors and handles, join, cut, split, knife, erase, smooth, reverse; reorder objects in the tree
+- typed_vectorcraft_paint
+  - set fill and stroke colours, gradients and freeform gradients, stroke weight, dashes, arrows and width profiles
+  - colour tools: harmonies, colour conversion, gamut check, separations, and the Attributes panel (overprint, URL, note)
+- typed_vectorcraft_text
+  - create point, area or path type, set and read its text, style character ranges, fonts, text threads and tabs
+- typed_vectorcraft_type
+  - Type menu commands: create outlines, change case, smart punctuation, point/area type conversion, sizes and tracking
+  - character and paragraph styles: list, create, apply, redefine, rename, delete
+- typed_vectorcraft_object
+  - move, rotate, scale, reflect, shear, distort or set the bounds of objects; align and distribute them
+  - stacking order, group and ungroup, lock and hide, object properties, isolation mode, compound paths and clipping masks
+- typed_vectorcraft_object_convert
+  - pathfinder (unite, minus front, intersect, exclude, divide, trim, crop), outline stroke, offset path, simplify, clean up
+  - expand, rasterize, crop and mask images, flatten transparency, trim marks, halftone, liquify and puppet warp
+- typed_vectorcraft_object_live
+  - live effects on objects: blends, envelopes, gradient meshes, text wrap, pattern editing, radial/grid/mirror repeats and intertwine
+- typed_vectorcraft_build
+  - Shape Builder, Live Paint, Image Trace (turn an image into vectors), Shaper and Magic Wand settings
+  - dimension lines and graphs (charts) with their data, types and designs
+- typed_vectorcraft_select
+  - select all, none, inverse, by artboard, exact objects, anchors or segments
+  - select the same fill, stroke, opacity, style, font or symbol, select object kinds, Magic Wand, and saved selections
+- typed_vectorcraft_layers
+  - the Layers panel: new, delete, duplicate, move, merge, flatten, release to layers, hide, lock, show and locate layers
+  - artboards (add, delete, resize, fit, move, rearrange) and ruler guides (add, list, move, remove)
+- typed_vectorcraft_edit
+  - undo and redo, cut, copy, paste in place, front, back or on all artboards, duplicate and delete
+  - find and replace text, colour edits (invert, to CMYK, RGB or grayscale, saturate, blend), colour settings, and clipboard as SVG, PNG, PDF or text
+- typed_vectorcraft_appearance
+  - the appearance stack: extra fills and strokes per object, live effects (apply, edit, remove, expand)
+  - graphic styles and graphic style libraries: create, apply, redefine, unlink
+- typed_vectorcraft_swatches
+  - swatches and colour groups, swatch libraries, saved colour themes, and Recolor Artwork (recolour, reduce, randomize)
+- typed_vectorcraft_transparency
+  - opacity, blend modes, knockout and isolation, and opacity masks (make, release, edit, link)
+- typed_vectorcraft_libraries
+  - brushes, symbols (make, place, spray, replace) and pattern swatch options
+  - shared asset libraries of graphics, colours and text styles; the Asset Export panel; CSS from objects
+- typed_vectorcraft_data
+  - variables bound to text, images, visibility or graphs, and datasets that drive them, imported from or exported to CSV
+- typed_vectorcraft_document
+  - inspect the open document: layer tree, one object, find objects, full model, units, rulers, document info and setup
+  - export from the open document: to a format, the selection, per artboard or asset, PDF with presets, DXF, EPS, Save for Web; open more documents in the session
+- typed_vectorcraft_file
+  - File menu inside the app: new from a preset or template, save as, save a copy, revert, place a file, print to PDF, package with links and fonts, File Info
+  - crash recovery, batch runs over a folder, plug-ins, app preferences and help links
+  - to create, open, save, download or close a document use typed_vectorcraft
+- typed_vectorcraft_output
+  - print setup, preview and tiling, print, PDF, web and flattener presets
+  - linked files (check, update, relink, embed, find missing) and SVG interactivity events
+- typed_vectorcraft_slice
+  - web slices from objects, guides, the selection or a rectangle: list, divide, combine, move, delete and slice options
+- typed_vectorcraft_view
+  - proof colours, overprint and separations preview, draw mode, turn paths into guides and back, lock or clear guides, saved views (adding and moving ruler guides is typed_vectorcraft_layers)
+  - the perspective grid: define, show, presets, draw and attach objects on its planes

@@ -1,0 +1,99 @@
+/// The inputs that a flow for the cache must have, and whether a written flow has them.
+namespace reflex.cache
+
+pub fn input_type(a: CacheArg) -> str { if a.list { "[${a.kind}]" } else { a.kind.clone() } }
+
+/// A value as hflow writes it.
+pub fn literal(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => "'${value.replace("\\", "\\\\").replace("'", "\\'")}'",
+        .List { items } => { let out: Vec<str> = []; for i in 0..items.len() { out.push(literal(items[i])) }; "[${std.text.join(out, ", ")}]" },
+        _ => v.encode(),
+    }
+}
+
+/// A line `input name: type = value` for each argument, with the values of this request.
+pub fn inputs_block(sig: Vec<CacheArg>, args: Map<str, std.json.Value>) -> str {
+    let out: Vec<str> = []
+    for a in sig { if args.lookup(a.name) is .Some(v) { out.push("input ${a.name}: ${input_type(a)} = ${literal(v)}") } }
+    std.text.join(out, "\n")
+}
+
+/// What each group of a pattern is, for every place that it fits.
+priv fn groups(pattern: str, s: str) -> Vec<Vec<str>> {
+    let m = matcher(pattern) catch { regex.Refused { .. } => return [] }
+    let out: Vec<Vec<str>> = []
+    for c in m.captures_all(s) { out.push([c.text(s, i) ?? "" for i in 0..c.len()]) }
+    out
+}
+
+priv const QUOTED: str = r"'((?:[^'\\]|\\.)*)'"
+priv const INPUT_LINE: str = r"^\s*input\s+([A-Za-z_][A-Za-z0-9_]*)\s*\??\s*:\s*([^=]+?)\s*=\s*(.+?)\s*$"
+priv const FLOW_LINE: str = r"(?m)^(\s*flow\s+)([A-Za-z_][A-Za-z0-9_]*)"
+
+priv fn norm_type(t: str) -> str {
+    let s = std.text.join(std.text.split_whitespace(t), "")
+    while s.ends_with("?") { s = s[0..s.len() - 1].clone() }
+    s.replace("str]", "string]").replace("[str", "[string")
+}
+
+/// Whether a word is in a text, and not as a part of a longer one.
+priv fn has_word(s: str, word: str) -> bool {
+    let i: u64 = 0
+    let inside = false
+    while i < s.len() {
+        if !inside && s[i..].starts_with(word) && !word_at(s, i + word.len()) { return true }
+        let d = s.decode_char(i)
+        inside = is_word(d.c)
+        i += d.len
+    }
+    false
+}
+
+/// What is wrong with a written flow: an input that is not there or is not read, or a value that is still written in it.
+/// The text is what the model is told; empty when all is well.
+pub fn inputs_fit(doc: str, block: str) -> str {
+    let flow = reflex.define.parse_document(.Hflow, doc) catch {
+        reflex.define.Misshapen { lines } => return "CACHE_INPUTS: the flow does not parse: ${std.text.join(lines, "; ")}",
+    }
+    let body = std.text.join([l.clone() for l in doc.lines() if !std.text.trim_start(l).starts_with("input ")], "\n")
+    let wrong: Vec<str> = []
+    for line in block.lines() {
+        let found = groups(INPUT_LINE, line)
+        if found.is_empty() { continue }
+        let name = found[0][1].clone()
+        let want = norm_type(found[0][2])
+        let there = false
+        for i in flow.inputs {
+            if i.name != name { continue }
+            there = true
+            if !i.r#type.is_empty() && norm_type(i.r#type) != want { wrong.push("input `$name` has type `${i.r#type}`, it must be `$want`") }
+            break
+        }
+        if !there { wrong.push("input `$name` is not declared: add `${std.text.trim(line)}`") }
+        if !has_word(body, name) { wrong.push("input `$name` is declared but never read: use `in.$name` where the request's value is needed") }
+        for q in groups(QUOTED, found[0][3]) {
+            let s = q[1].clone()
+            if std.text.char_count(s) >= 3 && (body.contains("'$s'") || body.contains("\"$s\"")) {
+                wrong.push("input `$name` is declared but the flow still uses the literal '$s': read the input instead")
+            }
+        }
+    }
+    if wrong.is_empty() { "" } else { "CACHE_INPUTS: ${std.text.join(wrong, "; ")}" }
+}
+
+/// The document with another name for its first flow.
+pub fn rename_flow(doc: str, name: str) -> str {
+    let m = matcher(FLOW_LINE) catch { regex.Refused { .. } => return doc.clone() }
+    if m.captures(doc) is .Some(c) && c.group(2) is .Some(at) { return "${doc[0..at.0]}$name${doc[at.1..]}" }
+    doc.clone()
+}
+
+/// The services of `service/domain/method`, each once and in order.
+pub fn modules_called(methods: Vec<str>) -> Vec<str> {
+    let all: Set<str> = Set.new()
+    for m in methods { let s = m.split("/"); if !s.is_empty() && !s[0].is_empty() { let _ = all.insert(s[0].clone()) } }
+    let out: Vec<str> = [m.clone() for m in all.items_view()]
+    out.sort()
+    out
+}

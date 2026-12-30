@@ -1,0 +1,53 @@
+## hero_artcraft_figcraft_typed
+
+Interface design and prototyping: create or open a design file, or start from a template, and lay out screens with frames, shapes, text, vectors and auto layout. Make components, styles and variables, wire up prototypes, share files and comment, hand off to developers, and export a design or parts of it as PNG, JPG, WebP, SVG or PDF. Every command of the design app is a call of its own.
+
+- typed_figcraft
+  - start here: create a design file, start one from a template, open a file or uploaded bytes, list and find the open documents, save, download and close it
+  - export chosen layers as PNG, JPG, WebP, SVG or PDF at a scale; download the file as native, fig, SVG, PDF, PNG, JPG or WebP
+  - gives the document id every other domain needs; to design or change the file use the sibling domains
+- typed_figcraft_node
+  - create layers: frames (with device presets), rectangles, ellipses, polygons, stars, lines, arrows and images
+  - read a layer and set its properties, reparent or reorder it; fills, strokes, effects, layout grids and image adjustments
+- typed_figcraft_vector
+  - vector paths from SVG data or points, flatten, outline stroke, simplify, offset
+  - vector edit mode (points, handles, pen, cut, erase, corner radius), boolean union, subtract, intersect, exclude, and shape builder
+- typed_figcraft_text
+  - create text and text on a path, set the text, style ranges: bold, italic, size, weight, line height, case, lists, alignment
+  - edit text with a caret, OpenType features and variable axes, installed and missing fonts
+- typed_figcraft_object
+  - rename, show or hide, lock, group and ungroup, wrap in a frame or section, convert frames and groups, resize to fit
+  - flip, rotate by 90/180, masks, rasterize, move to another page, and add or remove auto layout
+- typed_figcraft_arrange
+  - align and distribute layers, set spacing, tidy and pack, round to pixels
+  - z-order (front, back), and move, nudge, rotate, scale or resize layers
+- typed_figcraft_edit
+  - undo and redo, copy, cut, paste, duplicate, delete, copy and paste properties, find and replace text
+  - the selection: set, add, select all, none, inverse, children, parent, by name, same fill, stroke, font or instance
+- typed_figcraft_page
+  - pages (add, open, rename, delete, duplicate, reorder, background), ruler guides, section contents
+  - developer handoff: inspect code and properties, assets, measure distances and padding, ready-for-dev status and compare
+- typed_figcraft_component
+  - make components and variants, component properties and slots, place, swap and reset instances, detach, go to main
+  - component playground and linking components to code
+- typed_figcraft_style
+  - this file's own paint, text, effect and grid styles: create, apply, edit, detach
+  - this file's variables: collections, modes, values, bindings, import and export
+- typed_figcraft_library
+  - shared libraries: publish this file's assets, enable or remove libraries, take updates, use their components, styles and variables
+  - annotations on layers and developer resource links
+- typed_figcraft_proto
+  - prototyping: interactions, actions, conditionals, flows, device settings, present and preview
+  - export settings on layers, run several commands as one undo step, and the selection's colours
+- typed_figcraft_collab
+  - live sessions with join codes, publish and share files on a server, peers, cursors, follow and spotlight
+  - comment threads: add, reply, edit, react, resolve, list
+- typed_figcraft_file
+  - inside the app: file tabs, save as, export layers, the page or frames as PDF, import SVG or images, rename, duplicate, revert
+  - version history (save, restore, preview) and branches (create, review, update, merge)
+  - to create, open, save, download or close a document use typed_figcraft
+- typed_figcraft_tool
+  - choose canvas tools, app preferences (nudge, auto save, language, your name)
+  - plugins (install, run, plugin directory) and widgets
+- typed_figcraft_view
+  - zoom and pan, next or previous frame or page, view toggles (pixel grid, rulers, outlines, snapping), panels and theme

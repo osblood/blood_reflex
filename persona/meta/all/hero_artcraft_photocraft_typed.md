@@ -1,0 +1,86 @@
+## hero_artcraft_photocraft_typed
+
+Layered photo and image editor: create a canvas or open an image, work with layers, masks and selections, apply adjustments and filters, paint and retouch, add text and shapes, resize, crop and rotate, automate with actions and batches, and save as PNG, JPEG, PSD, TIFF, WebP, PDF or the native layered format.
+
+- typed_photocraft
+  - start here: create a canvas (any size and background) or open an image file or an uploaded image, list the open documents, close one
+  - save or download the whole document as PNG, JPEG, PSD, TIFF, WebP, PDF or the native layered format, or get a flattened PNG preview
+  - only the document itself; to change the picture use the sibling typed_photocraft_* domains
+- typed_photocraft_session
+  - inspect the open documents or one document in full (layers, history, channels, comps), switch between them, read a pixel colour
+  - set the foreground and background colours, the current brush and its size, editor preferences, and File › New document presets
+- typed_photocraft_file
+  - place an image file as a layer or smart object, revert, save a copy, edit File Info, open EXR parts
+  - export layers, layer comps or artboards to files or PDF, Export As presets, Save for Web, render video frames or a GIF
+  - print, package the document with its linked files, import data sets from a CSV; saving the whole document is typed_photocraft
+- typed_photocraft_automate
+  - batch an action over a folder of files, droplets, image processor (convert and resize many files), fit image
+  - stitch a panorama, merge exposures to HDR, crop and straighten scanned photos, load files into a stack, contact sheets, run scripts
+- typed_photocraft_actions
+  - record, play, edit and organise actions, load and save .atn files
+  - install and run filter plug-ins, list and cancel the editor's long-running background steps
+- typed_photocraft_edit
+  - undo and redo, fill the selection with a colour, pattern or content-aware fill, stroke, clear, cut, copy and paste
+  - content-aware scale, define a brush, shape or pattern, find and replace text, spell check, auto-align and auto-blend layers, preset manager
+- typed_photocraft_edit_transform
+  - free transform, scale, rotate, flip or distort a layer, mask or selection's content; warp, puppet warp and perspective warp
+  - turning or flipping the whole canvas is typed_photocraft_image
+- typed_photocraft_edit_settings
+  - colour management: working spaces, assign or convert to a colour profile, installed profiles
+  - preference pages, keyboard shortcuts, menus and toolbar layout
+- typed_photocraft_image
+  - resize the image or canvas, crop, trim, perspective crop, rotate or flip the whole canvas, duplicate the document
+  - change the colour mode (RGB, CMYK, grayscale, Lab, indexed, duotone, bitmap) and bit depth
+  - ruler, measurement scale, detect faces, variables and data sets, trap
+- typed_photocraft_image_adjust
+  - adjust pixels directly: brightness and contrast, levels, curves, exposure, shadows and highlights, hue and saturation, colour balance, black and white, vibrance, LUT looks and more
+  - auto tone, auto contrast, auto colour, apply image and calculations; a non-destructive adjustment layer is typed_photocraft_layer_new_fill
+- typed_photocraft_layer
+  - list layers, add, duplicate, delete, group and ungroup, rename, change visibility, opacity, blend mode, fill and locks
+  - clipping masks, merge, stamp and flatten, copy layers to another document, export one layer as a file
+- typed_photocraft_layer_arrange
+  - select layers by name, position or point, reorder them, move them by an offset, align and distribute them
+- typed_photocraft_layer_new_fill
+  - add adjustment layers of every kind and edit their settings, solid colour, gradient and pattern fill layers
+  - artboards and frames
+- typed_photocraft_layer_mask
+  - add, apply, disable or delete layer masks and vector masks, remove the background, mask all objects
+  - combine shapes, rasterize type, shape, fill or smart object layers, defringe and matting
+- typed_photocraft_layer_style
+  - layer effects: drop and inner shadow, glows, stroke, colour, gradient and pattern overlays, bevel and emboss, satin
+  - copy, paste, clear or scale a style, blending options and global light; saved style presets are typed_photocraft_styles
+- typed_photocraft_layer_smart
+  - convert to a smart object, edit, replace, link or unpack its contents, lossless warps and stack modes (median, mean, ...)
+  - edit the smart filter stack of a layer (show, hide, reorder, change, delete), and video layer frames
+- typed_photocraft_select
+  - select all, none or inverse, rectangle, ellipse, lasso, magic wand, colour range, subject, sky, object, focus area
+  - grow, shrink, feather, smooth or transform the selection, refine its edge, save and load it, Quick Mask, turn it into a path or shape
+- typed_photocraft_channel
+  - colour and alpha channels: list, create, duplicate, rename, show, target, split and merge
+  - the History panel: snapshots, jump to a state, new document from a state; clone source slots
+- typed_photocraft_paint
+  - paint and erase brush, pencil and mixer brush strokes, paint bucket, draw a gradient, painting symmetry
+  - retouch: clone stamp, healing and spot healing, patch, content-aware move, remove, dodge, burn, sponge, blur, sharpen, smudge, red eye
+- typed_photocraft_brush
+  - brush presets (save, organise, import .abr), gradient presets and gradient fill layers, colour swatches
+  - painting itself is typed_photocraft_paint; the current brush and colours are typed_photocraft_session
+- typed_photocraft_filter_blur
+  - blur (Gaussian, box, motion, radial, surface, lens, tilt-shift, iris, field, spin, path), sharpen and unsharp mask, add or reduce noise, dust and scratches
+- typed_photocraft_filter_effects
+  - stylize, pixelate, distort, render (clouds, lens flare, lighting) and other filters, high pass, colour to alpha
+  - liquify, lens correction, adaptive wide angle, camera raw filter, vanishing point, repeat the last filter, convert for smart filters
+- typed_photocraft_filter_gallery
+  - the artistic, brush stroke, sketch, texture, distort and stylize filters of the Filter Gallery (watercolour, charcoal, glass, grain, ...), alone or stacked
+- typed_photocraft_type
+  - add a point or paragraph text layer, edit its text, font, size, colour and formatting, list fonts
+  - warp text, put text on a path, convert text to a shape or path, fix missing fonts; saved text styles are typed_photocraft_styles
+- typed_photocraft_styles
+  - character and paragraph styles for text, layer style presets, patterns and tool presets
+- typed_photocraft_vector
+  - shape layers (rectangle, ellipse, polygon, star, line, custom shape presets), edit fill and stroke
+  - work paths and saved paths: create, edit anchors, transform, fill, stroke, make a selection, clipping path
+- typed_photocraft_comps
+  - layer comps (save and switch layer states), web slices, and the animation timeline and its frames
+- typed_photocraft_view
+  - guides and guide layouts, rulers, colour samplers, proof colours and gamut warning, mask view
+  - count markers, the measurement log and notes on the document

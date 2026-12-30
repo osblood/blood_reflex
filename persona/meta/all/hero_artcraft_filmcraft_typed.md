@@ -1,0 +1,71 @@
+## hero_artcraft_filmcraft_typed
+
+Video editor: cut your own footage on a timeline. Open a video, audio or image file to start a project, place clips, split, trim and arrange them, add titles, captions, transitions, effects and colour grades, mix the audio, and export the finished movie as MP4, MOV, GIF or audio. To generate a film from a written brief, use hero_video_generator.
+
+- typed_filmcraft
+  - create a video project, open one from disk or import it as bytes: a project, a timeline exchange file (XML, FCPXML, OTIO, EDL, AAF) or a media file, which starts a project with a sequence of it; list, find and close projects
+  - save or download the project or an exchange file, render one frame as PNG, JPEG, TIFF or BMP, and export the active sequence as MP4, MOV, ProRes, GIF, WAV and more
+  - this is the file manager only: every other typed_filmcraft_* domain edits the project and takes the id this one returns
+- typed_filmcraft_file
+  - inside the open project: new project or one from a template, the demo project, new sequences (also from a clip), bins and search bins, bars and tone, black video, colour matte, counting leader, adjustment layer and offline items
+  - import media, image sequences, captions or timeline files into the project; save, save as, save a copy or a template, revert, auto-save and crash recovery, project settings
+  - opening a project file from disk and downloading it is typed_filmcraft
+- typed_filmcraft_file_export
+  - export a sequence as a media file in the background or a frame as a still; write EDL, FCP7 XML, FCPXML, OTIO, AAF, OMF or ALE files, import AAF or OMF as sequences
+  - collect or consolidate the project, export selected items as a project, export a graphics template, replace a font everywhere, read media file properties
+  - to get the encoded movie back in one call use typed_filmcraft
+- typed_filmcraft_export_system
+  - export presets (list, read, save, delete, favourite, import, export), the export formats, the settings an export will use; the export queue (add, start, stop, cancel, retry, reorder) and Quick Export
+  - background jobs and their progress, the Events log, the editor's preferences, performance counters, system report, the command list and editor state
+- typed_filmcraft_sequence
+  - open, close and reorder sequences, change sequence settings, inspect a sequence's tracks, clips, transitions and markers
+  - render previews and delete render files; add edits, apply and edit video or audio transitions, lift or extract In to Out, close gaps, join through edits, make subsequences, match frame
+  - add or delete tracks, go to gaps, snapping and linked selection, normalize the mix, transcribe the sequence, colour management
+- typed_filmcraft_timeline
+  - place project items on the sequence; select, move or copy clips; trim, roll, slip, slide, rate-stretch and razor (cut) clips at a time
+  - nudge the selection by frames or tracks; track lock, mute, solo and output, track targeting and source patching
+- typed_filmcraft_trim
+  - trim mode on edit points: select edit points, ripple, roll or trim them by frames, dynamic J/K/L trims, extend an edit to the playhead, ripple trim to the previous or next edit
+  - move the playhead: to a time, by frames, to the next or previous edit, the sequence start or end, the selected clip's start or end
+- typed_filmcraft_markers
+  - set, clear and go to In and Out points (also separate audio and video points), mark a clip or the selection
+  - add, edit, step through and clear sequence markers, chapter markers and flash cues, export markers as CSV, filter marker colours
+  - the Source monitor: open an item, set its playhead, insert or overwrite its range into the sequence
+- typed_filmcraft_edit
+  - undo, redo and the undo history; cut, copy, paste or paste-insert clips, paste or remove clip attributes, delete or ripple delete clips and gaps
+  - select all or matching clips, find, duplicate items, colour labels and label presets, remove unused items, merge duplicate media, paste media files at the playhead
+- typed_filmcraft_clip
+  - clip properties: rename, subclips, audio channels, interpret footage, timecode, frame holds, time interpolation, scale or fit to frame, speed, duration and reverse
+  - clip gain and volume, peak level, extract audio; enable, link, group, nest and replace clips, synchronize and merge clips, create or flatten multi-camera, remix music to a length, detect scene cuts, poster frames
+- typed_filmcraft_media
+  - find missing or offline media and relink, refresh or replace it, make it offline; proxies (create, attach, detach, toggle), media cache, colour space info
+  - read and edit an item's metadata; the Media Browser: browse folders, favourites, probe files, import them or open them in the Source monitor
+- typed_filmcraft_project_panel
+  - the Project panel: inspect the bin tree, select, delete and move items into bins, rename bins, an item's In/Out, colour matte colour, project notes, ingest settings, search bins
+  - view mode, columns, sorting, view presets and Freeform card layouts
+- typed_filmcraft_effects
+  - apply and remove clip effects, set their parameters (static or keyframed), toggle and reset them, edit keyframes and interpolation, list the effect and transition catalogue, set the default transition
+  - record a voice-over; create text-to-speech narration clips and change their script or voice
+  - transitions at edits are typed_filmcraft_sequence, colour grading typed_filmcraft_color, track audio effects typed_filmcraft_mixer
+- typed_filmcraft_color
+  - colour grading: apply Lumetri presets, input LUTs and creative looks, match a clip's colour to a reference, switch grading sections; read the Lumetri scopes
+  - the LUT library (import, list, remove, export), effect presets (save, apply, rename, delete, import, export), footage colour spaces
+- typed_filmcraft_mixer
+  - the audio track mixer: fader, pan, mute and solo per track, submixes, track effects and sends, track volume keyframes and automation recording
+  - clip mixer levels; Essential Sound: tag clips as dialogue, music or effects, apply presets, auto-match loudness, duck music under dialogue; a single clip's gain is typed_filmcraft_clip
+- typed_filmcraft_graphics
+  - titles: add text (also vertical), shape, rectangle, ellipse, polygon or image layers as graphic clips, change their text and properties (keyframe-aware), list layers and fonts
+  - align, distribute, arrange, select and reset graphic layers
+- typed_filmcraft_graphics_design
+  - graphics templates: list, place, set controls, export, install, remove; roll and crawl, pinning layers to the frame, protected intro and outro, character styles
+  - step font size, leading and text alignment, nudge layers by pixels, turn captions into graphics, list the fonts used
+- typed_filmcraft_captions
+  - caption tracks: add, delete, set name, format, language and style; add, split, merge, retime, move and delete captions, change their text and speaker
+  - go to captions, show or hide caption tracks, import a caption file or export a track, list tracks and captions; captions made from speech are typed_filmcraft_masks_transcript
+- typed_filmcraft_masks_transcript
+  - masks on a clip's effect: draw, edit vertices, feather, invert, track forward or backward, round corners, list
+  - transcripts: speech-to-text of media, inspect and search the transcript, select words, cut or lift by text, remove pauses and filler words, rename speakers, create captions from it
+- typed_filmcraft_multicam
+  - multi-camera editing: switch angles, record a live switching pass, cut to a camera, audio follows video, edit cameras, the multi-camera grid view; creating a multi-camera sequence is typed_filmcraft_clip
+- typed_filmcraft_shortcuts
+  - keyboard shortcuts: list, read, set and clear a command's keys, conflicts, which command a key runs, presets, import and export

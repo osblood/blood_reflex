@@ -1,0 +1,229 @@
+/// Which services and domains a request needs, whether they run here, and what the writer is told of them.
+namespace reflex.compose
+
+/// The most parts that a request is cut in, and the most text of domains for one flow.
+priv const MOST_PARTS: u64 = 5
+priv const MOST_CONTEXT: u64 = 200000
+
+/// The domain that a model meant: its name, or a line of the menu that it copied.
+pub fn domain_named(m: PersonaModule, given: str) -> str {
+    let g = std.text.trim(given)
+    let head = std.text.trim(g.split(":")[0])
+    if has_domain(m, head) { return head }
+    for d in m.domains { for p in d.purposes { if p.starts_with(g) { return d.name.clone() } } }
+    g
+}
+
+priv fn domains_of(i: u64, m: PersonaModule, v: std.json.Value) -> Vec<str> fails { Trouble } {
+    let out: Vec<str> = []
+    let good = v.is_array() && v.len() > 0
+    if good { for k in 0..v.len() { match v.at_view(k) { .Some(x) => match x.as_str() { .Some(s) => { let d = domain_named(m, s); if !out.contains(d) { out.push(d) } }, .None => { good = false } }, .None => { good = false } } } }
+    if !good { fail Trouble { text: "select: part $i: domains must be a non-empty list of names, got ${v.encode()}" } }
+    for d in out { if !has_domain(m, d) { fail Trouble { text: "select: part $i: module ${m.name} has no domain ${std.json.encode(d)}" } } }
+    out
+}
+
+/// One part for each run of neighbours in the same service: a model that made a part for each of five reads still fits.
+pub fn merge_neighbours(parts: Vec<PersonaPart>) -> Vec<PersonaPart> {
+    let out: Vec<PersonaPart> = []
+    for p in parts {
+        let n = out.len()
+        if n == 0 || out[n - 1].module != p.module { out.push(p.clone()); continue }
+        out[n - 1].text = "${out[n - 1].text}; ${p.text}"
+        for d in p.domains { if !out[n - 1].domains.contains(d) { out[n - 1].domains.push(d.clone()) } }
+    }
+    out
+}
+
+priv fn part_of(v: std.json.Value, key: str) -> std.json.Value { match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null } }
+
+/// The parts in an answer. All of it has to be in the persona.
+pub fn parts_in(data: std.json.Value, p: PersonaInfo, fenced: bool) -> Vec<PersonaPart> fails { Trouble } {
+    let none = std.json.Value.Null
+    let raw = match data.get_view("parts") { .Some(x) => x.to_owned(), .None => none }
+    if !raw.is_array() || raw.len() == 0 { fail Trouble { text: "select: no parts in the reply" } }
+    let parts: Vec<PersonaPart> = []
+    for i in 0..raw.len() {
+        let x = match raw.at_view(i) { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+        let m = part_of(x, "module")
+        let ds = part_of(x, "domains")
+        if x.get_view("text") is .None || x.get_view("module") is .None || x.get_view("domains") is .None { fail Trouble { text: "select: part $i does not have exactly text, module, domains: ${x.encode()}" } }
+        if x.len() != 3 { fail Trouble { text: "select: part $i does not have exactly text, module, domains: ${x.encode()}" } }
+        let text = std.text.trim(text_at(x, "text"))
+        if text.is_empty() { fail Trouble { text: "select: part $i has no text" } }
+        let .Some(module) = module_in(p.modules, m.as_str() ?? "") else {
+            // The menu has only what the caller may reach, so a name that is not on it means that nothing there does this.
+            if fenced { fail Trouble { text: "cannot be done with the services this ask may use (${std.text.join([k.name.clone() for k in p.modules], ", ")}): none of them does \"$text\"" } }
+            fail Trouble { text: "select: part $i: ${m.encode()} is not a module of persona ${p.name}" }
+        }
+        parts.push(PersonaPart { text, module: module.name.clone(), domains: domains_of(i, module, ds)? })
+    }
+    let out = if parts.len() > MOST_PARTS { merge_neighbours(parts) } else { parts }
+    if out.len() > MOST_PARTS { fail Trouble { text: "select: ${out.len()} parts, at most $MOST_PARTS" } }
+    out
+}
+
+priv fn select_once(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, p: PersonaInfo, request: str) -> Vec<PersonaPart>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let user = fill("select.md", PROMPT_SELECT, [("persona", "${p.name}: ${p.description}"), ("menu", menu(p)), ("request", request.clone())])?
+    parts_in(json_object("select", chat(mut calls, tier, "select", user, true)?)?, p, !reflex.trace.Asking.ask().fence.services.is_empty())?
+}
+
+/// As often as the step says: until one is good, or all of them and what most of them say.
+pub fn select(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, p: PersonaInfo, request: str) -> Vec<PersonaPart>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let passes = std.num.max(tier.passes, 1)
+    let vote = passes > 1 && tier.merge != .First
+    let got: Vec<Vec<PersonaPart>> = []
+    let errors: Vec<str> = []
+    for n in 0..passes {
+        let r: Result<Vec<PersonaPart>, str> = try { .Ok(select_once(mut calls, tier, p, request)?) } catch { Trouble { text } => .Err(text) }
+        match r {
+            .Ok(x) => { if !vote { return x }; got.push(x) },
+            .Err(e) => { if passes > 1 { reflex.trace.warn("select", "pass ${n + 1} of $passes: $e") }; errors.push(e) },
+        }
+    }
+    if got.is_empty() { fail Trouble { text: std.text.join(errors, "; ") } }
+    let keys: Vec<str> = [std.json.encode(g) for g in got]
+    let (best, most) = (0u64, 0u64)
+    for i in 0..keys.len() {
+        let votes: u64 = 0
+        for k in keys { if k == keys[i] { votes += 1 } }
+        if votes > most { best = i; most = votes }
+    }
+    reflex.trace.info("select", "$most of $passes passes gave the selection kept")
+    got[best].clone()
+}
+
+/// The services that the request wants to manage themselves: their jobs, logs or settings. An ordinary request has none.
+pub fn select_system(mut calls: Vec<ModelCall>, tier: reflex.models.Tier, offered: Vec<str>, request: str) -> Vec<str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let pages: Vec<PersonaModule> = [m.clone() for m in system_pages()? if offered.contains(m.name)]
+    if pages.is_empty() { return [] }
+    let user = fill("select_system.md", PROMPT_SELECT_SYSTEM, [("services", std.text.join(["## ${m.name}\n${domain_lines(m)}" for m in pages], "\n\n")), ("request", request.clone())])?
+    let text = chat(mut calls, tier, "select_system", user, true)?
+    let data = json_object("select_system", text)?
+    let names = match data.get_view("services") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    if !names.is_array() { fail Trouble { text: "select_system: no services in the reply: ${std.json.encode(first_chars(text, 300))}" } }
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        let v = match names.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+        let .Some(n) = v.as_str() else { fail Trouble { text: "select_system: ${v.encode()} is not a service name" } }
+        if module_in(pages, n) is .None { fail Trouble { text: "select_system: ${std.json.encode(n)} is not one of the services offered" } }
+        if !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+/// Whether each list that names the service lets some method of the domain through.
+pub fn domain_in_fence(r#service: str, domain: str, fences: Vec<Vec<str>>) -> bool {
+    for f in fences {
+        let (named, through) = (false, false)
+        for g in f {
+            let p = g.split("/")
+            if p[0] != r#service { continue }
+            named = true
+            if p.len() < 2 || p[1] == domain || p[1].contains("*") { through = true }
+        }
+        if named && !through { return false }
+    }
+    true
+}
+
+/// The persona as this Hero can serve it to this caller: what runs, with the domains that it has, within the fence. Without a
+/// list all is offered, and `not_running` still finds a choice that does not run.
+pub fn live(p: PersonaInfo, here: Option<Vec<Here>>, f: reflex.trace.Fence, ai: Option<reflex.catalog.AiServices>) -> PersonaInfo {
+    let out = PersonaInfo { name: p.name.clone(), description: p.description.clone() }
+    for m in p.modules {
+        if !f.services.is_empty() && !f.services.contains(m.name) { continue }
+        let served: Option<Vec<str>> = .None
+        if here is .Some(all) {
+            for s in all { if s.name == m.name && s.status == "healthy" { served = .Some(s.domains.clone()) } }
+            if served is .None { continue }
+        }
+        let x = PersonaModule { name: m.name.clone(), description: m.description.clone() }
+        for d in m.domains {
+            if !domain_in_fence(m.name, d.name, f.methods) { continue }
+            if ai is .Some(a) { if a.covers_domain(m.name, d.name) { continue } }
+            if served is .Some(s) { if !s.contains(d.name) { continue } }
+            x.domains.push(d.clone())
+        }
+        if !x.domains.is_empty() { out.modules.push(x) }
+    }
+    out
+}
+
+/// Why a chosen service cannot be used now. No model can repair that, so nothing is written then.
+pub fn not_running(parts: Vec<PersonaPart>, here: Vec<Here>) -> Option<str> {
+    let wanted: Map<str, Vec<str>> = Map.new()
+    let names: Vec<str> = []
+    for (m, d) in chosen(parts) { if !names.contains(m) { names.push(m.clone()) }; let l = wanted.lookup(m) ?? []; l.push(d.clone()); let _ = wanted.insert(m.clone(), l) }
+    let bad: Vec<str> = []
+    for m in names {
+        let found: Option<Here> = .None
+        for s in here { if s.name == m { found = .Some(s.clone()) } }
+        let .Some(s) = found else { bad.push("$m is not loaded on this machine: hero_router does not know it (not installed here)"); continue }
+        if s.status != "healthy" {
+            let when: str = match s.seen { .Some(t) => ", last healthy at $t (unix seconds))", .None => ", never seen healthy)" }
+            bad.push("$m is not running on this machine (hero_router status: ${s.status}${if s.error.is_empty() { "" } else { ", error: ${s.error}" }}$when")
+            continue
+        }
+        let missing: Vec<str> = ["$m.$d" for d in wanted.lookup(m) ?? [] if !s.domains.contains(d)]
+        if !missing.is_empty() { bad.push("$m runs, but does not serve ${std.text.join(missing, ", ")} (it serves: ${std.text.join(s.domains, ", ")})") }
+    }
+    if bad.is_empty() { return .None }
+    .Some("the request needs a service that is not loaded here: ${std.text.join(bad, "; ")}. Start it and ask again; no draft was attempted, since a model cannot fix a missing service.")
+}
+
+/// The service and domain of a line `service.domain.method(`.
+pub fn method_of(line: str) -> Option<(str, str)> {
+    let i: Option<u64> = try line.find("(")
+    let .Some(n) = i else { return .None }
+    let p = line[0..n].clone().split(".")
+    if p.len() != 3 || !is_name(p[0]) || !is_name(p[1]) || !is_name(if p[2].starts_with("_") { "a${p[2]}" } else { p[2] }) { return .None }
+    .Some((p[0].clone(), p[1].clone()))
+}
+
+/// The methods and types of a domain. There has to be a method, and all of them have to be of this domain.
+priv fn interface_of(m: str, d: str) -> str needs { Ground } fails { Trouble } {
+    let text = match Ground.interface(m, d) { .Ok(t) => t, .Err(e) => fail Trouble { text: e } }
+    let n: u64 = 0
+    for l in std.text.lines(text) {
+        let .Some(x) = method_of(l) else { continue }
+        if x.0 != m || x.1 != d { fail Trouble { text: "interface.hflow of $m.$d lists a method of another domain: ${first_chars(l, 300)}" } }
+        n += 1
+    }
+    if n == 0 { fail Trouble { text: "interface.hflow of $m.$d lists no methods" } }
+    text
+}
+
+/// `2026-12-13T12:00:00Z (Sunday)`: a flow has no `now()`, so a window like "the last 30 days" is written from this.
+pub fn now_text(secs: i64) -> str {
+    let d = std.time.civil_from_days(secs / 86400)
+    let s = reflex.run.stamp(secs)
+    "${s[0..10]}T${s[11..19]}Z (${std.time.weekday_long(std.time.weekday(d))})"
+}
+
+/// The prompt for who writes the flow, and how much of it is about the domains.
+pub fn context(parts: Vec<PersonaPart>, request: str) -> (str, u64) needs { Ground, std.sys.Clock } fails { Trouble } {
+    let all = rules()?
+    let files: Vec<str> = []
+    for (m, d) in chosen(parts) {
+        let f = "## $m.$d\n\n```\n${std.text.trim(interface_of(m, d)?)}\n```"
+        if all.lookup("$m.$d") is .Some(r) { f = "$f\n\nInstructions for $m.$d (every call of this domain follows them):\n\n$r" }
+        files.push(f)
+    }
+    let text = std.text.join(files, "\n\n")
+    if text.len() > MOST_CONTEXT { fail Trouble { text: "the domain files are ${text.len()} characters (cap $MOST_CONTEXT)" } }
+    let places: Vec<str> = []
+    for i in 0..parts.len() { places.push("${i + 1}. ${parts[i].text} -> ${parts[i].module} (domains: ${std.text.join(parts[i].domains, ", ")})") }
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let prompt = fill("draft.md", PROMPT_DRAFT, [
+        ("guide", PROMPT_HFLOW), ("request", request.clone()), ("today", now_text(now)), ("week_start", "${now_text(now - 7 * 86400)[0..10]}T00:00:00Z"),
+        ("placement", std.text.join(places, "\n")), ("files", text.clone()),
+    ])?
+    (prompt, text.len())
+}

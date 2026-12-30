@@ -45,6 +45,7 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 - The hourly cleanup and the daily sweep of `scratch/runs` begin an hour after the start, so a short test leaves the common folder alone. Rust sweeps at the start.
 - With `parallel 1` and `mode fail_fast` Rust now and then still begins the next round after a failure. Here it never does.
 - jsflow and pyflow: a number above 4294967295 is refused. Where Rust's order comes from a hash map (the steps that a `join` waits for, `try` in the middle of a pyflow, several unknown `Args:`), here it is always the same one. A pyflow with `\N{NAME}` in a text, or with 400 brackets in each other, is refused.
+- A persona has no fetched instructions (`meta/domain_instructions_fetch`): the library has none, in Rust neither. The library is read for each ask, not once.
 
 ## Needs
 

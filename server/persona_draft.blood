@@ -1,0 +1,226 @@
+/// A model writes the flow, the checker looks at it, and what is wrong goes back to the same model. When it does not get there,
+/// the next step of the profile starts again.
+namespace reflex.compose
+
+/// Repairs after the first draft, when neither the caller nor the profile says how many.
+priv const USUAL_FIXES: u32 = 3
+/// The most output of a model that is asked again with more room.
+priv const MOST_TOKENS: u32 = 32768
+
+/// What the caller gave beside the request.
+pub struct Wish {
+    pub expect: str = "",
+    /// 0 is what the profile says.
+    pub fixes: u32 = 0,
+    pub previous: str = "",
+    pub feedback: str = "",
+    /// Lines of inputs that the flow must have; the cache runs it again with other values.
+    pub inputs: str = "",
+    pub select_only: bool = false,
+}
+
+/// The errors without their places: the same mistake a few characters further is the same.
+pub fn error_key(errors: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for e in errors { let i: Option<u64> = try e.find(" (at offset"); out.push(match i { .Some(n) => e[0..n].clone(), .None => e.clone() }) }
+    std.text.join(out, "\n")
+}
+
+/// Why a writer does not get further, from its refused flows and their errors.
+pub fn stuck(refused: Vec<(str, str)>, doc: str, key: str) -> Option<str> {
+    for r in refused { if std.text.trim(r.0) == std.text.trim(doc) { return .Some("the same file again") } }
+    let n = refused.len()
+    if n >= 2 && refused[n - 1].1 == key && refused[n - 2].1 == key { return .Some("the same errors a third time") }
+    .None
+}
+
+/// What the lints say of a flow that the checker took. `refused`: it may not run like this.
+pub struct Remarks { pub said: Vec<str> = [], pub refused: bool = false, pub open: Vec<str> = [] }
+
+/// `sent`: the writer was told of inputs without a value before.
+pub fn remarks(doc: str, request: str, w: Wish, will_run: bool, sent: bool) -> Remarks {
+    let r = Remarks {}
+    let made = made_up_inputs(doc, request)
+    if !made.is_empty() {
+        r.refused = true
+        r.said.push("INPUT_MADE_UP: ${std.text.join(made, ", ")} has a default nobody gave: a required value the request does not name is an input without a default, never '', 0 or a placeholder")
+        if will_run { r.open = made }
+        return r
+    }
+    let unfed: Vec<str> = if will_run { unfed_inputs(doc) } else { [] }
+    if !unfed.is_empty() {
+        r.refused = true
+        r.said.push("INPUT_NO_DEFAULT: the flow is run with no inputs, but ${std.text.join(unfed, ", ")} has no default: write the value the request names as the default (`input repos: [string] = ['a', 'b']`) or directly in the flow. If the request does not name it, return the file unchanged: never a made-up value such as '', 0 or 'default'")
+        if sent { r.open = unfed }
+        return r
+    }
+    let unix = unix_literals(doc, request)
+    if !unix.is_empty() {
+        r.refused = true
+        r.said.push("UNIX_TIME_WRITTEN: ${std.text.join(unix, ", ")} is a unix time worked out by hand. Write the time the request gives and let CEL convert it: `int(timestamp('2026-10-18T21:00:00Z'))` (for a u32 argument, a step `since = validate int(timestamp('…')) as u32`). Never write the number.")
+        return r
+    }
+    if top_n_cuts_ties(doc, "$request\n${w.expect}") is .Some(c) {
+        r.said.push("TOP_N_CUTS_TIES: the request asks for ties to be shown, but `$c` cuts the ranking at exactly that many and hides whoever is tied with the last one. Keep everyone who has fewer than N ranked above them: `top = ranked.filter(r, size(ranked.filter(o, o.<count> > r.<count>)) < N)` (N and the count field from this flow). Keep everything else as it is.")
+    }
+    if window_start_is_an_input(doc) is .Some(x) {
+        r.said.push("WINDOW_START_IS_TODAY: `output ${x.0} = ${x.1}` returns the input `${x.1}` (the day the request gives as today), not the start of the window the flow computes. Output the start the flow filters on (the cutoff step), or drop `${x.0}`. Keep everything else as it is.")
+    }
+    if pages_per_item(doc) {
+        r.said.push("PAGES_PER_ITEM: a helper run for every item reads twenty pages (`lists.range`) per item. A short list per item (the comments of one issue) is ONE call with the largest limit in that helper, for example `issue_comment_list(req={owner=owner, repo=repo, number=number, limit=100})`. Keep the twenty pages at once only for the long top-level list.")
+    }
+    if pages_one_by_one(doc) {
+        r.said.push("PAGES_ONE_BY_ONE: this flow reads a list one page per `loop` round. Read five pages at once per round instead: `nums = lists.range(first, first + 5)`, `pages = each nums -> <one page helper>(page=item, ...)` with `parallel 5`, carry the items `issues + pages.map(p, p.items).flatten()` and `first + 5` as the loop state, and stop `until item.short` (a page shorter than the limit), as the guide's all_issues flow does. Keep everything else as it is.")
+    }
+    if !std.text.trim(w.inputs).is_empty() { let bad = reflex.cache.inputs_fit(doc, w.inputs); if !bad.is_empty() { r.said.push(bad) } }
+    r
+}
+
+/// What a writer is told after one that made the same model try before it.
+pub fn earlier_failure(attempts: Vec<PersonaAttempt>) -> str {
+    let i = attempts.len()
+    while i > 0 {
+        i -= 1
+        if attempts[i].errors.is_empty() { continue }
+        let list: Vec<str> = []
+        for e in attempts[i].errors[0..std.num.min(attempts[i].errors.len(), 8)] { let l = "- $e"; list.push(l[0..std.text.floor_char_boundary(l, std.num.min(l.len(), 400))].clone()) }
+        return "\n\n# An earlier attempt at this request failed\n\nThe writer before you was refused with:\n\n${std.text.join(list, "\n")}\n\nWrite the file so none of this happens. Reply with the COMPLETE file, from its `flow` line to its last."
+    }
+    ""
+}
+
+/// A draft and its repairs by one step. Whether one of them is good; the flow is then in `out`.
+priv fn draft_with(tier: reflex.models.Tier, base: str, w: Wish, mut out: PersonaResult) -> bool
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let fixes = std.num.min(if w.fixes > 0 { w.fixes } else { tier.rounds ?? USUAL_FIXES }, 5)
+    // The repairs of a draft have a step of their own, on the same models.
+    let fix = tier.clone()
+    if tier.label == "draft" { fix = reflex.models.step_tier(.Fix); fix.routes = tier.routes.clone() }
+    let will_run = reflex.trace.Asking.ask().will_run
+    let request = out.request.clone()
+    let talk = Talk {}
+    let say = "Write the hflow file now."
+    let (sent, prose) = (false, false)
+    let refused: Vec<(str, str)> = []
+    let judged: Vec<str> = []
+    for k in 0..fixes + 1 {
+        let what: str = if k == 0 { "draft" } else { "fix $k" }
+        let who = "${tier.label} $what"
+        let text = converse(mut out.calls, if k == 0 { tier } else { fix }, what, mut talk, base, say, false)?
+        let last = out.calls[out.calls.len() - 1].clone()
+        let doc = extract(text) catch { Trouble { text } => fail Trouble { text: "$who: $text" } }
+        if !starts_as_flow(doc) {
+            reflex.trace.warn("check", "$who: the reply is prose, not a flow file: ${first_chars(std.text.lines(doc)[0], 120)}")
+            if k == fixes || prose { return false }
+            prose = true
+            say = NOT_A_FILE.clone()
+            continue
+        }
+        let began = std.sys.Clock.now()
+        let c = match Ground.check(doc) { .Ok(c) => c, .Err(e) => fail Trouble { text: e } }
+        let check_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+        let (errors, detail) = errors_of(c, doc)
+        let valid = c.valid
+        let open: Vec<str> = []
+        if valid {
+            let r = remarks(doc, request, w, will_run, sent)
+            for s in r.said { detail.push("\n- $s"); if s.starts_with("INPUT_NO_DEFAULT") { sent = true }; errors.push(s.clone()) }
+            if r.refused { valid = false }
+            open = r.open.clone()
+        }
+        let head: str = if valid { "valid${if errors.is_empty() { "" } else { ", ${errors.len()} warning(s)" }}" } else { "refused, ${errors.len()} error(s): ${if errors.is_empty() { "" } else { errors[0] }}" }
+        reflex.trace.emit("check", if valid && errors.is_empty() { "info" } else { "warn" }, "$who: $head", "$detail\n\n── flow ──\n$doc")
+        out.flow = doc.clone()
+        out.attempts.push(PersonaAttempt { provider: tier.label.clone(), model: last.model.clone(), kind: if k == 0 { "draft" } else { "fix" }, flow: doc.clone(), valid, errors: errors.clone(), latency_ms: last.latency_ms, check_ms })
+        if !open.is_empty() {
+            let e = "${unresolved(open)}${user_notes(out.parts)}"
+            reflex.trace.error("check", e)
+            fail Trouble { text: e }
+        }
+        // On the last round a flow with only remarks is kept.
+        if valid && (errors.is_empty() || k == fixes) {
+            out.writer = tier.label.clone()
+            if std.text.trim(w.expect).is_empty() { return true }
+            if judged.contains(doc) { reflex.trace.warn("verdict", "$who: the flow the verifier refused came back unchanged; it runs and the outcome is judged"); return true }
+            // A judge that does not answer is no verdict: the flow is good, and what it returns is judged later.
+            let v = verify(mut out.calls, request, w.expect, doc, "") catch { Trouble { text } => { reflex.trace.warn("verdict", "verifier on the flow gave no verdict, the flow stands: $text"); return true } }
+            out.verdicts.push(v.clone())
+            if v.ok { return true }
+            let n = out.attempts.len() - 1
+            out.attempts[n].errors.push("verifier: ${v.reason}")
+            if k == fixes { return true }
+            out.writer = ""
+            judged.push(doc)
+            say = "# The verifier says this file does not do what the person expects\n\n${v.reason}\n\nWhat to change: ${v.fix}\n\nFix it, then return the COMPLETE file again: from its `flow` line to its last, never a diff, a fragment or only the changed steps."
+            continue
+        }
+        if errors.is_empty() { fail Trouble { text: "$who: not valid, but the checker gave no error diagnostic" } }
+        let key = error_key(errors)
+        if stuck(refused, doc, key) is .Some(why) { reflex.trace.warn("round", "$who: $why, the fix turns left are skipped"); return false }
+        refused.push((doc, key))
+        say = "# Checker errors in your file (fix every one, then return the COMPLETE file again: from its `flow` line to its last, never a diff, a fragment or only the changed steps)\n\n$detail"
+    }
+    false
+}
+
+/// The model that both steps call first, when they also think alike.
+priv fn same_model(a: reflex.models.Tier, b: reflex.models.Tier) -> Option<str> needs { reflex.models.Models } {
+    if a.thinking != b.thinking || a.routes.is_empty() || b.routes.is_empty() { return .None }
+    same_first(reflex.models.Models.chain(a.routes[0].name), reflex.models.Models.chain(b.routes[0].name))
+}
+pub fn same_first(a: Vec<str>, b: Vec<str>) -> Option<str> { if a.is_empty() || b.is_empty() || a[0] != b[0] { .None } else { .Some(a[0].clone()) } }
+
+/// All passes of one step.
+priv fn passes_of(tier: reflex.models.Tier, base: str, w: Wish, mut out: PersonaResult) -> bool
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let passes = std.num.max(tier.passes, 1)
+    if passes > 1 && tier.merge != .First { reflex.trace.warn("round", "step ${tier.label}: merge ${tier.merge} is not done for drafts; the first valid pass wins") }
+    for n in 1..passes + 1 {
+        reflex.trace.info("round", "step ${tier.label} drafts${if passes > 1 { " (pass $n of $passes)" } else { "" }}")
+        if draft_with(tier, base, w, mut out)? { return true }
+        if n < passes { reflex.trace.warn("round", "step ${tier.label}: no draft checked valid, next pass") }
+    }
+    false
+}
+
+/// Each step of the profile in turn, until a flow is good.
+pub fn draft_all(base: str, w: Wish, mut out: PersonaResult) -> PersonaStatus
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let steps: Vec<reflex.ai_profile.AiStepName> = [.Draft, .Escalate, .EscalateLast]
+    let failed: Vec<str> = []
+    // The step before did not only write a wrong flow, it could not work at all.
+    let hard = false
+    let more: u32 = 1
+    let before: Option<reflex.models.Tier> = .None
+    for s in steps {
+        let tier = reflex.models.step_tier(s)
+        let same: Option<str> = match before { .Some(b) => same_model(b, tier), .None => .None }
+        let was: str = match before { .Some(b) => b.label.clone(), .None => "" }
+        before = .Some(tier.clone())
+        let text = base.clone()
+        if same is .Some(m) {
+            if hard { reflex.trace.warn("round", "step ${tier.label}: same model and thinking as step $was ($m) and that step failed hard, skipped"); continue }
+            more = std.num.min(more * 2, 16)
+            reflex.trace.warn("round", "step ${tier.label}: same model as step $was ($m); escalating with a ${more}x output budget and the earlier refusals")
+            text.push(earlier_failure(out.attempts))
+            // What a model thinks counts too, so it gets more room for both.
+            tier.max_tokens = std.num.min(tier.most_tokens(4096).to_u64() * more.to_u64(), MOST_TOKENS.to_u64()).to_u32()
+        }
+        let r: Result<bool, str> = try { .Ok(passes_of(tier, text, w, mut out)?) } catch { Trouble { text } => .Err(text) }
+        match r {
+            .Ok(good) => { if good { return .Valid }; hard = false; reflex.trace.warn("round", "step ${tier.label}: no draft checked valid, escalating") },
+            .Err(e) => {
+                // No other model can name what the request leaves open. The flow stays in the answer: it shows what to ask for.
+                if e.starts_with(UNRESOLVED) { fail Trouble { text: e } }
+                reflex.trace.error("round", "step ${tier.label} failed: $e")
+                hard = true
+                failed.push(e)
+            }
+        }
+    }
+    if !failed.is_empty() { if out.attempts.is_empty() { fail Trouble { text: std.text.join(failed, "; ") } }; out.error = std.text.join(failed, "; ") }
+    .Never
+}

@@ -160,3 +160,16 @@ pub fn price_in(prices: Map<str, (f64, f64)>, model: str) -> Option<(f64, f64)> 
     }
     match best { .Some(b) => .Some(b.1), .None => .None }
 }
+
+/// The same with the lists that are kept: for an hour, and for ten minutes when hero_router had none.
+pub fn cost_of(names: Vec<str>, tokens_in: u32, tokens_out: u32) -> Option<f64> needs { Models, reflex.Memory, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let all = match reflex.Memory.prices(now) {
+        .Some(p) => p,
+        .None => match Models.prices() { .Ok(p) => { reflex.Memory.keep_prices(p, now + 3600); p }, .Err(_) => { let none: Map<str, (f64, f64)> = Map.new(); reflex.Memory.keep_prices(none, now + 600); none } },
+    }
+    list_cost(all, names, tokens_in, tokens_out)
+}
+
+/// Runs on our own hardware: its tokens cost nothing.
+pub fn is_ours(model: str) -> bool { std.text.lower(std.text.trim(model)) == "flow" }
