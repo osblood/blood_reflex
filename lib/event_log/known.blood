@@ -11,7 +11,7 @@ pub struct Known {
 pub fn Known.none() -> Known { Known { sources: Map.new(), dicts: Map.new(), latest: Map.new() } }
 
 /// What the control file says, and the last number that was given out.
-pub fn load_known(files: Files) -> (Known, u64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn load_known(files: Files) -> (Known, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } {
         let k = Known.none()
         for (key, x) in all_of<SourceInfo>(SRC, "")? { k.sources.insert(key.clone(), x.clone()) }

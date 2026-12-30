@@ -2,7 +2,7 @@
 namespace event_log
 
 /// One day that is asked by name. Never today: that one is written now.
-pub fn drop_day(files: Files, date: str, now: i64) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+pub fn drop_day(files: Files, date: str, now: i64) -> DayDropResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, rpcbin.Fault } {
     if date == date_of(now, now) { fail store.refused("refusing to drop today's active UTC day partition") }
     let out = drop_files(files, date)?
     // Without a month and a day of two digits, there is no name of a text file in it.
@@ -15,7 +15,7 @@ pub fn drop_day(files: Files, date: str, now: i64) -> DayDropResult needs { std.
 }
 
 /// Removes every day before a date, or before the last `keep_days` days; with `include_today` all.
-pub fn cleanup(files: Files, args: LogCleanupArgs, now: i64) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+pub fn cleanup(files: Files, args: LogCleanupArgs, now: i64) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, rpcbin.Fault } {
     let today = date_of(now, now)
     let all = args.include_today ?? false
     let before = if all { today.clone() } else { cutoff(args, today, now)? }

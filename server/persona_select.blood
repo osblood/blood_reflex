@@ -183,7 +183,7 @@ pub fn method_of(line: str) -> Option<(str, str)> {
     let i: Option<u64> = try line.find("(")
     let .Some(n) = i else { return .None }
     let p = line[0..n].clone().split(".")
-    if p.len() != 3 || !is_name(p[0]) || !is_name(p[1]) || !is_name(if p[2].starts_with("_") { "a${p[2]}" } else { p[2] }) { return .None }
+    if p.len() != 3 || !is_name(p[0]) || !is_name(p[1]) || !is_name(if p[2].starts_with("_") { "a${p[2]}" } else { p[2].clone() }) { return .None }
     .Some((p[0].clone(), p[1].clone()))
 }
 

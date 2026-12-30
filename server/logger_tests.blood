@@ -62,7 +62,7 @@ test "the types of the library have the same form" {
 }
 
 test "logger: the same event again is folded, and recovery resolves it" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
@@ -106,7 +106,7 @@ priv fn refusal(e: EventRaise) -> str needs { EventmgtApi } {
 }
 
 test "logger: which events are refused, and the first state of each kind" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
@@ -123,7 +123,7 @@ test "logger: which events are refused, and the first state of each kind" {
 }
 
 test "logger: a silence keeps an event quiet, for its time and its sources" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let _ = store.set<Silence>(Silence { name: "night", reason: "work", src_prefix: "svc.a", starts_at: reflex.at(NOON - 10), ends_at: reflex.at(NOON + 10) })?
@@ -141,7 +141,7 @@ test "logger: a silence keeps an event quiet, for its time and its sources" {
 }
 
 test "logger: what a person does with an event" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(0)) } { provide { EventmgtApi.Live } {
@@ -165,7 +165,7 @@ test "logger: what a person does with an event" {
 priv fn titles(q: EventQuery) -> str needs { EventmgtApi } fails { rpcbin.Fault } { std.text.join([e.title.clone() for e in EventmgtApi.event_search(q)?], " ") }
 
 test "logger: events are searched and counted" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let _ = store.set<Watch>(Watch { name: "mine", src: "svc", kinds: [.Perf], ctx: 3 })?
@@ -205,7 +205,7 @@ test "logger: events are searched and counted" {
 }
 
 test "logger: a trigger fires after enough times, rests, and can raise an event once" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let inputs: std.Map<str, str> = std.Map.new()
@@ -241,7 +241,7 @@ priv fn changes() -> str needs { EventmgtApi } fails { rpcbin.Fault } {
 }
 
 test "logger: a watchdog is late, then missed, and a ping resolves its event" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let sid = store.set<Watchdog>(dog("beat", .Heartbeat))?
@@ -274,7 +274,7 @@ test "logger: a watchdog is late, then missed, and a ping resolves its event" {
 }
 
 test "logger: watchdogs on lines, on errors and on a number" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let _ = store.set<Watchdog>(dog("lines", .LogActivity))?
@@ -300,7 +300,7 @@ test "logger: watchdogs on lines, on errors and on a number" {
 }
 
 test "logger: what a caller of logging may do" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept } {
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(5)) } { provide { reflex.logging.LoggingApi.Live } {
             let line = reflex.logging.LogEntryIn { src: "svc", level: .Info, message: "m" }
@@ -319,7 +319,7 @@ test "logger: what a caller of logging may do" {
 }
 
 test "logger: what the ingest socket hears is done" {
-    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.sys.Random.Live, std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         start_rows()?
         let start = event_log.open(FILES)?
         let sid = store.set<Watchdog>(dog("beat", .Heartbeat))?

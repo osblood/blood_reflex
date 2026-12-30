@@ -3,7 +3,7 @@
 namespace event_log
 
 /// `last`: the last number that was given out.
-pub fn commit(files: Files, entries: Vec<LogEntry>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn commit(files: Files, entries: Vec<LogEntry>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if entries.len() == 0 { return }
     let by_day: Map<str, Vec<LogEntry>> = Map.new()
     for e in entries { by_day.push_entry(date_of(e.at.secs, now), e.clone()) }
@@ -14,7 +14,7 @@ pub fn commit(files: Files, entries: Vec<LogEntry>, last: u64, now: i64) needs {
     write_control(files, dates, sizes, by_day, last, now)?
 }
 
-priv fn write_day(files: Files, date: str, entries: Vec<LogEntry>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn write_day(files: Files, date: str, entries: Vec<LogEntry>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(day_file(files.days, date), trusted: true) } {
         store.make_tables()?
         sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { for e in entries { put_entry(e)? } } }?
@@ -38,7 +38,7 @@ pub fn dict_of(e: LogEntry) -> NamedDict {
     NamedDict { name: e.dict_name.clone(), seq: e.seq, at: e.at, src: e.src.clone(), ctx: e.ctx, values: e.dict.clone() }
 }
 
-priv fn write_control(files: Files, dates: Vec<str>, sizes: Vec<u64>, by_day: Map<str, Vec<LogEntry>>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn write_control(files: Files, dates: Vec<str>, sizes: Vec<u64>, by_day: Map<str, Vec<LogEntry>>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } {
         sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { put_known(dates, sizes, by_day, last, now)? } }?
     }

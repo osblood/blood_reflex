@@ -3,8 +3,8 @@ Package {
     name: "event_log"
     deps: [
         Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } },
-        Dep { name: "store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]
 }

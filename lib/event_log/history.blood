@@ -2,7 +2,7 @@
 namespace event_log
 
 /// The values that a dict had, the newest first.
-pub fn dict_history(files: Files, args: DictHistoryArgs, now: i64) -> DictPage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn dict_history(files: Files, args: DictHistoryArgs, now: i64) -> DictPage needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let limit = std.num.clamp(args.limit ?? 100, 1, 1000).to_u64()
     let page = DictPage {}
     for d in days_between(day_list(files)?, args.r#from, args.to, now) {
@@ -16,7 +16,7 @@ pub fn dict_history(files: Files, args: DictHistoryArgs, now: i64) -> DictPage n
     page
 }
 
-priv fn dicts_in(path: str, args: DictHistoryArgs, limit: u64, mut out: Vec<NamedDict>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn dicts_in(path: str, args: DictHistoryArgs, limit: u64, mut out: Vec<NamedDict>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, trusted: true) } {
         let walk = Walk.over(DICT, "${args.name}\u{0}", false)
         loop {
@@ -34,7 +34,7 @@ priv fn dicts_in(path: str, args: DictHistoryArgs, limit: u64, mut out: Vec<Name
 }
 
 /// Keeps one occurrence. It takes a number of the log, but it is no line, so the day has not more.
-pub fn put_occurrence(files: Files, o: Occurrence, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn put_occurrence(files: Files, o: Occurrence, now: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let date = date_of(o.at.secs, now)
     provide { sql.sqlite.Open(day_file(files.days, date), trusted: true) } {
         store.make_tables()?
@@ -45,7 +45,7 @@ pub fn put_occurrence(files: Files, o: Occurrence, now: i64) needs { std.sys.Fs,
 }
 
 /// The occurrences of one event or of all, the newest first.
-pub fn find_occurrences(files: Files, q: OccurrenceQuery, now: i64) -> OccurrencePage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn find_occurrences(files: Files, q: OccurrenceQuery, now: i64) -> OccurrencePage needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let limit = std.num.clamp(q.limit ?? 200, 1, 2000).to_u64()
     let page = OccurrencePage {}
     for d in days_between(day_list(files)?, q.r#from, q.to, now) {
@@ -59,7 +59,7 @@ pub fn find_occurrences(files: Files, q: OccurrenceQuery, now: i64) -> Occurrenc
     page
 }
 
-priv fn occurrences_in(path: str, q: OccurrenceQuery, limit: u64, mut out: Vec<Occurrence>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn occurrences_in(path: str, q: OccurrenceQuery, limit: u64, mut out: Vec<Occurrence>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let sid = q.event_sid ?? ""
     let kinds = q.kinds ?? []
     provide { sql.sqlite.Open(path, trusted: true) } {

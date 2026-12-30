@@ -12,7 +12,7 @@ priv const EVERY_NS: u64 = 50000000
 pub struct Start { pub known: Known, pub last: u64 }
 
 /// Makes the files that are not there, and reads what is known.
-pub fn open(files: Files) -> Start needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+pub fn open(files: Files) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, std.sys.IoError } {
     make_files(files)?
     let (known, last) = load_known(files)?
     Start { known, last }
@@ -62,25 +62,25 @@ priv fn new_state(start: Start, memory: u64) -> std.sync.Mutex<State> { std.sync
 
 priv fn failed(e: sql.Error) -> rpcbin.Fault { internal("$e") }
 
-priv fn told_find(files: Files, q: LogQuery, who: Reader) -> LogPage needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+priv fn told_find(files: Files, q: LogQuery, who: Reader) -> LogPage needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     try { find(files, q, who, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
 }
 
-priv fn told_count(files: Files, q: LogQuery, who: Reader) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+priv fn told_count(files: Files, q: LogQuery, who: Reader) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     try { count(files, q, who, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
 }
 
-priv fn told_drop_day(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+priv fn told_drop_day(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     try { drop_day(files, date, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
 }
 
-priv fn told_cleanup(files: Files, args: LogCleanupArgs) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+priv fn told_cleanup(files: Files, args: LogCleanupArgs) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     try { cleanup(files, args, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
 }
 
 /// Files are used here only while `disk` is held, and lines that wait are written before that.
 /// `memory`: in MiB.
-pub layer Log.On(files: Files, start: Start, memory: u64): Log needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, rpcbin.Live } {
+pub layer Log.On(files: Files, start: Start, memory: u64): Log needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, rpcbin.Live } {
     let state: std.sync.Mutex<State> = new_state(start, memory)
     /// The number is how many times the files were written.
     let disk: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
@@ -147,7 +147,7 @@ priv fn publish(news: Vec<News>) needs { rpcbin.Live } { for x in news { rpcbin.
 
 /// Writes the lines that wait. When that fails they are lost, as in Rust: the caller has its answer
 /// already, and keeping them would fill the memory.
-priv fn write_waiting(files: Files, state: std.sync.Mutex<State>, mut times: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn write_waiting(files: Files, state: std.sync.Mutex<State>, mut times: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let (entries, bytes, last) = state.with { mut s => s.start_write() }
     if entries.len() == 0 { return }
     times += 1
@@ -155,16 +155,16 @@ priv fn write_waiting(files: Files, state: std.sync.Mutex<State>, mut times: u64
     state.with { mut s => s.end_write(written, bytes) }
 }
 
-priv fn control_row<T: store.Obin>(files: Files, table: str, key: str) -> Option<T> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn control_row<T: store.Obin>(files: Files, table: str, key: str) -> Option<T> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } { look<T>(table, key)? }
 }
 
-priv fn put_control_row<T: store.Obin>(files: Files, table: str, key: str, x: T) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn put_control_row<T: store.Obin>(files: Files, table: str, key: str, x: T) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } { put<T>(table, key, x)? }
 }
 
 /// The task that writes, until it is cancelled; then it writes the last lines.
-pub fn keep_writing() needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn keep_writing() needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     scope {
         let until = std.tasks.scope_token()
         while !until.is_cancelled() { hold_control(Log.files(), until) }
@@ -177,13 +177,13 @@ priv const HOLD_NS: u64 = 60000000000
 
 /// Who writes opens a file and closes it again, and the last one that closes it brings all of it to the disk. While these
 /// two hold it open that is not done for each few lines, but now and then.
-priv fn hold_control(files: Files, until: std.tasks.CancelToken) needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn hold_control(files: Files, until: std.tasks.CancelToken) needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     let end = std.sys.Clock.now() + HOLD_NS
     let r: Result<(), sql.Error> = try { provide { sql.sqlite.Open(files.control, trusted: true) } { hold_day(files, until, end) } }
     if r is .Err(_) { write_until(until, end) }
 }
 
-priv fn hold_day(files: Files, until: std.tasks.CancelToken, end: u64) needs { Log, sql.Db, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn hold_day(files: Files, until: std.tasks.CancelToken, end: u64) needs { Log, sql.Db, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     let file = day_file(files.days, date_of(now_secs(), now_secs()))
     // It is there from the first line of the day on.
     while !is_file(file) { if until.wait_timeout(EVERY_NS) || std.sys.Clock.now() > end { return }; Log.tick() }

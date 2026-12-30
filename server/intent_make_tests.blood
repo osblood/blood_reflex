@@ -235,7 +235,7 @@ test "the records follow the files, and the quality is read from them" {
     let none: Vec<str> = []
     let heard = std.sync.Mutex.new(none)
     defer drop_heard(move heard)
-    provide { sql.sqlite.Memory, std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet, store.Place.Is("hero_reflex", 0) } { records_story(heard)? }
+    provide { sql.sqlite.Memory, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet, store.Place.Is("hero_reflex", 0) } { records_story(heard)? }
 }
 
 priv fn drop_heard(move m: std.sync.Mutex<Vec<str>>) { let _ = std.sync.Mutex.into_inner(move m) }

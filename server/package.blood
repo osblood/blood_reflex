@@ -7,19 +7,20 @@ Package {
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
-        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "flow_types" },
         Dep { name: "cel" },
         Dep { name: "flow_lang" },
         Dep { name: "flow_js" },
         Dep { name: "flow_py" },
         Dep { name: "json_wire" },
-        Dep { name: "event_log", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "event_log", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
         Dep { name: "regex", source: .Blood },
         Dep { name: "toml", source: .Blood },
         Dep { name: "md", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]
 }

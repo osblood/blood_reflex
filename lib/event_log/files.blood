@@ -30,19 +30,19 @@ pub fn day_bytes(days: str, date: str) -> u64 needs { std.sys.Fs } {
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
 /// Makes the folders and the control file when they are not there.
-pub fn make_files(files: Files) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+pub fn make_files(files: Files) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, std.sys.IoError } {
     std.sys.Fs.make_dir_all(files.days)?
     provide { sql.sqlite.Open(files.control, trusted: true) } { store.make_tables()? }
 }
 
 /// All days, the newest first, each with the size its files have now.
-pub fn day_list(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn day_list(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let days = known_days(files)?
     for i in 0..days.len() { days[i].bytes = day_bytes(files.days, days[i].date) }
     days
 }
 
-priv fn known_days(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn known_days(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } {
         let days = [d.clone() for (_, d) in all_of<DayInfo>(DAY, "")?]
         days.sort_by(|a, b| std.text.cmp(b.date, a.date))
@@ -51,7 +51,7 @@ priv fn known_days(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clo
 }
 
 /// Removes the files of one day. What it says is what was there.
-pub fn drop_files(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+pub fn drop_files(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, rpcbin.Fault } {
     if day_number(date) is .None { fail store.refused("invalid UTC date '$date' (expected YYYY-MM-DD)") }
     let out = DayDropResult { date: date.clone() }
     out.rows = forget_day(files, date)?
@@ -65,7 +65,7 @@ pub fn drop_files(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, 
 }
 
 /// Takes the day out of the control file, and says how many lines it had.
-priv fn forget_day(files: Files, date: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn forget_day(files: Files, date: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(files.control, trusted: true) } {
         let rows = if look<DayInfo>(DAY, date)? is .Some(d) { d.rows } else { 0 }
         remove(DAY, date)?

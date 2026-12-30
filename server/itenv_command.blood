@@ -196,7 +196,7 @@ priv fn begin(args: Vec<str>) -> u8
 pub fn command(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
     // The address is the one in config.toml: often a router on this machine or on the overlay network, over plain HTTP.
     let any = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { reflex.Router.At(rpcbin.router()), http.DnsLookup, http.ClientFetch(any) } { provide { Web.Http } {
+    provide { reflex.Router.At(rpcbin.router()), http.DnsLookup, tls.Unaudited, http.ClientFetch(any) } { provide { Web.Http } {
         begin(args) catch { Stop { text } => { std.sys.Stdio.eprintln("hreflex: $text"); 1 } }
     } }
 }

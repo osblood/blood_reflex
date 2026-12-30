@@ -14,7 +14,7 @@ priv layer reflex.cache.Asks.End(status: str): reflex.cache.Asks {
 
 priv const JOBS: str = "flow test_jobs \"Jobs of a name\"\n\ninput who: string\n\nx = hero_proc.jobs.job_list(sid=who)\n\noutput x\n"
 
-priv fn served(q: reflex.compose.AskArgs, a: reflex.trace.Ask, said: Vec<str>, status: str) -> (Option<reflex.compose.AskResult>, u64) needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn served(q: reflex.compose.AskArgs, a: reflex.trace.Ask, said: Vec<str>, status: str) -> (Option<reflex.compose.AskResult>, u64) needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let answers = std.sync.Mutex.new(said.clone())
     let book = std.sync.Mutex.new(reflex.trace.Book.new())
     let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
@@ -32,7 +32,7 @@ priv fn served(q: reflex.compose.AskArgs, a: reflex.trace.Ask, said: Vec<str>, s
 
 /// Also how many calls of a model are left to the caller.
 priv fn served_in(q: reflex.compose.AskArgs, a: reflex.trace.Ask, status: str, answers: std.sync.Mutex<Vec<str>>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<reflex.cache.Store>) -> (Option<reflex.compose.AskResult>, u64)
-    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, rpcbin.Fault }
+    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, rpcbin.Fault }
 {
     provide {
         reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(a), reflex.models.Models.Near(answers), reflex.cache.Held.In(held),
@@ -52,7 +52,7 @@ priv fn served_in(q: reflex.compose.AskArgs, a: reflex.trace.Ask, status: str, a
 priv fn asks(request: str, mode: reflex.compose.AskMode) -> reflex.compose.AskArgs { reflex.compose.AskArgs { request: request.clone(), mode } }
 
 test "a checked flow answers by its words, or when a judge says so" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
         let (a, _) = served(asks("List all the jobs of mirror.", .Run), reflex.trace.Ask {}, [], "succeeded")
         let .Some(x) = a else { assert false; return }
         let .Some(c) = x.checked else { assert false; return }
@@ -76,7 +76,7 @@ test "a checked flow answers by its words, or when a judge says so" {
 }
 
 test "after a run that failed another flow is written only when nothing can have changed" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
         let q = asks("list all the jobs of mirror", .Run)
         let (a, _) = served(q, reflex.trace.Ask {}, [], "failed")
         let .Some(x) = a else { assert false; return }
@@ -87,7 +87,7 @@ test "after a run that failed another flow is written only when nothing can have
 }
 
 test "a checked flow is not used where it may not be" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
         let q = asks("list all the jobs of mirror", .Compile)
         assert served(q, reflex.trace.Ask { fence: reflex.trace.Fence { services: ["hero_db"] } }, [], "succeeded").0 is .None
         q.checked = .Some(false)

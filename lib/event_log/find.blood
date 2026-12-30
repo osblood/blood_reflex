@@ -119,7 +119,7 @@ priv fn Finding.by_all(mut f: Finding) needs { sql.Db } fails { sql.Error } {
     }
 }
 
-priv fn Finding.in_day(mut f: Finding, path: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn Finding.in_day(mut f: Finding, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, trusted: true) } { f.in_best()? }
 }
 
@@ -136,7 +136,7 @@ priv fn Finding.in_best(mut f: Finding) needs { sql.Db } fails { sql.Error } {
 }
 
 /// One page of lines: the newest first, or the oldest first when the question has only `after_seq`.
-pub fn find(files: Files, q: LogQuery, who: Reader, now: i64) -> LogPage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+pub fn find(files: Files, q: LogQuery, who: Reader, now: i64) -> LogPage needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, rpcbin.Fault } {
     let ctx = asked_ctx(q, who)?
     let up = q.after_seq is .Some(_) && q.before_seq is .None
     let f = Finding { q: q.clone(), ctx, up, limit: std.num.clamp(q.limit ?? 200, 1, 2000).to_u64(), page: LogPage {} }
@@ -159,7 +159,7 @@ pub fn find(files: Files, q: LogQuery, who: Reader, now: i64) -> LogPage needs {
 }
 
 /// How many lines there are. Pages do not matter here: `before_seq` and `after_seq` are not looked at.
-pub fn count(files: Files, q: LogQuery, who: Reader, now: i64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+pub fn count(files: Files, q: LogQuery, who: Reader, now: i64) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, rpcbin.Fault } {
     let ctx = asked_ctx(q, who)?
     let sum: u64 = 0
     for d in days_between(day_list(files)?, q.r#from, q.to, now) {
@@ -169,7 +169,7 @@ pub fn count(files: Files, q: LogQuery, who: Reader, now: i64) -> u64 needs { st
     sum
 }
 
-priv fn count_in(path: str, q: LogQuery, ctx: Option<u32>) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn count_in(path: str, q: LogQuery, ctx: Option<u32>) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, trusted: true) } {
         let sum: u64 = 0
         let walk = Walk.over(ENTRY, "", true)
@@ -185,7 +185,7 @@ priv fn count_in(path: str, q: LogQuery, ctx: Option<u32>) -> u64 needs { std.sy
 }
 
 /// The line with this number.
-pub fn get(files: Files, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn get(files: Files, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     for d in day_list(files)? {
         let path = day_file(files.days, d.date)
         if seq < d.seq_min || seq > d.seq_max || !is_file(path) { continue }
@@ -194,6 +194,6 @@ pub fn get(files: Files, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.s
     .None
 }
 
-priv fn get_in(path: str, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn get_in(path: str, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, trusted: true) } { look<LogEntry>(ENTRY, seq_key(seq))? }
 }
