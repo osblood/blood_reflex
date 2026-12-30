@@ -3,3 +3,6 @@ Copyright 2026 Incubaid NV, Belgium
 
 Written by Incubaid NV, Belgium, and first published in December 2026.
 Licensed under the Apache License, Version 2.0: see LICENSE.
+
+The program holds libraries of the language Blood (MIT, Copyright (c) 2026 Anomaly) and tables of
+Unicode, Inc. These and the other works in it, with their licences, are in THIRD_PARTY.md.

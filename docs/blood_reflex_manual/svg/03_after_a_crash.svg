@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" font-family="'IBM Plex Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" role="img" aria-label="What happens to a run after a crash">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ff4258"/></marker></defs>
+<rect width="960" height="400" fill="#0a0a0a"/>
+<rect x="20" y="16" width="462" height="22" fill="#ff4258"/>
+<text x="28" y="32" font-size="13" fill="#0a0a0a" font-weight="bold">THE PROGRAM STARTS AGAIN AND FINDS A RUN THAT DID NOT END</text>
+<rect x="20" y="54" width="500" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="80" font-size="15" fill="#f4f2ee" font-weight="bold">Did somebody ask it to stop?</text>
+<rect x="600" y="54" width="340" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="614" y="80" font-size="15" fill="#f4f2ee" font-weight="bold"></text>
+<text x="614" y="84" font-size="13" fill="#d8d5cf">yes: it ends. Nothing more is sent</text>
+<line x1="520" y1="79" x2="598" y2="79" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="270" y1="104" x2="270" y2="130" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<text x="284" y="122" font-size="13" fill="#94918b">no</text>
+<rect x="20" y="132" width="500" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="158" font-size="15" fill="#f4f2ee" font-weight="bold">Was every call that was sent also answered?</text>
+<rect x="600" y="132" width="340" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="614" y="158" font-size="15" fill="#f4f2ee" font-weight="bold"></text>
+<text x="614" y="162" font-size="13" fill="#d8d5cf">yes: it goes on with what is left</text>
+<line x1="520" y1="157" x2="598" y2="157" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="270" y1="182" x2="270" y2="208" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<text x="284" y="200" font-size="13" fill="#94918b">no</text>
+<rect x="20" y="210" width="500" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="236" font-size="15" fill="#f4f2ee" font-weight="bold">May the open calls and the rest be done twice?</text>
+<rect x="600" y="210" width="340" height="50" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="614" y="236" font-size="15" fill="#f4f2ee" font-weight="bold"></text>
+<text x="614" y="240" font-size="13" fill="#d8d5cf">yes: it goes on, and sends them again</text>
+<line x1="520" y1="235" x2="598" y2="235" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="270" y1="260" x2="270" y2="286" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<text x="284" y="278" font-size="13" fill="#94918b">no</text>
+<rect x="20" y="290" width="500" height="84" fill="#161618" stroke="#ff4258" stroke-width="2"/>
+<text x="34" y="316" font-size="15" fill="#f4f2ee" font-weight="bold">It ends as &quot;unknown&quot;</text>
+<text x="34" y="340" font-size="13" fill="#d8d5cf">the call may have done its work: Reflex does</text>
+<text x="34" y="360" font-size="13" fill="#d8d5cf">not send it again, and a person has to look</text>
+</svg>

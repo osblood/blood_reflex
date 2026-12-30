@@ -29,3 +29,21 @@ dependencies = []
 name = "hreflex"
 server_args = ["--server"]
 description = "The server (--server) and the command line."
+
+[[content]]
+name         = "blood_reflex_docs"
+path         = "docs"
+display      = "Blood Reflex Docs"
+description  = "The books of blood_reflex."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_reflex_manual"
+path         = "docs/blood_reflex_manual"
+display      = "Blood Reflex Manual"
+description  = "Write a flow, repair it, run it, ask for one in plain words, and how it all works."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

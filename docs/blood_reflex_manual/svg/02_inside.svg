@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="'IBM Plex Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" role="img" aria-label="What is inside">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ff4258"/></marker></defs>
+<rect width="960" height="560" fill="#0a0a0a"/>
+<rect x="20" y="16" width="86" height="22" fill="#ff4258"/>
+<text x="28" y="32" font-size="13" fill="#0a0a0a" font-weight="bold">WHO CALLS</text>
+<rect x="20" y="50" width="290" height="72" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="76" font-size="15" fill="#f4f2ee" font-weight="bold">A program or window</text>
+<text x="34" y="100" font-size="13" fill="#d8d5cf">binary</text>
+<rect x="335" y="50" width="290" height="72" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="349" y="76" font-size="15" fill="#f4f2ee" font-weight="bold">A script or an agent</text>
+<text x="349" y="100" font-size="13" fill="#d8d5cf">JSON-RPC, or MCP</text>
+<rect x="650" y="50" width="290" height="72" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="664" y="76" font-size="15" fill="#f4f2ee" font-weight="bold">A timer</text>
+<text x="664" y="100" font-size="13" fill="#d8d5cf">schedule, inside Reflex</text>
+<rect x="20" y="160" width="605" height="56" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="186" font-size="15" fill="#f4f2ee" font-weight="bold">hero_router: who calls, what they may, JSON to binary</text>
+<line x1="165" y1="122" x2="165" y2="158" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="480" y1="122" x2="480" y2="158" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<rect x="20" y="252" width="920" height="176" fill="#0d0c0c" stroke="#ff4258" stroke-width="2"/>
+<line x1="322" y1="216" x2="322" y2="250" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="795" y1="122" x2="795" y2="250" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<text x="36" y="278" font-size="15" fill="#f4f2ee" font-weight="bold">hreflex: one program, one socket</text>
+<rect x="36" y="296" width="210" height="108" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="50" y="322" font-size="15" fill="#f4f2ee" font-weight="bold">define</text>
+<text x="50" y="346" font-size="13" fill="#d8d5cf">the flows, with</text>
+<text x="50" y="366" font-size="13" fill="#d8d5cf">older versions</text>
+<rect x="261" y="296" width="210" height="108" fill="#161618" stroke="#ff4258" stroke-width="2"/>
+<text x="275" y="322" font-size="15" fill="#f4f2ee" font-weight="bold">check</text>
+<text x="275" y="346" font-size="13" fill="#d8d5cf">the compiler:</text>
+<text x="275" y="366" font-size="13" fill="#d8d5cf">flow to signed plan</text>
+<rect x="486" y="296" width="210" height="108" fill="#161618" stroke="#ff4258" stroke-width="2"/>
+<text x="500" y="322" font-size="15" fill="#f4f2ee" font-weight="bold">run</text>
+<text x="500" y="346" font-size="13" fill="#d8d5cf">one task drives</text>
+<text x="500" y="366" font-size="13" fill="#d8d5cf">each run</text>
+<rect x="711" y="296" width="210" height="108" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="725" y="322" font-size="15" fill="#f4f2ee" font-weight="bold">compose</text>
+<text x="725" y="346" font-size="13" fill="#d8d5cf">asks models,</text>
+<text x="725" y="366" font-size="13" fill="#d8d5cf">only to write</text>
+<line x1="246" y1="350" x2="259" y2="350" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="471" y1="350" x2="484" y2="350" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<rect x="20" y="476" width="290" height="68" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="34" y="502" font-size="15" fill="#f4f2ee" font-weight="bold">On the disk</text>
+<text x="34" y="526" font-size="13" fill="#d8d5cf">rows in SQLite, run journal</text>
+<rect x="335" y="476" width="290" height="68" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="349" y="502" font-size="15" fill="#f4f2ee" font-weight="bold">The catalogue</text>
+<text x="349" y="526" font-size="13" fill="#d8d5cf">read from hero_router</text>
+<rect x="650" y="476" width="290" height="68" fill="#161618" stroke="#343230" stroke-width="1"/>
+<text x="664" y="502" font-size="15" fill="#f4f2ee" font-weight="bold">Your services</text>
+<text x="664" y="526" font-size="13" fill="#d8d5cf">a call step calls one</text>
+<line x1="165" y1="428" x2="165" y2="474" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="480" y1="428" x2="480" y2="474" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+<line x1="795" y1="428" x2="795" y2="474" stroke="#ff4258" stroke-width="2" marker-end="url(#a)"/>
+</svg>

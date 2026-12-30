@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" font-family="'IBM Plex Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" role="img" aria-label="Measured: Blood beside two builds of the Rust service">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ff4258"/></marker></defs>
+<rect width="960" height="330" fill="#0a0a0a"/>
+<text x="20" y="28" font-size="14" fill="#f4f2ee" font-weight="bold">Runs finished in 16 minutes, more is better</text>
+<text x="20" y="55" font-size="13" fill="#d8d5cf">Rust, published</text>
+<rect x="190" y="42" width="101" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="301" y="55" font-size="13" fill="#f4f2ee">1,136 </text>
+<text x="20" y="79" font-size="13" fill="#d8d5cf">Rust, glibc</text>
+<rect x="190" y="66" width="126" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="326" y="79" font-size="13" fill="#f4f2ee">1,414 </text>
+<text x="20" y="103" font-size="13" fill="#d8d5cf">Blood</text>
+<rect x="190" y="90" width="600" height="17" fill="#ff4258" stroke="none" stroke-width="0"/>
+<text x="800" y="103" font-size="13" fill="#f4f2ee">6,745 </text>
+<text x="20" y="134" font-size="14" fill="#f4f2ee" font-weight="bold">Processor time for 50 rounds, one at a time, less is better</text>
+<text x="20" y="161" font-size="13" fill="#d8d5cf">Rust, published</text>
+<rect x="190" y="148" width="600" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="800" y="161" font-size="13" fill="#f4f2ee">314 ms</text>
+<text x="20" y="185" font-size="13" fill="#d8d5cf">Rust, glibc</text>
+<rect x="190" y="172" width="518" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="718" y="185" font-size="13" fill="#f4f2ee">271 ms</text>
+<text x="20" y="209" font-size="13" fill="#d8d5cf">Blood</text>
+<rect x="190" y="196" width="128" height="17" fill="#ff4258" stroke="none" stroke-width="0"/>
+<text x="328" y="209" font-size="13" fill="#f4f2ee">67 ms</text>
+<text x="20" y="240" font-size="14" fill="#f4f2ee" font-weight="bold">Disk after the 16 minutes, less is better</text>
+<text x="20" y="267" font-size="13" fill="#d8d5cf">Rust, published</text>
+<rect x="190" y="254" width="105" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="305" y="267" font-size="13" fill="#f4f2ee">81 MB</text>
+<text x="20" y="291" font-size="13" fill="#d8d5cf">Rust, glibc</text>
+<rect x="190" y="278" width="126" height="17" fill="#343230" stroke="none" stroke-width="0"/>
+<text x="326" y="291" font-size="13" fill="#f4f2ee">97 MB</text>
+<text x="20" y="315" font-size="13" fill="#d8d5cf">Blood</text>
+<rect x="190" y="302" width="600" height="17" fill="#ff4258" stroke="none" stroke-width="0"/>
+<text x="800" y="315" font-size="13" fill="#f4f2ee">463 MB</text>
+</svg>

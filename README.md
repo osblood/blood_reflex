@@ -1,6 +1,41 @@
 # blood_reflex
 
-hero_reflex written in Blood: it turns a request into a checked flow and runs it. It has the same schemas, method ids and stored rows as the Rust service, so callers cannot tell them apart. It can take the place of hero_reflex: see [below](#in-the-place-of-hero_reflex).
+**Think once, check it, and then just run it.** Reflex turns a request into a small program made only of calls to your services, checks that program before it starts, and runs it without a model.
+
+![The flow editor: the text of a flow, its steps, and the answer of the compiler](docs/blood_reflex_manual/images/reflex-editor.webp)
+
+An agent that thinks at each step is slow, costs money each time, and does it a bit differently each time. Here a model writes a *flow* once, or you write it yourself. The compiler refuses a method that does not exist, a value that may be missing, and a call that the caller may not make. What it lets through runs side by side where it can, tries again where that is safe, and leaves a report.
+
+```
+flow company_check "Check every company"
+
+companies = blood_business.crm.company_list_full()
+deals = blood_business.deals.deal_list_full()
+likely = deals.filter(d, has(d.probability) && d.probability >= 50)
+
+output names = companies.map(c, c.name)
+output coming_in = likely.map(d, d.name)
+```
+
+This is the service hero_reflex of Hero OS written in the language [Blood](https://github.com/anomalyco/blood). It has the same schemas, method ids and stored rows as the Rust service, so callers cannot tell them apart. It can take the place of hero_reflex: see [below](#in-the-place-of-hero_reflex).
+
+**Read more:** [the manual](docs/blood_reflex_manual/01_what_it_is.md), also as [one page to download](ebook/blood-reflex-ebook.html), and [the page on the website](https://bloodos.twin.tf/programs/hreflex/).
+
+## Quick start
+
+It needs a Hero with hero_router (of 29 December 2026, 17:40 or later: with an older one the flows that services carry are not found) and hero_proc, and [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) and [blood_oschema](https://forge.ourworld.tf/blood_code/blood_oschema) beside this repo.
+
+    make setup              # looks whether Blood 0.0.28 and the tools are there, and installs what is missing
+    make run                # builds hreflex, puts it in ~/hero/bin and starts it, as the service blood_reflex
+    hreflex --health
+    hreflex --logs -f
+    hreflex --stop
+
+The manual goes on from there: [a first flow](docs/blood_reflex_manual/02_start.md), [the language](docs/blood_reflex_manual/03_write_a_flow.md), [errors and their repair](docs/blood_reflex_manual/04_when_the_compiler_says_no.md), [all commands](docs/blood_reflex_manual/07_reference.md).
+
+## How far it is
+
+Since 30 December 2026 it does the real work of hero_reflex on one of our own machines. The version is 0.1.0, and that is not long. All fourteen domains answer:
 
 | Domain | State |
 |---|---|
@@ -17,11 +52,13 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | intent_gen | done, with the same remark |
 | coordinator | done |
 
+Not there, or never tried: search by meaning with a real embedder, `make give-back`, and event rules, which are not carried over from the Rust service.
 
 ## Build and test
 
     make build                          # target/hreflex
-    make check
+    make check                          # what must be good before a push
+    make manual                         # the ebook, from docs/blood_reflex_manual
     blood test server/schedule_tests.blood
     compatibility_test/compare.py       # the same calls to the Rust service and to this one
     compatibility_test/flows.py         # every stored flow, its text compared byte for byte
@@ -81,14 +118,25 @@ Not carried over: event rules (triggers, watchdogs). Rust keeps those in `osis/h
 - coordinator: when a sub-step crashes, that is not caught. Domains in a text come in the order they were found. As in Rust, a session with `contract_only` and more than one task always ends as failed, because a sealed run shows no outputs.
 - `run` and `lib` in a checkout: the texts of TOML errors differ, an answer may be 64 MB (256 MB over HTTP), and the note of a stored library flow has the version of this program.
 
-## Needs
+## What is where
 
-- A hero_router of 29 December 2026, 17:40 or later. With an older one the flows that services carry are not found.
+| Folder | What it holds |
+|---|---|
+| `services/hero_reflex` | the contract: the schemas, the apps for Navigator and the flows that go into the program. A copy of the one in hero_reflex |
+| `server` | the program: `<domain>_live.blood` are the methods, `compile_*` the compiler, `run_*` the runs |
+| `lib` | the languages hflow, pyflow and jsflow, the expressions (`cel`), the types and the log. `lib.own` names those that are written here; `make libs` brings the others |
+| `persona`, `skills`, `coordinator`, `cache`, `itenv` | texts and flows that go into the program |
+| `compatibility_test`, `integration_test`, `integration_tests` | beside Rust; the installed service; whole Heroes in containers |
+| `docs`, `ebook` | the manual and the measurements |
 
 ## How a run works
 
 One task drives a run and holds all that it knows; only the calls are tasks of their own. What a call will do is on the disk before it is sent (`run_journal.blood`), so after a crash (`run_recover.blood`) it is known what may be sent again. Connections, sessions and the interfaces of services are shared by all runs (`run_links.blood`). `lib/json_wire` is the one of blood_router.
 
+## Related
+
+[blood_router](https://forge.ourworld.tf/blood_code/blood_router), [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib), [blood_navigator](https://forge.ourworld.tf/blood_code/blood_navigator) (the window), hero_reflex (the Rust service), and [blood_home](https://forge.ourworld.tf/blood_code/blood_home) for all of Blood OS.
+
 ## Licence
 
-Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Incubaid NV, Belgium. What comes from others is in [NOTICE](NOTICE).
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Incubaid NV, Belgium. What comes from others is in [NOTICE](NOTICE) and [THIRD_PARTY.md](THIRD_PARTY.md).
