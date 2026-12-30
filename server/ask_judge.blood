@@ -1,0 +1,49 @@
+/// The judge on a flow, or on what its run gave.
+namespace reflex.compose
+
+/// What the judge is told was asked: the person's own words when they are there, and after them how the caller put it.
+pub fn judged_request(request: str, question: str) -> str {
+    let (q, r) = (std.text.trim(question), std.text.trim(request))
+    if q.is_empty() || q == r { return request.clone() }
+    "$q\n\n(The caller's rewording of this, for context only; where it differs from the person's words above, the person's words decide: $r)"
+}
+
+/// The profile that this ask runs on.
+pub fn profile_now() -> str needs { reflex.trace.Asking, reflex.Memory, reflex.Folders, std.sys.Fs } { let p = reflex.trace.Asking.ask().profile; if p.is_empty() { reflex.ai_profile.active() } else { p } }
+
+/// The flow of a run as it stands in our store.
+pub fn flow_text(sid: str) -> str needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
+    reflex.define.print_document(.Hflow, reflex.define.flow_anywhere(sid)?, false)?
+}
+
+/// Judges the flow, or the outcome of its run when there is one. A sealed ask never shows a model what a run gave.
+pub fn judge_run(mut calls: Vec<ModelCall>, request: str, question: str, expect: str, flow: str, run_sid: str) -> Verdict
+    needs { reflex.cache.Asks, Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks } fails { Trouble }
+{
+    let (read, shown) = (flow.clone(), "")
+    if !run_sid.is_empty() && !reflex.trace.Asking.ask().fence.sealed {
+        match reflex.cache.Asks.gave(run_sid) {
+            .Ok(g) => { if !g.0.is_empty() { read = g.0.clone() }; shown = g.1.clone() },
+            .Err(e) => fail Trouble { text: e.clone() },
+        }
+    }
+    verify(mut calls, judged_request(request, question), expect, read, shown)?
+}
+
+/// `compose_verify`.
+pub fn verify_call(q: VerifyArgs) -> VerifyResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let flow = q.flow.clone()
+    let run = std.text.trim(q.run_sid)
+    if std.text.trim(flow).is_empty() && !run.is_empty() {
+        let r = reflex.run.load_run(run)?
+        flow = flow_text(r.flow_sid) catch { rpcbin.Fault { text, .. } => fail store.refused("the run's flow: $text") }
+    }
+    if std.text.trim(q.expect).is_empty() || std.text.trim(flow).is_empty() { fail store.refused("verify needs expect, and a flow or a finished run_sid") }
+    let calls: Vec<ModelCall> = []
+    let v = judge_run(mut calls, q.request, "", q.expect, flow, q.run_sid) catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } }
+    let cost = 0.0
+    for c in calls { cost += c.cost_usd }
+    VerifyResult { verdict: v, calls, cost_usd: cost }
+}

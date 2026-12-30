@@ -1,0 +1,114 @@
+/// What the cache keeps in memory: vectors, and which requests are being learned. A restart forgets it.
+namespace reflex.cache
+
+pub struct Store {
+    /// By text, and the order in which they came.
+    priv texts: Map<str, Vec<f32>>,
+    priv order: Vec<str> = [],
+    /// How many at the start of `order` are gone.
+    priv gone: u64 = 0,
+    /// By index.
+    priv parts: Map<str, Partition>,
+    priv filled: Set<str>,
+    priv learning: Set<str>,
+    /// The embedder did not answer the last time.
+    priv down: bool = false,
+}
+
+pub fn Store.new() -> Store { Store { texts: Map.new(), parts: Map.new(), filled: Set.new(), learning: Set.new() } }
+
+/// The oldest go when there are more than `most`.
+pub fn Store.keep_text(mut s: Store, text: str, v: Vec<f32>, most: u64) {
+    if !s.texts.contains(text) { s.order.push(text.clone()) }
+    let _ = s.texts.insert(text.clone(), v.clone())
+    while s.order.len() - s.gone > most { let _ = s.texts.remove(s.order[s.gone]); s.gone += 1 }
+    if s.gone > most { s.order = [t.clone() for t in s.order[s.gone..]]; s.gone = 0 }
+}
+
+pub shareable service Held {
+    /// Those that are kept.
+    fn vectors(texts: Vec<str>) -> Map<str, Vec<f32>>
+    fn keep_vectors(all: Vec<(str, Vec<f32>)>)
+    /// How many vectors an index has, when it is in memory.
+    fn rows_in(idx: str) -> Option<u64>
+    fn keep_part(idx: str, p: Partition)
+    fn nearest(idx: str, queries: Vec<Vec<f32>>, most: u64) -> Vec<(str, f32)>
+    /// Other vectors for an entry, when its index is in memory.
+    fn replace(idx: str, sid: str, codes: Vec<i8>, scales: Vec<f32>)
+    fn forget(idx: str)
+    /// Whether this is the first time that an index is to be filled.
+    fn first_fill(idx: str) -> bool
+    /// A place to learn a request. Not when it is learned already, or when `most` are.
+    fn begin_learning(key: str, most: u64) -> bool
+    fn end_learning(key: str)
+    /// Notes whether the embedder answered. Whether that is news.
+    fn note_embedder(up: bool) -> bool
+}
+
+pub layer Held.In(all: std.sync.Mutex<Store>): Held {
+    fn vectors(texts: Vec<str>) -> Map<str, Vec<f32>> {
+        all.with { mut s =>
+            let out: Map<str, Vec<f32>> = Map.new()
+            for t in texts { if s.texts.lookup(t) is .Some(v) { let _ = out.insert(t.clone(), v) } }
+            out
+        }
+    }
+    fn keep_vectors(list: Vec<(str, Vec<f32>)>) { all.with { mut s => for x in list { s.keep_text(x.0, x.1, VECTORS_MAX) } } }
+    fn rows_in(idx: str) -> Option<u64> { all.with { mut s => match s.parts.get_view(idx) { .Some(p) => Option.Some(p.rows()), .None => Option.None } } }
+    fn keep_part(idx: str, p: Partition) { all.with { mut s => let _ = s.parts.insert(idx.clone(), p.clone()) } }
+    fn nearest(idx: str, queries: Vec<Vec<f32>>, most: u64) -> Vec<(str, f32)> {
+        all.with { mut s => match s.parts.get_view(idx) { .Some(p) => p.nearest(queries, most), .None => [] } }
+    }
+    fn replace(idx: str, sid: str, codes: Vec<i8>, scales: Vec<f32>) {
+        all.with { mut s =>
+            if s.parts.remove(idx) is .Some(was) {
+                let p = was
+                p.drop_entry(sid)
+                p.add(sid, codes, scales)
+                let _ = s.parts.insert(idx.clone(), p)
+            }
+        }
+    }
+    fn forget(idx: str) { all.with { mut s => let _ = s.parts.remove(idx) } }
+    fn first_fill(idx: str) -> bool { all.with { mut s => s.filled.insert(idx.clone()) } }
+    fn begin_learning(key: str, most: u64) -> bool { all.with { mut s => if s.learning.len() >= most { false } else { s.learning.insert(key.clone()) } } }
+    fn end_learning(key: str) { all.with { mut s => let _ = s.learning.remove(key) } }
+    fn note_embedder(up: bool) -> bool { all.with { mut s => let news = s.down == up; s.down = !up; news } }
+}
+
+/// The model of the embedder and how long its vectors are. "" and 0 when it is away: then nothing is looked up by meaning.
+pub fn embedder() -> (str, u64) needs { Held, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock } {
+    let model = reflex.embedder()
+    let up = !model.is_empty()
+    if Held.note_embedder(up) { reflex.trace.info("cache", if up { "embedder is available ($model): ask cache enabled" } else { "embedder unavailable: ask cache disabled" }) }
+    let parts = model.split(":")
+    let dim: u64 = if up { std.text.parse_u64(parts[parts.len() - 1]) ?? 0 } else { 0 }
+    (model, dim)
+}
+
+/// It did not answer: it is left alone for a minute.
+pub fn embedder_is_down() needs { Held, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    reflex.Memory.keep_embedder("", now_s())
+    if Held.note_embedder(false) { reflex.trace.info("cache", "embedder unavailable: ask cache disabled") }
+}
+
+pub fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// Vectors of length one, in 32 bits as they are kept.
+pub fn embed(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str> needs { reflex.models.Models } {
+    let out: Vec<Vec<f32>> = []
+    let i: u64 = 0
+    while i < texts.len() {
+        match reflex.models.Models.embed(texts[i..std.num.min(i + 256, texts.len())].to_vec()) {
+            .Ok(vs) => { for v in vs { out.push(unit([x.to_f32() for x in v])) } },
+            .Err(e) => return .Err(e.clone()),
+        }
+        i += 256
+    }
+    .Ok(out)
+}
+
+pub fn unit(v: Vec<f32>) -> Vec<f32> {
+    let n = std.f32.sqrt(dot(v, v))
+    if n > 0.0 { [x / n for x in v] } else { v.clone() }
+}

@@ -3,7 +3,7 @@ namespace reflex.compose
 
 /// The persona of a call, with what it asks for in place of the active profile.
 priv fn as_persona(req: PersonaArgs) -> PersonaResult
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, reflex.cache.Held }
 {
     let a = reflex.trace.Asking.ask()
     a.trace = reflex.trace.Trace.begin("persona")
@@ -15,18 +15,37 @@ priv fn as_persona(req: PersonaArgs) -> PersonaResult
     out
 }
 
+/// With what keeps and runs flows.
+priv fn ask_within(req: AskArgs, fence: reflex.trace.Fence) -> AskResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, rpcbin.Live, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault }
+{
+    let a = reflex.trace.Asking.ask()
+    a.fence = fence.clone()
+    provide { reflex.trace.Asking.For(a) } {
+        provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live, reflex.run.RunApi.Live } { provide { Ground.Live, reflex.cache.Asks.Live } { ask(req, fence)? } }
+    }
+}
+
 pub layer ComposeApi.Live: ComposeApi
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, rpcbin.Live, reflex.run.RunIds, reflex.run.Runner }
 {
     fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { rpcbin.not_made("compose_scoped")? }
     fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { rpcbin.not_made("compose_bench_prompts")? }
     fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { personas() catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } } }
     fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { as_persona(req) }
-    fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { rpcbin.not_made("compose_verify")? }
-    fn compose_ask(req: AskArgs) -> AskResult fails { rpcbin.Fault } { rpcbin.not_made("compose_ask")? }
+    fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live, reflex.run.RunApi.Live } { provide { Ground.Live, reflex.cache.Asks.Live } { verify_call(req)? } } }
+    fn compose_ask(req: AskArgs) -> AskResult fails { rpcbin.Fault } {
+        let fence = reflex.run.fence_of(req.allow_mutating, req.allow_services, req.allow_methods, req.contract_only ?? false)?
+        ask_within(req, fence)?
+    }
     fn compose_trace(req: TraceArgs) -> TracePage fails { rpcbin.Fault } { reflex.trace.Trace.page(req) }
-    fn compose_find(req: FindArgs) -> FindResult fails { rpcbin.Fault } { rpcbin.not_made("compose_find")? }
-    fn compose_intent(req: IntentArgs) -> IntentResult fails { rpcbin.Fault } { rpcbin.not_made("compose_intent")? }
-    fn compose_draft(req: DraftArgs) -> DraftResult fails { rpcbin.Fault } { rpcbin.not_made("compose_draft")? }
-    fn compose_run(req: ComposeRunArgs) -> ComposeRunResult fails { rpcbin.Fault } { rpcbin.not_made("compose_run")? }
+    fn compose_find(req: FindArgs) -> FindResult fails { rpcbin.Fault } { provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live, reflex.run.RunApi.Live } { provide { Ground.Live, reflex.cache.Asks.Live } { find(req)? } } }
+    fn compose_intent(req: IntentArgs) -> IntentResult fails { rpcbin.Fault } { provide { Ground.Live } { intent(req) } }
+    fn compose_draft(req: DraftArgs) -> DraftResult fails { rpcbin.Fault } {
+        let refs: Vec<reflex.cache.Reference> = [reflex.cache.Reference { info: f.reference.clone(), flow: f.flow.clone() } for f in req.flows]
+        provide { Ground.Live } { draft(req, reflex.cache.references_section(refs)) }
+    }
+    fn compose_run(req: ComposeRunArgs) -> ComposeRunResult fails { rpcbin.Fault } {
+        provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live } { run(req)? }
+    }
 }

@@ -1,0 +1,166 @@
+/// The entries: which of them count for an ask, and how the values of a request become their inputs.
+namespace reflex.cache
+
+/// An entry whose request could not be given inputs starts with this: only the same text finds it.
+pub const VERBATIM: str = "verbatim: "
+pub fn is_verbatim(e: CacheEntry) -> bool { e.canonical.starts_with(VERBATIM) }
+
+pub fn sorted_names<T>(m: Map<str, T>) -> Vec<str> { let out: Vec<str> = m.keys(); out.sort(); out }
+
+/// The day of a time in seconds.
+priv fn day_of(secs: i64) -> str { reflex.trace.day(secs * 1000) }
+
+/// `19th` is 19.
+priv fn is_day(w: str, d: u64) -> bool {
+    let n: u64 = 0
+    while n < w.len() && std.text.is_ascii_digit(w.byte(n)) { n += 1 }
+    let tail: view str = w[n..]
+    if n == 0 || !(tail == "" || tail == "st" || tail == "nd" || tail == "rd" || tail == "th") { return false }
+    let x: Option<u64> = try std.num.parse_u64(w[0..n])
+    x == Option.Some(d)
+}
+
+/// Whether a text names a day: `2026-10-19`, `19 October`, `Oct 19th`.
+pub fn mentions_day(text: str, ymd: str) -> bool {
+    let t = std.text.lower(text)
+    if t.contains(ymd) { return true }
+    let p = ymd.split("-")
+    if p.len() < 3 { return false }
+    let m: Option<u64> = try std.num.parse_u64(p[1])
+    let d: Option<u64> = try std.num.parse_u64(p[2])
+    let (mi, di) = (m ?? 0, d ?? 0)
+    if mi == 0 || mi > 12 { return false }
+    let names: Vec<str> = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let month = names[mi - 1].clone()
+    let words = [w.clone() for w in parts_of(t, { c => c < 128 && std.text.is_alphanumeric(c) }) if w != "of" && w != "the"]
+    for i in 1..words.len() {
+        if (words[i - 1].starts_with(month) && is_day(words[i], di)) || (is_day(words[i - 1], di) && words[i].starts_with(month)) { return true }
+    }
+    false
+}
+
+priv const TIMESTAMP: str = "timestamp\\(\\s*['\"](\\d{4}-\\d{2}-\\d{2})"
+
+/// The only day on which the flow of an entry is right: it was written with a date that the person did not give, counted
+/// from that day. "" when it is right on every day.
+pub fn pinned_day(e: CacheEntry) -> str {
+    let made: Vec<CacheExample> = [x.clone() for x in e.examples if x.r#layer == "compose"]
+    if made.is_empty() || !e.flow.contains("timestamp(") { return "" }
+    let first = made[0].at
+    for x in made { if x.at < first { first = x.at } }
+    for g in groups(TIMESTAMP, e.flow) {
+        let given = false
+        for x in made {
+            if day_of(x.at) == g[1] { return day_of(first) }
+            if mentions_day(x.request, g[1]) || mentions_day(x.question ?? "", g[1]) { given = true }
+        }
+        if !given { return day_of(first) }
+    }
+    ""
+}
+
+priv fn sorted_once(xs: Vec<str>) -> Vec<str> { let out = once(xs); out.sort(); out }
+
+/// The namespace of an ask: its own, or one for everyone with the same limits. A flow that was written within limits is
+/// never the answer for one without them.
+pub fn fenced_ns(ns: str, f: reflex.trace.Fence) -> str {
+    let n = std.text.trim(ns)
+    if !f.limited() { return n }
+    let methods: Vec<Vec<str>> = [sorted_once(m) for m in f.methods]
+    methods.sort_by() { a, b =>
+        for i in 0..std.num.min(a.len(), b.len()) { let c = std.text.cmp(a[i], b[i]); if c != .Equal { return c } }
+        a.len().cmp(b.len())
+    }
+    let key = "[${if f.read_only { "true" } else { "false" }},${std.json.encode(sorted_once(f.services))},${std.json.encode(methods)}]"
+    let hex: str = sha(key)[0..12].clone()
+    if n.is_empty() { "fence_$hex" } else { "${n}_fence_$hex" }
+}
+
+/// Every entry of a namespace that may still be used.
+pub fn entries(ns: str) -> Vec<CacheEntry> needs { sql.Db, store.Place } {
+    let all: Option<Vec<CacheEntry>> = try store.all<CacheEntry>()
+    [e.clone() for e in all ?? [] if e.ns == ns && e.status != .Retired]
+}
+
+/// The wordings by which an entry knows its request.
+priv fn templates(e: CacheEntry) -> Vec<str> {
+    let out: Vec<str> = [e.template.clone()]
+    for x in e.examples { if !x.template.is_empty() && !out.contains(x.template) { out.push(x.template.clone()) } }
+    out
+}
+
+priv fn arg_named(sig: Vec<CacheArg>, name: str) -> Option<CacheArg> { for a in sig { if a.name == name { return .Some(a.clone()) } }; .None }
+
+/// The values without what the entry has written in it: a model names `hero_router` for a flow that only reads that.
+pub fn without_constants(e: CacheEntry, vals: Map<str, std.json.Value>) -> Map<str, std.json.Value> {
+    let hay = std.text.lower("${e.canonical}\n${e.template}\n${e.flow}")
+    let out: Map<str, std.json.Value> = Map.new()
+    for (k, v) in vals.entries() {
+        let s = std.text.lower(std.text.trim(v.as_str() ?? ""))
+        if arg_named(e.signature, k) is .None && !s.is_empty() && hay.contains(s) { continue }
+        let _ = out.insert(k.clone(), v.clone())
+    }
+    out
+}
+
+/// Every input by its name, and nothing left over. A count may be left out.
+pub fn bind(sig: Vec<CacheArg>, vals: Map<str, std.json.Value>) -> Result<Map<str, std.json.Value>, str> {
+    let out: Map<str, std.json.Value> = Map.new()
+    for a in sig {
+        match vals.lookup(a.name) {
+            .Some(v) => match fit_value(a.kind, a.list, v) { .Some(x) => { let _ = out.insert(a.name.clone(), x) }, .None => return .Err("${a.name} does not take ${v.encode()}") },
+            .None => if !optional_role(store.word(a.role)) { return .Err("no value for ${a.name}") },
+        }
+    }
+    for k in sorted_names(vals) { if arg_named(sig, k) is .None { return .Err("$k is not an input of the entry") } }
+    .Ok(out)
+}
+
+/// The values of the texts that a wording gave. Nothing when one is a word like `failed`, or too long to be a name: then
+/// the wording only looked the same.
+priv fn values_of_spans(sig: Vec<CacheArg>, spans: Map<str, str>) -> Option<Map<str, std.json.Value>> {
+    let out: Map<str, std.json.Value> = Map.new()
+    for (name, span) in spans.entries() {
+        let .Some(a) = arg_named(sig, name) else { return .None }
+        let role = store.word(a.role)
+        let items = split_list(span)
+        if a.kind == "string" && role != "text" { for x in items { if is_closed_word(std.text.lower(x)) || std.text.split_whitespace(x).len() > 4 { return .None } } }
+        // A list where one value is taken is another task.
+        let .Some(v) = value_of(role, a.list || items.len() > 1, span) else { return .None }
+        let _ = out.insert(name.clone(), v)
+    }
+    .Some(out)
+}
+
+/// Values by name, the texts they came from, and how they were found.
+pub struct Extracted { pub args: Map<str, std.json.Value>, pub spans: Map<str, str>, pub how: str }
+
+priv fn nothing_taken(how: str) -> Extracted { Extracted { args: Map.new(), spans: Map.new(), how: how.clone() } }
+
+/// The values when the request is worded as `template`.
+priv fn take_worded(e: CacheEntry, template: str, request: str, how: str) -> Option<Extracted> {
+    let .Some(spans) = align(template, request) else { return .None }
+    let .Some(vals) = values_of_spans(e.signature, spans) else { return .None }
+    match bind(e.signature, vals) { .Ok(args) => .Some(Extracted { args, spans, how: how.clone() }), .Err(_) => .None }
+}
+
+/// The values by code alone: a wording that is known, else the literals by their kind and order, when every input is one.
+pub fn extract_code(e: CacheEntry, request: str, slots: Vec<Slot>) -> Option<Extracted> {
+    for t in templates(e) { if take_worded(e, t, request, "align") is .Some(x) { return .Some(x) } }
+    if e.signature.is_empty() { return if slots.is_empty() { .Some(nothing_taken("slots")) } else { .None } }
+    let out = nothing_taken("slots")
+    let used: Vec<bool> = Vec.filled(slots.len(), false)
+    for a in e.signature {
+        let role = store.word(a.role)
+        let kind = role_slot(role)
+        let i: u64 = 0
+        while i < slots.len() && (used[i] || slots[i].kind != kind) { i += 1 }
+        if i == slots.len() { return .None }
+        used[i] = true
+        let .Some(v) = value_of(role, a.list || slots[i].list, slots[i].text) else { return .None }
+        let _ = out.args.insert(a.name.clone(), v)
+        let _ = out.spans.insert(a.name.clone(), slots[i].text.clone())
+    }
+    for u in used { if !u { return .None } }
+    match bind(e.signature, out.args) { .Ok(args) => { out.args = args; .Some(out) }, .Err(_) => .None }
+}

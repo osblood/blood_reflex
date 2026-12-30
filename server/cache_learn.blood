@@ -1,0 +1,239 @@
+/// Learns from an ask that went well, after its answer is given: the values in its flow become inputs, and it is found again by
+/// what it means. Nobody waits for this.
+namespace reflex.cache
+
+/// So many asks are learned at once. One more is not learned.
+priv const MOST_LEARNING: u64 = 4
+/// With the new wordings of entries that are there already.
+priv const MOST_LESSONS: u64 = 12
+priv const LOOK_NS: u64 = 1000000000
+
+/// What there is to learn, and for whom.
+pub enum Lesson {
+    New { work: Work, who: rpcbin.SessionInfo },
+    Wording { found: Found, request: str, question: str, masked: str, who: rpcbin.SessionInfo },
+}
+
+pub shareable service Learner { fn queue(l: Lesson) }
+pub layer Learner.On(lessons: std.sync.Channel<Lesson>): Learner { fn queue(l: Lesson) { let _ = std.sync.Channel.send(lessons, l.clone()) } }
+
+priv fn lesson_key(w: Work) -> str { "${w.ns}\n${normalize_prompt(w.request)}" }
+
+/// Makes an entry of an ask that ran well, later. False when the same is being learned already, or enough is.
+pub fn learn(w: Work) -> bool needs { Learner, Held, rpcbin.Caller } {
+    if !Held.begin_learning(lesson_key(w), MOST_LEARNING) { return false }
+    Learner.queue(Lesson.New { work: w.clone(), who: rpcbin.Caller.who() })
+    true
+}
+
+/// An entry was found by its meaning and its flow ran well: notes that, and later it is found by these words.
+pub fn promote(f: Found, request: str, question: str, masked: str) needs { Learner, rpcbin.Caller } {
+    Learner.queue(Lesson.Wording { found: f.clone(), request: request.clone(), question: question.clone(), masked: masked.clone(), who: rpcbin.Caller.who() })
+}
+
+/// An argument that the request has whole and the flow in pieces: `{repo}` is `owner/name` there, and `owner='…', repo='…'` here.
+/// It becomes `{user}/{repo}`, and each of them can be an input.
+pub fn split_pieces(mut n: Norm, flow: str) {
+    let i: u64 = 0
+    while i < n.sig.len() {
+        let a = n.sig[i].clone()
+        let whole: str = match n.args.get_view(a.name) { .Some(v) => v.as_str() ?? "", .None => "" }
+        let parts = whole.split("/")
+        if a.list || a.secret || parts.len() != 2 || std.text.trim(parts[0]).is_empty() || std.text.trim(parts[1]).is_empty() || has_literal(flow, whole) || !has_literal(flow, parts[0]) || !has_literal(flow, parts[1]) {
+            i += 1
+            continue
+        }
+        // The owner may be an argument already.
+        let same: Option<str> = .None
+        for x in n.sig {
+            let v: str = match n.args.get_view(x.name) { .Some(y) => y.as_str() ?? "", .None => "" }
+            if x.name != a.name && !x.list && v == parts[0] { same = .Some(x.name.clone()); break }
+        }
+        let head: str = same.clone() ?? free_name(n.sig)
+        let was = "{${a.name}}"
+        let both = "{$head}/{${a.name}}"
+        n.template = n.template.replace(was, both)
+        n.canonical = n.canonical.replace(was, both)
+        for (name, v) in [(head.clone(), parts[0].clone()), (a.name.clone(), parts[1].clone())] {
+            let _ = n.args.insert(name.clone(), .Str { value: v.clone() })
+            let _ = n.texts.insert(name.clone(), v.clone())
+        }
+        if same is .Some(_) { i += 1; continue }
+        let owner = a.clone()
+        owner.name = head
+        owner.role = .User
+        let sig: Vec<CacheArg> = []
+        for k in 0..n.sig.len() { if k == i { sig.push(owner.clone()) }; sig.push(n.sig[k].clone()) }
+        n.sig = sig
+        i += 2
+    }
+}
+
+priv fn has_literal(flow: str, s: str) -> bool { flow.contains("'$s'") || flow.contains("\"$s\"") }
+
+priv fn free_name(sig: Vec<CacheArg>) -> str {
+    let taken: Vec<str> = [x.name.clone() for x in sig]
+    let name = "user"
+    let k: u64 = 2
+    while taken.contains(name) { name = "user_$k"; k += 1 }
+    name
+}
+
+/// Whether the main flow has an input of each name. One of a sub-flow does not count.
+pub fn declares_inputs(flow: str, names: Vec<str>) -> bool {
+    let own: Vec<str> = []
+    let seen = false
+    for l in flow.lines() {
+        if l.starts_with("flow ") { if seen { break }; seen = true }
+        let t = std.text.trim_start(l)
+        if t.starts_with("input ") { own.push(std.text.trim_start(t["input ".len()..])) }
+    }
+    for n in names {
+        let found = false
+        for o in own { if o.starts_with("$n:") { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// A page with a value of this ask in its text is not used for another one.
+priv fn page_is_free(page: reflex.compose.Visualization, n: Norm) -> bool {
+    for a in n.sig {
+        if a.secret || a.kind != "string" { continue }
+        let v: str = match n.args.get_view(a.name) { .Some(x) => x.as_str() ?? "", .None => "" }
+        if v.len() >= 3 && page.template.contains(v) { return false }
+    }
+    true
+}
+
+/// The flow with its values as inputs, stored: its text and its id. Nothing when it is not right that way.
+priv fn with_inputs(n: Norm, flow: str) -> Option<(str, str)>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.define.DefineApi, reflex.trace.Asking }
+{
+    let list: Vec<Lifted> = []
+    for a in n.sig { if n.args.lookup(a.name) is .Some(v) { list.push(Lifted { name: a.name.clone(), kind: input_type(a), value: v, secret: a.secret }) } }
+    let .Some(lifted) = lift_inputs(flow, list) else { return .None }
+    if !declares_inputs(lifted, [a.name.clone() for a in n.sig]) { return .None }
+    let good: Option<reflex.check.CheckResult> = try reflex.compose.check_text(lifted)
+    if !(match good { .Some(c) => c.valid, .None => false }) { return .None }
+    // A hit runs the stored flow, so that one must have the inputs too.
+    let kept: Option<reflex.define.FlowImportResult> = try reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: lifted.clone(), overwrite: true, note: "ask" })
+    match kept { .Some(k) => if k.errors.is_empty() { .Some((lifted, k.flow_sid.clone())) } else { .None }, .None => .None }
+}
+
+/// The texts that an entry is found by. A secret is in none of them.
+priv fn texts_of(n: Norm, request: str, masked: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let task = readable(typed_canonical(n.canonical, n.sig))
+    if !task.is_empty() && !n.canonical.starts_with(VERBATIM) { out.push(task) }
+    let said = normalize_prompt(request)
+    for a in n.sig { if a.secret && n.texts.lookup(a.name) is .Some(s) { said = said.replace(s, "{secret}") } }
+    if !said.is_empty() && !out.contains(said) { out.push(said) }
+    if !masked.is_empty() { let m = readable(masked); if !out.contains(m) { out.push(m) } }
+    out
+}
+
+priv fn learn_one(w: Work) -> Result<(), str>
+    needs { sql.Db, store.Place, Held, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.define.DefineApi, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let (model, dim) = embedder()
+    if dim == 0 { return .Ok(()) }
+    let calls: Vec<reflex.compose.ModelCall> = []
+    let done = w.clone()
+    let why = "discover failed"
+    let norm: Option<Norm> = .None
+    if discover(mut calls, w.request, w.out.flow) is .Ok(found) {
+        let n = found.clone()
+        why = n.why.clone()
+        if n.task {
+            split_pieces(mut n, w.out.flow)
+            if n.sig.is_empty() { norm = .Some(n) } else if with_inputs(n, w.out.flow) is .Some(kept) {
+                done.out.flow = kept.0.clone()
+                done.out.flow_sid = kept.1.clone()
+                norm = .Some(n)
+            } else { why = "parameterization did not check" }
+        }
+    }
+    // Then only the same words find it again.
+    if norm is .None { norm = verbatim_norm(w.request, why) }
+    let .Some(n) = norm else { return .Err("not storable verbatim") }
+    if done.out.page is .Some(p) { if !page_is_free(p, n) { let q = p.clone(); q.template = ""; q.ok = false; done.out.page = .Some(q) } }
+    let sid = match keep(done, n) { .Ok(s) => s.clone(), .Err(e) => return .Err(e.clone()) }
+    let texts = texts_of(n, w.request, w.masked)
+    if !texts.is_empty() {
+        match embed(texts) {
+            .Ok(vs) => {
+                let added: Result<u64, rpcbin.Fault> = try add_vectors(w.ns, model, dim, sid, vs)
+                if added is .Err(f) { reflex.trace.warn("cache", "hero_db vectordb upsert: ${f.text}") }
+            },
+            .Err(_) => embedder_is_down(),
+        }
+    }
+    if w.replace is .Some(old) && old.status == .Stale { reflex.trace.info("cache", "refreshed stale entry $sid") }
+    .Ok(())
+}
+
+priv fn note_wording(f: Found, request: str, question: str, masked: str)
+    needs { sql.Db, store.Place, Held, std.sys.Clock, std.sys.Net, reflex.Router, reflex.Memory, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    record_hit(f, request, question, masked)
+    let (model, dim) = embedder()
+    let sid: str = f.entry.sid.clone() ?? ""
+    if dim == 0 || sid.is_empty() { return () }
+    let texts: Vec<str> = [normalize_prompt(request)]
+    if !masked.is_empty() { let m = readable(masked); if !texts.contains(m) { texts.push(m) } }
+    if embed(texts) is .Ok(vs) { let _: Option<u64> = try add_vectors(f.entry.ns, model, dim, sid, vs) }
+}
+
+/// One lesson, as who asked, with none of the limits of the ask.
+priv fn take_lesson(waiting: std.sync.Mutex<Map<u64, Lesson>>, number: u64)
+    needs { sql.Db, Held, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace }
+{
+    let found = waiting.with { mut w => w.remove(number) }
+    let .Some(l) = found else { return () }
+    match l {
+        .New { work, who } => {
+            provide { store.Place.Is(reflex.CONTRACT, 0), rpcbin.Caller.Is(who), reflex.models.Models.Router, reflex.trace.Asking.For(reflex.trace.Ask { profile: std.text.trim(work.profile) }) } {
+                provide { reflex.define.DefineApi.Live } {
+                    if learn_one(work) is .Err(e) { reflex.trace.warn("cache", "async learn failed for ns=${std.text.fmt_quoted(work.ns)} request=${std.text.fmt_quoted(work.request)}: $e") }
+                }
+            }
+            Held.end_learning(lesson_key(work))
+        },
+        .Wording { found, request, question, masked, who } => {
+            provide { store.Place.Is(reflex.CONTRACT, 0), rpcbin.Caller.Is(who), reflex.models.Models.Router, reflex.trace.Asking.For(reflex.trace.Ask {}) } { note_wording(found, request, question, masked) }
+        },
+    }
+}
+
+/// Learns until the program stops. What waits then is not learned: the next ask like it is.
+pub fn keep_learning(lessons: std.sync.Channel<Lesson>)
+    needs { sql.Db, Held, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace }
+{
+    let none: Map<u64, Lesson> = Map.new()
+    let waiting = std.sync.Mutex.new(none)
+    learn_from(lessons, waiting)
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+priv fn learn_from(lessons: std.sync.Channel<Lesson>, waiting: std.sync.Mutex<Map<u64, Lesson>>)
+    needs { sql.Db, Held, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace }
+{
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let last: u64 = 0
+        while !std.tasks.scope_cancelled() {
+            let left = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for t in move going { if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else { left.push_linear(move t) } }
+            going = move left
+            if going.len() >= MOST_LESSONS { let _ = try std.tasks.sleep(std.time.millis(100)); continue }
+            if std.sync.Channel.recv_timeout(lessons, LOOK_NS) is .Ok(l) {
+                last += 1
+                let n = last
+                waiting.with { mut w => let _ = w.insert(n, l.clone()) }
+                going.push_linear(fork { take_lesson(waiting, n) })
+            }
+        }
+        for t in move going { std.tasks.Task.cancel(move t) }
+    }
+}

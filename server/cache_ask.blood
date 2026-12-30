@@ -1,0 +1,126 @@
+/// What the cache asks a model: which entry a request means, and what in a request can be another value next time. Every
+/// answer is checked here; names, kinds and order come from code.
+namespace reflex.cache
+
+/// `{{name}}` becomes its value, in one pass: what is in a value stays as it is.
+pub fn fill_prompt(template: str, vars: Vec<(str, str)>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < template.len() {
+        if template[i..].starts_with("{{") {
+            let end: Option<u64> = try template[i + 2..].find("}}")
+            if end is .Some(n) {
+                let found: Option<str> = .None
+                for v in vars { if v.0 == template[i + 2..i + 2 + n] { found = .Some(v.1.clone()); break } }
+                if found is .Some(x) { out.push(x); i += n + 4; continue }
+            }
+            out.push("{{")
+            i += 2
+            continue
+        }
+        let c = template.decode_char(i)
+        out.push_char(c.c)
+        i += c.len
+    }
+    out
+}
+
+/// `count (count): int, jobs (job): [string]`
+pub fn sig_line(sig: Vec<CacheArg>) -> str {
+    if sig.is_empty() { "(no arguments)" } else { std.text.join(["${a.name} (${store.word(a.role)}): ${input_type(a)}" for a in sig], ", ") }
+}
+
+/// An entry that a model may choose.
+pub struct Choice { pub id: str, pub canonical: str, pub sig: Vec<CacheArg>, pub mutating: bool = false, pub example: str = "" }
+
+pub struct Chosen { pub id: str, pub taken: Extracted }
+
+/// Which of these the request means, if any, and its values.
+pub fn choose(mut calls: Vec<reflex.compose.ModelCall>, request: str, list: Vec<Choice>) -> Result<Option<Chosen>, str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    if list.is_empty() { return .Ok(.None) }
+    let shown = std.text.join(["- id: ${c.id}\n  canonical: ${c.canonical}\n  inputs: ${sig_line(c.sig)}\n  mutating: ${c.mutating}\n  example: ${c.example}" for c in list], "\n")
+    let prompt = fill_prompt(PROMPT_MATCH, [("candidates", shown), ("request", std.text.trim(request))])
+    let v: std.json.Value = try {
+        let reply = reflex.compose.chat(mut calls, reflex.models.step_tier(.Cache), "cache match", prompt, true)?
+        reflex.compose.json_object("cache match", reply)?
+    } catch { reflex.compose.Trouble { text } => return .Err(text) }
+    .Ok(chosen_in(request, v, list))
+}
+
+/// What is good in an answer: an entry that was shown, every input, and every text a part of the request.
+pub fn chosen_in(request: str, v: std.json.Value, list: Vec<Choice>) -> Option<Chosen> {
+    let id = std.text.trim(text_at(v, "match"))
+    if id.is_empty() || std.text.lower(id) == "null" { return .None }
+    let at: u64 = 0
+    while at < list.len() && list[at].id != id { at += 1 }
+    if at == list.len() { return .None }
+    let c = list[at].clone()
+    let sure = match v.get_view("confidence") { .Some(x) => x.as_str() ?? "medium", .None => "medium" }
+    if c.mutating && std.text.lower(sure) != "high" { return .None }
+    let low = std.text.lower(request)
+    let given = fields_at(v, "args")
+    let out = nothing_taken("choice")
+    for a in c.sig {
+        let .Some(raw) = given.lookup(a.name) else { if optional_role(store.word(a.role)) { continue } else { return .None } }
+        let .Some(fit) = fit_value(a.kind, a.list, raw) else { return .None }
+        if fit.as_str() is .Some(s) && !is_in(low, s) { return .None }
+        if fit is .List { items } {
+            let texts: Vec<str> = []
+            for i in 0..items.len() { if items[i].as_str() is .Some(s) { if !is_in(low, s) { return .None }; texts.push(s) } }
+            if !texts.is_empty() { let _ = out.spans.insert(a.name.clone(), std.text.join(texts, ", ")) }
+        } else { let _ = out.spans.insert(a.name.clone(), fit.as_str() ?? fit.encode()) }
+        let _ = out.args.insert(a.name.clone(), fit)
+    }
+    for k in given.keys() { if arg_named(c.sig, k) is .None { return .None } }
+    .Some(Chosen { id, taken: out })
+}
+
+/// Whether a text is in a request in small letters.
+priv fn is_in(low: str, s: str) -> bool { !std.text.trim(s).is_empty() && low.contains(std.text.lower(s)) }
+
+pub fn text_at(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+
+/// The fields of an object in an object.
+priv fn fields_at(v: std.json.Value, key: str) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    if v.get_view(key) is .Some(x) && x is .Object { keys, values } { for i in 0..keys.len() { let _ = out.insert(keys[i].clone(), values[i].clone()) } }
+    out
+}
+
+/// A request as a task and its values.
+pub struct Norm {
+    /// Not a task: `why` says what is wrong.
+    pub task: bool = false,
+    pub why: str = "",
+    /// The request with `{name}` for each value.
+    pub template: str = "",
+    pub canonical: str = "",
+    pub sig: Vec<CacheArg> = [],
+    pub args: Map<str, std.json.Value>,
+    /// The texts of the values.
+    pub texts: Map<str, str>,
+}
+
+priv fn no_task(why: str) -> Norm { Norm { why: why.clone(), args: Map.new(), texts: Map.new() } }
+
+/// A request that nothing can be made of but itself. Nothing when it has brackets: those would be names.
+pub fn verbatim_norm(request: str, why: str) -> Option<Norm> {
+    let text = std.text.trim(request)
+    if text.is_empty() || text.contains("{") || text.contains("}") { return .None }
+    .Some(Norm { task: true, why: "verbatim ($why)", template: text, canonical: "$VERBATIM${fold(text)}", args: Map.new(), texts: Map.new() })
+}
+
+/// What in a request can be another value next time, now that its flow works.
+pub fn discover(mut calls: Vec<reflex.compose.ModelCall>, request: str, flow: str) -> Result<Norm, str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    let roles = std.text.join(["- ${r.0} (${r.1})" for r in ROLES], "\n")
+    let prompt = fill_prompt(PROMPT_LEARN, [("roles", roles), ("request", std.text.trim(request)), ("flow", std.text.trim(flow))])
+    let v: std.json.Value = try {
+        let reply = reflex.compose.chat(mut calls, reflex.models.step_tier(.Cache), "cache learn", prompt, true)?
+        reflex.compose.json_object("cache learn", reply)?
+    } catch { reflex.compose.Trouble { text } => return .Err(text) }
+    .Ok(norm_in(request, v))
+}

@@ -1,0 +1,143 @@
+/// Flows of before that did something like a request: who writes a new flow is shown the best two or three.
+namespace reflex.cache
+
+/// The most that are given, and the most of those that nobody checked.
+priv const MOST_REFERENCES: u64 = 3
+priv const MOST_HINTS: u64 = 1
+/// The score of the model that reads them: from here a checked flow counts, and one that nobody checked.
+priv const FLOOR: f32 = 0.0
+priv const FLOOR_HINT: f32 = 0.3
+/// One that is so far behind the best is not given.
+priv const BEHIND: f32 = 2.0
+/// The most bytes of a flow, and signs of a description.
+priv const FLOW_BYTES: u64 = 1500
+priv const DESCRIPTION_SIGNS: u64 = 300
+
+pub struct Reference { pub info: reflex.compose.FlowReference, pub flow: str }
+
+/// What an entry is found by.
+pub fn text_of_entry(e: CacheEntry) -> str {
+    if !is_verbatim(e) { return readable(e.canonical) }
+    if e.examples.is_empty() { e.canonical[VERBATIM.len()..].clone() } else { e.examples[0].request.clone() }
+}
+
+/// What a stored flow is found by.
+pub fn text_of_flow(f: reflex.define.Flow) -> str {
+    let title = std.text.trim(f.title)
+    let about = first_signs(one_spaced(f.description), DESCRIPTION_SIGNS)
+    if title.is_empty() && about.is_empty() { f.name.replace("_", " ") } else if about.is_empty() { title } else if title.is_empty() { about } else { "$title. $about" }
+}
+
+pub fn first_signs(s: str, most: u64) -> str {
+    let i: u64 = 0
+    for _ in 0..most { if i >= s.len() { break }; i += s.decode_char(i).len }
+    s[0..i].clone()
+}
+
+/// The start of a flow, cut at a line.
+priv fn start_of(flow: str) -> str {
+    let f = std.text.trim(flow)
+    if f.len() <= FLOW_BYTES { return f }
+    let lines = f.lines()
+    let out = ""
+    let k: u64 = 0
+    while k < lines.len() && out.len() + lines[k].len() < FLOW_BYTES { out.push(lines[k]); out.push("\n"); k += 1 }
+    out.push("# … cut: ${lines.len() - k} more lines")
+    out
+}
+
+priv struct Item { info: reflex.compose.FlowReference, flow: str, text: str }
+
+priv fn all_live(services: Vec<str>, live: Set<str>) -> bool { for s in services { if !live.contains(s) { return false } }; true }
+
+/// All flows that could be shown: those that a person checked, the entries, and the stored flows. Never one that was found to be wrong,
+/// nor a copy of it.
+priv fn all_items(live: Set<str>, read_only: bool) -> Vec<Item> needs { sql.Db, store.Place } {
+    let out: Vec<Item> = []
+    let rows = reflex.define.checked_all()
+    let wrong = reflex.define.Wrong.of(rows)
+    let hashes: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for f in rows {
+        if !f.ok || f.services.is_empty() || !all_live(f.services, live) || (read_only && f.mutating) { continue }
+        let _ = hashes.insert(f.flow_hash.clone())
+        let _ = names.insert(f.name.clone())
+        let title = std.text.trim(f.title)
+        let task: str = if title.is_empty() { f.name.replace("_", " ") } else { title }
+        let asks: Vec<str> = [a.replace("{", "").replace("}", "") for a in f.asks]
+        out.push(Item { info: reflex.compose.FlowReference { kind: "checked", id: f.sid.clone() ?? f.source.clone(), name: f.name.clone(), task: task.clone(), checked: true }, flow: f.flow.clone(), text: if asks.is_empty() { task } else { "$task. ${std.text.join(asks, ". ")}" } })
+    }
+    let cached: Set<str> = Set.new()
+    let entries: Option<Vec<CacheEntry>> = try store.all<CacheEntry>()
+    for e in entries ?? [] {
+        // The namespaces of tests are their own.
+        if !(e.ns.is_empty() || e.ns.starts_with("fence_")) || e.status == .Retired || std.text.trim(e.flow).is_empty() || (read_only && e.mutating) || !all_live(e.r#scope, live) { continue }
+        let _ = cached.insert(e.flow_name.clone())
+        let sid: str = e.sid.clone() ?? ""
+        let hash = reflex.define.hash_of_text(e.flow) ?? ""
+        if wrong.has(hash, "cache:$sid") || hashes.contains(hash) || wrong.names.contains(e.flow_name) || names.contains(e.flow_name) { continue }
+        let text = text_of_entry(e)
+        out.push(Item { info: reflex.compose.FlowReference { kind: "cache", id: sid, name: e.flow_name.clone(), task: text.clone() }, flow: e.flow.clone(), text })
+    }
+    let flows: Option<Vec<reflex.define.Flow>> = try store.all<reflex.define.Flow>()
+    for f in flows ?? [] {
+        if (f.status != .Valid && f.status != .Draft) || cached.contains(f.name) || names.contains(f.name) { continue }
+        let services = reflex.define.services_of(f)
+        if services.is_empty() || !all_live(services, live) { continue }
+        let sid: str = f.sid.clone() ?? ""
+        let hash = reflex.define.hash_of_flow(f)
+        if wrong.has(hash, "flow:$sid") || hashes.contains(hash) { continue }
+        let text = text_of_flow(f)
+        out.push(Item { info: reflex.compose.FlowReference { kind: "flow", id: sid, name: f.name.clone(), task: text.clone() }, flow: reflex.define.script_of(.Hflow, f) ?? "", text })
+    }
+    out
+}
+
+/// The flows that did something like `request`, the best first. `live`: the services that may be used. Without the model that
+/// reads them there are none: nothing says how good they are.
+pub fn references_find(request: str, live: Set<str>, read_only: bool) -> Vec<Reference>
+    needs { sql.Db, store.Place, Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock }
+{
+    let items = all_items(live, read_only)
+    if items.is_empty() { return [] }
+    let r = rank(request, request, [[i.text.clone()].to_vec() for i in items], [i.text.clone() for i in items])
+    if !r.reranked { return [] }
+    let out: Vec<Reference> = []
+    for (idx, score) in pick([(x.idx, x.rerank, items[x.idx].info.checked) for x in r.items], hints_from(reflex.setting("HERO_FLOW_REFERENCE_HINTS"))) {
+        let flow = start_of(items[idx].flow)
+        let info = items[idx].info.clone()
+        info.score = score
+        info.chars = flow.len().to_u32()
+        out.push(Reference { info, flow })
+    }
+    out
+}
+
+/// Whether flows that nobody checked are shown too. A setting can stop that.
+priv fn hints_from(setting: str) -> bool { let s = std.text.lower(setting); s != "0" && s != "off" && s != "false" && s != "no" }
+
+/// `all`: place, score and whether it was checked, the best first. The checked ones come first, and only beside one of those a hint.
+priv fn pick(all: Vec<(u64, f32, bool)>, hints: bool) -> Vec<(u64, f32)> {
+    let best: Option<f32> = .None
+    for c in all { if c.2 && (match best { .Some(b) => c.1 > b, .None => true }) { best = .Some(c.1) } }
+    let .Some(top) = best else { return [] }
+    let out: Vec<(u64, f32)> = []
+    for c in all { if c.2 && c.1 >= FLOOR && c.1 >= top - BEHIND && out.len() < MOST_REFERENCES { out.push((c.0, c.1)) } }
+    if !hints || out.is_empty() { return out }
+    let more: u64 = 0
+    for c in all { if !c.2 && c.1 >= FLOOR_HINT && more < MOST_HINTS && out.len() < MOST_REFERENCES { out.push((c.0, c.1)); more += 1 } }
+    out
+}
+
+/// What who writes the flow is told about them. "" when there are none.
+pub fn references_section(refs: Vec<Reference>) -> str {
+    if refs.is_empty() { return "" }
+    let out = "\n\n# Flows that did similar things here\n\nFlows made on this Hero for similar requests. They are NOT the request: do what the request asks. Reuse their calls, arguments and shapes where they fit the request; leave out what does not, and use only methods that are in the domain files above. A flow marked CHECKED was checked by a person: it does its own task right. One marked UNVERIFIED HINT was learned automatically and may be incomplete or wrong: never follow it over a CHECKED flow or the request; take at most an idea from it."
+    for checked in [true, false] {
+        for r in refs {
+            if r.info.checked != checked { continue }
+            out.push("\n\n## ${r.info.name} (${r.info.task}) — ${if checked { "CHECKED" } else { "UNVERIFIED HINT" }}\n\n```\n${r.flow}\n```")
+        }
+    }
+    out
+}

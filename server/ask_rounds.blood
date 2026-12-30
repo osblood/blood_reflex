@@ -1,0 +1,278 @@
+/// An ask: a request in words is answered by a flow that is checked, runs, and is judged by what it gave.
+namespace reflex.compose
+
+/// How often a flow is written again after its run was not right, when nobody says; and how often at most.
+priv const CORRECTIONS: u64 = 2
+priv const MOST_CORRECTIONS: u64 = 5
+/// How long a run is waited for.
+priv const RUN_WAIT_MS: u64 = 900000
+
+priv const EMPTIED: str = "The flow ran, but its answer is empty: a filter dropped every item it was given (see `how` on the outcome). The values it filters on may not be the values the data really holds — list the distinct values of the field first and filter on those. When empty is the true answer, keep the filter and say in the flow's description why it is right."
+
+priv fn wait_left(until: u64) -> u64 needs { std.sys.Clock } {
+    if until == 0 { return RUN_WAIT_MS }
+    let now = std.sys.Clock.now()
+    if now >= until { 0 } else { std.num.min(RUN_WAIT_MS, (until - now) / 1000000) }
+}
+
+/// A failed run as a model, or who asked without the right to data, may see it: never a message.
+pub fn sealed_run_error(status: str, kind: str, o: Option<AskOutcome>) -> str {
+    let steps: Vec<str> = []
+    if o is .Some(x) { for s in x.failed_steps { if (s.state == "failed" || s.state == "unknown") && steps.len() < 5 { steps.push(reflex.catalog.run_error_for_model(s.step_id, s.method_id, s.r#class, s.code)) } } }
+    if !steps.is_empty() { return std.text.join(steps, "; ") }
+    "the run ended $status${if kind.is_empty() { "" } else { " ($kind error)" }} — message withheld: this run is sealed (contract only)"
+}
+
+/// Takes out what a run gave: the flow, its types and the template of the page stay.
+pub fn seal_result(mut out: AskResult, types: Option<str>) {
+    if out.outcome is .Some(o) {
+        let n = o.clone()
+        n.outputs_json = ""
+        n.truncated = false
+        n.how = .None
+        n.failed_steps = []
+        for s in o.failed_steps { let x = s.clone(); x.message = reflex.catalog.run_error_for_model(s.step_id, s.method_id, s.r#class, s.code); n.failed_steps.push(x) }
+        out.outcome = .Some(n)
+    }
+    if out.page is .Some(p) { let n = p.clone(); n.markdown = ""; n.html = ""; out.page = .Some(n) }
+    out.output_schema = types.clone()
+}
+
+/// What goes on through the rounds of one ask.
+priv struct Rounds {
+    q: AskArgs, label: str, until: u64, corrections: u64,
+    /// The request with what was said before it.
+    drafted: str,
+    /// The inputs that the flow must have to be kept in the cache; "" does not matter.
+    inputs: str = "",
+    norm: Option<reflex.cache.Norm> = .None,
+    previous: str = "", feedback: str = "",
+}
+
+/// One round: writes a flow, runs it and judges it. False: it is done, well or not.
+priv fn one_round(mut w: Rounds, n: u64, mut out: AskResult) -> bool
+    needs { reflex.cache.Asks, Ground, reflex.models.Models, reflex.Memory, reflex.Folders, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let sealed = reflex.trace.Asking.ask().fence.sealed
+    reflex.trace.info("round", if n == 0 { "round 1: compiling" } else { "round ${n + 1}: writing the flow again — ${w.feedback}" })
+    let made = run_persona(PersonaArgs {
+        persona: w.q.persona.clone(), request: w.drafted.clone(), profile: w.q.profile.clone(), expect: w.q.expect.clone(), fixes: w.q.fixes,
+        previous: w.previous.clone(), feedback: w.feedback.clone(), inputs: w.inputs.clone(),
+    })
+    out.cost_usd += made.cost_usd
+    let valid = made.status == PersonaStatus.Valid
+    let misfit: str = if valid && !std.text.trim(w.inputs).is_empty() { reflex.cache.inputs_fit(made.flow, w.inputs) } else { "" }
+    if !misfit.is_empty() { reflex.trace.warn("cache", "the flow does not fit the cache's inputs, running it uncached: $misfit") }
+    let flow = made.flow.clone()
+    // One for the cache has a name of its own: no other ask puts another flow there. One that does not fit must not either.
+    if w.norm is .Some(m) { if m.task && valid && misfit.is_empty() { flow = reflex.cache.rename_flow(flow, reflex.cache.flow_name(w.q.cache_ns, reflex.cache.cache_key(w.q.cache_ns, m.canonical, m.sig))) } }
+    if !flow.is_empty() { out.flow = flow.clone() }
+    let round = AskRound { compile: made.clone(), flow_sid: "" }
+    if !valid {
+        out.status = .Failed
+        out.error = if made.error.is_empty() { "no draft checked valid" } else { made.error.clone() }
+        out.rounds.push(round)
+        return false
+    }
+    // It has read nothing, so what it gives is only words.
+    if calls_in(flow).is_empty() && !made.parts.is_empty() {
+        out.status = .Failed
+        out.error = "cannot be done with the services this ask may use: the flow written for it calls no service (${std.text.join([p.module.clone() for p in made.parts], ", ")})"
+        reflex.trace.warn("ask", out.error)
+        out.rounds.push(round)
+        return false
+    }
+    if w.q.mode == AskMode.Compile {
+        let refused = !made.verdicts.is_empty() && !made.verdicts[made.verdicts.len() - 1].ok
+        out.status = if refused { .Unverified } else { .Done }
+        out.rounds.push(round)
+        return false
+    }
+    let sid = match reflex.cache.Asks.keep_flow(flow) { .Ok(s) => s.clone(), .Err(e) => { out.status = .Failed; out.error = e.clone(); out.rounds.push(round); return false } }
+    reflex.trace.info("store", "flow stored as $sid")
+    round.flow_sid = sid.clone()
+    out.flow_sid = sid.clone()
+    let ran = match reflex.cache.Asks.run_to_end(sid, w.label, "", wait_left(w.until), .Some(origin_of(w.q, made.writer, made.calls))) {
+        .Ok(r) => r.clone(),
+        .Err(e) => { out.status = .Failed; out.error = e.clone(); out.rounds.push(round); return false },
+    }
+    let good = ran.status == "succeeded"
+    reflex.trace.emit("run", if good { "info" } else { "error" }, "run ${ran.run_sid} ended ${ran.status}${if ran.error.is_empty() { "" } else { ": ${ran.error}" }}", "")
+    round.run_sid = ran.run_sid.clone()
+    round.run_status = ran.status.clone()
+    let emptied = false
+    let held: Option<str> = .None
+    if !ran.run_sid.is_empty() {
+        out.run_sid = ran.run_sid.clone()
+        out.outcome = .None
+        match reflex.cache.Asks.outcome(ran.run_sid, ran.status) {
+            .Ok(o) => { emptied = o.1; held = no_correction(o.0); out.outcome = .Some(o.0.clone()) },
+            .Err(e) => held = held_by(.Err(e.clone())),
+        }
+    }
+    let error: str = if sealed && !good && !ran.run_sid.is_empty() { sealed_run_error(ran.status, ran.r#class, out.outcome) } else { ran.error.clone() }
+    round.run_error = error.clone()
+    if !std.text.trim(w.q.expect).is_empty() && !ran.run_sid.is_empty() && !sealed {
+        let calls: Vec<ModelCall> = []
+        let v: Result<Verdict, Trouble> = try judge_run(mut calls, w.q.request, w.q.question ?? "", w.q.expect, flow, ran.run_sid)
+        match v { .Ok(x) => round.verdict = .Some(x.clone()), .Err(e) => out.error = "verifier: ${e.text}" }
+        for c in calls { out.cost_usd += c.cost_usd; round.compile.calls.push(c.clone()) }
+    }
+    // The answer is empty because a filter dropped everything: its values may be guessed. A judge has said so himself.
+    let doubt = emptied && good && round.verdict is .None && held is .None
+    let agreed = match round.verdict { .Some(v) => v.ok, .None => true }
+    let said: str = match round.verdict { .Some(v) => if v.ok { "" } else { "${v.reason} What to change: ${v.fix}" }, .None => "" }
+    out.rounds.push(round)
+    if good && agreed && !doubt { out.status = .Done; out.error = ""; return false }
+    if held is .Some(why) {
+        reflex.trace.warn("ask", "no correction: $why")
+        out.status = .Failed
+        out.error = "The run ended ${ran.status}: $error ($why)"
+        return false
+    }
+    w.feedback = if !said.is_empty() { said } else if doubt { EMPTIED } else { "The run ended ${ran.status}: $error" }
+    w.previous = flow
+    if n == w.corrections { out.status = if good { .Unverified } else { .Failed }; out.error = w.feedback.clone() }
+    true
+}
+
+/// Round after round until the answer is right, no other flow may follow, or the time is over.
+priv fn all_rounds(mut w: Rounds, mut out: AskResult)
+    needs { reflex.cache.Asks, Ground, reflex.models.Models, reflex.Memory, reflex.Folders, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let longest: u64 = 0
+    for n in 0..w.corrections + 1 {
+        if n > 0 && w.until > 0 && std.sys.Clock.now() + longest >= w.until {
+            reflex.trace.warn("ask", "no time left for another round: no new flow is written")
+            out.status = .Failed
+            out.error = "the ask's ${w.q.deadline_s ?? 0}s ran out after $n round(s): ${w.feedback}"
+            break
+        }
+        let from = std.sys.Clock.now()
+        if !one_round(mut w, n, mut out) { break }
+        longest = std.num.max(longest, std.sys.Clock.now() - from)
+    }
+}
+
+priv fn ms_since(began: u64) -> u32 needs { std.sys.Clock } { ((std.sys.Clock.now() - began) / 1000000).to_u32() }
+
+/// Within a trace and the limits of the ask.
+priv fn answer_ask(asked: AskArgs) -> AskResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Held, reflex.cache.Learner, rpcbin.Caller, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let began = std.sys.Clock.now()
+    let q = asked.clone()
+    if !q.verify { q.expect = "" }
+    let a = reflex.trace.Asking.ask()
+    let sealed = a.fence.sealed
+    q.cache_ns = reflex.cache.fenced_ns(q.cache_ns, a.fence)
+    let label = first_chars(std.text.lines(q.request)[0], 60)
+    let out = AskResult { status: .Failed, flow_sid: "", run_sid: "", profile: profile_now() }
+    // A checked flow first. Nothing of what was made without a seal is used under one.
+    if !sealed {
+        let calls: Vec<ModelCall> = []
+        let served = reflex.define.serve(q, label, wait_left(a.until_ns), mut calls)
+        if served is .Some(s) {
+            let r = s.clone()
+            r.elapsed_ms = ms_since(began)
+            reflex.trace.info("ask", "ask served from checked flow ${match r.checked { .Some(c) => c.name.clone(), .None => "" }} · ${std.text.fmt_f64_fixed(r.elapsed_ms.to_f64() / 1000.0, 1)} s")
+            return r
+        }
+        out.cost_usd += reflex.cache.cost_of(calls)
+    }
+    let mode: CacheMode = if sealed { .Off } else { q.cache ?? CacheMode.Use }
+    let hit: Option<CacheHit> = .None
+    let norm: Option<reflex.cache.Norm> = .None
+    let replace: Option<reflex.cache.CacheEntry> = .None
+    let masked = ""
+    if mode != CacheMode.Off && q.mode != AskMode.Compile {
+        let l = reflex.cache.lookup(q.persona, q.request, q.question ?? "", q.cache_ns)
+        out.cost_usd += reflex.cache.cost_of(l.calls)
+        masked = l.masked.clone()
+        let info = l.hit()
+        if l.found is .Some(f) {
+            replace = .Some(f.entry.clone())
+            info.r#layer = .Miss
+            if mode == CacheMode.Use {
+                match serve_cached(q, f, label, masked, wait_left(a.until_ns)) {
+                    .Ok(s) => {
+                        let r = s.clone()
+                        r.cost_usd += out.cost_usd
+                        r.elapsed_ms = ms_since(began)
+                        r.cache = .Some(l.hit())
+                        reflex.trace.info("ask", "ask served from the cache (${store.word(f.r#layer)}) · ${std.text.fmt_f64_fixed(r.elapsed_ms.to_f64() / 1000.0, 1)} s")
+                        return r
+                    },
+                    .Err(why) => { reflex.trace.warn("cache", "hit not used, composing: $why"); info.reason = why.clone() },
+                }
+            } else { info.reason = "refresh: composing fresh" }
+            // A flow for the task of the entry, with the values of this request.
+            norm = .Some(reflex.cache.norm_of(f, q.request))
+        }
+        hit = .Some(info)
+    }
+    let most: u64 = if q.corrections == 0 { CORRECTIONS } else { std.num.min(q.corrections.to_u64(), MOST_CORRECTIONS) }
+    let w = Rounds { q: q.clone(), label: label.clone(), until: a.until_ns, corrections: most, drafted: told(q.request, q.context), inputs: match norm { .Some(m) => if m.task { reflex.cache.inputs_block(m.sig, m.args) } else { "" }, .None => "" }, norm: norm.clone() }
+    reflex.trace.emit("ask", "info", "ask as ${q.persona} (${store.word(q.mode)}, profile ${out.profile}): $label",
+        "request: ${q.request}\nexpected: ${q.expect}\npage tips: ${q.show_tips}\nfixes ${q.fixes} · corrections $most · templates ${q.templates}")
+    let composing = std.sys.Clock.now()
+    all_rounds(mut w, mut out)
+    if q.mode == AskMode.Show && !out.rounds.is_empty() && out.rounds[out.rounds.len() - 1].run_status == "succeeded" {
+        reflex.trace.info("page", "writing the page for run ${out.run_sid}")
+        match reflex.cache.Asks.page(reflex.run.VisualizeArgs { run_sid: out.run_sid.clone(), request: q.request.clone(), profile: out.profile.clone(), tips: q.show_tips.clone(), templates: q.templates }) {
+            .Ok(v) => {
+                if v.ok { reflex.trace.info("page", "page made") } else { reflex.trace.error("page", "no page: ${v.error}") }
+                out.cost_usd += v.cost_usd
+                out.page = .Some(v.clone())
+            },
+            .Err(e) => { out.error = "page: $e"; reflex.trace.error("page", out.error) },
+        }
+    }
+    if hit is .Some(h) {
+        let n = h.clone()
+        if out.status != AskStatus.Done { n.reason = "not stored: the ask ended ${store.word(out.status)}" }
+        else if reflex.cache.embedder().0.is_empty() { n.reason = "not stored: embedder unavailable, learning skipped" }
+        // It may still be passed over: nothing is stored yet.
+        else if reflex.cache.learn(reflex.cache.Work { ns: q.cache_ns.clone(), persona: q.persona.clone(), request: q.request.clone(), question: q.question ?? "", masked: masked.clone(), out: out.clone(), replace: replace.clone(), build_ms: ms_since(composing), tips: q.show_tips.clone(), profile: q.profile.clone() }) { n.reason = "queued for background learning" }
+        hit = .Some(n)
+    }
+    out.cache = hit
+    if sealed { seal_result(mut out, if out.run_sid.is_empty() { .None } else { reflex.cache.Asks.types(out.run_sid) }) }
+    out.elapsed_ms = ms_since(began)
+    let level: str = if out.status == AskStatus.Done { "info" } else if out.status == AskStatus.Unverified { "warn" } else { "error" }
+    reflex.trace.emit("ask", level, "ask ended ${store.word(out.status)} · ${out.rounds.len()} round(s) · $$${std.text.fmt_f64_fixed(out.cost_usd, 5)} · ${std.text.fmt_f64_fixed(out.elapsed_ms.to_f64() / 1000.0, 1)} s${if out.error.is_empty() { "" } else { " · ${out.error}" }}", "")
+    out
+}
+
+/// `compose_ask`. `fence`: what it may reach. Once it has started it does not fail as a call: the answer says what went wrong.
+pub fn ask(q: AskArgs, fence: reflex.trace.Fence) -> AskResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Held, reflex.cache.Learner, rpcbin.Caller, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+    fails { rpcbin.Fault }
+{
+    if std.text.trim(q.request).is_empty() { fail store.refused("request is empty") }
+    let began = std.sys.Clock.now()
+    let a = reflex.trace.Asking.ask()
+    a.trace = reflex.trace.Trace.begin("ask")
+    a.profile = std.text.trim(q.profile)
+    a.draft_model = std.text.trim(q.draft_model)
+    a.fence = fence.clone()
+    a.will_run = q.mode != AskMode.Compile || (q.runs_next ?? false)
+    let most = (q.deadline_s ?? 0).to_u64()
+    if most > 0 { a.until_ns = began + most * 1000000000 }
+    let name = a.trace.clone()
+    let out = provide { reflex.trace.Asking.For(a) } { with_timing(q, began) }
+    reflex.trace.Trace.end(name)
+    out
+}
+
+priv fn one_line(s: str, most: u64) -> str { let t = std.text.join(std.text.split_whitespace(s), " "); let c = first_chars(t, most); if c.len() < t.len() { "$c…" } else { c } }
+
+priv fn with_timing(q: AskArgs, began: u64) -> AskResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Held, reflex.cache.Learner, rpcbin.Caller, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    // With the whole request: who follows from before the call finds its own ask.
+    reflex.trace.emit("ask", "info", "ask received: ${one_line(q.request, 200)}", q.request)
+    let out = answer_ask(q)
+    out.timing = .Some(reflex.trace.timing((std.sys.Clock.now() - began) / 1000000))
+    out
+}

@@ -1,0 +1,57 @@
+/// Vectors: how they are kept, and which entry is nearest.
+namespace reflex.cache
+
+/// Numbers from -1 to 1, always the same ones for a seed.
+priv fn noise(mut seed: u64) -> f32 { seed = (seed * 48271) % 2147483647; let x: f32 = (seed % 2000001).to_f64().to_f32(); let m: f32 = 1000000.0; let one: f32 = 1.0; x / m - one }
+priv fn some_vector(mut seed: u64, dim: u64) -> Vec<f32> { let v: Vec<f32> = []; for _ in 0..dim { v.push(noise(mut seed)) }; v }
+
+test "a vector keeps its direction" {
+    let seed: u64 = 7
+    for _ in 0..50 {
+        // As wide as those of the embedder: with fewer numbers the rounding weighs more.
+        let v = some_vector(mut seed, 768)
+        let (c, s) = quantize(v)
+        let back: Vec<f32> = [x.to_f32() * s for x in c]
+        assert dot(unit(v), back) > 0.9995
+    }
+    let (zero, scale) = quantize([0.0, 0.0])
+    let none: Vec<i8> = [0, 0]
+    assert zero == none && scale == 0.0
+}
+
+test "one hit for each entry, the best first" {
+    let seed: u64 = 3
+    let rows: Vec<Vec<f32>> = []
+    for _ in 0..200 { rows.push(some_vector(mut seed, 64)) }
+    let p = Partition { dim: 64 }
+    for i in 0..100 {
+        let (a, s) = quantize(rows[2 * i])
+        let (b, t) = quantize(rows[2 * i + 1])
+        for x in b { a.push(x) }
+        p.add("e$i", a, [s, t])
+    }
+    let hits = p.nearest([rows[37].clone()], 10)
+    assert hits.len() == 10 && hits[0].0 == "e18" && once([h.0.clone() for h in hits]).len() == 10
+    for i in 1..hits.len() { assert hits[i - 1].1 >= hits[i].1 }
+    assert p.nearest([some_vector(mut seed, 64), rows[150].clone()], 1)[0].0 == "e75"
+    // Without an entry the others are found as before.
+    p.drop_entry("e18")
+    assert p.rows() == 198 && p.nearest([rows[37].clone()], 1)[0].0 != "e18" && p.nearest([rows[151].clone()], 1)[0].0 == "e75" && p.nearest([rows[2].clone()], 1)[0].0 == "e1"
+}
+
+test "a row gives its vectors back, and one of a wrong size does not" {
+    let (c, s) = quantize([0.5, -0.25, 1.0])
+    let row = row_with("x", "i", 3, c, [s])
+    let .Some(back) = row.vectors() else { assert false; return }
+    assert back.0 == c && back.1 == [s]
+    row.scales = []
+    assert row.vectors() is .None
+}
+
+test "the texts that came last are kept" {
+    let s = Store.new()
+    for i in 0..5 { s.keep_text("test_text_$i", [i.to_f64().to_f32()], 3) }
+    assert s.texts.len() == 3 && !s.texts.contains("test_text_1") && s.texts.contains("test_text_4")
+    s.keep_text("test_text_4", [9.0], 3)
+    assert s.texts.len() == 3 && (s.texts.lookup("test_text_4") ?? []) == [9.0] && s.texts.contains("test_text_2")
+}

@@ -1,0 +1,148 @@
+/// An ask in parts: a flow of its own can choose, write and run, one call after the other.
+namespace reflex.compose
+
+/// How long a run is waited for when nobody says.
+priv const WAIT_S: u64 = 600
+
+/// The request with what was said before it.
+pub fn told(request: str, context: Option<str>) -> str {
+    let c = std.text.trim(context ?? "")
+    if c.is_empty() { request.clone() } else { "$c\n\nThe request: $request" }
+}
+
+/// The name on the `flow` line.
+pub fn name_of(flow: str) -> str {
+    for l in std.text.lines(flow) {
+        let t = std.text.trim(l)
+        if t.starts_with("flow ") { let w = std.text.split_whitespace(t); return if w.len() > 1 { w[1].clone() } else { "" } }
+    }
+    ""
+}
+
+/// One stage of the work of an ask, with a trace under its name and only what it may reach.
+priv fn stage(what: str, profile: str, model: Option<str>, may_change: Option<bool>) -> reflex.trace.Ask needs { reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let a = reflex.trace.Asking.ask()
+    a.trace = reflex.trace.Trace.begin(what)
+    a.profile = std.text.trim(profile)
+    a.step_model = std.text.trim(model ?? "")
+    if may_change == Option.Some(false) { a.fence.read_only = true }
+    a
+}
+
+/// `compose_intent`.
+pub fn intent(q: IntentArgs) -> IntentResult
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let a = stage("intent", q.profile, q.model, q.allow_mutating)
+    let name = a.trace.clone()
+    let r = provide { reflex.trace.Asking.For(a) } { choose_parts(PersonaArgs { persona: q.persona.clone(), request: told(q.request, q.context) }) }
+    reflex.trace.Trace.end(name)
+    IntentResult {
+        status: r.status, error: r.error.clone(), parts: r.parts.clone(), offered_domains: r.offered_domains.clone(), system_services: r.system_services.clone(), calls: r.calls.clone(),
+        input_tokens: r.input_tokens, cached_tokens: r.cached_tokens, output_tokens: r.output_tokens, cost_usd: r.cost_usd, elapsed_ms: r.elapsed_ms, trace_id: r.trace_id.clone(),
+    }
+}
+
+/// `compose_draft`. `refs`: what the flows of the caller look like in the prompt.
+pub fn draft(q: DraftArgs, refs: str) -> DraftResult
+    needs { Ground, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks, reflex.Router, std.sys.Net }
+{
+    let a = stage("draft", q.profile, q.model, q.allow_mutating)
+    a.will_run = q.runs_next == Option.Some(true)
+    let name = a.trace.clone()
+    let (r, open) = provide { reflex.trace.Asking.For(a) } {
+        draft_parts(PersonaArgs { persona: q.persona.clone(), request: told(q.request, q.context) }, q.parts, ([f.reference.clone() for f in q.flows], refs.clone()))
+    }
+    reflex.trace.Trace.end(name)
+    let status: DraftStatus = if open is .Some(_) { .Unresolved } else if r.status == PersonaStatus.Valid { .Valid } else if r.status == PersonaStatus.Never { .Never } else { .Error }
+    DraftResult {
+        status, error: if r.status == PersonaStatus.Valid { "" } else { r.error.clone() }, question: open ?? "", flow: r.flow.clone(), name: name_of(r.flow), writer: r.writer.clone(),
+        attempts: r.attempts.len().to_u32(), attempts_detail: r.attempts.clone(), calls: r.calls.clone(), context_chars: r.context_chars,
+        input_tokens: r.input_tokens, cached_tokens: r.cached_tokens, output_tokens: r.output_tokens, cost_usd: r.cost_usd, elapsed_ms: r.elapsed_ms, trace_id: r.trace_id.clone(),
+    }
+}
+
+/// What a run that ended says of itself: the status, the error with the step it is about.
+pub fn end_of(r: reflex.run.Run) -> (str, str) {
+    let error = ""
+    if r.error is .Some(e) { if !e.message.is_empty() { error = if r.failed_step.is_empty() { e.message.clone() } else { "step ${r.failed_step}: ${e.message}" } } }
+    (store.word(r.status), error)
+}
+
+/// `compose_run`: keeps the flow, starts it and waits.
+pub fn run(q: ComposeRunArgs) -> ComposeRunResult
+    needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory, reflex.define.DefineApi, reflex.run.Starts } fails { rpcbin.Fault }
+{
+    let began = std.sys.Clock.now()
+    let out = ComposeRunResult { flow_sid: "", run_sid: "" }
+    let note: str = if q.note.is_empty() { "compose_run" } else { first_chars(q.note, 200) }
+    let kept = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: q.flow.clone(), overwrite: true, note })?
+    if !kept.errors.is_empty() || kept.flow_sid.is_empty() {
+        out.status = "refused"
+        out.error = "not stored: ${std.text.join(kept.errors, "; ")}"
+        out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+        return out
+    }
+    out.flow_sid = kept.flow_sid.clone()
+    let (p, s) = (std.text.trim(q.parent), std.text.trim(q.parent_step))
+    let parent: str = if p.is_empty() || s.is_empty() { p } else { "$p/$s" }
+    let r = reflex.run.Starts.flow(reflex.run.RunFlowArgs { flow_sid: kept.flow_sid.clone(), inputs: q.inputs.clone(), label: q.label.clone(), allow_mutating: q.allow_mutating, acts_for: q.acts_for.clone() }, parent)?
+    if !r.started {
+        out.status = "refused"
+        out.error = "not started: ${std.text.join(r.errors, "; ")}"
+        out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+        return out
+    }
+    out.run_sid = r.run_sid.clone()
+    let most: u64 = match q.wait_s { .Some(n) => if n > 0 { n.to_u64() } else { WAIT_S }, .None => WAIT_S }
+    let ended = reflex.run.wait_until(r.run_sid, began + most * 1000000000)?
+    if reflex.run.is_ended(ended.status) {
+        let (status, error) = end_of(ended)
+        out.status = status
+        out.error = error
+        out.outputs = ended.outputs.ref.clone()
+    } else {
+        out.status = "timeout"
+        out.error = "still running after $most s"
+    }
+    out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    out
+}
+
+/// `compose_find`: a checked flow that does it already, else flows that did something like it.
+pub fn find(q: FindArgs) -> FindResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Held, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let a = stage("find", "", .None, q.allow_mutating)
+    let name = a.trace.clone()
+    let out: Result<FindResult, rpcbin.Fault> = try { provide { reflex.trace.Asking.For(a) } { find_in(q)? } }
+    reflex.trace.Trace.end(name)
+    out?
+}
+
+/// How long a checked flow may take to be served.
+priv const FIND_MS: u64 = 60000
+
+priv fn find_in(q: FindArgs) -> FindResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Held, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let began = std.sys.Clock.now()
+    let calls: Vec<ModelCall> = []
+    let served = reflex.define.serve(AskArgs { request: q.request.clone(), mode: .Compile, runs_next: .Some(true), allow_mutating: q.allow_mutating, checked: q.checked }, "", FIND_MS, mut calls)
+    let live: Vec<str> = live_modules("") catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } }
+    let on: Set<str> = Set.new()
+    for m in live { let _ = on.insert(m.clone()) }
+    let refs = reflex.cache.references_find(q.request, on, reflex.trace.Asking.ask().fence.read_only)
+    let out = FindResult { draft: DraftResult { status: .Valid, trace_id: "" }, flows: [FoundFlow { reference: r.info.clone(), flow: r.flow.clone() } for r in refs] }
+    if served is .Some(s) {
+        let open: Option<str> = if s.error.starts_with(UNRESOLVED) { .Some(s.error[UNRESOLVED.len()..].clone()) } else { .None }
+        out.served = true
+        out.draft = DraftResult {
+            status: if open is .Some(_) { .Unresolved } else if std.text.trim(s.flow).is_empty() { .Error } else { .Valid },
+            error: if open is .Some(_) { "" } else { s.error.clone() }, question: open ?? "", name: name_of(s.flow), flow: s.flow.clone(), writer: "checked", cost_usd: s.cost_usd, elapsed_ms: s.elapsed_ms, trace_id: "",
+        }
+        out.checked = s.checked.clone()
+    }
+    out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    out
+}

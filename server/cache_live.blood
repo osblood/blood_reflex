@@ -1,9 +1,64 @@
-/// What the domain `cache` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The cache as its callers see it: look up a request, count, and take entries out.
 namespace reflex.cache
 
-pub layer CacheApi.Live: CacheApi {
-    fn cache_lookup(req: CacheLookupArgs) -> CacheLookup fails { rpcbin.Fault } { rpcbin.not_made("cache_lookup")? }
-    fn cache_stats(ns: str) -> CacheStats fails { rpcbin.Fault } { rpcbin.not_made("cache_stats")? }
-    fn cache_retire(req: CacheRetireArgs) -> bool fails { rpcbin.Fault } { rpcbin.not_made("cache_retire")? }
-    fn cache_clear(ns: str) -> u32 fails { rpcbin.Fault } { rpcbin.not_made("cache_clear")? }
+priv fn count_of(all: Vec<CacheEntry>, s: CacheStatus) -> u32 { let n: u32 = 0; for e in all { if e.status == s { n += 1 } }; n }
+
+pub fn stats_of(all: Vec<CacheEntry>, ns: str) -> CacheStats {
+    // The sum of nothing is -0.0 in Rust, and callers see that.
+    let s = CacheStats { ns: ns.clone(), entries: all.len().to_u32(), active: count_of(all, .Active), suspect: count_of(all, .Suspect), stale: count_of(all, .Stale), retired: count_of(all, .Retired), saved_usd: -0.0 }
+    for e in all { s.hits += e.hits; s.examples += e.examples.len().to_u32(); s.saved_usd += e.build_cost_usd * e.hits.to_f64() }
+    s
+}
+
+/// Takes an entry out. It stays as a row, and is never used again.
+pub fn retire(sid: str, reason: str) needs { sql.Db, store.Place, Held, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
+    let found: Option<CacheEntry> = store.find<CacheEntry>(sid) ?? .None
+    let .Some(was) = found else { fail reflex.missing("no CacheEntry '$sid'") }
+    let e = was.clone()
+    e.status = .Retired
+    reflex.trace.info("cache", "entry $sid retired: $reason")
+    if save(e) is .Err(why) { fail rpcbin.Fault { status: 1, code: -32603, text: why } }
+    let (model, dim) = embedder()
+    let _: Option<()> = try drop_vectors(e.ns, model, dim, sid)
+}
+
+/// The flow of an entry goes with it, when nothing else runs it.
+priv fn remove_flow(name: str) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for f in store.all<reflex.define.Flow>()? {
+        if f.name != name { continue }
+        let sid: str = f.sid.clone() ?? ""
+        let _: Option<bool> = try { reflex.define.refuse_delete(sid)?; store.delete<reflex.define.Flow>(sid)? }
+        return ()
+    }
+}
+
+pub layer CacheApi.Live: CacheApi
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, Held, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    fn cache_lookup(req: CacheLookupArgs) -> CacheLookup fails { rpcbin.Fault } {
+        if std.text.trim(req.request).is_empty() { fail store.refused("request is empty") }
+        let a = reflex.trace.Asking.ask()
+        a.profile = std.text.trim(req.profile)
+        let l = provide { reflex.trace.Asking.For(a) } { provide { reflex.compose.Ground.Live } { lookup(req.persona, req.request, req.question ?? "", req.ns) } }
+        CacheLookup { hit: l.hit(), masked: l.masked.clone(), candidates: l.candidates.clone(), cost_usd: cost_of(l.calls), elapsed_ms: l.ms, calls: l.calls.clone() }
+    }
+    fn cache_stats(ns: str) -> CacheStats fails { rpcbin.Fault } {
+        let own: str = if ns == "default" { "" } else { ns.clone() }
+        stats_of([e.clone() for e in store.all<CacheEntry>()? if e.ns == own], own)
+    }
+    fn cache_retire(req: CacheRetireArgs) -> bool fails { rpcbin.Fault } { retire(req.sid, req.reason)?; true }
+    fn cache_clear(ns: str) -> u32 fails { rpcbin.Fault } {
+        let name = std.text.trim(ns)
+        if name.is_empty() { fail store.refused("name the namespace; the default one is \"default\"") }
+        let own: str = if name == "default" { "" } else { name }
+        let n: u32 = 0
+        for e in store.all<CacheEntry>()? {
+            if e.ns != own { continue }
+            remove_flow(e.flow_name)?
+            if e.sid is .Some(sid) { let _ = store.delete<CacheEntry>(sid)?; n += 1 }
+        }
+        let (model, dim) = embedder()
+        let _: Option<()> = try drop_all_vectors(own, model, dim)
+        n
+    }
 }

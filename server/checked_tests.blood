@@ -1,0 +1,58 @@
+/// Checked flows: ours, how a request takes one, and what makes two of them the same.
+namespace reflex.define
+
+priv fn flow_in(text: str) -> Flow { parse_document(.Hflow, text) catch { Misshapen { .. } => { assert false; Flow { name: "", status: .Draft } } } }
+priv fn text_in(m: Map<str, std.json.Value>, name: str) -> str { match m.get_view(name) { .Some(v) => v.as_str() ?? "", .None => "" } }
+
+test "the prompt of the judge keeps a request that has brackets" {
+    let p = judge_prompt("pick {{flows}} for me", "1. test_flow")
+    assert p.contains("pick {{flows}} for me") && p.contains("1. test_flow")
+}
+
+test "a value with words around the default is the default" {
+    provide { std.sys.Clock.Live } {
+        let book = std.sync.Mutex.new(reflex.trace.Book.new())
+        let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+        let b = trimmed_with(book, lines)
+        assert text_in(b, "name") == "lhumina_code" && text_in(b, "repo") == "hero_reflex"
+        let _ = std.sync.Mutex.into_inner(move book)
+        std.sync.Channel.release(move lines)
+    }
+}
+priv fn trimmed_with(book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>) -> Map<str, std.json.Value> needs { std.sys.Clock } {
+    let f = flow_in("flow t \"t\"\n\ninput name: string = 'lhumina_code'\ninput repo: string = 'hero_agent'\n\noutput n = name\n")
+    let bound: Map<str, std.json.Value> = Map.new()
+    let _ = bound.insert("name", .Str { value: "Forge organisation lhumina_code" })
+    let _ = bound.insert("repo", .Str { value: "hero_reflex" })
+    provide { reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}) } { trimmed(f, bound) }
+}
+
+test "our flow can be read, and its asks name its inputs" {
+    let all = library_flows()
+    assert all.len() == library().len() && all[0].name == "deploy_ai_model" && all[0].services.contains("my_metal") && all[0].flow.contains("flow deploy_ai_model_engine")
+    let names: Vec<str> = [i.name.clone() for i in flow_in(all[0].flow).inputs]
+    for a in all[0].asks { for p in reflex.cache.placeholders(a) { assert names.contains(p) } }
+}
+
+test "an ask gives the model, and what is open is asked" {
+    let c = library_flows()[0].clone()
+    let f = flow_in(c.flow)
+    let .Some((b, ask)) = worded(c, f, "Deploy Qwen/Qwen3-8B on a GPU.") else { assert false; return }
+    assert text_in(b, "model") == "Qwen/Qwen3-8B" && ask == "deploy {model} on a GPU" && open_inputs(f, b).is_empty()
+    let .Some((none, _)) = worded(c, f, "deploy an AI model") else { assert false; return }
+    assert none.len() == 0 && [i.name.clone() for i in open_inputs(f, none)] == ["model"]
+    // Too few words of its own, another task, and a value of more than one word.
+    for r in ["deploy my website", "list my AI models", "I want to run llama 3 on a rented gpu"] { assert worded(c, f, r) is .None }
+    let again = flow_in(with_defaults(f, b))
+    assert (input_of(again, "model") ?? InputDef { name: "", r#type: "" }).r#default.contains("Qwen/Qwen3-8B")
+    assert hash_of_text(c.flow) == Option.Some(hash_of_flow(f))
+}
+
+test "the request is found after what was said before" {
+    assert bare_request("Context: two people here.\n\nThe request: deploy llama") == "deploy llama" && bare_request(" list my jobs ") == "list my jobs"
+}
+
+test "a copy with another name is the same flow" {
+    let a = hash_of_text("flow one \"Count\"\nx = 1 + 1\noutput x\n")
+    assert a is .Some(_) && a == hash_of_text("flow two \"Count\"\nx = 1 + 1\noutput x\n") && a != hash_of_text("flow one \"Count\"\nx = 1 + 2\noutput x\n")
+}

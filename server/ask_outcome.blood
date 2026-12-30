@@ -1,0 +1,200 @@
+/// What the run of an ask did, for who has to act on it, and whether another flow may follow it.
+namespace reflex.compose
+
+/// Outputs over this many bytes lose their largest values.
+priv const MOST_BYTES: u64 = 16384
+priv const MOST_FAILURES: u64 = 20
+priv const HOW_LINES: u64 = 20
+priv const HOW_FIELDS: u64 = 6
+/// The answer of a step over this is not read to count what is in it.
+priv const HOW_BYTES: u64 = 8388608
+
+/// Whether a step that changes things may have done so. Only one that never started, in a run that is over, surely has not.
+/// `going`: the ask no longer waits and the run goes on. `sent`: a call went out.
+pub fn may_have_changed(state: reflex.run.StepState, going: bool, sent: bool) -> bool {
+    match state {
+        .Succeeded | .Unknown | .Running => true,
+        .Pending | .Ready => going,
+        .Cancelled => sent,
+        .Failed | .Skipped => false,
+    }
+}
+
+priv fn is_nothing(v: std.json.Value) -> bool {
+    if v.as_bool() is .Some(b) { return !b }
+    if v.is_number() { return v.as_f64() == Option.Some(0.0) }
+    if v.as_str_view() is .Some(s) { return std.text.trim(s).is_empty() }
+    v.is_null() || v.len() == 0
+}
+
+/// Whether a list, a record or a number among the outputs holds nothing. One is enough: what stands beside it is often only the
+/// total or the time that was looked at. A flag or a text says nothing.
+pub fn answer_is_empty(outputs: std.json.Value) -> bool {
+    let .Object { values, .. } = outputs else { return false }
+    for i in 0..values.len() { if (values[i].is_array() || values[i].is_object() || values[i].is_number()) && is_nothing(values[i]) { return true } }
+    false
+}
+
+priv fn items(n: u64) -> str { "$n item${if n == 1 { "" } else { "s" }}" }
+
+/// What a step gave, as sizes and never as its records. Nothing for a text.
+pub fn sized(v: std.json.Value) -> Option<str> {
+    if v.is_array() { return .Some(items(v.len())) }
+    if v.is_number() || v.is_bool() { return .Some(v.encode()) }
+    let .Object { keys, values } = v else { return .None }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        if out.len() >= HOW_FIELDS { break }
+        if values[i].is_array() { out.push("${keys[i]} ${items(values[i].len())}") } else if values[i].is_number() || values[i].is_bool() { out.push("${keys[i]} ${values[i].encode()}") }
+    }
+    if out.is_empty() { .None } else { .Some(std.text.join(out, ", ")) }
+}
+
+pub fn how_line(id: str, kind: str, method: str, rounds: u64, size: str) -> str {
+    let what: str = if !method.is_empty() { " = $method" } else if rounds > 0 { " ($kind, $rounds round${if rounds == 1 { "" } else { "s" }})" } else { "" }
+    "$id$what: $size"
+}
+
+/// How a run came to its answer: one line for each step at the top. Also whether a filter emptied a list on the way: one step
+/// gave items and another gave none, so it is not the source that is empty.
+priv fn how_lines(run: str, plan: reflex.compiler.CompiledPlan, steps: Vec<reflex.run.StepRun>) -> (Vec<str>, bool) needs { std.sys.Fs, reflex.Folders } {
+    let lines: Vec<str> = []
+    let (none, some) = (false, false)
+    for st in plan.steps {
+        if lines.len() >= HOW_LINES { break }
+        let found: Option<reflex.run.StepRun> = .None
+        for s in steps { if s.step_id == st.id && s.iteration.is_empty() && s.state == reflex.run.StepState.Succeeded { found = .Some(s.clone()); break } }
+        let .Some(sr) = found else { continue }
+        if sr.output.ref.is_empty() { continue }
+        let big = sr.output.size_bytes > HOW_BYTES
+        let v: Option<std.json.Value> = if big { .None } else { reflex.run.payload_value(run, sr.output.ref) }
+        if v is .Some(x) { if x.is_array() { if x.len() == 0 { none = true } else { some = true } } }
+        let size: Option<str> = if big { .Some("${sr.output.size_bytes} bytes") } else { match v { .Some(x) => sized(x), .None => .None } }
+        let .Some(text) = size else { continue }
+        // The rounds of a loop, or the items of an each, are in the names of the rows inside it.
+        let head = "${st.id}["
+        let rounds: Vec<str> = []
+        for s in steps { if s.iteration.starts_with(head) { let n = s.iteration[head.len()..].clone().split("]")[0].clone(); if !rounds.contains(n) { rounds.push(n) } } }
+        lines.push(how_line(st.id, st.kind, match st.call { .Some(c) => c.method_id.clone(), .None => "" }, rounds.len(), text))
+    }
+    (lines, none && some)
+}
+
+/// The outputs as JSON of at most `most` bytes, and whether something was left out. The largest ones go first, each for a note
+/// that says what was there: the JSON stays whole, and the counts come through.
+pub fn fit_outputs(data: std.json.Value, most: u64) -> (str, bool) {
+    let .Object { keys: names, values } = data else { return (data.encode(), false) }
+    let keys: Vec<str> = []
+    let texts: Vec<str> = []
+    let whats: Vec<str> = []
+    let noted: Vec<bool> = []
+    for i in 0..names.len() {
+        keys.push(names[i].clone())
+        texts.push(values[i].encode())
+        whats.push(if values[i].is_array() { "a list of ${values[i].len()} items" } else if values[i].is_object() { "a record of ${values[i].len()} fields" } else { "a value" })
+        noted.push(match values[i].as_str_view() { .Some(s) => s.starts_with("(cut:"), .None => false })
+    }
+    // The braces, a comma after all but the last one, and a colon after each name.
+    let size: u64 = 2 + std.num.max(keys.len(), 1) - 1
+    for i in 0..keys.len() { size += std.json.encode(keys[i]).len() + 1 + texts[i].len() }
+    let cut = false
+    while size > most {
+        let at: Option<u64> = .None
+        for i in 0..keys.len() { if !noted[i] { if at is .Some(b) { if texts[i].len() < texts[b].len() { continue } }; at = .Some(i) } }
+        let .Some(i) = at else { break }
+        let note = std.json.encode("(cut: ${whats[i]}, ${texts[i].len()} bytes, too large to return; ask for a count or the top N instead)")
+        size = size + note.len() - texts[i].len()
+        texts[i] = note
+        noted[i] = true
+        cut = true
+    }
+    ("{${std.text.join(["${std.json.encode(keys[i])}:${texts[i]}" for i in 0..keys.len()], ",")}}", cut)
+}
+
+priv fn add_calls(p: reflex.compiler.CompiledPlan, mut out: Map<str, (str, bool)>) {
+    for s in p.steps { if s.call is .Some(c) {
+        let was: (str, bool) = match out.get_view(s.id) { .Some(x) => (x.0.clone(), x.1), .None => (c.method_id.clone(), false) }
+        let _ = out.insert(s.id.clone(), (was.0.clone(), was.1 || c.mutating))
+    } }
+    for key in reflex.catalog.sorted(p.bodies) { if p.bodies.get_view_str(key) is .Some(b) { add_calls(b, mut out) } }
+}
+
+/// What the rows of a run say. `status` is how the ask saw it end; `timeout`: it goes on.
+pub fn outcome_of(plan: reflex.compiler.CompiledPlan, steps: Vec<reflex.run.StepRun>, status: str) -> AskOutcome {
+    let calls: Map<str, (str, bool)> = Map.new()
+    add_calls(plan, mut calls)
+    let going = status == "timeout"
+    let out = AskOutcome { run_status: status.clone() }
+    // A run that goes on may still make any of its calls, also one that has no row yet.
+    if going { for (_, c) in calls.entries() { if c.1 { out.changed = true } } }
+    let good: u64 = 0
+    let bad: u64 = 0
+    for s in steps {
+        let call: Option<(str, bool)> = match calls.get_view(s.step_id) { .Some(c) => .Some((c.0.clone(), c.1)), .None => .None }
+        let writes = match call { .Some(c) => c.1, .None => false }
+        if writes && may_have_changed(s.state, going, !s.attempts.is_empty()) { out.changed = true }
+        if s.state == reflex.run.StepState.Succeeded { if call is .Some(_) { good += 1 }; continue }
+        if s.state != reflex.run.StepState.Failed && s.state != reflex.run.StepState.Unknown && s.state != reflex.run.StepState.Cancelled { continue }
+        if call is .Some(_) { bad += 1 }
+        if out.failed_steps.len() >= MOST_FAILURES { continue }
+        let f = StepFailure { step_id: s.step_id.clone(), iteration: s.iteration.clone(), state: store.word(s.state), method_id: match call { .Some(c) => c.0.clone(), .None => "" }, mutating: writes, message: s.reason.clone() }
+        if s.error is .Some(e) { f.class = store.word(e.class); f.code = e.code; f.message = e.message.clone() }
+        out.failed_steps.push(f)
+    }
+    out.partial = good > 0 && (bad > 0 || status != "succeeded")
+    out
+}
+
+/// What a run did, and whether its answer is empty because a filter dropped all it was given.
+pub fn outcome(run_sid: str, status: str) -> (AskOutcome, bool)
+    needs { sql.Db, store.Place, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let run = reflex.run.load_run(run_sid)?
+    let (_, plan) = reflex.check.load_plan(run.plan_sid)?
+    let steps = reflex.run.steps_of(run_sid)?
+    let out = outcome_of(plan, steps, status)
+    let emptied = false
+    if status == "succeeded" {
+        let data: Option<std.json.Value> = try reflex.run.output_value(run)
+        if data is .Some(d) {
+            // Who gets nothing sees how that came to be. Not when it is sealed: a count is a value.
+            if answer_is_empty(d) && !reflex.trace.Asking.ask().fence.sealed {
+                let (lines, e) = how_lines(run_sid, plan, steps)
+                emptied = e
+                if !lines.is_empty() { out.how = .Some(lines) }
+            }
+            let (text, cut) = fit_outputs(d, MOST_BYTES)
+            out.outputs_json = text
+            out.truncated = cut
+        }
+    }
+    (out, emptied)
+}
+
+/// When all that failed did so because a service broke its own contract, a new flow gets the same answer.
+priv fn service_at_fault(o: AskOutcome) -> Option<str> {
+    let methods: Vec<str> = []
+    for s in o.failed_steps {
+        if s.state != "failed" { continue }
+        if s.r#class != "contract" { return .None }
+        if methods.is_empty() || methods[methods.len() - 1] != s.method_id { methods.push(s.method_id.clone()) }
+    }
+    if methods.is_empty() { return .None }
+    .Some("${std.text.join(methods, ", ")} replied outside its own contract: the service is at fault, not the flow, so no new flow is written")
+}
+
+/// Why no other flow may follow this run: it changed something, whatever became of it, or it still may.
+pub fn no_correction(o: AskOutcome) -> Option<str> {
+    if o.run_status == "unknown" { return .Some("the run ended unknown: a call may still take effect, so no new flow is run; inspect the run before asking again") }
+    if o.run_status == "timeout" { return .Some("the run is still going: no new flow is run while it may still change things") }
+    if o.changed { return .Some("the run changed something: no new flow is run, so no change is repeated; inspect the run before asking again") }
+    if o.run_status == "succeeded" { .None } else { service_at_fault(o) }
+}
+
+/// The same for an outcome that may not have loaded: that may hide a change.
+pub fn held_by(o: Result<AskOutcome, str>) -> Option<str> {
+    match o {
+        .Ok(x) => no_correction(x),
+        .Err(e) => .Some("the run's outcome could not be read ($e): it may have changed something, so no new flow is run; inspect the run before asking again"),
+    }
+}

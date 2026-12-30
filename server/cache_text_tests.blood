@@ -1,0 +1,106 @@
+/// The text work of the cache.
+namespace reflex.cache
+
+priv fn arg(name: str, role: CacheRole, kind: str, list: bool) -> CacheArg { CacheArg { name: name.clone(), role, kind: kind.clone(), list } }
+priv fn json(s: str) -> std.json.Value { std.json.decode<std.json.Value>(s) catch { std.json.Bad { .. } => std.json.Value.Str { value: "not JSON: $s" } } }
+/// An entry of the default namespace.
+priv fn entry(canonical: str, sig: Vec<CacheArg>) -> CacheEntry { CacheEntry { cache_key: cache_key("", canonical, sig), canonical: canonical.clone(), signature: sig.clone(), flow_sid: "", status: .Active } }
+/// A value as JSON, "" for none.
+priv fn told(v: Option<std.json.Value>) -> str { match v { .Some(x) => x.encode(), .None => "" } }
+
+test "names follow the role, the list and the order" {
+    assert names_for([("count", false), ("job", true), ("repo", false), ("repo", false)]) == ["count", "jobs", "repo", "repo_2"]
+}
+
+test "a value is read by its role" {
+    let cases: Vec<(str, str, str)> = [
+        ("count", "20", "20"), ("count", "five", "5"), ("count", "1,200", "1200"), ("count", "+7", "7"), ("count", "a few", ""), ("number", "3", "3.0"), ("number", "2.5", "2.5"), ("duration", "2 hours", "7200000"),
+        ("duration", "30s", "30000"), ("duration", "1.5 min", "90000"), ("duration", "2 moons", ""), ("size", "10 MB", "10485760"), ("size", "10", ""), ("flag", "Yes", "true"), ("flag", "off", "false"), ("flag", "maybe", ""),
+        ("job", " 'backup' ", "\"backup\""), ("job", "''", ""),
+    ]
+    for (role, text, want) in cases {
+        let got = told(parse_value(role, text))
+        if got != want { dbg((role.clone(), text.clone(), got.clone())) }
+        assert got == want
+    }
+    assert told(value_of("job", true, "sync, mail and backup")) == r#"["sync","mail","backup"]"#
+    assert told(value_of("job", true, "sync , mail, and backup & more; last")) == r#"["sync","mail","backup","more","last"]"#
+    assert told(value_of("job", true, "sandy and brand")) == r#"["sandy","brand"]"#
+    assert told(value_of("count", true, "1 and x")) == ""
+}
+
+test "a value fits an input, alone or as a list" {
+    assert told(fit_value("string", true, json(r#""a""#))) == r#"["a"]"#
+    assert told(fit_value("string", false, json(r#"["a"]"#))) == r#""a""#
+    assert told(fit_value("string", false, json(r#"["a","b"]"#))) == ""
+    assert told(fit_value("int", false, json(r#""5""#))) == ""
+    assert told(fit_value("int", false, json("2.5"))) == ""
+    assert told(fit_value("float", false, json("2"))) == "2"
+}
+
+test "a wording that is known gives the values" {
+    let t = "show the last {count} log lines of the {jobs} jobs"
+    let .Some(got) = align(t, "Show the last 50 log lines of  the sync and mail jobs.") else { assert false; return }
+    assert (got.lookup("count") ?? "") == "50" && (got.lookup("jobs") ?? "") == "sync and mail"
+    assert align(t, "show the first 50 log lines of the sync jobs") is .None
+    assert align(t, "show the last 50 log lines of the jobs") is .None
+    let .Some(free) = align("create an issue titled {text} in {repo}", "create an issue titled Fix the login in the page in hero_reflex") else { assert false; return }
+    // The first one takes no more than it needs.
+    assert (free.lookup("text") ?? "") == "Fix the login" && (free.lookup("repo") ?? "") == "the page in hero_reflex"
+    assert align("copy {path} to {path}", "copy /a to /a") is .Some(_)
+    assert align("copy {path} to {path}", "copy /a to /b") is .None
+    assert align("no names here", "No names  here?") is .Some(_)
+}
+
+test "literals are found, and lists of them" {
+    // Not an address of anyone, and not in one piece here.
+    let mail = "a${"@"}b.io"
+    let cases: Vec<(str, str)> = [
+        ("tail 20 lines of /var/log/x.log since 2026-10-01 for 2 hours, mail $mail", "tail {int} lines of {path} since {date} for {duration}, mail {email}"),
+        ("compare 3, 4 and 5", "compare [int]"),
+        ("show job 7f3a9c21e0 and \"nightly backup\"", "show job {id} and {string}"),
+        ("fetch https://a.example/x and https://b.example/y.", "fetch [url]"),
+        ("ping 10.0.0.1:80 with v1.2.3 at 2.5", "ping {host} with {version} at {float}"),
+        ("keep 10 MB or five files", "keep {size} or {int} files"),
+        ("show the failed jobs", "show the failed jobs"),
+        ("naïve 3 é 'a b'", "naïve {int} é {string}"),
+    ]
+    for (text, want) in cases {
+        let got = masked(text, slots(text))
+        if got != want { dbg(got.clone()) }
+        assert got == want
+    }
+}
+
+test "every pattern is a good one" {
+    for (_, p) in DETECTORS { let m: Option<regex.Matcher> = try matcher(p); assert m is .Some(_) }
+    for p in [QUOTED, INPUT_LINE, FLOW_LINE] { let m: Option<regex.Matcher> = try matcher(p); assert m is .Some(_) }
+}
+
+test "the key does not depend on names, values, case and stops" {
+    let sig: Vec<CacheArg> = [arg("count", .Count, "int", false), arg("jobs", .Job, "string", true)]
+    let a = cache_key("", "Show the last {count} log lines of {jobs}.", sig)
+    assert a == cache_key("", "show the last {count} log lines of {jobs}", sig)
+    assert a == sha("\nshow the last {int} log lines of [string]")
+    assert a != cache_key("test", "show the last {count} log lines of {jobs}", sig)
+    assert sha("abc").starts_with("ba7816bf8f01cfea")
+}
+
+test "politeness, stops and case do not count, but quotes, paths and URLs keep their capitals" {
+    let cases: Vec<(str, str)> = [
+        ("Could you please show  the Jobs ?", "show the jobs"), ("Hello, please list Repos, thanks!", "list repos"), ("Open \"My File\" in /Var/Log/X.log", "open \"My File\" in /Var/Log/X.log"),
+        ("GET https://A.example/B, Now", "get https://A.example/B, now"), ("please help", "please help"), ("“Straight” – it’s", "\"Straight\" - it's"),
+    ]
+    for (raw, want) in cases {
+        let got = normalize_prompt(raw)
+        if got != want { dbg(got.clone()) }
+        assert got == want
+    }
+}
+
+test "the same question in other words" {
+    assert same_ask("show the failed hero_proc jobs", "list all failed hero_proc jobs please")
+    assert !same_ask("show the failed hero_proc jobs", "show the failed hero_db jobs")
+    assert !same_ask("show 50 jobs", "show 60 jobs")
+    assert !same_ask("", "show jobs")
+}

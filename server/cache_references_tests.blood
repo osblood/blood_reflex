@@ -1,0 +1,49 @@
+/// Which flows of before are shown to who writes a new one, and how.
+namespace reflex.cache
+
+priv fn picked(all: Vec<(u64, f32, bool)>, hints: bool) -> Vec<u64> { [x.0 for x in pick(all, hints)] }
+
+test "a checked flow comes before one that is nearer and was not checked" {
+    assert picked([(0, 3.0, false), (1, 0.5, true)], true) == [1, 0]
+    assert picked([(0, 3.0, false), (1, 0.5, true), (2, 0.4, true)], true) == [1, 2, 0]
+    assert picked([(0, 3.0, false), (1, 0.5, true), (2, 0.4, true)], false) == [1, 2]
+    assert picked([(0, 9.0, false), (1, 0.5, true)], true)[0] == 1
+}
+
+test "a flow that was not checked is shown beside a checked one only" {
+    let none: Vec<u64> = []
+    assert picked([(0, 3.0, false), (1, 2.0, false)], true) == none
+    assert picked([(0, 3.0, false), (1, FLOOR - 0.1, true)], true) == none
+    assert picked([(1, 0.5, true), (0, FLOOR_HINT - 0.1, false)], true) == [1]
+    assert picked([(1, 0.5, true), (2, 0.5, true), (3, 0.5, true), (0, 3.0, false)], true) == [1, 2, 3]
+}
+
+test "a setting stops the hints" {
+    assert hints_from("") && hints_from("on")
+    for off in ["0", "off", "Off", "false", "no"] { assert !hints_from(off) }
+}
+
+priv fn shown_as(name: str, checked: bool) -> Reference { Reference { info: reflex.compose.FlowReference { kind: "flow", id: "", name: name.clone(), task: "t", checked }, flow: "flow x" } }
+
+test "the prompt says which one was not checked" {
+    assert references_section([]) == ""
+    let s = references_section([shown_as("hint_flow", false), shown_as("good_flow", true)])
+    let heads: Vec<str> = [l.clone() for l in s.lines() if l.starts_with("## ")]
+    assert heads == ["## good_flow (t) — CHECKED", "## hint_flow (t) — UNVERIFIED HINT"]
+}
+
+test "a long flow is cut at a line" {
+    let c = start_of(std.text.join(["s$i = hero_proc.jobs.job_get(sid='$i')" for i in 0..400], "\n"))
+    assert c.len() < FLOW_BYTES + 40 && c.ends_with("more lines")
+    assert start_of("flow a \"A\"\n") == "flow a \"A\""
+}
+
+test "a flow is found by its title, or by its name" {
+    let read: Option<reflex.define.Flow> = try reflex.define.parse_document(.Hflow, "flow running_machines\nx = 1\noutput x\n")
+    let .Some(f) = read else { assert false; return }
+    f.title = ""
+    assert text_of_flow(f) == "running machines"
+    f.title = "Count of running machines"
+    f.description = "Counts\n  them."
+    assert text_of_flow(f) == "Count of running machines. Counts them."
+}

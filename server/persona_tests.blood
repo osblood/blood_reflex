@@ -2,7 +2,7 @@
 namespace reflex.compose
 
 /// The outside world of a test. A flow with `bad` in it does not check.
-priv layer Ground.Told: Ground {
+pub layer Ground.Told: Ground {
     fn services() -> Result<Vec<Here>, str> { .Ok([Here { name: "hero_proc", status: "healthy", domains: ["jobs", "logs"] }, Here { name: "hero_db", status: "inactive", error: "off", domains: ["kvs"] }]) }
     fn interface(module: str, domain: str) -> Result<str, str> { .Ok("# $module\n$module.$domain.job_list(sid: str) -> [str]  # all jobs\n") }
     fn check(doc: str) -> Result<reflex.check.CheckResult, str> {
@@ -13,7 +13,7 @@ priv layer Ground.Told: Ground {
 }
 
 /// Answers from a list, in order; a model named `slow` never answers in time.
-priv layer reflex.models.Models.Listed(answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>): reflex.models.Models needs { std.sys.Clock } {
+pub layer reflex.models.Models.Listed(answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>): reflex.models.Models needs { std.sys.Clock } {
     fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> {
         asked.with { mut l => l.push(a.clone()) }
         if a.name == "slow" { std.sys.Clock.sleep(std.time.Duration { ns: 400000000 }); return .Ok(reflex.aimodels.AiChatResult { call: reflex.models.record_of("slow"), text: "late" }) }

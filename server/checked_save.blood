@@ -1,0 +1,105 @@
+/// A person says that a flow does its task right, or that it does not.
+namespace reflex.define
+
+/// Whether a step of a plan, or of a flow that it runs, changes something.
+priv fn changes(p: reflex.compiler.CompiledPlan) -> bool {
+    for s in p.steps { if s.call is .Some(c) && c.mutating { return true } }
+    for (_, b) in p.bodies.entries() { if changes(b) { return true } }
+    false
+}
+
+/// A flow to be marked, where it was taken from, and the entry of the cache when it is of one.
+priv struct Taken { flow: str, origin: str, entry: Option<reflex.cache.CacheEntry> }
+
+priv fn take(req: FlowCheckArgs, rows: Vec<CheckedFlow>) -> Taken needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if !std.text.trim(req.flow).is_empty() { return Taken { flow: req.flow.clone(), origin: "text", entry: .None } }
+    let sid = std.text.trim(req.cache_sid)
+    if !sid.is_empty() {
+        let e: Option<reflex.cache.CacheEntry> = store.find<reflex.cache.CacheEntry>(sid) ?? .None
+        let .Some(x) = e else { fail reflex.missing("no cache entry '${req.cache_sid}'") }
+        return Taken { flow: x.flow.clone(), origin: "cache:$sid", entry: .Some(x.clone()) }
+    }
+    let name = std.text.trim(req.name)
+    if name.is_empty() { fail store.refused("flow_check needs one of name, cache_sid, flow") }
+    for f in store.all<Flow>()? {
+        if f.name != name { continue }
+        let text = script_of(.Hflow, f) catch { Misshapen { lines } => fail store.refused(std.text.join(lines, "; ")) }
+        return Taken { flow: text, origin: "flow:${f.sid.clone() ?? ""}", entry: .None }
+    }
+    for r in rows { if r.name == name { return Taken { flow: r.flow.clone(), origin: r.r#from.clone(), entry: .None } } }
+    fail reflex.missing("no stored, checked or library flow named '$name'")
+}
+
+/// The requests that it answers: those that were given, else those of its entry or of before, else its title.
+priv fn asks_for(req: FlowCheckArgs, t: Taken, before: Option<CheckedFlow>, f: Flow) -> Vec<str> fails { rpcbin.Fault } {
+    let out: Vec<str> = [std.text.trim(a) for a in req.asks if !std.text.trim(a).is_empty()]
+    if out.is_empty() && t.entry is .Some(e) {
+        let all: Vec<str> = [e.template.clone()]
+        for x in e.examples { all.push(x.template.clone()) }
+        for a in all { if !std.text.trim(a).is_empty() && !out.contains(a) { out.push(a.clone()) } }
+    }
+    if out.is_empty() && before is .Some(b) { out = b.asks.clone() }
+    let title = std.text.trim(f.title)
+    if out.is_empty() { out.push(if title.is_empty() { f.name.replace("_", " ") } else { title }) }
+    let names: Vec<str> = []
+    for i in f.inputs { if !names.contains(i.name) { names.push(i.name.clone()) } }
+    names.sort()
+    for a in out {
+        for p in reflex.cache.placeholders(a) {
+            if !names.contains(p) { fail store.refused("ask ${std.text.fmt_quoted(a)}: {$p} is not an input of the flow (inputs: ${std.text.join(names, ", ")})") }
+        }
+    }
+    out
+}
+
+/// The errors of a check, the first ones.
+priv fn error_lines(c: reflex.check.CheckResult, most: u64, with_place: bool) -> str {
+    let out: Vec<str> = []
+    for d in c.diagnostics { if d.severity == .Error && out.len() < most { out.push("${store.word(d.code)}${if with_place { " ${d.location}" } else { "" }}: ${d.message}") } }
+    std.text.join(out, "; ")
+}
+
+/// Marks a flow. What is stored is a copy: a later change of the flow does not touch it.
+pub fn mark(req: FlowCheckArgs) -> CheckedFlow
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.cache.Held, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    // Only this Hero itself, or its admin, may say who it was.
+    let who = rpcbin.Caller.who()
+    let named = std.text.trim(req.by)
+    let by = if !named.is_empty() && (who.box || who.admin) { named } else { author() }
+    let rows = checked_all()
+    let t = take(req, rows)?
+    let f = parse_document(.Hflow, t.flow) catch { Misshapen { lines } => fail store.refused("the flow does not parse: ${std.text.join(lines, "; ")}") }
+    let hash = hash_of_flow(f)
+    let before: Option<CheckedFlow> = .None
+    for r in rows { if r.name == f.name || r.flow_hash == hash { before = .Some(r.clone()); break } }
+    let mutating = match before { .Some(b) => b.mutating, .None => true }
+    if req.ok {
+        // A person knows what it should do. It must still be right here.
+        let c = reflex.compose.check_text(t.flow) catch { rpcbin.Fault { text, .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "check: $text" } }
+        if !c.valid { fail store.refused("the flow does not check here, so it cannot be marked checked: ${error_lines(c, 5, true)}") }
+        let plan: Option<(reflex.check.Plan, reflex.compiler.CompiledPlan)> = try reflex.check.load_plan(c.plan_sid)
+        if plan is .Some(p) { mutating = changes(p.1) }
+    }
+    let row = CheckedFlow {
+        name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), asks: asks_for(req, t, before, f)?, flow: t.flow.clone(), flow_hash: hash, services: services_of(f), mutating, ok: req.ok,
+        checked_by: by.clone(), checked_at: reflex.cache.now_s(), note: std.text.trim(req.note), source: "person", r#from: t.origin.clone(),
+    }
+    if before is .Some(b) { row.sid = b.sid.clone(); if !b.source.is_empty() { row.source = b.source.clone() } }
+    row.sid = .Some(store.set<CheckedFlow>(row)?)
+    reflex.trace.info("checked", "${row.name} ${if req.ok { "checked" } else { "un-checked" }} by $by${if row.note.is_empty() { "" } else { ": ${row.note}" }}")
+    if !req.ok { retire_copies(row, by) }
+    row
+}
+
+/// The entries of the cache with a flow that is wrong are not used again.
+priv fn retire_copies(row: CheckedFlow, by: str) needs { sql.Db, store.Place, reflex.cache.Held, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock } {
+    let all: Option<Vec<reflex.cache.CacheEntry>> = try store.all<reflex.cache.CacheEntry>()
+    for e in all ?? [] {
+        if e.status == .Retired { continue }
+        let sid: str = e.sid.clone() ?? ""
+        if row.r#from == "cache:$sid" || e.flow_name == row.name || hash_of_text(e.flow) == Option.Some(row.flow_hash.clone()) {
+            let _: Option<()> = try reflex.cache.retire(sid, "its flow ${row.name} was un-checked by $by")
+        }
+    }
+}

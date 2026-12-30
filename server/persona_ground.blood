@@ -42,7 +42,7 @@ pub fn check_text(doc: str) -> reflex.check.CheckResult
 }
 
 pub layer Ground.Live: Ground
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.cache.Held, reflex.models.Models }
 {
     fn services() -> Result<Vec<Here>, str> {
         let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
@@ -66,5 +66,10 @@ pub layer Ground.Live: Ground
         let r: Result<reflex.check.CheckResult, rpcbin.Fault> = try check_text(doc)
         match r { .Ok(c) => .Ok(c), .Err(e) => .Err("check: ${e.text}") }
     }
-    fn references(request: str, live: Vec<str>) -> (Vec<FlowReference>, str) { ([], "") }
+    fn references(request: str, live: Vec<str>) -> (Vec<FlowReference>, str) {
+        let on: Set<str> = Set.new()
+        for m in live { let _ = on.insert(m.clone()) }
+        let refs = reflex.cache.references_find(request, on, reflex.trace.Asking.ask().fence.read_only)
+        ([r.info.clone() for r in refs], reflex.cache.references_section(refs))
+    }
 }

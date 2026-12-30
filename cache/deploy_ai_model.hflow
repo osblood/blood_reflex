@@ -1,0 +1,62 @@
+# Deploy an AI model: rent the cheapest GPU machine for sale from your metal
+# brokers as a Hero of yours, wait until the Hero is live, then start the
+# model on that Hero's my_provider_aiinference (install the vLLM runtime, download the
+# model, run an engine) and return its OpenAI-compatible endpoint through
+# your router. Renting costs money by the hour until the machine is handed
+# back (my_metal.metal.terminate).
+flow deploy_ai_model "Deploy an AI model"
+folder library
+
+# the model to serve, a Hugging Face repo id, e.g. 'Qwen/Qwen3-8B'
+input model: string
+# the Hero's name on your router; '' = the machine's name
+input name: string = ''
+
+offers = my_metal.metal.offers()
+# GPU machines for sale now, cheapest first
+gpus = offers.filter(o, o.?gpu.orValue('') != '' and o.?available.orValue(false)).sortBy(o, o.?price_per_hour.orValue(0.0))
+# the cheapest; nothing is rented when no GPU machine is for sale
+offer: Offer = size(gpus) > 0 ? gpus[0] : {}
+order = my_metal.metal.rent(req={broker=offer.?broker.orValue(''), provider=offer.?provider.orValue(''), node=offer.?node.orValue(''), os='ubuntu', label='', ssh_pubkey='', hero=True, name=name})
+    guard size(gpus) > 0
+    no retry
+# until its hero_stage is live: it registered as this router's remote and answers
+live = loop wait_live(broker=offer.?broker.orValue(''), sid=order.sid, stage='provisioned', state='requested') until item.stage == 'live' or item.state == 'failed' or item.state == 'terminated'
+    max 160
+    delay 15s
+# the engine flow (deploy_ai_model_engine), stored so it can be placed on the Hero
+engine_source = @ENGINE@
+engine_flow = hero_reflex.define.flow_import(req={format='hflow', content=engine_source, overwrite=True, note='deploy_ai_model'})
+    guard live.stage == 'live'
+started = hero_reflex.run.run_flow(req={flow_sid=engine_flow.flow_sid, inputs='{"model": "' + model + '"}', label='deploy ' + model, node=order.?hero.orValue('')})
+    no retry
+engine = loop wait_run(sid=started.run_sid, status='running') until item.status != 'running' and item.status != 'queued'
+    guard started.?started.orValue(false)
+    max 600
+    delay 15s
+
+output hero = order.?hero.orValue('')
+output order = order.sid
+output engine_run = started.run_sid
+output status = engine.status
+output endpoint = 'http://localhost:9988/' + order.?hero.orValue('') + '/my_provider_aiinference/web/v1'
+
+flow wait_live
+input broker: string
+input sid: string
+input stage: string
+input state: string
+o = my_metal.metal.get(req={broker=broker, sid=sid})
+    retry 3 every 5s
+output broker = broker
+output sid = sid
+output stage = o.?hero_stage.orValue('')
+output state = o.?state.orValue('')
+
+flow wait_run
+input sid: string
+input status: string
+r = hero_reflex.run.run_get(sid=sid)
+    retry 3 every 5s
+output sid = sid
+output status = r.status

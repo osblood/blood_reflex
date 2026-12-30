@@ -1,0 +1,76 @@
+/// The answer of a model about the values in a request, checked.
+namespace reflex.cache
+
+/// A value as the model named it, and where its text starts.
+priv struct Named { at: u64, name: str, role: str, list: bool, text: str, value: std.json.Value }
+
+/// As Rust shows a list of texts.
+priv fn listed(xs: Vec<str>) -> str { "[${std.text.join([std.text.fmt_quoted(x) for x in xs], ", ")}]" }
+
+priv fn once(xs: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for x in xs { if !out.contains(x) { out.push(x.clone()) } }; out }
+
+priv fn read_args(request: str, v: std.json.Value) -> Result<Vec<Named>, str> {
+    let low = std.text.lower(request)
+    let out: Vec<Named> = []
+    let .Some(args) = v.get_view("args") else { return .Err("no args") }
+    let .List { items } = args else { return .Err("no args") }
+    for i in 0..items.len() {
+        let a = items[i].clone()
+        let (name, text) = (text_at(a, "name"), text_at(a, "text"))
+        let role = role_of(text_at(a, "role"))
+        let list = match a.get_view("list") { .Some(x) => x.as_bool() ?? false, .None => false }
+        let at: Option<u64> = if std.text.trim(text).is_empty() { .None } else { try low.find(std.text.lower(text)) }
+        let .Some(pos) = at else { return .Err("argument $name: its text ${std.text.fmt_quoted(text)} is not in the request") }
+        // What code reads out of the text counts more than what the model says.
+        let given: Option<std.json.Value> = try a.get("value")
+        let read = value_of(role, list, text)
+        let .Some(value) = (if read is .Some(_) { read } else { fit_value(role_kind(role), list, given ?? std.json.Value.Null) }) else { return .Err("argument $name: ${std.text.fmt_quoted(text)} is not a ${role_kind(role)}") }
+        out.push(Named { at: pos, name, role, list, text, value })
+    }
+    out.sort_by() { a, b => a.at.cmp(b.at) }
+    .Ok(out)
+}
+
+pub fn norm_in(request: str, v: std.json.Value) -> Norm {
+    let kind = text_at(v, "kind")
+    if kind != "task" { return no_task("kind ${std.text.fmt_quoted(kind)}") }
+    let template = text_at(v, "template")
+    let canonical = text_at(v, "canonical")
+    if std.text.trim(template).is_empty() || std.text.trim(canonical).is_empty() { return no_task("no template or canonical form") }
+    let got = match read_args(request, v) { .Ok(g) => g.clone(), .Err(e) => return no_task(e) }
+    let names: Vec<str> = [g.name.clone() for g in got]
+    // `{repo}` for the list `repos` is meant to be the same one.
+    let plural: Map<str, str> = Map.new()
+    for p in placeholders("$template $canonical") {
+        if names.contains(p) { continue }
+        for n in names { if n == "${p}s" || p == "${n}s" { let _ = plural.insert(p.clone(), n.clone()); break } }
+    }
+    template = renamed(template, plural)
+    canonical = renamed(canonical, plural)
+    // The template has every value, some of them twice. The general form may leave out what only sets the scene.
+    let in_t = placeholders(template)
+    let in_c = placeholders(canonical)
+    in_t.sort()
+    in_c.sort()
+    names.sort()
+    let strange = in_c.is_empty() && !names.is_empty()
+    for p in in_c { if !names.contains(p) { strange = true } }
+    if once(in_t) != names || strange { return no_task("placeholders do not match the arguments: template ${listed(in_t)}, canonical ${listed(in_c)}, args ${listed(names)}") }
+    let texts: Map<str, str> = Map.new()
+    for g in got { let _ = texts.insert(g.name.clone(), g.text.clone()) }
+    let back = substitute(template, texts)
+    if fold(back) != fold(request) { return no_task("round trip: the template with its texts is ${std.text.fmt_quoted(back)}, not the request") }
+    // Names by our own rules.
+    let fixed = names_for([(g.role.clone(), g.list) for g in got])
+    let rules: Map<str, str> = Map.new()
+    for i in 0..got.len() { let _ = rules.insert(got[i].name.clone(), fixed[i].clone()) }
+    let out = Norm { task: true, template: renamed(template, rules), canonical: renamed(canonical, rules), args: Map.new(), texts: Map.new() }
+    for i in 0..got.len() {
+        let g = got[i].clone()
+        let role: CacheRole = std.json.decode<CacheRole>("\"${g.role}\"") catch { std.json.Bad { .. } => CacheRole.Text }
+        out.sig.push(CacheArg { name: fixed[i].clone(), role, kind: role_kind(g.role), list: g.list, secret: role_secret(g.role) })
+        let _ = out.args.insert(fixed[i].clone(), g.value.clone())
+        let _ = out.texts.insert(fixed[i].clone(), g.text.clone())
+    }
+    out
+}

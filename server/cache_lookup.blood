@@ -1,0 +1,220 @@
+/// Looks up a request, the cheapest way first: the same words, the same form, and then the same meaning. Only the last one
+/// asks a model, and only when something is near.
+namespace reflex.cache
+
+/// How near an entry must be to be shown to the model. One that changes something must be nearer.
+priv const NEAR: f32 = 0.78
+priv const NEAR_CHANGES: f32 = 0.84
+/// The most that a model is shown.
+priv const SHOWN: u64 = 5
+
+/// An entry for the request, with the values of this request.
+pub struct Found { pub entry: CacheEntry, pub taken: Extracted, pub r#layer: reflex.compose.CacheLayer, pub score: f32 = 1.0 }
+
+pub struct Lookup {
+    pub found: Option<Found> = .None,
+    pub masked: str = "",
+    pub candidates: Vec<CacheCandidate> = [],
+    /// Why nothing was found.
+    pub reason: str = "",
+    pub ms: u32 = 0,
+    pub calls: Vec<reflex.compose.ModelCall> = [],
+}
+
+pub fn cost_of(calls: Vec<reflex.compose.ModelCall>) -> f64 { let n = 0.0; for c in calls { n += c.cost_usd }; n }
+
+/// What an answer says about it.
+pub fn Lookup.hit(l: Lookup) -> reflex.compose.CacheHit {
+    let h = reflex.compose.CacheHit { r#layer: .Miss, lookup_ms: l.ms, cost_usd: cost_of(l.calls) }
+    match l.found {
+        .Some(f) => {
+            h.r#layer = f.r#layer
+            h.entry_sid = f.entry.sid.clone() ?? ""
+            h.canonical = f.entry.canonical.clone()
+            h.args = args_json(f.taken.args)
+            h.extract = f.taken.how.clone()
+            h.score = f.score
+        },
+        .None => { h.reason = l.reason.clone() },
+    }
+    h
+}
+
+/// The services of a persona that run here.
+pub fn live_modules(persona: str) -> Set<str> needs { reflex.compose.Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } {
+    let all: Vec<str> = reflex.compose.live_modules(persona) catch { reflex.compose.Trouble { .. } => [] }
+    let out: Set<str> = Set.new()
+    for m in all { let _ = out.insert(m.clone()) }
+    out
+}
+
+/// The entry that was made for this question of a person, and its example. Only one that is active.
+priv fn by_question(all: Vec<CacheEntry>, ns: str, question: str, request: str) -> Option<(CacheEntry, CacheExample)> {
+    let q = normalize_prompt(question)
+    if q.is_empty() { return .None }
+    for e in all {
+        if e.ns != ns || e.status != .Active { continue }
+        for x in e.examples { if x.question is .Some(own) && normalize_prompt(own) == q && same_ask(x.request, request) { return .Some((e.clone(), x.clone())) } }
+    }
+    .None
+}
+
+/// Why no entry was given for a question.
+priv fn question_note(all: Vec<CacheEntry>, ns: str, question: str, request: str) -> str {
+    let q = normalize_prompt(question)
+    if q.is_empty() { return "tier 1b: the caller sent no question" }
+    for e in all {
+        let its = false
+        for x in e.examples { if x.question is .Some(own) && normalize_prompt(own) == q { its = true } }
+        if !its { continue }
+        let sid = e.sid.clone() ?? ""
+        if e.status != .Active || e.ns != ns { return "tier 1b: the entry $sid for this question is ${store.word(e.status)} and is not served on a question alone" }
+        if by_question(all, ns, question, request) is .None { return "tier 1b: the entry $sid for this question was made for another request" }
+        return "tier 1b: the entry $sid for this question did not bind its arguments"
+    }
+    "tier 1b: no entry was made for this question"
+}
+
+/// The values of a request that has the words of an example, or nearly.
+priv fn take_as(e: CacheEntry, x: CacheExample, text: str, how: str) -> Option<Extracted> {
+    if e.signature.is_empty() { return .Some(nothing_taken(how)) }
+    let own = if how == "exact" { "align" } else { how.clone() }
+    // The words as they are decide; only when those do not fit, the simpler form.
+    if align(x.template, text) is .Some(_) { return take_worded(e, x.template, text, own) }
+    take_worded(e, normalize_prompt(x.template), normalize_prompt(text), own)
+}
+
+/// Without a model: the same words, or the same form. `notes` gets why not.
+pub fn find_by_words(all: Vec<CacheEntry>, ns: str, request: str, question: str, slots: Vec<Slot>, mask: str, mut notes: Vec<str>) -> Option<Found> {
+    let plain = normalize_prompt(request)
+    for e in all {
+        for x in e.examples {
+            if normalize_prompt(x.request) != plain && fold(x.request) != fold(request) { continue }
+            if take_as(e, x, request, "exact") is .Some(t) { return .Some(Found { entry: e.clone(), taken: t, r#layer: .Exact }) }
+        }
+    }
+    notes.push("tier 1: no stored wording equals the request")
+    if by_question(all, ns, question, request) is .Some(b) && take_as(b.0, b.1, question, "question") is .Some(t) { return .Some(Found { entry: b.0.clone(), taken: t, r#layer: .Exact }) }
+    notes.push(question_note(all, ns, question, request))
+
+    // The one with the most words of its own first.
+    let open: Vec<CacheEntry> = [e.clone() for e in all if !is_verbatim(e)]
+    let by_words: Vec<(u64, u64)> = [(filled(open[i].template, { _ => "" }).len(), i) for i in 0..open.len()]
+    by_words.sort_by() { a, b => b.0.cmp(a.0) }
+    for w in by_words { if extract_code(open[w.1], request, slots) is .Some(t) && t.how == "align" { return .Some(Found { entry: open[w.1].clone(), taken: t, r#layer: .Masked }) } }
+    for e in open {
+        let same = false
+        for x in e.examples { if x.masked == mask { same = true } }
+        if same && conflict(request, e).is_empty() && extract_code(e, request, slots) is .Some(t) { return .Some(Found { entry: e.clone(), taken: t, r#layer: .Masked }) }
+    }
+    notes.push("tier 2: ${open.len()} wording-based entr(ies), none aligned or matched the masked form (verbatim entries are skipped)")
+    .None
+}
+
+/// The texts whose vectors stand for an entry.
+priv fn vector_texts(e: CacheEntry) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in e.examples { for t in [normalize_prompt(x.request), readable(x.masked)] { if !t.is_empty() && !out.contains(t) { out.push(t.clone()) } } }
+    out
+}
+
+/// Vectors can always be made again. When an index is empty and there are entries, that is done, once.
+priv fn backfill(ns: str, model: str, dim: u64, active: Vec<CacheEntry>) needs { sql.Db, Held, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    if active.is_empty() || !Held.first_fill(index_name(ns, model, dim)) { return () }
+    let there: Option<u64> = try count_vectors(ns, model, dim)
+    if there != Option.Some(0) { return () }
+    let n: u64 = 0
+    for e in active {
+        let texts = vector_texts(e)
+        let sid = e.sid.clone() ?? ""
+        if sid.is_empty() || texts.is_empty() { continue }
+        match embed(texts) {
+            .Ok(vs) => { let more: Option<u64> = try add_vectors(ns, model, dim, sid, vs); n += more ?? 0 },
+            .Err(why) => { reflex.trace.warn("cache", "vector backfill: embedder: $why"); return () },
+        }
+    }
+    reflex.trace.info("cache", "vector backfill: ns=${std.text.fmt_quoted(ns)}: $n vectors for ${active.len()} entries")
+}
+
+/// By meaning: what is near goes to a model, and it says whether one of them is the same task.
+priv fn find_by_meaning(mut l: Lookup, all: Vec<CacheEntry>, ns: str, request: str, slots: Vec<Slot>) -> Option<Found>
+    needs { sql.Db, Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+{
+    let (model, dim) = embedder()
+    if dim == 0 { l.reason = "embedder unavailable: retrieve tier skipped"; return .None }
+    let active: Vec<CacheEntry> = [e.clone() for e in all if e.status == .Active && !is_verbatim(e)]
+    if active.is_empty() { l.reason = "no active entries in namespace"; return .None }
+    let texts: Vec<str> = [normalize_prompt(request)]
+    let spoken = readable(l.masked)
+    if !spoken.is_empty() && spoken != texts[0] { texts.push(spoken) }
+    let queries = match embed(texts) { .Ok(v) => v.clone(), .Err(_) => { embedder_is_down(); l.reason = "embedder unavailable"; return .None } }
+    backfill(ns, model, dim, active)
+    let near: Vec<(str, f32)> = nearest_entries(ns, model, dim, queries, SHOWN * 2) catch { rpcbin.Fault { text, .. } => { reflex.trace.warn("cache", "cache vector search: $text"); l.reason = "vectordb: $text"; return .None } }
+    let shown: Vec<Choice> = []
+    let scores: Map<str, f32> = Map.new()
+    for (sid, score) in near {
+        let .Some(e) = with_sid(active, sid) else { continue }
+        let fit = fits(e.signature, slots)
+        l.candidates.push(CacheCandidate { entry_sid: sid.clone(), canonical: e.canonical.clone(), dense: score, fits: fit })
+        if score < (if e.mutating { NEAR_CHANGES } else { NEAR }) || !fit || !conflict(request, e).is_empty() { continue }
+        let _ = scores.insert(sid.clone(), score)
+        shown.push(Choice { id: sid.clone(), canonical: e.canonical.clone(), sig: e.signature.clone(), mutating: e.mutating, example: if e.examples.is_empty() { "" } else { e.examples[0].request.clone() } })
+        if shown.len() >= SHOWN { break }
+    }
+    if shown.is_empty() { l.reason = "no semantic candidate above threshold"; return .None }
+    match choose(mut l.calls, request, shown) {
+        .Err(why) => { reflex.trace.warn("cache", "choice match: $why"); l.reason = "choice: $why" },
+        .Ok(c) => match c {
+            .None => { l.reason = "choice model declined candidates" },
+            .Some(x) => {
+                if with_sid(active, x.id) is .Some(e) && bind(e.signature, without_constants(e, x.taken.args)) is .Ok(args) {
+                    return .Some(Found { entry: e, taken: Extracted { args, spans: x.taken.spans.clone(), how: "choice" }, r#layer: .Retrieve, score: scores.lookup(x.id) ?? 0.0 })
+                }
+                l.reason = "choice match failed bind verification"
+            },
+        },
+    }
+    .None
+}
+
+priv fn with_sid(all: Vec<CacheEntry>, sid: str) -> Option<CacheEntry> { for e in all { if e.sid == Option.Some(sid.clone()) { return .Some(e.clone()) } }; .None }
+
+/// Over these entries. `notes` gets why each way gave nothing.
+pub fn lookup_in(all: Vec<CacheEntry>, ns: str, request: str, question: str, mut notes: Vec<str>) -> Lookup
+    needs { sql.Db, Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+{
+    let began = std.sys.Clock.now()
+    let slots = slots(request)
+    let l = Lookup { masked: masked(request, slots) }
+    let only: Vec<str> = [e.canonical.clone() for e in all if is_verbatim(e)]
+    notes.push("${all.len()} usable entr(ies) in the namespace (${only.len()} verbatim)")
+    l.found = find_by_words(all, ns, request, question, slots, l.masked, mut notes)
+    if l.found is .None { l.found = find_by_meaning(mut l, all, ns, request, slots) }
+    if l.found is .Some(f) { reflex.trace.info("cache", "hit (${store.word(f.r#layer)}, ${f.taken.how}): ${f.entry.canonical} ${args_json(f.taken.args)}") }
+    l.ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    l
+}
+
+/// The stored entry for a request, with its values. `question`: what the person said, when the caller changes the words.
+pub fn lookup(persona: str, request: str, question: str, ns: str) -> Lookup
+    needs { sql.Db, store.Place, Held, reflex.compose.Ground, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+{
+    let began = std.sys.Clock.now()
+    let own = std.text.trim(ns)
+    let live = live_modules(persona)
+    let today = day_of(now_s())
+    let usable: Vec<CacheEntry> = []
+    for e in entries(own) {
+        let here = true
+        for m in e.r#scope { if !live.contains(m) { here = false } }
+        if !here { continue }
+        let day = pinned_day(e)
+        if !day.is_empty() && day != today { reflex.trace.info("cache", "skipped ${e.canonical}: its flow counts from $day, the day it was composed"); continue }
+        usable.push(e.clone())
+    }
+    let notes: Vec<str> = []
+    let l = lookup_in(usable, own, request, question, mut notes)
+    l.ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    if l.found is .None { reflex.trace.info("cache", "miss: ${if l.reason.is_empty() { "" } else { "${l.reason}; " }}${std.text.join(notes, "; ")}") }
+    l
+}

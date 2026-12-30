@@ -17,6 +17,7 @@ pub struct Wanted {
     pub inputs: str = "",
     pub label: str = "",
     pub rerun_of: str = "",
+    pub parent: str = "",
     pub origin: Option<RunOrigin> = .None,
     pub acts_for: Option<str> = .None,
     pub sealed: bool = false,
@@ -115,7 +116,7 @@ pub fn start(w: Wanted, who: reflex.catalog.Caller) -> Run
         plan_sid: w.plan_sid.clone(), plan_hash: row.plan_hash.clone(), flow_sid: row.flow_sid.clone(), flow_name: row.flow_name.clone(), flow_revision: row.flow_revision,
         status: .Queued, label: w.label.clone(), origin: w.origin.clone(),
         requested_by: if from.box { "" } else if who.subject.is_empty() { "anonymous" } else { who.subject.clone() },
-        acts_for: person, source_key: from.router_key.clone() ?? "", rerun_of: w.rerun_of.clone(), sealed: w.sealed || w.label.starts_with(VIEW) || of_flow,
+        acts_for: person, source_key: from.router_key.clone() ?? "", rerun_of: w.rerun_of.clone(), parent_run: w.parent.clone(), sealed: w.sealed || w.label.starts_with(VIEW) || of_flow,
         inputs: PayloadRef {}, outputs: PayloadRef {}, counts: StepCounts {}, started_at: reflex.at(0), finished_at: reflex.at(0),
     }
     let bound = bind_folder(plan, inputs, id)
@@ -128,7 +129,7 @@ pub fn start(w: Wanted, who: reflex.catalog.Caller) -> Run
 }
 
 /// Checks a flow as it is now, and starts it when nothing is wrong with it.
-pub fn start_flow(req: RunFlowArgs, who: reflex.catalog.Caller) -> RunFlowResult
+pub fn start_flow(req: RunFlowArgs, who: reflex.catalog.Caller, parent: str) -> RunFlowResult
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, RunIds, Runner,
         reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
     fails { rpcbin.Fault }
@@ -136,7 +137,7 @@ pub fn start_flow(req: RunFlowArgs, who: reflex.catalog.Caller) -> RunFlowResult
     let flow = reflex.define.load_flow(req.flow_sid)?
     if req.node is .Some(n) { if !std.text.trim(n).is_empty() { flow.node = .Some(std.text.trim(n)) } }
     let sealed = req.sealed == Option.Some(true) || req.label.starts_with(VIEW)
-    let w = Wanted { plan_sid: "", inputs: req.inputs.clone(), label: req.label.clone(), origin: req.origin.clone(), acts_for: req.acts_for.clone(), sealed, fresh: true }
+    let w = Wanted { plan_sid: "", inputs: req.inputs.clone(), label: req.label.clone(), origin: req.origin.clone(), acts_for: req.acts_for.clone(), parent: parent.clone(), sealed, fresh: true }
     // A plan of this revision, made from contracts that are still the same, is used again.
     let key: Option<str> = if who.limited() { .None } else { reflex.check.reuse_key(flow, who, sealed)? }
     if key is .Some(k) { if reflex.check.reused(k) is .Some(plan) {

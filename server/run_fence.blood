@@ -77,3 +77,14 @@ pub fn fenced(may_change: Option<bool>, services: Option<Vec<str>>, methods: Opt
     who.methods.push(list)
     who
 }
+
+/// What an ask may reach.
+pub fn fence_of(may_change: Option<bool>, services: Option<Vec<str>>, methods: Option<Vec<str>>, sealed: bool) -> reflex.trace.Fence
+    needs { rpcbin.Caller, reflex.Router, reflex.Folders, reflex.Memory, std.sys.Net, std.sys.Clock } fails { rpcbin.Fault }
+{
+    let peer = reflex.check.router_at()?
+    let r: Result<reflex.catalog.Caller, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { fenced(may_change, services, methods)? } }
+    reflex.close_at(peer)
+    let who = r?
+    reflex.trace.Fence { read_only: who.read_only, services: who.services.clone(), methods: who.methods.clone(), sealed }
+}

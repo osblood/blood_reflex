@@ -1,0 +1,96 @@
+/// How an ask keeps, runs and shows a flow.
+namespace reflex.compose
+
+/// What a run keeps of the ask that made its flow.
+pub fn origin_of(q: AskArgs, writer: str, calls: Vec<ModelCall>) -> reflex.run.RunOrigin needs { reflex.trace.Asking, reflex.Memory, reflex.Folders, std.sys.Fs } {
+    let a = reflex.trace.Asking.ask()
+    let cost = 0.0
+    for c in calls { cost += c.cost_usd }
+    reflex.run.RunOrigin {
+        request: q.request.clone(), persona: q.persona.clone(), profile: profile_now(), mode: store.word(q.mode), expect: q.expect.clone(), draft_model: a.draft_model.clone(), writer: writer.clone(),
+        calls: [reflex.run.OriginCall {
+            purpose: c.purpose.clone(), tier: c.tier.clone(), model: c.model.clone(), upstream: c.upstream.clone(), input_tokens: c.input_tokens, cached_tokens: c.cached_tokens, output_tokens: c.output_tokens,
+            latency_ms: c.latency_ms, cost_usd: c.cost_usd, error: c.error.clone(),
+        } for c in calls],
+        cost_usd: cost,
+    }
+}
+
+/// One event of a run, for who follows the ask.
+priv fn show_event(e: reflex.run.RunEvent) needs { reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let kind = store.word(e.kind)
+    let t = kind.clone()
+    if !e.step_id.is_empty() { t.push(" · step ${e.step_id}") }
+    if !e.iteration.is_empty() { t.push("[${e.iteration}]") }
+    if !e.to_state.is_empty() { t.push(" · ${e.from_state} → ${e.to_state}") }
+    if !e.method_id.is_empty() { t.push(" · ${e.method_id}") }
+    if e.duration_ms > 0 { t.push(" · ${e.duration_ms} ms") }
+    if !e.reason.is_empty() { t.push(" · ${e.reason}") }
+    match e.error {
+        .Some(x) => reflex.trace.emit("run", "error", "$t · ${x.message}", reflex.define.pretty(std.json.encode(x))),
+        .None => reflex.trace.emit("run", if kind == "contract_violation" || kind == "retry_scheduled" { "warn" } else { "info" }, t, ""),
+    }
+}
+
+/// How long a wait for a run looks away from its events.
+priv const EVENTS_NS: u64 = 150000000
+
+/// Until the run is over or it is that time. Its events come on the trace meanwhile.
+priv fn follow_run(sid: str, until: u64) -> reflex.run.Run
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let seen: u64 = 0
+    let run = reflex.run.load_run(sid)?
+    loop {
+        run = reflex.run.wait_until(sid, std.num.min(until, std.sys.Clock.now() + EVENTS_NS))?
+        let page: Option<reflex.run.EventPage> = try reflex.run.events_page(reflex.run.EventsQuery { run_sid: sid.clone(), after_seq: seen, limit: 500 })
+        if page is .Some(p) { for e in p.events { seen = e.seq; show_event(e) } }
+        if reflex.run.is_ended(run.status) || std.sys.Clock.now() >= until { return run }
+    }
+}
+
+pub layer reflex.cache.Asks.Live: reflex.cache.Asks
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, reflex.define.DefineApi, reflex.run.Starts, reflex.run.RunApi }
+{
+    fn keep_flow(flow: str) -> Result<str, str> {
+        let r = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: flow.clone(), overwrite: true, note: "ask" }) catch { rpcbin.Fault { text, .. } => return .Err(text) }
+        if r.errors.is_empty() { .Ok(r.flow_sid.clone()) } else { .Err(std.text.join(r.errors, "; ")) }
+    }
+    fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<reflex.cache.RunEnd, str> {
+        let r = reflex.run.Starts.flow(reflex.run.RunFlowArgs { flow_sid: flow_sid.clone(), inputs: inputs.clone(), label: label.clone(), origin: origin.clone() }, "") catch { rpcbin.Fault { text, .. } => return .Err(text) }
+        if !r.started {
+            let why = "not started: ${std.text.join(r.errors, "; ")}"
+            reflex.trace.error("run", why)
+            return .Ok(reflex.cache.RunEnd { run_sid: "", status: "failed", error: why, r#class: "check" })
+        }
+        reflex.trace.info("run", "run ${r.run_sid} started")
+        let run = follow_run(r.run_sid, std.sys.Clock.now() + wait_ms * 1000000) catch { rpcbin.Fault { text, .. } => return .Err(text) }
+        if !reflex.run.is_ended(run.status) { return .Ok(reflex.cache.RunEnd { run_sid: r.run_sid.clone(), status: "timeout", error: "still running after ${wait_ms / 1000}s", r#class: "timeout" }) }
+        let error: str = match run.error { .Some(e) => e.message.clone(), .None => "" }
+        let kind: str = match run.error { .Some(e) => store.word(e.r#class), .None => "" }
+        if !run.failed_step.is_empty() { error = "step ${run.failed_step}: $error" }
+        .Ok(reflex.cache.RunEnd { run_sid: r.run_sid.clone(), status: store.word(run.status), error, r#class: kind })
+    }
+    fn outcome(run_sid: str, status: str) -> Result<(AskOutcome, bool), str> {
+        let r: Result<(AskOutcome, bool), rpcbin.Fault> = try reflex.compose.outcome(run_sid, status)
+        match r { .Ok(o) => .Ok((o.0.clone(), o.1)), .Err(e) => .Err(e.text) }
+    }
+    fn gave(run_sid: str) -> Result<(str, str), str> {
+        let r: Result<(str, str), rpcbin.Fault> = try {
+            let run = reflex.run.load_run(run_sid)?
+            // The flow that ran, and not the text that was sent: its outputs are the types of the data.
+            let ran: Option<str> = try flow_text(run.flow_sid)
+            let status = store.word(run.status)
+            let error: str = match run.error { .Some(e) => e.message.clone(), .None => "" }
+            let shown: str = if status == "succeeded" { outcome_section(status, error, reflex.run.output_schema(run)?, reflex.define.pretty(reflex.run.output_value(run)?.encode())) } else { outcome_section(status, error, "", "") }
+            (ran ?? "", shown)
+        }
+        match r { .Ok(x) => .Ok((x.0.clone(), x.1.clone())), .Err(e) => .Err(e.text) }
+    }
+    fn types(run_sid: str) -> Option<str> { let t: Option<str> = try { reflex.run.output_schema(reflex.run.load_run(run_sid)?)? }; t }
+    fn fill(run_sid: str, request: str, template: str) -> Option<Visualization> { .None }
+    fn page(req: reflex.run.VisualizeArgs) -> Result<Visualization, str> {
+        let r: Result<Visualization, rpcbin.Fault> = try reflex.run.RunApi.run_visualize(req)
+        match r { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(e.text) }
+    }
+}

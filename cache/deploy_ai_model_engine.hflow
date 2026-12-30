@@ -1,0 +1,61 @@
+# Start an AI model on this Hero's my_provider_aiinference: install the vLLM runtime,
+# download the model, run an engine for it and wait until it serves. Placed
+# on a rented Hero by deploy_ai_model (run_flow with node = the Hero), so
+# every call goes to that Hero's my_provider_aiinference.
+flow deploy_ai_model_engine "Start an AI model on my_provider_aiinference"
+folder library
+
+# the model, a Hugging Face repo id, e.g. 'Qwen/Qwen3-8B'
+input model: string
+# the vLLM build to install and run
+input vllm: string = '0.28.0'
+
+install = my_provider_aiinference.engine_vllm.vllm_install_start(request={version=vllm, step='full', force=False, reinstall_packages=False, wheel_source='', dspark=False})
+    no retry
+installed = loop wait_install(sid=install.sid, state='queued') until item.state == 'succeeded' or item.state == 'failed'
+    max 480
+    delay 15s
+download = my_provider_aiinference.models.models_download_start(repo=model)
+    no retry
+downloaded = loop wait_download(repo=model, state=download.state) until item.state == 'done' or item.state == 'failed' or item.state == 'cancelled'
+    max 960
+    delay 15s
+engine = my_provider_aiinference.engine.engine_set(data={name=model.replace('/', '-').lowerAscii(), runtime='vllm-' + vllm, allow_unsafe_runtime=False, model=model, host='', port=0, gpu_indices=[], desired='running', start_budget_secs=0, params={}, extra_args=[]})
+    guard installed.state == 'succeeded' and downloaded.state == 'done'
+    no retry
+started = my_provider_aiinference.engine.engine_start(sid=engine)
+    no retry
+ready = loop wait_engine(sid=engine, phase='starting', endpoint='') until item.phase == 'ready' or item.phase == 'failed'
+    after started
+    max 240
+    delay 10s
+
+output engine
+output phase = ready.phase
+output local_endpoint = ready.endpoint
+
+flow wait_install
+input sid: string
+input state: string
+s = my_provider_aiinference.engine_vllm.vllm_install_status(sid=sid)
+    no retry
+output sid = sid
+output state = s.state
+
+flow wait_download
+input repo: string
+input state: string
+d = my_provider_aiinference.models.model_download_get(sid=repo)
+    retry 3 every 5s
+output repo = repo
+output state = d.state
+
+flow wait_engine
+input sid: string
+input phase: string
+input endpoint: string
+s = my_provider_aiinference.engine.engine_status(sid=sid)
+    retry 3 every 5s
+output sid = sid
+output phase = s.instance.phase
+output endpoint = s.instance.endpoint

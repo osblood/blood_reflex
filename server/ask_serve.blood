@@ -1,0 +1,119 @@
+/// An ask that is answered by a flow the cache has.
+namespace reflex.compose
+
+/// Errors that are the flow's own, and not of the data it got.
+priv fn blames_flow(kind: str) -> bool { kind == "cel" || kind == "contract" || kind == "protocol" }
+
+/// Why this ask may not use the entry, though nothing is wrong with it.
+priv fn not_for(e: reflex.cache.CacheEntry, f: reflex.trace.Fence) -> Option<str> {
+    if e.status == reflex.cache.CacheStatus.Stale { return .Some("the entry is stale") }
+    if e.mutating && f.read_only { return .Some("the cached flow changes things, and this ask may only read") }
+    if f.services.is_empty() { return .None }
+    for m in e.r#scope { if !f.services.contains(m) { return .Some("the cached flow calls ${std.text.join(e.r#scope, ", ")}, and this ask may reach only ${std.text.join(f.services, ", ")}") } }
+    .None
+}
+
+/// Runs the flow of the entry with the values of this request, and judges it when that is asked. The error says why it
+/// could not be used: then a flow is written.
+pub fn serve_cached(q: AskArgs, f: reflex.cache.Found, label: str, masked: str, wait_ms: u64) -> Result<AskResult, str>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.cache.Learner, rpcbin.Caller, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let e = f.entry.clone()
+    if not_for(e, reflex.trace.Asking.ask().fence) is .Some(why) { return .Err(why) }
+    let sid = ""
+    for x in store.all<reflex.define.Flow>() ?? [] {
+        let own: str = x.sid.clone() ?? ""
+        if own == e.flow_sid { sid = own; break }
+        if x.name == e.flow_name { sid = own }
+    }
+    if sid.is_empty() { reflex.cache.record_fail(e, true); return .Err("the stored flow ${e.flow_name} is gone") }
+    // Without a call it has read nothing.
+    if calls_in(e.flow).is_empty() { reflex.cache.record_fail(e, true); return .Err("the cached flow calls no service") }
+    let inputs = reflex.cache.args_json(f.taken.args)
+    reflex.trace.info("cache", "running cached flow ${e.flow_name} with $inputs")
+    let ran = match reflex.cache.Asks.run_to_end(sid, label, inputs, wait_ms, .Some(origin_of(q, "cache", []))) { .Ok(r) => r.clone(), .Err(why) => return .Err(why.clone()) }
+    if ran.run_sid.is_empty() { reflex.cache.record_fail(e, true); return .Err("the stored flow no longer checks: ${ran.error}") }
+    let profile = profile_now()
+    let out = AskResult { status: .Done, flow: e.flow.clone(), flow_sid: sid.clone(), run_sid: ran.run_sid.clone(), profile: profile.clone() }
+    let round = AskRound {
+        compile: PersonaResult { persona: q.persona.clone(), request: q.request.clone(), status: .Valid, flow: e.flow.clone(), writer: "cache", profile, trace_id: "" },
+        flow_sid: sid, run_sid: ran.run_sid.clone(), run_status: ran.status.clone(), run_error: ran.error.clone(),
+    }
+    let got = reflex.cache.Asks.outcome(ran.run_sid, ran.status)
+    let emptied = match got { .Ok(o) => o.1, .Err(_) => false }
+    let o: Result<AskOutcome, str> = match got { .Ok(x) => .Ok(x.0.clone()), .Err(why) => .Err(why.clone()) }
+    // Nothing runs again after a change, or after what may hide one.
+    let changed = match o { .Ok(x) => x.changed, .Err(_) => true }
+    let held: Option<str> = if changed { held_by(o) } else { .None }
+    if o is .Ok(x) { out.outcome = .Some(x.clone()) }
+    if ran.status != "succeeded" {
+        if blames_flow(ran.r#class) {
+            reflex.cache.record_fail(e, false)
+            if held is .None { return .Err("the cached flow failed (${ran.r#class}): ${ran.error}") }
+        }
+        // It is the data, or the world: another flow would fail the same way.
+        reflex.trace.warn("cache", "cached flow ended ${ran.status} (${ran.r#class}), kept: ${ran.error}")
+        out.status = .Failed
+        out.error = "The run ended ${ran.status}: ${ran.error}"
+        out.rounds.push(round)
+        return .Ok(out)
+    }
+    let judged = !std.text.trim(q.expect).is_empty()
+    if emptied && !judged && held is .None { reflex.cache.record_fail(e, false); return .Err("the cached flow's answer is empty: its filter dropped every item it was given") }
+    if judged {
+        let calls: Vec<ModelCall> = []
+        let why = second_look(mut calls, q, e, ran.run_sid, mut round)
+        for c in calls { out.cost_usd += c.cost_usd; round.compile.calls.push(c.clone()) }
+        if why is .Some(w) {
+            let .Some(h) = held else { return .Err(w) }
+            reflex.trace.warn("ask", "no correction: $h")
+            out.status = .Failed
+            out.error = "$w ($h)"
+            out.rounds.push(round)
+            return .Ok(out)
+        }
+    }
+    out.rounds.push(round)
+    reflex.cache.promote(f, q.request, q.question ?? "", masked)
+    if q.mode == AskMode.Show {
+        let p = cached_page(q, e, ran.run_sid)
+        out.cost_usd += p.cost_usd
+        out.page = .Some(p)
+    }
+    .Ok(out)
+}
+
+/// The judge on what a flow of the cache gave, and why it is refused. The flow passed him before, and he errs: one no is not enough.
+priv fn second_look(mut calls: Vec<ModelCall>, q: AskArgs, e: reflex.cache.CacheEntry, run_sid: str, mut round: AskRound) -> Option<str>
+    needs { sql.Db, store.Place, std.sys.Clock, std.tasks.Tasks, reflex.Memory, reflex.cache.Asks, Ground, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let first = judge_run(mut calls, q.request, q.question ?? "", q.expect, e.flow, run_sid) catch { Trouble { text } => return .Some("verifier: $text") }
+    let v = first.clone()
+    if !first.ok {
+        let again: Option<Verdict> = try judge_run(mut calls, q.request, q.question ?? "", q.expect, e.flow, run_sid)
+        if again is .Some(s) { if s.ok { reflex.trace.info("verdict", "cached outcome: one judge said no (${first.reason}), a second said ok; kept"); v = s.clone() } }
+    }
+    round.verdict = .Some(v.clone())
+    if v.ok { return .None }
+    // A no that names no change says nothing about the flow.
+    if demotes_entry(v) { reflex.cache.record_fail(e, false) } else { reflex.trace.warn("cache", "the verifier refused the cached outcome twice without naming a change: entry kept") }
+    .Some("the verifier refused the cached outcome: ${v.reason}")
+}
+
+/// The page of a hit. The template of the entry is filled with the new output when the types are the same and it was made for
+/// the same tips; else a new one is written and kept.
+priv fn cached_page(q: AskArgs, e: reflex.cache.CacheEntry, run_sid: str) -> Visualization
+    needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory, reflex.Folders, std.sys.Fs, reflex.cache.Asks, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let facts = reflex.cache.plan_facts(run_sid)
+    let same = match facts { .Some(f) => f.output_hash == e.output_hash, .None => false }
+    if !e.page_template.is_empty() && same && q.show_tips == e.show_tips {
+        if reflex.cache.Asks.fill(run_sid, q.request, e.page_template) is .Some(v) { reflex.trace.info("page", "page from the cached template, no model call"); return v }
+    }
+    let v = match reflex.cache.Asks.page(reflex.run.VisualizeArgs { run_sid: run_sid.clone(), request: q.request.clone(), profile: profile_now(), tips: q.show_tips.clone(), templates: q.templates }) {
+        .Ok(x) => x.clone(),
+        .Err(why) => Visualization { run_sid: run_sid.clone(), error: why.clone() },
+    }
+    if v.ok { if facts is .Some(f) { reflex.cache.record_page(e.sid.clone() ?? "", v.template, f.output_hash, q.show_tips) } }
+    v
+}

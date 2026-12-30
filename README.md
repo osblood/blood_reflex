@@ -12,7 +12,8 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | check | the compiler: flows, documents, expressions, types; plans are signed and stored. Not yet: repair by a model, completion |
 | logging, eventmgt | done, not yet compared with Rust |
 | run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run, and live tracing |
-| compose, cache, coordinator, intent_gen | the stored rows only |
+| compose | all but `compose_scoped` and `compose_bench_prompts` |
+| cache, coordinator, intent_gen | the stored rows only |
 
 A method that is not written yet answers with error -32601.
 

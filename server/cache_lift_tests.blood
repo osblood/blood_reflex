@@ -1,0 +1,65 @@
+/// Inputs of a flow for the cache, and what makes an entry near to a request.
+namespace reflex.cache
+
+test "only what stands in the main flow becomes an input" {
+    let flow = "flow a \"t\"\n\nx = each lists.range(1, 6) -> h(owner='o', n=item)\n    parallel 5\ntop = x.take(5)\n\nflow h \"h\"\ninput owner: string\ninput n: int\ny = n + 5\noutput y\n"
+    let args: Vec<Lifted> = [Lifted { name: "count", kind: "int", value: json("5") }, Lifted { name: "user", kind: "string", value: json(r#""o""#) }]
+    let got = lift_inputs(flow, args) ?? "nothing"
+    assert got == "flow a \"t\"\n\ninput count: int = 5\ninput user: string = 'o'\n\nx = each lists.range(1, 6) -> h(owner=user, n=item)\n    parallel 5\ntop = x.take(count)\n\nflow h \"h\"\ninput owner: string\ninput n: int\ny = n + 5\noutput y\n"
+    assert lift_inputs(flow, [Lifted { name: "count", kind: "int", value: json("77") }]) is .None
+    assert (lift_inputs("flow a \"t\"\nx = f(['a', 'b'], true)\n", [Lifted { name: "l", kind: "[string]", value: json(r#"["a","b"]"#), secret: true }, Lifted { name: "on", kind: "bool", value: json("true") }]) ?? "")
+        == "flow a \"t\"\n\ninput l: [string]\ninput on: bool = true\nx = f(l, on)\n"
+}
+
+priv fn with_body(block: str, body: str) -> str { "flow f \"F\"\n\n$block\n\nn = $body\noutput n\n" }
+
+test "a flow must have the inputs, read them, and not write their values" {
+    let sig: Vec<CacheArg> = [arg("count", .Count, "int", false), arg("jobs", .Job, "string", true)]
+    let args: Map<str, std.json.Value> = Map.new()
+    let _ = args.insert("count", json("50"))
+    let _ = args.insert("jobs", json(r#"["sync","mail"]"#))
+    let block = inputs_block(sig, args)
+    assert block == "input count: int = 50\ninput jobs: [string] = ['sync', 'mail']"
+    assert inputs_fit(with_body(block, "jobs.size() + count"), block) == ""
+    assert inputs_fit(with_body(block, "['sync', 'mail'].size() + count + jobs.size()"), block).contains("the literal 'sync'")
+    assert inputs_fit(with_body(block, "count"), block) == "CACHE_INPUTS: input `jobs` is declared but never read: use `in.jobs` where the request's value is needed"
+    assert inputs_fit("flow f \"F\"\n\ninput count: int = 50\n\nn = count\noutput n\n", block).contains("input `jobs` is not declared: add `input jobs: [string] = ['sync', 'mail']`")
+    assert inputs_fit("no flow", block).starts_with("CACHE_INPUTS: the flow does not parse: ")
+    assert args_json(args) == r#"{"count":50,"jobs":["sync","mail"]}"#
+}
+
+test "a flow gets another name" {
+    assert rename_flow("# x\nflow last_logs \"Last logs\"\n\nn = 1\noutput n\n", "cache_ab12") == "# x\nflow cache_ab12 \"Last logs\"\n\nn = 1\noutput n\n"
+    assert modules_called(["b/x/y", "a/x/y", "b/z/w", ""]) == ["a", "b"]
+}
+
+test "every literal needs an input that can take it" {
+    let count: Vec<CacheArg> = [arg("count", .Count, "int", false)]
+    let one = slots("show the last 50 log lines")
+    assert fits(count, one)
+    assert fits(count, slots("show the last log lines"))
+    assert !fits([], one)
+    let urls = slots("fetch https://a.example/x and https://b.example/y")
+    assert !fits([arg("url", .Url, "string", false)], urls)
+    assert fits([arg("urls", .Url, "string", true)], urls)
+    assert fits([arg("urls", .Url, "string", true)], slots("fetch https://a.example/x"))
+    // The first one can take both, so it must leave the number to the second.
+    assert fits([arg("text", .Text, "string", false), arg("path", .Path, "string", false)], slots("put 5 in /a/b"))
+}
+
+test "the opposite is seen" {
+    let e = entry("List the hero_proc jobs that failed.", [])
+    assert conflict("which hero_proc jobs are running", e) == "status:failed, status:running"
+    assert conflict("show me the failed hero_proc jobs", e) == ""
+    assert conflict("delete the failed hero_proc jobs", e) == "verb:delete"
+}
+
+test "kinds are read as words" { assert readable("show the last {int} lines of [string]") == "show the last a number lines of some names" }
+
+test "equal scores stay in their order, and both orders count" {
+    assert places_of([0.1, 0.5, 0.5, 0.9]) == [3, 1, 2, 0]
+    let both = fused([0.0, 0.5, 0.2], .Some([0.9, 0.1, 0.2]))
+    assert [r.idx for r in both] == [0, 1, 2]
+    assert [r.idx for r in fused([0.0, 0.5, 0.2], .None)] == [1, 2, 0]
+    assert jaccard(words("show the jobs"), words("Show jobs now.")) > 0.66
+}

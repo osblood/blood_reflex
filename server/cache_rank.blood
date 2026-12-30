@@ -1,0 +1,133 @@
+/// The order of texts for a request: shared words and near vectors together, and the best of them read by a model.
+/// Without an embedder only the words count.
+namespace reflex.cache
+
+/// So many are read by the model.
+priv const READ_TOP: u64 = 20
+priv const RANK_K: f32 = 60.0
+/// So many vectors are kept.
+priv const VECTORS_MAX: u64 = 4096
+
+/// The words of a text.
+pub fn words(s: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for w in parts_of(fold(s), { c => std.text.is_alphanumeric(c) || c == '_' || c == '{' || c == '}' || c == '[' || c == ']' }) {
+        if w == "the" || w == "a" || w == "an" || w == "of" || w == "me" || w == "my" || w == "please" { continue }
+        let _ = out.insert(w.clone())
+    }
+    out
+}
+
+pub fn jaccard(a: Set<str>, b: Set<str>) -> f32 {
+    let both: u64 = 0
+    for w in a.items_view() { if b.contains(w) { both += 1 } }
+    let all = a.len() + b.len() - both
+    if all == 0 { 0.0 } else { both.to_f32() / all.to_f32() }
+}
+
+pub fn dot(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    let n = std.num.min(a.len(), b.len())
+    let s: f32 = 0.0
+    for i in 0..n { s += a[i] * b[i] }
+    s
+}
+
+pub struct Ranked {
+    /// Its place in what was given.
+    pub idx: u64,
+    /// The nearest of its texts. 0 without an embedder.
+    pub dense: f32 = 0.0,
+    /// What the model that reads them gave it. 0 when it did not.
+    pub rerank: f32 = 0.0,
+}
+
+pub struct Ranking {
+    /// The best first.
+    pub items: Vec<Ranked>,
+    /// The model read them.
+    pub reranked: bool,
+}
+
+/// The place of each in the order of the scores. Equal ones stay in their order.
+priv fn places_of(scores: Vec<f32>) -> Vec<u64> {
+    let idx: Vec<u64> = [i for i in 0..scores.len()]
+    idx.sort_by() { a, b => falling(scores[a], scores[b]) }
+    let out: Vec<u64> = Vec.filled(scores.len(), 0)
+    for i in 0..idx.len() { out[idx[i]] = i }
+    out
+}
+
+/// The higher one first.
+pub fn falling(a: f32, b: f32) -> Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// `dense`: the nearest vector of each. The best of both orders.
+priv fn fused(lexical: Vec<f32>, dense: Option<Vec<f32>>) -> Vec<Ranked> {
+    let l = places_of(lexical)
+    let d: Vec<u64> = match dense { .Some(x) => places_of(x), .None => [] }
+    let one: f32 = 1.0
+    let all: Vec<(u64, f32)> = []
+    for i in 0..l.len() {
+        let s = one / (RANK_K + l[i].to_f32())
+        if d.len() > 0 { s += one / (RANK_K + d[i].to_f32()) }
+        all.push((i, s))
+    }
+    all.sort_by() { a, b => falling(a.1, b.1) }
+    all.truncate(READ_TOP)
+    [Ranked { idx: x.0, dense: match dense { .Some(v) => v[x.0], .None => 0.0 } } for x in all]
+}
+
+/// Vectors for texts, those that are kept and else new ones.
+priv fn vectors_of(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str>
+    needs { Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock }
+{
+    let have = Held.vectors(texts)
+    let ask: Vec<str> = []
+    for t in texts { if !have.contains(t) && !ask.contains(t) { ask.push(t.clone()) } }
+    if !ask.is_empty() {
+        ask.sort()
+        if embedder().1 == 0 { return .Err("embedder unavailable") }
+        let got = match embed(ask) { .Ok(v) => v.clone(), .Err(e) => { embedder_is_down(); return .Err(e.clone()) } }
+        let fresh: Vec<(str, Vec<f32>)> = [(ask[i].clone(), got[i].clone()) for i in 0..std.num.min(ask.len(), got.len())]
+        Held.keep_vectors(fresh)
+        for f in fresh { let _ = have.insert(f.0.clone(), f.1.clone()) }
+    }
+    .Ok([have.lookup(t) ?? [] for t in texts])
+}
+
+/// `per`: the texts of each. `docs`: what the model reads of each, with `question`. The best first.
+pub fn rank(query: str, question: str, per: Vec<Vec<str>>, docs: Vec<str>) -> Ranking
+    needs { Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock }
+{
+    if per.is_empty() { return Ranking { items: [], reranked: true } }
+    let q = words(query)
+    let lexical: Vec<f32> = []
+    let all: Vec<str> = [query.clone()]
+    for ts in per {
+        let best: f32 = 0.0
+        for t in ts { let s = jaccard(q, words(t)); if s > best { best = s }; all.push(t.clone()) }
+        lexical.push(best)
+    }
+    let dense: Option<Vec<f32>> = match vectors_of(all) {
+        .Ok(v) => {
+            let out: Vec<f32> = []
+            let k: u64 = 1
+            for ts in per {
+                let best: f32 = 0.0
+                for _ in ts { let s = dot(v[0], v[k]); k += 1; if s > best { best = s } }
+                out.push(best)
+            }
+            .Some(out)
+        },
+        .Err(e) => { reflex.trace.warn("rank", "$e; lexical ranking only"); .None },
+    }
+    let out = fused(lexical, dense)
+    if dense is .None { return Ranking { items: out, reranked: false } }
+    match reflex.models.rerank(question, [docs[r.idx].clone() for r in out]) {
+        .Err(e) => { reflex.trace.warn("rank", "rerank: $e"); Ranking { items: out, reranked: false } },
+        .Ok(scores) => {
+            for i in 0..out.len() { out[i].rerank = scores[i].to_f32() }
+            out.sort_by() { a, b => falling(a.rerank, b.rerank) }
+            Ranking { items: out, reranked: true }
+        },
+    }
+}

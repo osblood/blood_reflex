@@ -1,0 +1,147 @@
+/// What is written down about the entries: a new one, how often it helped, and when it was wrong.
+namespace reflex.cache
+
+/// The most examples of an entry.
+priv const MOST_EXAMPLES: u64 = 20
+
+/// `<name>` or `***` stands for what belongs to a person.
+priv fn example_of(request: str, question: str, template: str, mask: str, sig: Vec<CacheArg>, args: Map<str, std.json.Value>, spans: Map<str, str>, how: str, score: f32) -> CacheExample needs { std.sys.Clock } {
+    let shown = request.clone()
+    let values = args.clone()
+    for a in sig {
+        if !a.secret { continue }
+        if spans.lookup(a.name) is .Some(s) { shown = shown.replace(s, "<${a.name}>") }
+        if values.contains(a.name) { let _ = values.insert(a.name.clone(), .Str { value: "***" }) }
+    }
+    let q = std.text.trim(question)
+    CacheExample { request: shown, question: if q.is_empty() { .None } else { .Some(q) }, template: template.clone(), masked: mask.clone(), args: args_json(values), r#layer: how.clone(), score, at: now_s() }
+}
+
+/// The request with a name in place of each value, the longest first: a wording to know it by next time.
+pub fn template_of(request: str, spans: Map<str, str>) -> str {
+    let out = request.clone()
+    let all: Vec<(str, str)> = [(n.clone(), spans.lookup(n) ?? "") for n in sorted_names(spans)]
+    all.sort_by() { a, b => b.1.len().cmp(a.1.len()) }
+    for (name, span) in all {
+        let at: Option<u64> = try out.find(span)
+        if at is .Some(i) { out = "${out[0..i]}{$name}${out[i + span.len()..]}" }
+    }
+    out
+}
+
+pub fn save(e: CacheEntry) -> Result<str, str> needs { sql.Db, store.Place, std.sys.Clock } {
+    let r: Result<str, rpcbin.Fault> = try store.set<CacheEntry>(e)
+    match r { .Ok(sid) => .Ok(sid), .Err(f) => .Err(f.text) }
+}
+
+priv fn knows(e: CacheEntry, request: str) -> bool { let f = fold(request); for x in e.examples { if fold(x.request) == f { return true } }; false }
+
+/// An entry that was used, and its flow ran well.
+pub fn record_hit(f: Found, request: str, question: str, mask: str) needs { sql.Db, store.Place, std.sys.Clock, reflex.trace.Trace, reflex.trace.Asking } {
+    let e = f.entry.clone()
+    e.hits += 1
+    e.r#fails = 0
+    e.last_hit = now_s()
+    e.status = .Active
+    if !knows(e, request) {
+        e.examples.push(example_of(request, question, template_of(request, f.taken.spans), mask, e.signature, f.taken.args, f.taken.spans, store.word(f.r#layer), f.score))
+        // The first is the request that it was made from.
+        while e.examples.len() > MOST_EXAMPLES { let left: Vec<CacheExample> = [e.examples[i].clone() for i in 0..e.examples.len() if i != 1]; e.examples = left }
+    }
+    if save(e) is .Err(why) { reflex.trace.warn("cache", "record hit: $why") }
+}
+
+/// An entry that was used, and its flow was wrong. `stale`: it does not check any more.
+pub fn record_fail(entry: CacheEntry, stale: bool) needs { sql.Db, store.Place, std.sys.Clock, reflex.trace.Trace, reflex.trace.Asking } {
+    let e = entry.clone()
+    e.r#fails += 1
+    e.status = if stale { .Stale } else if e.r#fails >= 3 { .Retired } else { .Suspect }
+    reflex.trace.warn("cache", "entry ${e.sid.clone() ?? ""} is now ${store.word(e.status)} (${e.r#fails} fail(s))")
+    let _ = save(e)
+}
+
+/// The page that was made for what an entry gives.
+pub fn record_page(sid: str, template: str, output_hash: str, tips: str) needs { sql.Db, store.Place, std.sys.Clock } {
+    let found: Option<CacheEntry> = store.find<CacheEntry>(sid) ?? .None
+    if found is .Some(was) {
+        let e = was.clone()
+        e.page_template = template.clone()
+        e.output_hash = output_hash.clone()
+        e.show_tips = tips.clone()
+        let _ = save(e)
+    }
+}
+
+/// What the plan of a run says about its flow.
+pub struct Facts { pub mutating: bool, pub services: Vec<str>, pub output_hash: str }
+
+pub fn plan_facts(run_sid: str) -> Option<Facts> needs { sql.Db, store.Place, reflex.Memory } {
+    let got: Option<(reflex.check.Plan, reflex.compiler.CompiledPlan)> = try { reflex.check.load_plan(reflex.run.load_run(run_sid)?.plan_sid)? }
+    let .Some(p) = got else { return .None }
+    let changes = false
+    for n in p.0.nodes { if n.mutating { changes = true } }
+    .Some(Facts { mutating: changes, services: modules_called([m.method_id.clone() for m in p.0.pinned]), output_hash: sha(std.text.join(["${o.location}=${o.rendered}" for o in p.0.outputs], "\n")) })
+}
+
+/// The task of an entry that could not be used, for a flow that is written anew.
+pub fn norm_of(f: Found, request: str) -> Norm {
+    Norm {
+        task: true, template: template_of(request, f.taken.spans), canonical: f.entry.canonical.clone(), sig: [a.clone() for a in f.entry.signature if f.taken.args.contains(a.name)],
+        args: f.taken.args.clone(), texts: f.taken.spans.clone(),
+    }
+}
+
+/// The name of the flow of an entry.
+pub fn flow_name(ns: str, key: str) -> str {
+    let n = std.text.trim(ns)
+    "${if n.is_empty() { "cache" } else { n }}_${key[0..std.num.min(12, key.len())]}"
+}
+
+/// A flow that just ran well, for the task that it does.
+pub struct Work {
+    pub ns: str,
+    pub persona: str,
+    pub request: str,
+    pub question: str,
+    pub masked: str,
+    pub out: reflex.compose.AskResult,
+    /// An entry that it takes the place of.
+    pub replace: Option<CacheEntry> = .None,
+    pub build_ms: u32 = 0,
+    pub tips: str = "",
+    /// The AI profile, for what is asked later.
+    pub profile: str = "",
+}
+
+/// Makes the entry, or makes it anew. Its id, or why not.
+pub fn keep(w: Work, norm: Norm) -> Result<str, str>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let ns = std.text.trim(w.ns)
+    let .Some(facts) = plan_facts(w.out.run_sid) else { return .Err("the run's plan could not be read") }
+    let flow = reflex.define.flow_anywhere(w.out.flow_sid) catch { rpcbin.Fault { text, .. } => return .Err(text) }
+    let e: CacheEntry = match w.replace { .Some(old) => old.clone(), .None => CacheEntry { cache_key: "", flow_sid: "", status: .Active } }
+    e.ns = ns.clone()
+    e.cache_key = cache_key(ns, norm.canonical, norm.sig)
+    e.canonical = norm.canonical.clone()
+    if e.template.is_empty() { e.template = norm.template.clone() }
+    e.signature = norm.sig.clone()
+    e.r#scope = facts.services.clone()
+    e.persona = w.persona.clone()
+    e.mutating = facts.mutating
+    e.flow_name = flow.name.clone()
+    e.flow_sid = w.out.flow_sid.clone()
+    e.flow = w.out.flow.clone()
+    let page: Option<reflex.compose.Visualization> = match w.out.page { .Some(p) => if p.ok { .Some(p.clone()) } else { .None }, .None => .None }
+    if page is .Some(p) { e.page_template = p.template.clone(); e.show_tips = w.tips.clone() } else if e.output_hash != facts.output_hash { e.page_template = "" }
+    e.output_hash = facts.output_hash.clone()
+    e.status = .Active
+    e.r#fails = 0
+    e.build_cost_usd = w.out.cost_usd
+    e.build_ms = w.build_ms
+    e.profile = w.out.profile.clone()
+    if !knows(e, w.request) { e.examples.push(example_of(w.request, w.question, norm.template, w.masked, norm.sig, norm.args, norm.texts, "compose", 0.0)) }
+    let saved = save(e)
+    if saved is .Ok(sid) { reflex.trace.info("cache", "stored $sid: ${e.canonical} (${sig_line(e.signature)})${if e.mutating { " · mutating" } else { "" }}") }
+    saved
+}

@@ -1,0 +1,129 @@
+/// Which checked flow a request asks for: by its words, or by what is near and then a model that judges.
+namespace reflex.define
+
+/// So many words of its own an ask must have, to answer without a model: `deploy {model}` would take `deploy my website`.
+priv const OWN_WORDS: u64 = 3
+/// From here a flow is near enough for the judge: by its vectors, or by the model that reads both.
+priv const NEAR_DENSE: f32 = 0.70
+priv const NEAR_READ: f32 = 0.5
+
+/// A flow and how near it is, by its best ask.
+pub struct Scored { pub idx: u64, pub score: f32, pub dense: f32 = 0.0, pub ask: str }
+pub fn Scored.near(s: Scored) -> bool { s.dense >= NEAR_DENSE || s.score >= NEAR_READ }
+
+/// `deploy {model_id}` as a sentence.
+priv fn spoken(ask: str) -> str { reflex.cache.filled(ask) { n => "a ${n.replace("_", " ")}" } }
+
+/// The best first. Nothing when it cannot be said: no vectors, or no model to read.
+pub fn scored(request: str, flows: Vec<CheckedFlow>) -> Option<Vec<Scored>>
+    needs { reflex.cache.Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock }
+{
+    let items: Vec<(u64, str, str)> = []
+    for i in 0..flows.len() {
+        for a in flows[i].asks { items.push((i, a.clone(), spoken(a))) }
+        let about = "${std.text.trim(flows[i].title)}. ${std.text.trim(flows[i].description)}"
+        if about.len() > 2 { items.push((i, flows[i].title.clone(), about)) }
+    }
+    if items.is_empty() { return .Some([]) }
+    let r = reflex.cache.rank(request, request, [[x.2.clone()].to_vec() for x in items], [x.2.clone() for x in items])
+    if !r.reranked { return .None }
+    let best: Vec<Option<Scored>> = [Option.None for _ in flows]
+    for x in r.items {
+        let (i, ask, _) = items[x.idx].clone()
+        let s: Scored = best[i].clone() ?? Scored { idx: i, score: x.rerank, ask: ask.clone() }
+        if x.dense > s.dense { s.dense = x.dense }
+        if x.rerank > s.score { s.score = x.rerank; s.ask = ask }
+        best[i] = .Some(s)
+    }
+    let out: Vec<Scored> = []
+    for b in best { if b is .Some(s) { out.push(s.clone()) } }
+    let ten: f32 = 10.0
+    out.sort_by() { a, b => reflex.cache.falling(a.dense + a.score / ten, b.dense + b.score / ten) }
+    .Some(out)
+}
+
+/// The value of an input out of the text that names it.
+priv fn value_for(i: InputDef, span: str) -> Option<std.json.Value> {
+    let t = std.text.trim(i.r#type)
+    while t.ends_with("?") { t = t[0..t.len() - 1].clone() }
+    let list = t.starts_with("[") && t.ends_with("]") && t.len() >= 2
+    if list { t = t[1..t.len() - 1].clone() }
+    let role: str = match t {
+        "int" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" => "count",
+        "number" | "float" | "f64" => "number",
+        "bool" => "flag",
+        _ => "text",
+    }
+    reflex.cache.value_of(role, list, span)
+}
+
+priv fn own_words(ask: str) -> u64 { std.text.split_whitespace(reflex.cache.filled(ask) { _ => " " }).len() }
+
+priv fn input_of(f: Flow, name: str) -> Option<InputDef> { for i in f.inputs { if i.name == name { return .Some(i.clone()) } }; .None }
+
+/// The values of a request that is worded as one of the asks, and that ask. Each value is one word: more of them may have
+/// taken in other words of the request.
+pub fn worded(c: CheckedFlow, f: Flow, request: str) -> Option<(Map<str, std.json.Value>, str)> {
+    let asks = c.asks.clone()
+    asks.sort_by() { a, b => own_words(b).cmp(own_words(a)) }
+    for a in asks {
+        if !reflex.cache.placeholders(a).is_empty() && own_words(a) < OWN_WORDS { continue }
+        let .Some(spans) = reflex.cache.align(a, request) else { continue }
+        let vals: Map<str, std.json.Value> = Map.new()
+        let good = true
+        for (name, span) in spans.entries() {
+            if std.text.split_whitespace(span).len() > 1 { good = false; break }
+            let .Some(i) = input_of(f, name) else { good = false; break }
+            let .Some(v) = value_for(i, span) else { good = false; break }
+            let _ = vals.insert(name.clone(), v)
+        }
+        if good { return .Some((vals, a.clone())) }
+    }
+    .None
+}
+
+/// The inputs that must have a value and have none.
+pub fn open_inputs(f: Flow, bound: Map<str, std.json.Value>) -> Vec<reflex.compose.CheckedInput> {
+    [reflex.compose.CheckedInput { name: i.name.clone(), r#type: i.r#type.clone(), description: i.description.clone() } for i in f.inputs if i.required && std.text.trim(i.r#default).is_empty() && !bound.contains(i.name)]
+}
+
+/// The checked flows that an ask may use here: every service runs, and the limits of the ask allow them.
+pub fn usable(persona: str) -> Vec<CheckedFlow>
+    needs { sql.Db, store.Place, reflex.compose.Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock }
+{
+    let live = reflex.cache.live_modules(persona)
+    let fence = reflex.trace.Asking.ask().fence
+    let out: Vec<CheckedFlow> = []
+    for f in checked_all() {
+        if !f.ok || f.services.is_empty() || (fence.read_only && f.mutating) { continue }
+        let good = true
+        for s in f.services { if !live.contains(s) || (!fence.services.is_empty() && !fence.services.contains(s)) { good = false } }
+        if good { out.push(f.clone()) }
+    }
+    out
+}
+
+/// What would be done with a request. No model writes anything, and nothing is stored.
+pub fn matches(asked: str) -> Vec<CheckedMatch>
+    needs { sql.Db, store.Place, reflex.compose.Ground, reflex.cache.Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock }
+{
+    let request = bare_request(asked)
+    let flows = usable("")
+    let .Some(all) = scored(request, flows) else { return [] }
+    let out: Vec<CheckedMatch> = []
+    for s in all {
+        let c = flows[s.idx].clone()
+        let read: Option<Flow> = try parse_document(.Hflow, c.flow)
+        let hit: Option<(Map<str, std.json.Value>, str)> = match read { .Some(f) => worded(c, f, request), .None => .None }
+        let bound: Map<str, std.json.Value> = match hit { .Some(h) => h.0.clone(), .None => Map.new() }
+        let why: str = match hit {
+            .Some(h) => "worded as \"${h.1}\": served with no model call",
+            .None => if s.near() { "near: the judge (one small model call) decides" } else { "not near (cosine ${std.text.fmt_f32_fixed(s.dense, 2)} < 0.7, score ${std.text.fmt_f32_fixed(s.score, 2)} < 0.5): composed" },
+        }
+        out.push(CheckedMatch {
+            name: c.name.clone(), source: c.source.clone(), score: s.score, dense: s.dense, ask: match hit { .Some(h) => h.1.clone(), .None => s.ask.clone() }, aligned: hit is .Some(_), near: s.near(),
+            inputs: reflex.cache.args_json(bound), r#needs: match read { .Some(f) => [i.name.clone() for i in open_inputs(f, bound)], .None => [] }, why,
+        })
+    }
+    out
+}

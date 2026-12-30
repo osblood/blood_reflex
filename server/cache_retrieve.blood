@@ -1,0 +1,67 @@
+/// What code can say about an entry that looks near: whether its inputs can take the values of a request, and whether the
+/// two say opposite things.
+namespace reflex.cache
+
+priv const SPOKEN: [(str, str); 14] = [
+    ("{int}", "a number"), ("[int]", "some numbers"), ("{float}", "a number"), ("{string}", "a name"), ("[string]", "some names"), ("{duration}", "a duration"), ("{size}", "a size"), ("{date}", "a date"), ("{path}", "a path"), ("{url}", "a url"), ("{email}", "an email address"), ("{host}", "a host"), ("{version}", "a version"), ("{id}", "an id"),
+]
+
+/// The kinds of values as words, for a model that compares sentences.
+pub fn readable(s: str) -> str { let out = s.clone(); for r in SPOKEN { out = out.replace(r.0, r.1) }; out }
+
+/// Whether a literal can be the value of an input. A text takes everything: code cannot tell a name from a job.
+priv fn takes(a: CacheArg, s: Slot) -> bool {
+    if s.list && !a.list { return false }
+    let kind = role_slot(store.word(a.role))
+    kind == s.kind || (s.kind == "int" && kind == "float") || kind == "string"
+}
+
+priv fn assign(k: u64, slots: Vec<Slot>, sig: Vec<CacheArg>, mut used: Vec<bool>) -> bool {
+    if k == slots.len() { return true }
+    for j in 0..sig.len() {
+        if used[j] || !takes(sig[j], slots[k]) { continue }
+        used[j] = true
+        if assign(k + 1, slots, sig, mut used) { return true }
+        used[j] = false
+    }
+    false
+}
+
+/// Whether each literal of a request has an input of its own. An input without a literal is not judged here.
+pub fn fits(sig: Vec<CacheArg>, slots: Vec<Slot>) -> bool {
+    let used: Vec<bool> = Vec.filled(sig.len(), false)
+    slots.len() <= sig.len() && assign(0, slots, sig, mut used)
+}
+
+/// Words that make another task of two requests that are the same otherwise.
+priv const CONTRAST: [(str, str); 52] = [
+    ("failed", "status:failed"), ("failing", "status:failed"), ("failure", "status:failed"), ("running", "status:running"),
+    ("active", "status:running"), ("stopped", "status:stopped"), ("inactive", "status:stopped"), ("succeeded", "status:ok"),
+    ("successful", "status:ok"), ("crashed", "status:failed"), ("broken", "status:failed"), ("succeeded", "status:ok"), ("passed", "status:ok"),
+    ("completed", "status:ok"), ("healthy", "status:ok"), ("unhealthy", "status:bad"), ("pending", "status:pending"),
+    ("cancelled", "status:cancelled"), ("stopped", "status:stopped"), ("open", "status:open"), ("closed", "status:closed"),
+    ("merged", "status:merged"), ("enabled", "status:on"), ("active", "status:on"), ("online", "status:on"), ("disabled", "status:off"),
+    ("inactive", "status:off"), ("offline", "status:off"), ("error", "level:error"), ("warning", "level:warn"), ("delete", "verb:delete"),
+    ("remove", "verb:delete"), ("purge", "verb:delete"), ("drop", "verb:delete"), ("flush", "verb:delete"), ("wipe", "verb:delete"),
+    ("stop", "verb:stop"), ("kill", "verb:stop"), ("cancel", "verb:stop"), ("start", "verb:start"), ("restart", "verb:restart"),
+    ("retry", "verb:retry"), ("create", "verb:create"), ("add", "verb:create"), ("update", "verb:update"), ("send", "verb:send"),
+    ("mail", "verb:send"), ("email", "verb:send"), ("not", "neg"), ("without", "neg"), ("except", "neg"), ("no", "neg"),
+]
+
+priv fn contrasts(s: str, mut out: Set<str>) {
+    let w = words(s)
+    for c in CONTRAST { if w.contains(c.0) { let _ = out.insert(c.1.clone()) } }
+}
+
+/// What one of the two says and the other does not. Empty when they agree.
+pub fn conflict(request: str, e: CacheEntry) -> str {
+    let a: Set<str> = Set.new()
+    contrasts(request, mut a)
+    let b: Set<str> = Set.new()
+    contrasts(e.canonical, mut b)
+    if e.examples.len() > 0 { contrasts(e.examples[0].masked, mut b) }
+    let out: Vec<str> = [x.clone() for x in a.items_view() if !b.contains(x)]
+    for x in b.items_view() { if !a.contains(x) { out.push(x.clone()) } }
+    out.sort()
+    std.text.join(out, ", ")
+}

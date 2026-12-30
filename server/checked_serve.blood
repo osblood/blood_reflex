@@ -1,0 +1,205 @@
+/// Answers an ask with a checked flow, when one does what it asks.
+namespace reflex.define
+
+/// The most that the judge is shown.
+priv const JUDGED: u64 = 3
+
+priv fn judge_prompt(request: str, list: str) -> str { reflex.cache.fill_prompt(PROMPT_JUDGE, [("request", std.text.trim(request)), ("flows", std.text.trim_end(list))]) }
+
+/// A flow as the judge reads it.
+priv fn shown(n: u64, c: CheckedFlow, f: Flow) -> str {
+    let about = reflex.cache.first_signs(std.text.join(std.text.split_whitespace(c.description), " "), 400)
+    let inputs = std.text.join([
+        "${i.name} (${if i.r#type.is_empty() { "string" } else { i.r#type.clone() }}${if i.r#default.is_empty() { ", required" } else { ", default ${i.r#default}" }})${if i.description.is_empty() { "" } else { ": ${i.description}" }}" for i in f.inputs
+    ], "; ")
+    "$n. ${if c.title.is_empty() { c.name.clone() } else { c.title.clone() }} — $about\n   Asked as: ${std.text.join(["\"$a\"" for a in c.asks], "; ")}\n   Inputs: ${if inputs.is_empty() { "none" } else { inputs }}\n"
+}
+
+/// The values that a judge read. Each is a text of the request, never one that it made up.
+priv fn judged_values(v: std.json.Value, f: Flow, request: str) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    let low = std.text.lower(request)
+    let .Some(args) = v.get_view("args") else { return out }
+    let .List { items } = args else { return out }
+    for k in 0..items.len() {
+        let name = reflex.cache.text_at(items[k], "name")
+        let text = std.text.trim(reflex.cache.text_at(items[k], "text"))
+        if text.is_empty() || !low.contains(std.text.lower(text)) { continue }
+        if input_of(f, name) is .Some(i) && value_for(i, text) is .Some(x) { let _ = out.insert(name, x) }
+    }
+    out
+}
+
+/// Which of the near flows the request asks for, and its values. Nothing when it is none of them.
+priv fn judge(mut calls: Vec<reflex.compose.ModelCall>, request: str, flows: Vec<CheckedFlow>, near: Vec<Scored>) -> Result<Option<(Scored, Map<str, std.json.Value>)>, str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.tasks.Tasks }
+{
+    let list = ""
+    let read: Vec<Flow> = []
+    for k in 0..near.len() {
+        let c = flows[near[k].idx].clone()
+        let f = parse_document(.Hflow, c.flow) catch { Misshapen { lines } => return .Err(std.text.join(lines, "; ")) }
+        list.push(shown(k + 1, c, f))
+        read.push(f)
+    }
+    let v: std.json.Value = try {
+        let reply = reflex.compose.chat(mut calls, reflex.models.step_tier(.Cache), "checked judge", judge_prompt(request, list), true)?
+        reflex.compose.json_object("checked judge", reply)?
+    } catch { reflex.compose.Trouble { text } => return .Err(text) }
+    let pick: u64 = match v.get_view("pick") { .Some(p) => p.as_u64() ?? 0, .None => 0 }
+    if pick == 0 || pick > near.len() { return .Ok(.None) }
+    .Ok(.Some((near[pick - 1].clone(), judged_values(v, read[pick - 1], request))))
+}
+
+/// `Forge organisation acme` for an input whose default is `acme` is that default: the judge took the words around it too.
+pub fn trimmed(f: Flow, bound: Map<str, std.json.Value>) -> Map<str, std.json.Value> needs { reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let out = bound.clone()
+    for i in f.inputs {
+        let usual = std.text.trim_bytes(std.text.trim(i.r#default)) { b => b == '\'' || b == '"' }
+        let .Some(v) = out.lookup(i.name) else { continue }
+        let .Some(s) = v.as_str() else { continue }
+        if usual.is_empty() || std.text.split_whitespace(usual).len() != 1 || std.text.split_whitespace(usual)[0] != usual || std.text.trim(s) == usual { continue }
+        for w in std.text.split_whitespace(s) {
+            if bare_word(w) == usual {
+                reflex.trace.info("checked", "input ${i.name}: ${std.text.fmt_quoted(s)} read as its default ${std.text.fmt_quoted(usual)}")
+                let _ = out.insert(i.name.clone(), .Str { value: usual.clone() })
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn of_name(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) || c == '_' || c == '-' || c == '/' || c == '.' }
+
+/// Without the signs around it that are not of a name.
+priv fn bare_word(w: str) -> str {
+    let from = w.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < w.len() {
+        let d = w.decode_char(i)
+        if of_name(d.c) { if i < from { from = i }; end = i + d.len }
+        i += d.len
+    }
+    if from < end { w[from..end].clone() } else { "" }
+}
+
+/// The flow with the values as the defaults of its inputs.
+pub fn with_defaults(f: Flow, bound: Map<str, std.json.Value>) -> str {
+    let d = document_of(f)
+    for k in 0..d.inputs.len() { if bound.lookup(d.inputs[k].name) is .Some(v) { d.inputs[k].r#default = reflex.cache.literal(v); d.inputs[k].required = false } }
+    script_of(.Hflow, d) ?? ""
+}
+
+/// The flow for an ask, its values, and how they were found.
+priv struct Picked { c: CheckedFlow, bound: Map<str, std.json.Value>, how: str, score: f32 = 0.0, ask: str }
+
+priv fn pick_flow(mut calls: Vec<reflex.compose.ModelCall>, request: str, flows: Vec<CheckedFlow>, began: u64) -> Option<Picked>
+    needs { reflex.cache.Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+{
+    for c in flows {
+        let read: Option<Flow> = try parse_document(.Hflow, c.flow)
+        if read is .Some(f) && worded(c, f, request) is .Some(w) { return .Some(Picked { c: c.clone(), bound: w.0, how: "align", ask: w.1 }) }
+    }
+    let .Some(all) = scored(request, flows) else { return .None }
+    let near: Vec<Scored> = [s.clone() for s in all if s.near()]
+    near.truncate(JUDGED)
+    if near.is_empty() { reflex.trace.info("checked", "no checked flow near the ask · ${since(began)} ms"); return .None }
+    match judge(mut calls, request, flows, near) {
+        .Err(e) => { reflex.trace.warn("checked", "judge: $e; composing"); .None },
+        .Ok(j) => match j {
+            .Some(x) => .Some(Picked { c: flows[x.0.idx].clone(), bound: x.1.clone(), how: "judge", score: x.0.score, ask: x.0.ask.clone() }),
+            .None => { reflex.trace.info("checked", "the judge found no checked flow for the ask (near: ${std.text.join([flows[s.idx].name.clone() for s in near], ", ")}) · ${since(began)} ms"); .None },
+        },
+    }
+}
+
+priv fn since(began: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - began) / 1000000 }
+
+/// The answer to an ask from a checked flow. Nothing when none does what it asks, or when it may not: then a flow is written.
+/// `calls`: what the judge took stays there in that case.
+pub fn serve(req: reflex.compose.AskArgs, label: str, wait_ms: u64, mut calls: Vec<reflex.compose.ModelCall>) -> Option<reflex.compose.AskResult>
+    needs { sql.Db, store.Place, reflex.compose.Ground, reflex.cache.Asks, reflex.cache.Held, reflex.models.Models, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, reflex.Folders }
+{
+    if req.checked == Option.Some(false) || req.cache == Option.Some(reflex.compose.CacheMode.Refresh) { return .None }
+    let began = std.sys.Clock.now()
+    let flows = usable(req.persona)
+    if flows.is_empty() { reflex.trace.info("checked", "no checked flow can be served here: each calls a service that is not running or is outside this ask's limits"); return .None }
+    let .Some(p) = pick_flow(mut calls, bare_request(req.request), flows, began) else { return .None }
+    let read: Option<Flow> = try parse_document(.Hflow, p.c.flow)
+    let .Some(f) = read else { return .None }
+    let bound = trimmed(f, p.bound)
+    let open = open_inputs(f, bound)
+    let flow = with_defaults(f, bound)
+    // It must be right here, within the limits of this ask.
+    match reflex.compose.Ground.check(flow) {
+        .Err(e) => { reflex.trace.warn("checked", "${p.c.name}: check: $e; composing"); return .None },
+        .Ok(c) => if !c.valid { reflex.trace.warn("checked", "checked flow ${p.c.name} does not check here: ${error_lines(c, 3, false)}; composing"); return .None },
+    }
+    let inputs = reflex.cache.args_json(bound)
+    let names: Vec<str> = [i.name.clone() for i in open]
+    reflex.trace.emit("checked", "info", "served from checked flow ${p.c.name} (score ${std.text.fmt_f32_fixed(p.score, 2)}, \"${p.ask}\", inputs $inputs by ${p.how}${if names.is_empty() { "" } else { ", needs ${std.text.join(names, ", ")}" }}) · ${since(began)} ms, no draft", flow)
+    let cost = reflex.cache.cost_of(calls)
+    let asked = reflex.trace.Asking.ask().profile
+    let profile: str = if asked.is_empty() { reflex.ai_profile.active() } else { asked }
+    let round = reflex.compose.AskRound {
+        compile: reflex.compose.PersonaResult { persona: req.persona.clone(), request: req.request.clone(), status: .Valid, writer: "checked", flow: flow.clone(), profile: profile.clone(), calls: calls.clone(), cost_usd: cost, trace_id: "" },
+        flow_sid: "",
+    }
+    let out = reflex.compose.AskResult {
+        status: .Done, flow, flow_sid: "", run_sid: "", cost_usd: cost, profile,
+        checked: .Some(reflex.compose.CheckedServe {
+            name: p.c.name.clone(), title: p.c.title.clone(), source: p.c.source.clone(), checked_by: p.c.checked_by.clone(), checked_at: p.c.checked_at, score: p.score, ask: p.ask.clone(), inputs: inputs.clone(), bound_by: p.how.clone(),
+            r#needs: open, match_ms: since(began).to_u32(),
+        }),
+    }
+    calls.clear()
+    if !names.is_empty() && (req.mode != .Compile || (req.runs_next ?? false)) {
+        // The caller asks the person, as when a written flow leaves it open.
+        out.status = .Failed
+        out.error = reflex.compose.unresolved(names)
+        round.compile.status = .Error
+        round.compile.error = out.error.clone()
+    } else if req.mode != .Compile && !run_it(req, label, wait_ms, inputs, p.c.name, mut out, mut round) { return .None }
+    out.rounds.push(round)
+    out.elapsed_ms = since(began).to_u32()
+    .Some(out)
+}
+
+/// Keeps and runs it. False when a flow must be written after all: a flow that only reads failed, so nothing is lost.
+priv fn run_it(req: reflex.compose.AskArgs, label: str, wait_ms: u64, inputs: str, name: str, mut out: reflex.compose.AskResult, mut round: reflex.compose.AskRound) -> bool
+    needs { reflex.cache.Asks, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let sid = match reflex.cache.Asks.keep_flow(out.flow) { .Ok(s) => s.clone(), .Err(e) => { out.status = .Failed; out.error = "the checked flow could not be stored: $e"; return true } }
+    out.flow_sid = sid.clone()
+    round.flow_sid = sid.clone()
+    let reads = req.allow_mutating == Option.Some(false)
+    let r = match reflex.cache.Asks.run_to_end(sid, label, inputs, wait_ms, .None) {
+        .Ok(x) => x.clone(),
+        .Err(e) => {
+            if reads { reflex.trace.warn("checked", "checked flow $name: $e; composing"); return false }
+            out.status = .Failed
+            out.error = e.clone()
+            return true
+        },
+    }
+    out.run_sid = r.run_sid.clone()
+    round.run_sid = r.run_sid.clone()
+    round.run_status = r.status.clone()
+    round.run_error = r.error.clone()
+    if !r.run_sid.is_empty() { if reflex.cache.Asks.outcome(r.run_sid, r.status) is .Ok(o) { out.outcome = .Some(o.0.clone()) } }
+    if r.status == "succeeded" {
+        if req.mode == .Show {
+            out.page = page_of(reflex.run.VisualizeArgs { run_sid: r.run_sid.clone(), request: req.request.clone(), profile: out.profile.clone(), tips: req.show_tips.clone(), templates: req.templates })
+            if out.page is .Some(v) { out.cost_usd += v.cost_usd }
+        }
+        return true
+    }
+    if reads { reflex.trace.warn("checked", "checked flow $name ended ${r.status} with inputs $inputs: ${r.error}; composing"); return false }
+    out.status = .Failed
+    out.error = "The run ended ${r.status}: ${r.error}"
+    true
+}
+
+priv fn page_of(q: reflex.run.VisualizeArgs) -> Option<reflex.compose.Visualization> needs { reflex.cache.Asks } { match reflex.cache.Asks.page(q) { .Ok(v) => .Some(v.clone()), .Err(_) => .None } }

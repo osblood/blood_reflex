@@ -1,0 +1,112 @@
+/// The entries: what is taken from a request, for whom an entry counts, and what is written down.
+namespace reflex.cache
+
+priv fn logs() -> CacheEntry {
+    let e = entry("Show the last {count} log lines of each hero_proc job in {jobs}.", [arg("count", .Count, "int", false), arg("jobs", .Job, "string", true)])
+    e.template = "show the last {count} log lines of the {jobs} jobs"
+    e
+}
+priv fn vals(list: Vec<(str, str)>) -> Map<str, std.json.Value> { let m: Map<str, std.json.Value> = Map.new(); for (n, v) in list { let _ = m.insert(n.clone(), json(v)) }; m }
+priv fn value_in(m: Map<str, std.json.Value>, name: str) -> str { told(m.lookup(name)) }
+
+test "a wording that is known is read in code" {
+    let r = "show the last 7 log lines of the backup jobs"
+    let .Some(got) = extract_code(logs(), r, slots(r)) else { assert false; return }
+    assert got.how == "align" && value_in(got.args, "count") == "7" && value_in(got.args, "jobs") == r#"["backup"]"#
+    // The word of a state is no name of a job.
+    let other = "show the last 7 log lines of the failed jobs"
+    assert extract_code(logs(), other, slots(other)) is .None
+}
+
+test "values are bound to the arguments, or refused" {
+    let sig = logs().signature
+    let .Ok(b) = bind(sig, vals([("jobs", "\"sync\"")])) else { assert false; return }
+    assert value_in(b, "jobs") == r#"["sync"]"# && !b.contains("count")
+    assert bind(sig, vals([("jobs", "\"sync\""), ("other", "1")])) is .Err(_)
+    assert bind(sig, vals([("count", "5")])) is .Err(_)
+}
+
+test "a value that the flow has written in is no argument too many" {
+    let e = logs()
+    e.flow = "svcs = hero_router.services.service_list()"
+    let kept = without_constants(e, vals([("service", "\"hero_router\""), ("jobs", "\"sync\"")]))
+    assert !kept.contains("service") && bind(e.signature, kept) is .Ok(_)
+    assert bind(e.signature, without_constants(e, vals([("jobs", "\"sync\""), ("other", "\"hero_db\"")]))) is .Err(_)
+}
+
+test "a new wording becomes a template" {
+    let spans: Map<str, str> = Map.new()
+    let _ = spans.insert("count", "9")
+    let _ = spans.insert("jobs", "sync")
+    assert template_of("give me 9 lines of log for sync", spans) == "give me {count} lines of log for {jobs}"
+}
+
+test "a flow with the day of its making in it holds for that day" {
+    assert day_of(0) == "1970-01-01" && day_of(951782400) == "2000-02-29" && day_of(1795003200) == "2026-11-18"
+    let e = logs()
+    let made = CacheExample { request: "", template: "", r#layer: "compose", at: 1795003200 }
+    e.flow = "cutoff = int(timestamp('2026-11-18T00:00:00Z')) - duration / 1000"
+    e.examples = [made.clone()]
+    assert pinned_day(e) == "2026-11-18"
+    // The start of a time that was counted back from that day.
+    e.flow = "cutoff = int(timestamp('2026-10-19T00:00:00Z'))"
+    made.request = "open issues from the last 30 days"
+    e.examples = [made.clone()]
+    assert pinned_day(e) == "2026-11-18"
+    // A day that the person named is not ours.
+    for r in ["open issues since 19 October", "open issues since Oct 19th", "open issues since the 19th of october", "open issues since 2026-10-19"] {
+        made.request = r.clone()
+        e.examples = [made.clone()]
+        assert pinned_day(e) == ""
+    }
+    made.request = "the 19 open issues in november"
+    e.examples = [made.clone()]
+    assert pinned_day(e) == "2026-11-18"
+}
+
+test "an ask with limits has a namespace of its own" {
+    let open = reflex.trace.Fence {}
+    let reads = reflex.trace.Fence { read_only: true }
+    let agent = reflex.trace.Fence { read_only: true, services: ["hero_proc", "hero_db"], methods: [["hero_proc/jobs/service_status", "hero_db/kvs/database_list"]] }
+    let same = reflex.trace.Fence { read_only: true, services: ["hero_db", "hero_proc"], methods: [["hero_db/kvs/database_list", "hero_proc/jobs/service_status"]] }
+    let writer = agent.clone()
+    writer.read_only = false
+    assert fenced_ns("", open) == "" && fenced_ns(" t ", open) == "t"
+    let all: Vec<str> = [fenced_ns("", open), fenced_ns("", reads), fenced_ns("", agent), fenced_ns("", writer)]
+    assert once(all).len() == 4 && all[1].starts_with("fence_")
+    assert fenced_ns("", agent) == fenced_ns("", same) && fenced_ns("t", agent).starts_with("t_fence_")
+    // The text that Rust hashes too, so its rows are found.
+    assert fenced_ns("", reads) == "fence_${sha("[true,[],[]]")[0..12]}"
+}
+
+priv fn asked(ns: str, status: CacheStatus) -> CacheEntry {
+    let e = entry("list services", [])
+    e.ns = ns.clone()
+    e.status = status
+    e.examples = [CacheExample { request: "list the services which are down", question: .Some("Which services are down?"), template: "" }]
+    e
+}
+
+test "the same question finds its entry" {
+    let ask = "  which SERVICES are down ?"
+    let r = "list the services that are down"
+    let all: Vec<CacheEntry> = [asked("", .Active)]
+    assert by_question(all, "", ask, r) is .Some(_)
+    // The same question, and then something else.
+    assert by_question(all, "", ask, "show the logs of hero_router") is .None
+    assert by_question(all, "", "Which services are up?", r) is .None && by_question(all, "", "  ", r) is .None
+    for s in [CacheStatus.Suspect, CacheStatus.Stale, CacheStatus.Retired] { assert by_question([asked("", s)], "", ask, r) is .None }
+    let own = fenced_ns("", reflex.trace.Fence { read_only: true })
+    assert by_question(all, own, ask, r) is .None && by_question([asked(own, .Active)], "", ask, r) is .None && by_question([asked(own, .Active)], own, ask, r) is .Some(_)
+}
+
+test "what is counted" {
+    let none = stats_of([], "")
+    // Rust answers -0.0 for none.
+    assert std.json.encode(none).contains("\"saved_usd\":-0.0")
+    let a = asked("", .Active)
+    a.hits = 2
+    a.build_cost_usd = 0.5
+    let s = stats_of([a.clone(), asked("", .Stale)], "")
+    assert s.entries == 2 && s.active == 1 && s.stale == 1 && s.hits == 2 && s.examples == 2 && s.saved_usd == 1.0
+}

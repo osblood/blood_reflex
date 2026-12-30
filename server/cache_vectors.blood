@@ -1,0 +1,180 @@
+/// The vectors of the entries, for requests that mean the same in other words. They lie in our own database as the Rust
+/// service writes them: one row for an entry, each vector as whole numbers of 8 bits with one scale. What is searched is in
+/// memory, and every vector is compared: there are only some thousands.
+namespace reflex.cache
+
+/// One stored row. The names of the fields are those of the Rust service.
+@derive(store.Obin)
+pub struct VectorRow {
+    pub entry_sid: str = "",
+    pub index: str = "",
+    pub dim: i64 = 0,
+    pub scales: Vec<f64> = [],
+    /// base64, one vector after the other
+    pub codes: str = "",
+}
+
+/// The vectors of one namespace, for one model.
+pub struct Partition { pub dim: u64, priv codes: Vec<i8> = [], priv scales: Vec<f32> = [], priv owner: Vec<u64> = [], priv sids: Vec<str> = [] }
+
+pub fn Partition.rows(p: Partition) -> u64 { p.scales.len() }
+
+pub fn index_name(ns: str, model: str, dim: u64) -> str { "reflex_cache_${sha("$ns\n$model\n$dim")[0..12]}" }
+
+priv fn row_key(idx: str, sid: str) -> str { "osiskv:hero_reflex:cache:vectors:$idx/$sid" }
+
+/// As long as one, in whole numbers from -127 to 127, and what one of those is worth.
+pub fn quantize(v: Vec<f32>) -> (Vec<i8>, f32) {
+    let sum: f32 = 0.0
+    let most: f32 = 0.0
+    for x in v { sum += x * x; let a = if x < 0.0 { -x } else { x }; if a > most { most = a } }
+    let n = std.f32.sqrt(sum)
+    if !(n > 0.0) || !(most > 0.0) || n - n != 0.0 { return ([0 for _ in v], 0.0) }
+    let steps: f32 = 127.0
+    let scale = most / n / steps
+    ([std.num.clamp(std.f32.round((x / n) / scale), -steps, steps).to_i8() for x in v], scale)
+}
+
+pub fn Partition.add(mut p: Partition, sid: str, codes: Vec<i8>, scales: Vec<f32>) {
+    if p.dim == 0 || scales.is_empty() || codes.len() != scales.len() * p.dim { return () }
+    let o = p.sids.len()
+    p.sids.push(sid.clone())
+    for c in codes { p.codes.push(c) }
+    for s in scales { p.scales.push(s); p.owner.push(o) }
+}
+
+pub fn Partition.drop_entry(mut p: Partition, sid: str) {
+    let o: u64 = 0
+    while o < p.sids.len() && p.sids[o] != sid { o += 1 }
+    if o == p.sids.len() { return () }
+    let w: u64 = 0
+    for r in 0..p.scales.len() {
+        let own = p.owner[r]
+        if own == o { continue }
+        if w != r {
+            for i in 0..p.dim { p.codes[w * p.dim + i] = p.codes[r * p.dim + i] }
+            p.scales[w] = p.scales[r]
+        }
+        p.owner[w] = if own > o { own - 1 } else { own }
+        w += 1
+    }
+    p.codes.truncate(w * p.dim)
+    p.scales.truncate(w)
+    p.owner.truncate(w)
+    let left: Vec<str> = []
+    for i in 0..p.sids.len() { if i != o { left.push(p.sids[i].clone()) } }
+    p.sids = left
+}
+
+/// The entries nearest to any of the queries, the best first.
+pub fn Partition.nearest(p: Partition, queries: Vec<Vec<f32>>, most: u64) -> Vec<(str, f32)> {
+    let best: Vec<Option<f32>> = [Option.None for _ in p.sids]
+    for q in queries {
+        if p.dim == 0 || q.len() != p.dim { continue }
+        let (qc, qs) = quantize(q)
+        for r in 0..p.scales.len() {
+            let sum: i32 = 0
+            let at = r * p.dim
+            for i in 0..p.dim { sum += p.codes[at + i].to_i32() * qc[i].to_i32() }
+            let s = sum.to_f32() * qs * p.scales[r]
+            let o = p.owner[r]
+            if (match best[o] { .Some(b) => s > b, .None => true }) { best[o] = .Some(s) }
+        }
+    }
+    let out: Vec<(str, f32)> = []
+    for o in 0..best.len() { if best[o] is .Some(s) { out.push((p.sids[o].clone(), s)) } }
+    out.sort_by() { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { std.text.cmp(a.0, b.0) } }
+    out.truncate(most)
+    out
+}
+
+pub fn row_with(sid: str, idx: str, dim: u64, codes: Vec<i8>, scales: Vec<f32>) -> VectorRow {
+    let bytes: Vec<u8> = [(c.to_i32() & 255).to_u8() for c in codes]
+    VectorRow { entry_sid: sid.clone(), index: idx.clone(), dim: dim.to_i64(), scales: [s.to_f64() for s in scales], codes: std.enc.base64_str(bytes.view_of(), .Standard) }
+}
+
+/// Its vectors. Nothing when the sizes do not fit each other.
+pub fn VectorRow.vectors(v: VectorRow) -> Option<(Vec<i8>, Vec<f32>)> {
+    let b: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(v.codes).view_of(), .Standard)
+    let .Some(bytes) = b else { return .None }
+    if v.dim <= 0 || bytes.len() != v.scales.len() * v.dim.to_u64() { return .None }
+    .Some(([(if x > 127 { x.to_i32() - 256 } else { x.to_i32() }).to_i8() for x in bytes], [s.to_f32() for s in v.scales]))
+}
+
+@derive(sql.Row)
+priv struct Raw { value: Vec<u8> }
+
+priv fn rows_of_index(idx: str) -> Vec<VectorRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let from = row_key(idx, "")
+    // `0` comes after `/`.
+    let end = "${from[0..from.len() - 1]}0"
+    let raw: Vec<Raw> = sql"SELECT value FROM osis_kv WHERE db = 0 AND key >= $from AND key < $end ORDER BY key".query_as<Raw>() catch { e => fail store.broken(e) }
+    let out: Vec<VectorRow> = []
+    for r in raw { let v: Option<VectorRow> = try store.row_of<VectorRow>(r.value); if v is .Some(x) { out.push(x) } }
+    out
+}
+
+/// Brings the vectors of a namespace into memory when they are not there.
+priv fn load_part(idx: str, dim: u64) needs { sql.Db, Held, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } fails { rpcbin.Fault } {
+    if Held.rows_in(idx) is .Some(_) { return () }
+    let p = Partition { dim }
+    for v in rows_of_index(idx)? {
+        match v.vectors() {
+            .Some(x) => if v.dim.to_u64() == dim { p.add(v.entry_sid, x.0, x.1) },
+            .None => reflex.trace.warn("cache", "cache.vectors: ${v.entry_sid}: vector sizes do not match"),
+        }
+    }
+    Held.keep_part(idx, p)
+}
+
+/// More vectors for an entry. How many came in.
+pub fn add_vectors(ns: str, model: str, dim: u64, sid: str, vectors: Vec<Vec<f32>>) -> u64 needs { sql.Db, Held } fails { rpcbin.Fault } {
+    let fresh: Vec<Vec<f32>> = [v.clone() for v in vectors if v.len() == dim]
+    if fresh.is_empty() || dim == 0 || sid.is_empty() { return 0 }
+    let idx = index_name(ns, model, dim)
+    let key = row_key(idx, sid)
+    let codes: Vec<i8> = []
+    let scales: Vec<f32> = []
+    let there = store.read_key(key) catch { e => fail store.broken(e) }
+    if there is .Some(b) {
+        let v: Option<VectorRow> = try store.row_of<VectorRow>(b)
+        if v is .Some(x) && x.vectors() is .Some(old) { codes = old.0; scales = old.1 }
+    }
+    for v in fresh { let (c, s) = quantize(v); for x in c { codes.push(x) }; scales.push(s) }
+    store.write_key(key, store.row_bytes(row_with(sid, idx, dim, codes, scales))) catch { e => fail store.broken(e) }
+    Held.replace(idx, sid, codes, scales)
+    fresh.len()
+}
+
+pub fn nearest_entries(ns: str, model: str, dim: u64, queries: Vec<Vec<f32>>, most: u64) -> Vec<(str, f32)>
+    needs { sql.Db, Held, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } fails { rpcbin.Fault }
+{
+    if queries.is_empty() || dim == 0 || most == 0 { return [] }
+    let idx = index_name(ns, model, dim)
+    load_part(idx, dim)?
+    Held.nearest(idx, queries, most)
+}
+
+pub fn count_vectors(ns: str, model: str, dim: u64) -> u64 needs { sql.Db, Held, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } fails { rpcbin.Fault } {
+    let idx = index_name(ns, model, dim)
+    load_part(idx, dim)?
+    Held.rows_in(idx) ?? 0
+}
+
+pub fn drop_vectors(ns: str, model: str, dim: u64, sid: str) needs { sql.Db, Held } fails { rpcbin.Fault } {
+    if dim == 0 { return () }
+    let idx = index_name(ns, model, dim)
+    let key = row_key(idx, sid)
+    let _ = sql"DELETE FROM osis_kv WHERE db = 0 AND key = $key".exec() catch { e => fail store.broken(e) }
+    Held.replace(idx, sid, [], [])
+}
+
+/// All of a namespace.
+pub fn drop_all_vectors(ns: str, model: str, dim: u64) needs { sql.Db, Held } fails { rpcbin.Fault } {
+    if dim == 0 { return () }
+    let idx = index_name(ns, model, dim)
+    let from = row_key(idx, "")
+    let end = "${from[0..from.len() - 1]}0"
+    let _ = sql"DELETE FROM osis_kv WHERE db = 0 AND key >= $from AND key < $end".exec() catch { e => fail store.broken(e) }
+    Held.forget(idx)
+}

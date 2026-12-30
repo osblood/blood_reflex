@@ -1,0 +1,76 @@
+/// The answers of a model about a request, and what the learner makes of them.
+namespace reflex.cache
+
+test "a prompt is filled with the values as they are" {
+    assert fill_prompt("R: {{request}}\nF: {{flow}}\nkeep {{other}} {{", [("request", "x {{flow}} y"), ("flow", "FLOW")]) == "R: x {{flow}} y\nF: FLOW\nkeep {{other}} {{"
+}
+
+test "a good answer gets our names and types" {
+    let n = norm_in("Show me the last 50 log lines of the sync and mail jobs", json(r#"{"kind":"task","template":"Show me the last {n} log lines of the {which} jobs","canonical":"Show the last {n} log lines of each hero_proc job in {which}.","args":[{"name":"which","role":"job","list":true,"text":"sync and mail","value":["sync","mail"]},{"name":"n","role":"count","list":false,"text":"50","value":"50"}]}"#))
+    assert n.why == "" && n.task && n.template == "Show me the last {count} log lines of the {jobs} jobs"
+    assert [a.name.clone() for a in n.sig] == ["count", "jobs"] && told(n.args.lookup("count")) == "50" && told(n.args.lookup("jobs")) == r#"["sync","mail"]"#
+    assert substitute(n.canonical, n.texts) == "Show the last 50 log lines of each hero_proc job in sync and mail."
+}
+
+test "a value that is named twice is one argument" {
+    let r = "how many issues did mik-tf open in hero_agent, and which of mik-tf's issues has the most comments"
+    let n = norm_in(r, json(r#"{"kind":"task","template":"how many issues did {user} open in {repo}, and which of {user}'s issues has the most comments","canonical":"Count the issues opened by {user} in {repo} and name the most-commented one.","args":[{"name":"user","role":"user","list":false,"text":"mik-tf","value":"mik-tf"},{"name":"repo","role":"repo","list":false,"text":"hero_agent","value":"hero_agent"}]}"#))
+    assert n.why == "" && n.task && told(n.args.lookup("user")) == r#""mik-tf""# && align(n.template, r) is .Some(_)
+}
+
+priv fn since(canonical: str) -> Norm {
+    norm_in("list open issues in hero_agent opened since 2026-10-19 (today is 2026-11-18)", json(r#"{"kind":"task","template":"list open issues in {repo} opened since {date} (today is {date_2})","canonical":"CANONICAL","args":[{"name":"repo","role":"repo","list":false,"text":"hero_agent","value":"hero_agent"},{"name":"date","role":"date","list":false,"text":"2026-10-19","value":"2026-10-19"},{"name":"date_2","role":"date","list":false,"text":"2026-11-18","value":"2026-11-18"}]}"#.replace("CANONICAL", canonical)))
+}
+
+test "the general form may leave out what sets the scene" {
+    let n = since("List the open issues in {repo} opened since {date}.")
+    assert n.why == "" && n.task && n.sig.len() == 3
+    assert !since("List the open issues in {repo} by {user}.").task && !since("List the open issues.").task
+}
+
+test "a value that was made up, or a word that was dropped, is refused" {
+    let r = "restart the backup job"
+    assert !norm_in(r, json(r#"{"kind":"task","template":"restart the {job} job","canonical":"Restart the hero_proc job {job}.","args":[{"name":"job","role":"job","list":false,"text":"sync","value":"sync"}]}"#)).task
+    let n = norm_in(r, json(r#"{"kind":"task","template":"restart {job}","canonical":"Restart the hero_proc job {job}.","args":[{"name":"job","role":"job","list":false,"text":"backup","value":"backup"}]}"#))
+    assert !n.task && n.why.contains("round trip")
+}
+
+test "the name of one for a list is made right" {
+    let n = norm_in("List the branches of the repos hero_proc and hero_reflex.", json(r#"{"kind":"task","template":"List the branches of the repos {repos}.","canonical":"List the git branches of each repo in {repo}.","args":[{"name":"repos","role":"repo","list":true,"text":"hero_proc and hero_reflex","value":["hero_proc","hero_reflex"]}]}"#))
+    assert n.why == "" && n.task && n.canonical == "List the git branches of each repo in {repos}."
+}
+
+test "every argument must be an input of the main flow" {
+    let flow = "flow a \"t\"\ninput user: string = 'mik-tf'\nx = 1\n"
+    assert declares_inputs(flow, ["user"]) && !declares_inputs(flow, ["user", "path"]) && declares_inputs(flow, [])
+    let sub = "flow a \"t\"\ninput user: string\nflow h \"h\"\ninput path: string\n"
+    assert declares_inputs(sub, ["user"]) && !declares_inputs(sub, ["user", "path"])
+}
+
+priv fn norm_with(template: str, canonical: str, sig: Vec<CacheArg>, given: Vec<(str, str)>) -> Norm { let n = no_task(""); n.task = true; n.template = template.clone(); n.canonical = canonical.clone(); n.sig = sig.clone(); for (k, v) in given { let _ = n.args.insert(k.clone(), json(v)) }; n }
+
+test "a value that the flow has in pieces becomes two arguments" {
+    let flow = "flow a \"t\"\nx = f(owner='lhumina_code', repo='hero_reflex', n=5)\n"
+    let repo = arg("repo", .Repo, "string", false)
+    let whole = "\"lhumina_code/hero_reflex\""
+    let n = norm_with("rank the {count} commenters of {repo}", "top {count} commenters of {repo}", [arg("count", .Count, "int", false), repo.clone()], [("count", "5"), ("repo", whole.clone())])
+    split_pieces(mut n, flow)
+    assert n.template == "rank the {count} commenters of {user}/{repo}" && n.canonical == "top {count} commenters of {user}/{repo}"
+    assert [a.name.clone() for a in n.sig] == ["count", "user", "repo"] && told(n.args.lookup("user")) == "\"lhumina_code\"" && told(n.args.lookup("repo")) == "\"hero_reflex\""
+    // The flow has it whole: one argument.
+    let m = norm_with("{repo}", "", [repo.clone()], [("repo", whole.clone())])
+    split_pieces(mut m, "flow a \"t\"\nx = f(path='lhumina_code/hero_reflex')\n")
+    assert m.template == "{repo}" && m.sig.len() == 1
+    // An argument has the owner already.
+    let o = norm_with("open issues in {repo} by non-members of {org}", "", [repo.clone(), arg("org", .Name, "string", false)], [("repo", whole.clone()), ("org", "\"lhumina_code\"")])
+    split_pieces(mut o, flow)
+    assert o.template == "open issues in {org}/{repo} by non-members of {org}" && o.sig.len() == 2
+}
+
+test "a secret is in no text that is embedded" {
+    let key = arg("key", .Text, "string", false)
+    key.secret = true
+    let n = norm_with("", "Log in with {key}.", [key], [])
+    let _ = n.texts.insert("key", "test-word-1")
+    for t in texts_of(n, "log in with test-word-1", "") { assert !t.contains("test-word-1") }
+}

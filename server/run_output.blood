@@ -1,0 +1,45 @@
+/// What a finished run gives back, with its types.
+namespace reflex.run
+
+/// The types of these outputs, written out for a reader: a name and its type, then every named type they use.
+pub fn schema_of(outputs: Vec<(str, flow_types.TypeRef)>, told: Vec<(str, str)>, g: flow_types.TypeGraph) -> str {
+    let o = "outputs = {\n"
+    let named: Vec<str> = []
+    for (name, ty) in outputs {
+        o.push("  $name: ${g.render(ty)}")
+        for (n, d) in told { if n == name { if !d.is_empty() { o.push("  # $d") }; break } }
+        o.push("\n")
+        for id in g.closure(ty.id) { if !flow_types.is_builtin(id) && g.contains(id) && !named.contains(id) { named.push(id.clone()) } }
+    }
+    o.push("}")
+    named.sort()
+    // Lists, maps and records without a name are spelled out where they are used.
+    for id in named { if !id.starts_with("[") && !id.starts_with("{") && !id.contains("#") { o.push("\n\n"); o.push(flow_types.render_def(g, id, true)) } }
+    o
+}
+
+/// The types of the outputs of a run, without a value.
+pub fn output_schema(r: Run) -> str needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
+    let (_, plan) = reflex.check.load_plan(r.plan_sid)?
+    let f: Option<reflex.define.Flow> = try reflex.define.flow_anywhere(r.flow_sid)
+    let told: Vec<(str, str)> = match f { .Some(x) => [(o.name.clone(), o.description.clone()) for o in x.outputs], .None => [] }
+    schema_of([(o.name.clone(), o.expr.result.clone()) for o in plan.outputs], told, plan.types)
+}
+
+/// The outputs of a run as a JSON object. What is not one gets the name `output`.
+pub fn output_value(r: Run) -> std.json.Value needs { std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    if r.outputs.ref.is_empty() { return empty_object() }
+    let sid: str = r.sid.clone() ?? ""
+    let .Some((text, _)) = payload_text(sid, r.outputs.ref) else { fail reflex.missing("run $sid: no output payload") }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail store.refused("run $sid: output is not JSON") }
+    if v.is_object() { return v }
+    let o = std.json.object()
+    o.push("output", v)
+    o.finish()
+}
+
+test "the types of outputs are written out" {
+    let g = flow_types.TypeGraph.with_builtins()
+    let list = g.list_of(flow_types.TypeRef.string())
+    assert schema_of([("names", list), ("n", flow_types.TypeRef.int())], [("n", "how many")], g) == "outputs = {\n  names: [string]\n  n: int  # how many\n}"
+}

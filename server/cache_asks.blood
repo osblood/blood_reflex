@@ -1,0 +1,22 @@
+/// What an ask does with a flow that is there: keep it, run it, and show what came out. `reflex.compose` makes the layer.
+namespace reflex.cache
+
+/// A run that is over, or that was not waited for any longer. `status` is a word: `succeeded`, `failed`, `timeout`, …
+/// Without a `run_sid` the flow did not check, and nothing ran. `r#class`: what kind of error ended it.
+pub struct RunEnd { pub run_sid: str, pub status: str, pub error: str = "", pub r#class: str = "" }
+
+pub service Asks {
+    /// Stores a flow in hflow. Its id, or why not.
+    fn keep_flow(flow: str) -> Result<str, str>
+    /// Starts it and waits, at most so long. `inputs` is JSON.
+    fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<RunEnd, str>
+    /// What the run did, and whether its answer is empty because a filter dropped all it was given.
+    fn outcome(run_sid: str, status: str) -> Result<(reflex.compose.AskOutcome, bool), str>
+    /// The flow that ran, and what a judge sees of what it gave.
+    fn gave(run_sid: str) -> Result<(str, str), str>
+    /// The types of what it gave.
+    fn types(run_sid: str) -> Option<str>
+    /// A page without a model: a template that is there, filled with what the run gave. Nothing when it does not fit.
+    fn fill(run_sid: str, request: str, template: str) -> Option<reflex.compose.Visualization>
+    fn page(req: reflex.run.VisualizeArgs) -> Result<reflex.compose.Visualization, str>
+}

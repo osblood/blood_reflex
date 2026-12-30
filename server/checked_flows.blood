@@ -1,0 +1,91 @@
+/// Flows of which a person said that they do their task right, and those that come with this service. An ask is answered by
+/// one of these when it can be. What was found to be wrong stays as a row too, so that no copy of it is used again.
+namespace reflex.define
+
+/// Comes with this service.
+priv struct Library { flow: str, asks: Vec<str>, mutating: bool }
+
+/// A text as a block in hflow, below a step.
+priv fn text_block(text: str) -> str {
+    let out = "\"\"\"\n"
+    for l in text.lines() { if !std.text.trim(l).is_empty() { out.push("    "); out.push(l) }; out.push("\n") }
+    out.push("    \"\"\"")
+    out
+}
+
+priv fn library() -> Vec<Library> {
+    [Library {
+        flow: DEPLOY.replace("@ENGINE@", text_block(DEPLOY_ENGINE)),
+        asks: ["deploy an AI model", "deploy the AI model {model}", "deploy {model}", "deploy {model} on a GPU", "run the model {model} on a GPU machine", "rent a GPU machine and serve {model}", "host the LLM {model} for me", "start my own AI model", "I want to run {model}"],
+        mutating: true,
+    }]
+}
+
+priv fn library_flows() -> Vec<CheckedFlow> {
+    let out: Vec<CheckedFlow> = []
+    for l in library() {
+        let read: Option<Flow> = try parse_document(.Hflow, l.flow)
+        let .Some(f) = read else { continue }
+        out.push(CheckedFlow {
+            name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), asks: l.asks.clone(), flow: l.flow.clone(), flow_hash: hash_of_flow(f), services: services_of(f), mutating: l.mutating,
+            ok: true, checked_by: "hero_reflex", note: "shipped with hero_reflex", source: "library", r#from: "library",
+        })
+    }
+    out
+}
+
+/// The services that a flow and its sub-flows call, in order.
+pub fn services_of(f: Flow) -> Vec<str> {
+    let calls: Vec<str> = [s.call.clone() for s in f.steps if !s.call.is_empty()]
+    for d in f.subflows ?? [] { for s in d.steps { if !s.call.is_empty() { calls.push(s.call.clone()) } } }
+    let out: Vec<str> = []
+    for c in calls { let s = c.split("/")[0].clone(); if !out.contains(s) { out.push(s) } }
+    out.sort()
+    out
+}
+
+/// The same for all copies of a flow, also under another name.
+pub fn hash_of_flow(f: Flow) -> str {
+    let d = document_of(f)
+    d.name = ""
+    d.layout = []
+    d.revision = 0
+    d.last_plan = ""
+    d.author = ""
+    reflex.cache.sha(script_of(.Hflow, d) ?? "")
+}
+
+/// Nothing when the text is no flow.
+pub fn hash_of_text(flow: str) -> Option<str> { let f: Option<Flow> = try parse_document(.Hflow, flow); match f { .Some(x) => .Some(hash_of_flow(x)), .None => .None } }
+
+priv const THE_REQUEST: str = "\nThe request: "
+
+/// What was asked, without what a caller put before it.
+pub fn bare_request(request: str) -> str {
+    let at: Option<u64> = try std.text.rfind(request, THE_REQUEST)
+    match at { .Some(i) => std.text.trim(request[i + THE_REQUEST.len()..]), .None => std.text.trim(request) }
+}
+
+/// The stored ones, and then ours that no stored one has the name of.
+pub fn checked_all() -> Vec<CheckedFlow> needs { sql.Db, store.Place } {
+    let stored: Option<Vec<CheckedFlow>> = try store.all<CheckedFlow>()
+    let out: Vec<CheckedFlow> = stored ?? []
+    let names: Vec<str> = [f.name.clone() for f in out]
+    for f in library_flows() { if !names.contains(f.name) { out.push(f.clone()) } }
+    out
+}
+
+/// By what a flow that was found to be wrong is known.
+pub struct Wrong { pub hashes: Set<str>, pub origins: Set<str>, pub names: Set<str> }
+
+pub fn Wrong.of(rows: Vec<CheckedFlow>) -> Wrong {
+    let w = Wrong { hashes: Set.new(), origins: Set.new(), names: Set.new() }
+    for r in rows { if !r.ok { let _ = w.hashes.insert(r.flow_hash.clone()); let _ = w.origins.insert(r.r#from.clone()); let _ = w.names.insert(r.name.clone()) } }
+    w
+}
+
+/// `hash`: "" when it is not known.
+pub fn Wrong.has(w: Wrong, hash: str, origin: str) -> bool { (!hash.is_empty() && w.hashes.contains(hash)) || w.origins.contains(origin) }
+
+/// The newest first, and ours last.
+pub fn checked_list() -> Vec<CheckedFlow> needs { sql.Db, store.Place } { let all = checked_all(); all.sort_by() { a, b => b.checked_at.cmp(a.checked_at) }; all }

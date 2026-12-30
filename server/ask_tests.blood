@@ -1,0 +1,138 @@
+/// An ask with made-up models, services and runs; and what is said about a run.
+namespace reflex.compose
+
+priv fn json(t: str) -> std.json.Value { std.json.Value.parse(t) ?? std.json.Value.Null }
+priv fn ended_as(status: str, changed: bool) -> AskOutcome { AskOutcome { run_status: status.clone(), changed } }
+priv fn failed_on(steps: Vec<(str, str)>) -> AskOutcome {
+    AskOutcome { run_status: "failed", failed_steps: [StepFailure { step_id: "s", state: a.clone(), method_id: "hero_proc/jobs/service_list_full", r#class: b.clone() } for (a, b) in steps] }
+}
+
+test "what may have changed something" {
+    for s in [reflex.run.StepState.Succeeded, reflex.run.StepState.Unknown, reflex.run.StepState.Running, reflex.run.StepState.Pending, reflex.run.StepState.Ready] { assert may_have_changed(s, true, false) }
+    assert may_have_changed(.Running, false, true) && may_have_changed(.Succeeded, false, true) && may_have_changed(.Unknown, false, true) && may_have_changed(.Cancelled, false, true)
+    assert !may_have_changed(.Pending, false, false) && !may_have_changed(.Cancelled, false, false) && !may_have_changed(.Skipped, true, false) && !may_have_changed(.Failed, false, true)
+}
+
+test "when no other flow may follow" {
+    assert no_correction(ended_as("unknown", false)) is .Some(_) && no_correction(ended_as("timeout", false)) is .Some(_)
+    assert no_correction(ended_as("failed", true)) is .Some(_) && no_correction(ended_as("succeeded", true)) is .Some(_)
+    assert no_correction(ended_as("failed", false)) is .None && no_correction(ended_as("succeeded", false)) is .None
+    assert held_by(.Err("store down")) is .Some(_) && held_by(.Ok(ended_as("failed", false))) is .None && held_by(.Ok(ended_as("failed", true))) is .Some(_)
+    assert (no_correction(failed_on([("failed", "contract"), ("cancelled", "")])) ?? "").contains("hero_proc/jobs/service_list_full")
+    assert no_correction(failed_on([("failed", "contract"), ("failed", "application")])) is .None && no_correction(failed_on([("failed", "cel")])) is .None
+}
+
+test "an answer that is empty somewhere" {
+    for t in ["{\"issues\": [], \"count\": 0, \"complete\": true}", "{\"count\": 0, \"matches\": [], \"since\": 1793404800}", "{\"outsiders\": [], \"members\": 60}"] { assert answer_is_empty(json(t)) }
+    for t in ["{\"issues\": [{\"n\": 7}], \"count\": 1}", "{\"done\": true}", "{}", "{\"text\": \"\"}"] { assert !answer_is_empty(json(t)) }
+}
+
+test "a step is told by its sizes" {
+    assert sized(json("[1, 2, 3]")) == Option.Some("3 items") && sized(json("[{}]")) == Option.Some("1 item") && sized(json("[]")) == Option.Some("0 items") && sized(json("1793404800")) == Option.Some("1793404800")
+    assert sized(json("{\"first\": 6, \"issues\": [1, 2], \"short\": true, \"owner\": \"x\"}")) == Option.Some("first 6, issues 2 items, short true")
+    assert sized(json("\"x\"")) is .None && sized(json("{\"name\": \"x\"}")) is .None
+    assert how_line("m", "call", "forge/org/list", 0, "60 items") == "m = forge/org/list: 60 items" && how_line("all", "loop", "", 1, "x") == "all (loop, 1 round): x" && how_line("r", "transform", "", 0, "x") == "r: x"
+}
+
+test "outputs that are too large lose the largest" {
+    let line = std.json.encode("x".repeat(100))
+    let (t, cut) = fit_outputs(json("{\"counts\": [{\"n\": 3}], \"lines\": [${std.text.join([line.clone() for _ in 0..400], ",")}]}"), 2048)
+    let v = json(t)
+    assert cut && t.len() <= 2048 && v.get("counts")?.encode() == "[{\"n\":3}]" && (v.get("lines")?.as_str() ?? "").contains("a list of 400 items")
+    assert fit_outputs(json("{\"n\": 1}"), 2048) == ("{\"n\":1}", false) && fit_outputs(json("{}"), 2048).0 == "{}"
+}
+
+test "the person's own words come first" {
+    assert judged_request("req", "") == "req" && judged_request("same", "same") == "same"
+    let j = judged_request("up to 25 Oct", "up to 24 Oct")
+    assert j.starts_with("up to 24 Oct") && j.contains("25 Oct")
+}
+
+test "the parts of an ask" {
+    assert told("r", .None) == "r" && told("r", .Some(" c ")) == "c\n\nThe request: r" && name_of("# x\n  flow abc \"t\"\n") == "abc" && name_of("") == ""
+}
+
+test "a sealed answer has no values" {
+    let out = AskResult { status: .Done, flow_sid: "", run_sid: "r", outcome: .Some(AskOutcome { outputs_json: "{\"n\":1}", how: .Some(["n: 1"]), failed_steps: [StepFailure { step_id: "a", r#class: "cel", message: "secret 7" }] }), page: .Some(Visualization { run_sid: "r", html: "7", markdown: "7", template: "{{ n }}" }) }
+    seal_result(mut out, .Some("outputs = {}"))
+    let text = std.json.encode(out)
+    assert !text.contains("7") && text.contains("{{ n }}") && text.contains("message withheld") && text.contains("outputs = {}")
+    assert sealed_run_error("failed", "cel", .None) == "the run ended failed (cel error) — message withheld: this run is sealed (contract only)"
+}
+
+/// Runs that end as `ends` says, one after the other: status, error, whether they changed something, whether a filter emptied the answer.
+priv layer reflex.cache.Asks.Told(ends: std.sync.Mutex<Vec<(str, str, bool, bool)>>): reflex.cache.Asks {
+    fn keep_flow(flow: str) -> Result<str, str> { .Ok("f1") }
+    fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<reflex.cache.RunEnd, str> {
+        ends.with { mut l => .Ok(reflex.cache.RunEnd { run_sid: "r${l.len()}", status: l[0].0.clone(), error: l[0].1.clone(), r#class: if l[0].0 == "succeeded" { "" } else { "cel" } }) }
+    }
+    fn outcome(run_sid: str, status: str) -> Result<(AskOutcome, bool), str> {
+        ends.with { mut l => let e = l[0].clone(); l = l[1..].to_vec(); if e.1 == "unread" { .Err("gone") } else { .Ok((ended_as(status, e.2), e.3)) } }
+    }
+    fn gave(run_sid: str) -> Result<(str, str), str> { .Ok(("", "# What the run returned")) }
+    fn types(run_sid: str) -> Option<str> { .None }
+    fn fill(run_sid: str, request: str, template: str) -> Option<Visualization> { .None }
+    fn page(req: reflex.run.VisualizeArgs) -> Result<Visualization, str> { .Err("no") }
+}
+
+priv fn asked_in(q: AskArgs, a: reflex.trace.Ask, ends: std.sync.Mutex<Vec<(str, str, bool, bool)>>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<TraceEvent>, answers: std.sync.Mutex<Vec<str>>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>, kept: std.sync.Mutex<reflex.Kept>) -> AskResult
+    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks }
+{
+    let w = Rounds { q: q.clone(), label: "x", until: a.until_ns, corrections: if q.corrections == 0 { CORRECTIONS } else { q.corrections.to_u64() }, drafted: q.request.clone() }
+    let out = AskResult { status: .Failed, flow_sid: "", run_sid: "" }
+    provide { reflex.Router.At(rpcbin.router()), std.sys.MemFs, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(a), Ground.Told, reflex.cache.Asks.Told(ends), reflex.models.Models.Listed(answers, asked) } { all_rounds(mut w, mut out) }
+    out
+}
+
+priv fn rounds_of(q: AskArgs, a: reflex.trace.Ask, said: Vec<str>, how: Vec<(str, str, bool, bool)>) -> AskResult needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<TraceEvent> = std.sync.Channel.unbounded()
+    let answers = std.sync.Mutex.new(said.clone())
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let kept = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let ends = std.sync.Mutex.new(how.clone())
+    let out = asked_in(q, a, ends, book, lines, answers, asked, kept)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move answers)
+    let _ = std.sync.Mutex.into_inner(move asked)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move ends)
+    std.sync.Channel.release(move lines)
+    out
+}
+
+priv const OTHER: str = "```hflow\nflow b \"t\"\nn = hero_proc.jobs.job_list(sid='y')\noutput n\n```"
+priv fn plain(mode: AskMode) -> AskArgs { AskArgs { request: "list the jobs", mode } }
+
+test "an ask that is right at once, and one that is written again" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let a = rounds_of(plain(.Run), reflex.trace.Ask {}, [PICK, GOOD], [("succeeded", "", false, false)])
+        assert a.status == .Done && a.rounds.len() == 1 && a.run_sid == "r1" && a.flow_sid == "f1" && a.outcome is .Some(_)
+        let b = rounds_of(plain(.Run), reflex.trace.Ask {}, [PICK, GOOD, PICK, OTHER], [("failed", "no such key", false, false), ("succeeded", "", false, false)])
+        assert b.status == .Done && b.error == "" && b.rounds.len() == 2 && b.rounds[0].run_error == "no such key" && b.flow.starts_with("flow b")
+        let c = rounds_of(plain(.Compile), reflex.trace.Ask {}, [PICK, GOOD], [])
+        assert c.status == .Done && c.run_sid == "" && c.rounds.len() == 1
+    }
+}
+
+test "after a change nothing runs again" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let ends: Vec<(str, str, bool, bool)> = [("failed", "x", true, false), ("timeout", "x", false, false), ("unknown", "x", false, false), ("failed", "unread", false, false)]
+        for e in ends {
+            let r = rounds_of(plain(.Run), reflex.trace.Ask {}, [PICK, GOOD, PICK, OTHER], [(e.0.clone(), e.1.clone(), e.2, e.3)])
+            assert r.status == .Failed && r.rounds.len() == 1 && r.error.starts_with("The run ended ${e.0}: ${e.1} (")
+        }
+    }
+}
+
+test "an answer that a filter emptied is doubted" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let q = plain(.Run)
+        q.corrections = 1
+        let r = rounds_of(q, reflex.trace.Ask {}, [PICK, GOOD, PICK, OTHER], [("succeeded", "", false, true), ("succeeded", "", false, true)])
+        assert r.status == .Unverified && r.rounds.len() == 2 && r.error.starts_with("The flow ran, but its answer is empty")
+        let sealed = reflex.trace.Ask { fence: reflex.trace.Fence { sealed: true } }
+        let s = rounds_of(q, sealed, [PICK, GOOD, PICK, OTHER], [("failed", "secret", false, false), ("failed", "secret", false, false)])
+        assert s.status == .Failed && !std.json.encode(s).contains("secret")
+    }
+}

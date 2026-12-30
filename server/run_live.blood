@@ -1,7 +1,8 @@
 /// What the domain `run` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.run
 
-priv enum Begin { Plan { req: RunStartArgs }, Flow { req: RunFlowArgs }, Again { old: Run } }
+/// `fence`: what an ask may reach, when it is an ask that starts the flow.
+priv enum Begin { Plan { req: RunStartArgs }, Flow { req: RunFlowArgs, parent: str, fence: Option<reflex.trace.Fence> }, Again { old: Run } }
 priv enum Begun { Run { run: Run }, Flow { result: RunFlowResult } }
 
 priv fn begin_with(b: Begin) -> Begun
@@ -14,7 +15,16 @@ priv fn begin_with(b: Begin) -> Begun
             let who = fenced(req.allow_mutating, req.allow_services, req.allow_methods)?
             .Run { run: start(Wanted { plan_sid: req.plan_sid.clone(), inputs: req.inputs.clone(), label: req.label.clone(), sealed: req.sealed ?? false }, who)? }
         },
-        .Flow { req } => .Flow { result: start_flow(req, fenced(req.allow_mutating, req.allow_services, req.allow_methods)?)? },
+        .Flow { req, parent, fence } => {
+            let who = fenced(req.allow_mutating, req.allow_services, req.allow_methods)?
+            if fence is .Some(f) {
+                who.read_only = who.read_only || f.read_only
+                who.services = f.services.clone()
+                for m in f.methods { who.methods.push(m.clone()) }
+                if f.sealed { who.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
+            }
+            .Flow { result: start_flow(req, who, parent)? }
+        },
         .Again { old } => {
             let sid: str = old.sid.clone() ?? ""
             let inputs = payload_value(sid, old.inputs.ref) ?? empty_object()
@@ -41,7 +51,21 @@ priv fn begin(b: Begin) -> Begun
 pub fn start_as(who: rpcbin.SessionInfo, req: RunFlowArgs) -> RunFlowResult
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, RunIds, Runner } fails { rpcbin.Fault }
 {
-    provide { rpcbin.Caller.Is(who) } { match begin(.Flow { req: req.clone() })? { .Flow { result } => result.clone(), .Run { .. } => RunFlowResult {} } }
+    provide { rpcbin.Caller.Is(who) } { match begin(.Flow { req: req.clone(), parent: "", fence: .None })? { .Flow { result } => result.clone(), .Run { .. } => RunFlowResult {} } }
+}
+
+/// Starts flows for the other domains of this service.
+pub service Starts {
+    /// `parent`: the run, or `run/step`, that asks for it.
+    fn flow(req: RunFlowArgs, parent: str) -> RunFlowResult fails { rpcbin.Fault }
+}
+/// Within what the ask of the call may reach.
+pub layer Starts.Live: Starts
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, RunIds, Runner, reflex.trace.Asking }
+{
+    fn flow(req: RunFlowArgs, parent: str) -> RunFlowResult fails { rpcbin.Fault } {
+        match begin(.Flow { req: req.clone(), parent: parent.clone(), fence: .Some(reflex.trace.Asking.ask().fence) })? { .Flow { result } => result.clone(), .Run { .. } => RunFlowResult {} }
+    }
 }
 
 priv fn run_of(b: Begun) -> Run fails { rpcbin.Fault } { match b { .Run { run } => run.clone(), .Flow { .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "no run" } } }
@@ -58,23 +82,27 @@ priv fn stop(sid: str, times: u32) -> Run needs { sql.Db, store.Place, std.sys.C
 priv const LOOK_MS: i64 = 5
 
 priv fn wait_for(req: RunWaitArgs) -> Run needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory } fails { rpcbin.Fault } {
-    let until = std.sys.Clock.now() + std.num.min((req.timeout_ms ?? 25000).to_u64(), 30000) * 1000000
-    let run = load_run(req.run_sid)?
+    wait_until(req.run_sid, std.sys.Clock.now() + std.num.min((req.timeout_ms ?? 25000).to_u64(), 30000) * 1000000)?
+}
+
+/// The run as it is when it is over, or at that time.
+pub fn wait_until(run_sid: str, until: u64) -> Run needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory } fails { rpcbin.Fault } {
+    let run = load_run(run_sid)?
     let read_at = std.sys.Clock.now()
     let pause = LOOK_MS
     while !is_ended(run.status) && std.sys.Clock.now() < until {
         std.sys.Clock.sleep(std.time.millis(pause))
         pause = std.num.min(pause + 1, 25)
         // Its row is only read when it is over, or now and then for one that does not go on here.
-        if !reflex.Memory.is_active(req.run_sid) && (read_at < std.sys.Clock.now() - 1000000000 || pause < 25) { run = load_run(req.run_sid)?; read_at = std.sys.Clock.now() }
+        if !reflex.Memory.is_active(run_sid) && (read_at < std.sys.Clock.now() - 1000000000 || pause < 25) { run = load_run(run_sid)?; read_at = std.sys.Clock.now() }
     }
-    if is_ended(run.status) { run } else { load_run(req.run_sid)? }
+    if is_ended(run.status) { run } else { load_run(run_sid)? }
 }
 
-pub layer RunApi.Live: RunApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, RunIds, Runner } {
+pub layer RunApi.Live: RunApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, RunIds, Runner, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } {
     fn run_start(req: RunStartArgs) -> Run fails { rpcbin.Fault } { run_of(begin(.Plan { req: req.clone() })?)? }
     fn run_flow(req: RunFlowArgs) -> RunFlowResult fails { rpcbin.Fault } {
-        match begin(.Flow { req: req.clone() })? { .Flow { result } => result.clone(), .Run { run } => RunFlowResult { started: true, run_sid: run.sid.clone() ?? "" } }
+        match begin(.Flow { req: req.clone(), parent: "", fence: .None })? { .Flow { result } => result.clone(), .Run { run } => RunFlowResult { started: true, run_sid: run.sid.clone() ?? "" } }
     }
     fn run_cancel(run_sid: str) -> Run fails { rpcbin.Fault } {
         let r = load_run(run_sid)?
@@ -111,7 +139,7 @@ pub layer RunApi.Live: RunApi needs { sql.Db, store.Place, std.sys.Clock, std.sy
     fn run_log(req: RunLogArgs) -> std.Vec<RunLogLine> fails { rpcbin.Fault } { log_part(req)? }
     fn run_report(run_sid: str) -> RunReport fails { rpcbin.Fault } { RunReport { run_sid: run_sid.clone(), text: report(run_sid)? } }
     fn run_wait(req: RunWaitArgs) -> Run fails { rpcbin.Fault } { wait_for(req)? }
-    fn run_visualize(req: VisualizeArgs) -> reflex.compose.Visualization fails { rpcbin.Fault } { rpcbin.not_made("run_visualize")? }
+    fn run_visualize(req: VisualizeArgs) -> reflex.compose.Visualization fails { rpcbin.Fault } { visualize_call(req)? }
     fn run_overview(req: RunOverviewArgs) -> std.Vec<RunOverview> fails { rpcbin.Fault } { overview(req)? }
     fn run_follow(run_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } {
         let _ = load_run(run_sid)?
