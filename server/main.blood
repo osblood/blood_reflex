@@ -221,8 +221,7 @@ priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys
     needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices, reflex.coordinator.Sessions, reflex.run.Runner, reflex.run.RunIds, reflex.run.Links }
 {
     let folder = std.path.parent(server.path) ?? "."
-    // Where programs send their lines: next to our own socket.
-    let ingest = "$folder/ingest.sock"
+    let ingest = ingest_at(folder, server.service)
     // Those of all services: <sockets>/local/<service>/rpc_bin.sock.
     let sockets: str = std.path.parent(std.path.parent(folder) ?? ".") ?? "."
     reflex.check.load_reuse()
@@ -294,6 +293,17 @@ priv fn as_rust(shared: str) -> Files {
         data: "$shared/$RUST",
         logs: event_log.Files { control: "$shared/osis/hero_logger.sqlite", days: "$shared/hero_logger/days", fallback: "$shared/logs" },
     }
+}
+
+/// Where programs send their lines. All Hero services know the place of hero_reflex, which is that of hero_logger; any other
+/// server has it next to its own socket.
+priv fn ingest_at(folder: str, name: str) -> str {
+    if name == RUST { "${std.path.parent(folder) ?? "."}/hero_logger/ingest.sock" } else { "$folder/ingest.sock" }
+}
+
+test "the lines of all services come in where they send them" {
+    assert ingest_at("/s/local/hero_reflex", "hero_reflex") == "/s/local/hero_logger/ingest.sock"
+    assert ingest_at("/s/local/test_x", "test_x") == "/s/local/test_x/ingest.sock"
 }
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
