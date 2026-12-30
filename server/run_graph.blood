@@ -5,7 +5,7 @@ namespace reflex.run
 /// Opens a graph for a plan. What a run from before a restart had done stays done.
 pub fn Work.open_graph(mut w: Work, plans: Vec<Flat>, plan: u64, iter: str, parent: Option<(u64, u64)>, inputs: std.json.Value) {
     let f: view Flat = plans[plan]
-    let g = Graph { alive: true, plan, iter: iter.clone(), parent: parent.clone(), states: [], values: cel.Values.empty(), errs: [], running: [] }
+    let g = Graph { alive: true, plan, iter: iter.clone(), parent: parent, states: [], values: cel.Values.empty(), errs: [], running: [] }
     cel.Values.set(mut g.values, "in", inputs)
     for s in f.plan.steps {
         let state = StepState.Pending

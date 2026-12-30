@@ -117,7 +117,7 @@ pub fn subflow_to_flow(doc: reflex.define.Flow, sd: reflex.define.SubFlow) -> re
     reflex.define.Flow {
         name: sd.name.clone(), title: sd.title.clone(), description: sd.description.clone(), dsl_version: doc.dsl_version, status: .Draft, node: sd.node.clone(),
         inputs: sd.inputs.clone(), outputs: sd.outputs.clone(), functions: helpers_of(doc, sd, mut seen), steps: sd.steps.clone(), limits: sd.limits.clone(),
-        on_failure: sd.on_failure.clone(), inflight: sd.inflight.clone(), layout: sd.layout.clone(),
+        on_failure: sd.on_failure, inflight: sd.inflight, layout: sd.layout.clone(),
     }
 }
 

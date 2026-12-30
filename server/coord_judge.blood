@@ -5,7 +5,7 @@ namespace reflex.coordinator
 pub fn run_fault(r: RanTop, wanted: Vec<str>) -> Option<str> {
     let missing: Vec<str> = []
     if !wanted.is_empty() {
-        let v: std.json.Value = std.json.decode<std.json.Value>(r.outputs) catch { _ => std.json.Value.Null }
+        let v: std.json.Value = std.json.decode<std.json.Value>(r.outputs) ?? std.json.Value.Null
         for k in wanted {
             let there = match v.get_view(k) { .Some(x) => match x { .Null => false, _ => true }, .None => false }
             if !there { missing.push(k.clone()) }

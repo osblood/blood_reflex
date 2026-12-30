@@ -101,7 +101,7 @@ test "waves, and what is left as one flow" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
         let plan = "{\"kind\":\"plan\",\"strategy\":\"adaptive_waves\",\"tasks\":[{\"id\":\"research\",\"prompt\":\"Find broken services\",\"needs_llm_gate\":true},{\"id\":\"remediate\",\"prompt\":\"Restart\",\"depends_on\":[\"research\"]}]}"
         let (r, s) = play(Stage {
-            answers: [plan.clone(), "{\"action\":\"switch_to_static_suffix\",\"remaining_tasks\":[{\"id\":\"restart_svc\",\"prompt\":\"Restart hero_indexer\"}]}", GOOD],
+            answers: [plan, "{\"action\":\"switch_to_static_suffix\",\"remaining_tasks\":[{\"id\":\"restart_svc\",\"prompt\":\"Restart hero_indexer\"}]}", GOOD],
             asks: [("Find", gave("rn_w", "{\"broken\":[\"hero_indexer\"]}", false)), ("", wrote("flow restart_svc\nx = 'restarted'\noutput restart_svc = x\n"))], ran: ran("{\"restart_svc\":{\"restart_svc\":\"restarted\"}}"),
         }, goal("Find broken services and fix them"))
         if r.session.status != .Done { dbg(r.session.error.clone()) }

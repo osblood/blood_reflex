@@ -80,10 +80,11 @@ priv fn opening(url: str, title: str, mut out: str) {
 priv fn plain(s: str) -> str {
     let out = ""
     let at: u64 = 0
+    let next: u64 = 0
     for i in 0..s.len() {
-        if i < at || s.byte(i) != '\\' || i + 1 == s.len() { continue }
+        if i < next || s.byte(i) != '\\' || i + 1 == s.len() { continue }
         let c = s.byte(i + 1)
-        if c > ' ' && c < 127 && !std.text.is_alphanumeric(std.text.Char(c.to_u32())) { out.push(s[at..i]); out.push_byte(c); at = i + 2 }
+        if c > ' ' && c < 127 && !std.text.is_alphanumeric(std.text.Char(c.to_u32())) { out.push(s[at..i]); at = i + 1; next = i + 2 }
     }
     out.push(s[at..])
     out

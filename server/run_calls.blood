@@ -130,7 +130,7 @@ priv fn Work.dispatch(mut w: Work, c: reflex.compiler.PCall, s: reflex.compiler.
     let _ = Journal.event(intent, flush)
     let none = rpcbin.Time { secs: 0 }
     let row = w.row(w.graphs[job.graph].iter.clone(), s.id)
-    w.rows[row].attempts.push(Attempt { attempt: job.attempt, rpc_id: intent.rpc_id.clone(), endpoint: intent.endpoint.clone(), intent_at: rpcbin.Time { secs: reflex.now() }, sent_at: none.clone(), finished_at: none })
+    w.rows[row].attempts.push(Attempt { attempt: job.attempt, rpc_id: intent.rpc_id.clone(), endpoint: intent.endpoint.clone(), intent_at: rpcbin.Time { secs: reflex.now() }, sent_at: none, finished_at: none })
     w.touch(row)
     let ask = w.ask_of(c, s.id, c.rpc_name, job.params, s.timeout_ms)
     w.launch.push((job.id, Flight { ask, sent: .Some(w.base_event(c, s.id, job, .DispatchSent)), flush }))
@@ -255,7 +255,7 @@ pub fn Work.heard(mut w: Work, plans: Vec<Flat>, h: Heard) needs { Journal, std.
     let secs = rpcbin.Time { secs: reflex.now() }
     let last = w.rows[row].attempts.len()
     if last > 0 {
-        w.rows[row].attempts[last - 1].sent_at = secs.clone()
+        w.rows[row].attempts[last - 1].sent_at = secs
         w.rows[row].attempts[last - 1].finished_at = secs
         w.rows[row].attempts[last - 1].duration_ms = ran
         w.rows[row].attempts[last - 1].ok = ok

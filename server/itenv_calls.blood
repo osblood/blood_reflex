@@ -113,7 +113,7 @@ priv fn exchange_at(path: str, body: Vec<u8>) -> Result<rpcbin.Reply, Missed> ne
 priv fn not_there(r#service: str, path: str) -> Option<str> needs { reflex.Router, std.sys.Net, std.sys.Fs } {
     if reflex.has_file(path) { return .None }
     let none = "binary socket missing: $path (service '${r#service}' on 'local' is not running)"
-    let peer = reflex.open_at("hero_router") catch { _ => return .Some(none) }
+    let peer = reflex.open_at("hero_router") ?? return .Some(none)
     let out: Option<str> = provide { reflex.router_catalog.CatalogCalls.Remote(peer) } {
         let known: Option<reflex.router_catalog.CatalogService> = try reflex.router_catalog.CatalogCalls.catalog_service_get(reflex.router_catalog.ServiceRef { location: "local", r#service: r#service.clone() })
         let waits = if known is .Some(k) { !k.live } else { false }
@@ -155,7 +155,7 @@ priv fn call_here(open: view std.sync.Mutex<Map<u64, Vec<u8>>>, r#service: str, 
 
 /// What a JSON-RPC answer says.
 pub fn result_in(status: u16, bytes: Vec<u8>, r#service: str, method: str, url: str) -> str fails { Stop } {
-    let text = std.text.from_utf8(bytes.clone()) catch { _ => fail Stop { text: "$method: the reply is not UTF-8 text" } }
+    let text = std.text.from_utf8(bytes) catch { _ => fail Stop { text: "$method: the reply is not UTF-8 text" } }
     let v = std.json.Value.parse(text) catch { _ => fail Stop { text: "$method: ${r#service} at $url answered HTTP $status: ${head(text)}" } }
     if v.get_view("error") is .Some(e) {
         if !e.is_null() && e.as_bool() != Option.Some(false) {
@@ -195,7 +195,7 @@ pub layer Line.To(name: str, origin: str, at: str, vault: Option<u32>): Line nee
 pub fn web_origin(listeners: Vec<str>) -> str {
     let six = ""
     for a in listeners {
-        let at = a.rfind(":") catch { _ => continue }
+        let at = a.rfind(":") ?? continue
         let (ip, port) = (a[0..at].clone(), a[at + 1..].clone())
         if ip == "0.0.0.0" || ip.starts_with("127.") { return "http://127.0.0.1:$port" }
         if six.is_empty() && ip == "[::]" { six = "http://127.0.0.1:$port" }

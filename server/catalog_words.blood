@@ -6,11 +6,6 @@ pub const ACTIONS: [str; 30] = [
     "receive", "import", "export", "sync", "build", "install", "deploy", "check", "scan", "convert", "compute", "enable", "disable",
 ]
 
-priv const STOP: [str; 27] = [
-    "a", "an", "the", "of", "for", "to", "and", "or", "in", "on", "by", "with", "my", "me", "it", "is", "be", "that", "this", "all", "from", "at", "as", "i",
-    "want", "please", "then",
-]
-
 priv fn is_action(w: str) -> bool { for a in ACTIONS { if a == w { return true } }; false }
 
 /// A word of a name as one of [[ACTIONS]].
@@ -62,20 +57,4 @@ pub fn singular(s: str) -> str {
     if s.ends_with("ies") { return "${s[0..n - 3]}y" }
     if s.ends_with("sses") || s.ends_with("shes") || s.ends_with("ches") || s.ends_with("xes") { return s[0..n - 2].clone() }
     s[0..n - 1].clone()
-}
-
-/// The words of a text, small and in the singular, without those that say nothing.
-pub fn tokens(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let word = ""
-    for c in "$text ".chars() {
-        if std.text.is_alphanumeric(c) { word.push_char(c); continue }
-        if word.is_empty() { continue }
-        let w = singular(std.text.lower(word))
-        let stop = false
-        for s in STOP { if s == w { stop = true } }
-        if !stop { out.push(w) }
-        word = ""
-    }
-    out
 }

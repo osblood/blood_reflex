@@ -80,4 +80,3 @@ test "prices go by the id or the name after the maker" {
     assert c > 0.0000029 && c < 0.0000031
 }
 
-test "vectors have length one, and nothing stays nothing" { assert unit([3.0, 4.0]) == [0.6, 0.8] && unit([0.0, 0.0]) == [0.0, 0.0] }

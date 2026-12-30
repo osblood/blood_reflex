@@ -106,7 +106,7 @@ pub fn keep_time()
 {
     provide { store.Place.Is(reflex.CONTRACT, 0) } {
         while !std.tasks.scope_cancelled() {
-            let slept: bool = try { std.tasks.sleep(std.time.millis(1000))?; true } catch { _ => false }
+            let slept = (try std.tasks.sleep(std.time.millis(1000))) is .Ok(_)
             if !slept { return }
             let r: Result<(), rpcbin.Fault> = try look(reflex.now())
             if r is .Err(e) { std.sys.Stdio.eprintln("reflex: schedules: ${e.text}") }

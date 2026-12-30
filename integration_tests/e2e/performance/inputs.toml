@@ -1,12 +1,17 @@
 image = "localhost/test_communicator_box"
 tag = "1"
 network = "test_blood_reflex_perf_net"
-rust = "test_blood_reflex_rust"
+musl = "test_blood_reflex_musl"
+glibc = "test_blood_reflex_glibc"
 blood = "test_blood_reflex_blood"
-# hreflex, load and measure.sh are taken from this checkout; hero_proc, hero_router and hero_reflex are those installed.
+# hreflex, load and measure.sh are taken from this checkout; hero_proc and hero_router are those installed.
 repo = "/home/builder/hero/code/blood_reflex"
 bin = "/home/builder/hero/bin"
+# Two release builds of the Rust service, of one commit: the one the build farm publishes (musl), and one for this machine
+# (glibc). Not ~/hero/bin/hero_reflex: that can be a debug build, which is many times slower.
+rust_musl = "/home/builder/hero/var/test_blood_reflex/hero_reflex_musl"
+rust_glibc = "/home/builder/hero/var/test_blood_reflex/hero_reflex_gnu"
 # How many flows are stored before the load.
 flows = "300"
-# Seconds of one run. Each case has four for each service, in turns.
+# Seconds of one run. Each case has four for each program, in turns.
 seconds = "3"

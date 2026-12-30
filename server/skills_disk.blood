@@ -19,7 +19,7 @@ priv fn without_head(raw: str) -> (str, str) {
     let t = std.text.trim_start(raw)
     if !t.starts_with("---") { return ("", raw.clone()) }
     let rest = t[3..].clone()
-    let end = rest.find("\n---") catch { _ => return ("", raw.clone()) }
+    let end = rest.find("\n---") ?? return ("", raw.clone())
     let about = ""
     for line in rest[0..end].clone().lines() {
         let l = std.text.trim(line)

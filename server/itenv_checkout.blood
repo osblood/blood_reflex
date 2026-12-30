@@ -14,11 +14,11 @@ priv fn git<P: rpcbin.Wire, R: rpcbin.Wire>(method: str, p: P) -> Option<R> need
 
 /// The checkout as hero_system_sal names it. `.None` outside Git.
 priv fn place_of(dir: str) -> Option<reflex.sal_git.GitAt> needs { std.sys.Fs } {
-    let path = std.sys.Fs.resolve(dir) catch { _ => return .None }
+    let path = std.sys.Fs.resolve(dir) ?? return .None
     let at = path.clone()
     while true {
         if reflex.has_file(std.path.join(at, ".git")) { return .Some(reflex.sal_git.GitAt { path }) }
-        at = std.path.parent(at) catch { _ => return .None }
+        at = std.path.parent(at) ?? return .None
         if at.is_empty() { return .None }
     }
     .None

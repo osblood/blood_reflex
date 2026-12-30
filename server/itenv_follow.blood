@@ -88,8 +88,8 @@ pub fn clock(at: i64) -> str {
 
 /// A failure of god_run carries the last lines of its job in "int('<text>') is not an integer": that text, or the whole message.
 pub fn failure_text(message: str) -> str {
-    let end = message.rfind("') is not an integer") catch { _ => return message.clone() }
-    let start = message[0..end].rfind("int('") catch { _ => return message.clone() }
+    let end = message.rfind("') is not an integer") ?? return message.clone()
+    let start = message[0..end].rfind("int('") ?? return message.clone()
     message[start + 5..end].clone()
 }
 

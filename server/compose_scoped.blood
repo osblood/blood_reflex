@@ -79,7 +79,7 @@ pub fn interface_slice(interface: str, prefix: str, methods: Vec<str>) -> str {
         if types.get_view(t) is .Some(l) { let from = (l.find(" = ") ?? 0) + 3; for x in types_in(l[from..].clone()) { todo.push(x.clone()) } }
     }
     want.sort()
-    let shown: Vec<str> = [types.lookup(t) ?? "" for t in want if types.contains(t)]
+    let shown: Vec<str> = [types.lookup(t) ?? "" for t in want if types.lookup(t) is .Some(_)]
     "${std.text.join(head, "\n")}\n\n# ── methods ──\n${std.text.join(rows, "\n")}${if shown.is_empty() { "" } else { "\n\n# ── types ──\n${std.text.join(shown, "\n")}" }}"
 }
 

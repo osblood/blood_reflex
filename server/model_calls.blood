@@ -113,24 +113,3 @@ pub fn rerank(query: str, docs: Vec<str>) -> Result<Vec<f64>, str> needs { Model
     for i in r.results { if i.index.to_u64() < out.len() { out[i.index.to_u64()] = i.score } }
     .Ok(out)
 }
-
-/// As long as one, so that a product of two says how much they look alike. A vector of nothing stays.
-pub fn unit(v: Vec<f64>) -> Vec<f64> {
-    let n = 0.0
-    for x in v { n += x * x }
-    if n <= 0.0 { return v.clone() }
-    let l = std.f64.sqrt(n)
-    [x / l for x in v]
-}
-
-/// Vectors of length one, asked 256 at a time.
-pub fn embed_unit(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> needs { Models } {
-    let out: Vec<Vec<f64>> = []
-    let i: u64 = 0
-    while i < texts.len() {
-        let part = texts[i..std.num.min(i + 256, texts.len())].to_vec()
-        match Models.embed(part) { .Ok(vs) => { for v in vs { out.push(unit(v)) } }, .Err(e) => return .Err(e) }
-        i += 256
-    }
-    .Ok(out)
-}

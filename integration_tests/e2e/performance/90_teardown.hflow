@@ -1,7 +1,8 @@
-# Take both boxes and their network away. The image stays.
+# Take the boxes and their network away. The image stays.
 flow blood_reflex_perf_teardown "Take the boxes away"
-input rust: string
+input musl: string
+input glibc: string
 input blood: string
 input network: string
-gone = blood_reflex_e2e_down(boxes=[rust, blood], network=network)
+gone = blood_reflex_e2e_down(boxes=[musl, glibc, blood], network=network)
 output removed = gone.removed

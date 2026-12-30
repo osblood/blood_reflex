@@ -1,0 +1,8 @@
+/// Text of markdown as plain text.
+namespace reflex.run
+
+test "a backslash goes, and what it protects stays" {
+    assert plain("a\\*b \\_c\\_") == "a*b _c_"
+    assert plain("two \\\\\\\\ stay as one") == "two \\\\ stay as one" && plain("\\\\\\\\*") == "\\\\*"
+    assert plain("C:\\new") == "C:\\new" && plain("end\\") == "end\\" && plain("é\\é") == "é\\é"
+}

@@ -58,7 +58,7 @@ pub fn raise(input: EventRaise, by: Raiser) -> EventRaiseResult needs { sql.Db, 
 
 /// An occurrence that cannot be written does not stop the event, as in Rust.
 priv fn keep(o: Occurrence) needs { event_log.Log } {
-    try { event_log.Log.occurred(reflex.logging.same<Occurrence, event_log.Occurrence>(o)?)? } catch { _ => () }
+    let _: Option<()> = try { event_log.Log.occurred(reflex.logging.same<Occurrence, event_log.Occurrence>(o)?)? }
 }
 
 /// All is well again: every open event of the kind is resolved.
@@ -106,7 +106,7 @@ priv fn fold(o: Occurrence, mark: str, alike: std.Vec<Event>, by: Raiser) -> Eve
     let fired: std.Vec<str> = []
     if !quiet && by.depth < 2 {
         // A trigger that does not work is no reason to refuse the event.
-        try { fired = [m.trigger_sid.clone() for m in evaluate(e, false, by.depth)?.matched_triggers] } catch { _ => () }
+        let _: Option<()> = try { fired = [m.trigger_sid.clone() for m in evaluate(e, false, by.depth)?.matched_triggers] }
     }
     EventRaiseResult { seq: o.seq, event_sid: o.event_sid.clone(), folded, suppressed: quiet, count: e.count, state: e.state, triggered_rule_sids: fired }
 }

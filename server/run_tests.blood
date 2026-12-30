@@ -84,7 +84,7 @@ priv fn watch_events(run: str, stops: Vec<Stop>) needs { std.tasks.Tasks, std.sy
             let there = false
             for e in read_events(run, 0) { if e.kind == s.kind && e.step_id == s.step { there = true } }
             if there { break }
-            let slept: bool = try { std.tasks.sleep(std.time.millis(5))?; true } catch { _ => false }
+            let slept = (try std.tasks.sleep(std.time.millis(5))) is .Ok(_)
             if !slept { return }
         }
         let _ = reflex.Memory.cancel(run, s.times)

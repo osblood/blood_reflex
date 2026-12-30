@@ -51,7 +51,7 @@ pub fn parse_inputs(p: reflex.compiler.CompiledPlan, text: str) -> std.json.Valu
             out.push(x.name, v.to_owned())
         } else if !x.r#default.is_empty() {
             let v: Option<std.json.Value> = try std.json.Value.parse(x.r#default)
-            if v is .Some(d) { out.push(x.name, d.clone()) }
+            if v is .Some(d) { out.push(x.name, d) }
         } else if x.required { lines.push("/${x.name}: required input missing") }
     }
     if lines.len() > 0 { fail BadInputs { lines } }

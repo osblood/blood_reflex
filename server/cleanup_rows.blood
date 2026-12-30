@@ -156,7 +156,7 @@ pub fn keep_clean() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Stdio, st
     provide { store.Place.Is(reflex.CONTRACT, 0) } {
         let hour: u64 = 0
         while !std.tasks.scope_cancelled() {
-            let slept: bool = try { std.tasks.sleep(std.time.seconds(3600))?; true } catch { _ => false }
+            let slept = (try std.tasks.sleep(std.time.seconds(3600))) is .Ok(_)
             if !slept { return }
             let c = clean(reflex.now())
             if c.any() { std.sys.Stdio.eprintln("reflex: cleanup: ${c.text()}") }

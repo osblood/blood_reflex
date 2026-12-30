@@ -60,7 +60,7 @@ pub fn evaluate(e: Event, dry: bool, depth: u64) -> TriggerEvalResult needs { sq
         if !dry {
             if !fires(t, sid, now) { continue }
             if t.action_kind == .RaiseEvent && depth < 1 {
-                try { let _ = raise(raised_by(t, e, now), Raiser { ctx: e.ctx, actor: "trigger:${t.name}", depth: depth + 1 })? } catch { _ => () }
+                let _: Option<()> = try { let _ = raise(raised_by(t, e, now), Raiser { ctx: e.ctx, actor: "trigger:${t.name}", depth: depth + 1 })? }
             }
         }
         let inputs = t.hflow_inputs.clone()

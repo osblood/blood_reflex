@@ -82,7 +82,7 @@ priv fn secret(key: str, name: str) -> str needs { Line } fails { Stop } {
 
 /// What is at a path, also behind a link.
 priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
-    let real = std.sys.Fs.resolve(path) catch { _ => return .None }
+    let real = std.sys.Fs.resolve(path) ?? return .None
     let s: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
     if s is .Some(s) { .Some(s.kind) } else { .None }
 }

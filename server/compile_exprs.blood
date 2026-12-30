@@ -156,7 +156,7 @@ priv fn explain(mut c: Work, u: Unit, step: str, loc: str, src: str, vars: Vec<c
     let .Some(ty) = want.ty else { return d }
     let narrows = e.code == "OPTIONAL_VALUE" || e.code == "NULLABLE_VALUE" || e.code == "CONSTRAINT_WIDER" || e.code == "NOMINAL_MISMATCH"
     if !narrows && e.code != "TYPE_MISMATCH" && e.code != "UNHANDLED_UNION" { return d }
-    let refs: Vec<cel.Reference> = cel.parse_refs(src) catch { _ => [] }
+    let refs: Vec<cel.Reference> = cel.parse_refs(src) ?? []
     if tried(mut c, src, vars, cel.Expected { ty: .None, allow_absent: true }, .None) is .Some(a) {
         d = d.types(c.g.render(ty), "${c.g.render(a.result)}${if a.optional { "?" } else { "" }}")
         if !refs.is_empty() { if c.idx.lookup_str(refs[0].root) is .Some(j) { d = d.see("/steps/$j") } }

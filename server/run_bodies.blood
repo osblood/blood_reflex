@@ -140,7 +140,7 @@ priv fn all_of(results: Map<u64, Outcome>, collect: bool) -> Outcome {
 pub fn Work.returned(mut w: Work, plans: Vec<Flat>, g: u64, end: GraphEnd) needs { Journal, std.sys.Clock, reflex.Memory } {
     if !w.graphs[g].alive { return }
     let place = w.graphs[g].iter.clone()
-    let parent = w.graphs[g].parent.clone()
+    let parent = w.graphs[g].parent
     w.close_graph(g)
     let .Some((up, i)) = parent else { w.done = .Some(end.clone()); return }
     let f: view Flat = plans[w.graphs[up].plan]
@@ -203,7 +203,7 @@ priv fn Work.next_round(mut w: Work, plans: Vec<Flat>, at: u64, out: std.json.Va
     let rest: Option<u64> = if sub.delay_ms > 0 { .Some(std.sys.Clock.now() + sub.delay_ms * 1000000) } else { .None }
     w.bodies[at].state = now
     w.bodies[at].n = n + 1
-    w.bodies[at].rest = rest.clone()
+    w.bodies[at].rest = rest
     if rest is .None { w.go_on(plans, at) }
 }
 

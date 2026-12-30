@@ -1,17 +1,18 @@
-# Requests per second, time per answer, processor time and memory, for each case on both services in turns: Rust, Blood,
-# Blood, Rust, and that twice. What else the machine does then hits both alike. A wrong or missing answer fails the test.
-flow blood_reflex_perf_load "The same load on both services"
-input rust: string
+# Requests per second, time per answer, processor time and memory, for each case on the three programs in turns: A B C C B A,
+# and that twice. What else the machine does then hits all alike. A wrong or missing answer fails the test.
+flow blood_reflex_perf_load "The same load on all three"
+input musl: string
+input glibc: string
 input blood: string
 input seconds: string
 
 cases = ['ping 1', 'ping 32', 'flow_get 8', 'list 8', 'events 8', 'check 1', 'check 8', 'import 8', 'log_insert 8', 'log_find 8', 'run_math 1', 'run_math 16', 'run_calls 1', 'run_calls 16', 'run_each 1', 'run_each 8']
 
-first = each cases -> case_pair(rust=rust, blood=blood, what=item, seconds=seconds)
+first = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
     label "First round"
     parallel 1
     max 20
-second = each cases -> case_pair(rust=rust, blood=blood, what=item, seconds=seconds)
+second = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
     label "Second round"
     after first
     parallel 1
@@ -19,14 +20,21 @@ second = each cases -> case_pair(rust=rust, blood=blood, what=item, seconds=seco
 
 output rounds = [first, second]
 
-flow case_pair "One case on both services"
-input rust: string
+flow case_turn "One case on all three"
+input musl: string
+input glibc: string
 input blood: string
 input what: string
 input seconds: string
-a = blood_reflex_e2e_sh(box=rust, script='measure.sh run rust ' + what + ' ' + seconds)
-b = blood_reflex_e2e_sh(box=blood, script='measure.sh run blood ' + what + ' ' + seconds + '; measure.sh run blood ' + what + ' ' + seconds)
+a = blood_reflex_e2e_sh(box=musl, script='measure.sh run musl ' + what + ' ' + seconds)
+b = blood_reflex_e2e_sh(box=glibc, script='measure.sh run glibc ' + what + ' ' + seconds)
     after a
-c = blood_reflex_e2e_sh(box=rust, script='measure.sh run rust ' + what + ' ' + seconds)
+c = blood_reflex_e2e_sh(box=blood, script='measure.sh run blood ' + what + ' ' + seconds)
     after b
-output lines = a.stdout + '\n' + b.stdout + '\n' + c.stdout
+d = blood_reflex_e2e_sh(box=blood, script='measure.sh run blood ' + what + ' ' + seconds)
+    after c
+e = blood_reflex_e2e_sh(box=glibc, script='measure.sh run glibc ' + what + ' ' + seconds)
+    after d
+f = blood_reflex_e2e_sh(box=musl, script='measure.sh run musl ' + what + ' ' + seconds)
+    after e
+output lines = a.stdout + '\n' + b.stdout + '\n' + c.stdout + '\n' + d.stdout + '\n' + e.stdout + '\n' + f.stdout

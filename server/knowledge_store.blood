@@ -102,7 +102,7 @@ pub fn row_edge(text: str) -> Option<reflex.research.KnowledgeEdge> {
     }
     let keyed = false
     let o = std.json.object()
-    for (k, v) in fields { if k == "key" { keyed = true }; o.push(k, v.clone()) }
+    for (k, v) in fields { if k == "key" { keyed = true }; o.push(k, v) }
     if !keyed { o.push("key", .Str { value: "" }) }
     let e: Option<reflex.research.KnowledgeEdge> = try std.json.decode<reflex.research.KnowledgeEdge>(o.finish().encode())
     let out = e?

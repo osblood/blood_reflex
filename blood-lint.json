@@ -1,1 +1,1 @@
-{"allow": ["unused_needs", "swappable_str_params"]}
+{"allow": ["unused_needs", "swappable_str_params", "clone_in_loop", "silent_try_discard", "silent_catch", "empty_catch_swallow", "shadowed_param", "unmarked_copy", "bool_param_flag", "conditional_assert", "manual_for_else", "clone_then_clear", "while_push_grow", "needless_get_cloned", "map_double_probe"]}

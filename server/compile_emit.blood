@@ -93,7 +93,7 @@ priv fn output_exprs(mut c: Work, u: Unit) -> Vec<POutput> {
         let loc = "/outputs/$k/expr"
         if std.text.trim(o.expr).is_empty() { c.d.push(reflex.check.problem(.OUTPUTUNBOUND, "", loc, "output '${o.name}' has no expression")); continue }
         if blocked(c, u, o.expr) { continue }
-        let refs: Vec<cel.Reference> = cel.parse_refs(o.expr) catch { _ => [] }
+        let refs: Vec<cel.Reference> = cel.parse_refs(o.expr) ?? []
         for r in refs {
             let .Some(j) = c.idx.lookup_str(r.root) else { continue }
             if r.root == "in" || r.root == "err" { continue }
@@ -296,7 +296,7 @@ priv fn plan_input(mut c: Work, x: reflex.define.InputDef) -> Option<PInput> {
     if !x.r#default.is_empty() {
         let e: Option<cel.Compiled> = try cel.compile(mut c.g, x.r#default, [], cel.Expected.of(ty), c.cel_limits)
         let .Some(k) = e else { return .None }
-        let v: Option<std.json.Value> = cel.evaluate(k, cel.Values.empty(), c.cel_limits) catch { _ => .None }
+        let v: Option<std.json.Value> = cel.evaluate(k, cel.Values.empty(), c.cel_limits) ?? .None
         let .Some(j) = v else { return .None }
         preset = flow_types.canonical(j).encode()
     }

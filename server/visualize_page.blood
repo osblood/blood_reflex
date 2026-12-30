@@ -67,7 +67,7 @@ priv fn fill_with(template: str, data: std.json.Value, inputs: std.json.Value, r
     if data is .Object { keys, values } {
         for i in 0..keys.len() { if keys.get(i) == "inputs" { own = true }; if keys.get(i) != "request" { all.push(keys.get(i), values.get(i).clone()) } }
     }
-    if !own { all.push("inputs", inputs.clone()) }
+    if !own { all.push("inputs", inputs) }
     all.push("request", std.json.Value.Str { value: request.clone() })
     let md = p.render(all.finish(), strict) catch { reflex.jinja.Bad { kind, detail, line } => return .Err("the template does not render: ${(reflex.jinja.Bad { kind, detail, line }).text()}") }
     if std.text.trim(md).is_empty() { return .Err("the template rendered nothing") }

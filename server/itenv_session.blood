@@ -35,7 +35,7 @@ pub fn needed(docs: Vec<Doc>) -> Vec<Doc> {
 
 /// `<dir>/*.hflow`, by file name.
 priv fn hflows(dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { _ => return [] }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? return []
     let names = [e.name.clone() for e in all if e.name.ends_with(".hflow") && e.name.len() > 6]
     names.sort()
     let out: Vec<str> = []

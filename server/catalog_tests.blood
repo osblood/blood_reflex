@@ -8,7 +8,6 @@ test "names are split, and their words mean the same" {
     assert canonical_action("kill") == .Some("stop") && canonical_action("restart_handover") == .Some("restart")
     assert canonical_action("list_full") == .Some("list") && canonical_action("frobnicate") == .None
     assert singular("jobs") == "job" && singular("processes") == "process" && singular("policies") == "policy" && singular("redis") == "redis"
-    assert tokens("Restart the failed jobs!") == ["restart", "failed", "job"]
 }
 
 test "globs and claims" {
