@@ -30,6 +30,7 @@ A method that is not written yet answers with error -32601.
     compatibility_test/runs.py          # the same flows run in both: ends, steps, events, payloads; it deletes them again
     compatibility_test/runlogs.py       # what a run writes in the log
     compatibility_test/caches.py        # the cache of asks and the checked flows
+    compatibility_test/commands.py      # the command `flow start`
     compatibility_test/timers.py        # schedules here that start real runs
     compatibility_test/resets.py        # takes everything away from the one under test
     compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash

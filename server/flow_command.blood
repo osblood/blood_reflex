@@ -1,0 +1,66 @@
+/// `flow start`: starts a stored flow as this Hero itself, over the socket of the service that runs here.
+namespace reflex.flow_command
+
+priv const USAGE: str = "usage: hreflex flow start [--vault <vid>] <flow_sid>"
+
+priv struct Wrong { text: str }
+
+priv fn setting(name: str) -> str needs { std.sys.Env } { let v = std.sys.Env.var(name) ?? ""; if std.text.trim(v).is_empty() { "" } else { v } }
+
+/// The service that is asked: another name than usual is for tests.
+pub fn service_name() -> str needs { std.sys.Env } { let n = setting("HREFLEX_SERVICE"); if n.is_empty() { reflex.CONTRACT.clone() } else { n } }
+
+priv struct Asked { sid: str, vault: u64, inputs: str, label: str, origin: Option<reflex.run.RunOrigin> }
+
+priv fn read(args: Vec<str>) -> Asked needs { std.sys.Env } fails { Wrong } {
+    if args.len() < 2 || args[1] != "start" { fail Wrong { text: USAGE } }
+    let at: u64 = 2
+    let vault = setting("HERO_VAULT")
+    while at < args.len() && args[at] == "--vault" {
+        if at + 1 >= args.len() { fail Wrong { text: "--vault <vid>" } }
+        vault = args[at + 1].clone()
+        at += 2
+    }
+    if args.len() != at + 1 { fail Wrong { text: USAGE } }
+    let number: u64 = 0
+    if !vault.is_empty() {
+        let n: Option<u64> = try std.text.parse_u64(std.text.trim(vault))
+        let .Some(x) = n else { fail Wrong { text: "vault '$vault': expected numeric vid" } }
+        number = x
+    }
+    let inputs = setting("FLOW_INPUTS")
+    if inputs.is_empty() { inputs = "{}" }
+    let value: Option<std.json.Value> = try std.json.decode<std.json.Value>(inputs)
+    if !(value is .Some(.Object { .. })) { fail Wrong { text: "FLOW_INPUTS is not a JSON object" } }
+    let origin: Option<reflex.run.RunOrigin> = .None
+    let said = setting("FLOW_ORIGIN")
+    if !said.is_empty() {
+        origin = try std.json.decode<reflex.run.RunOrigin>(said)
+        if origin is .None { fail Wrong { text: "FLOW_ORIGIN is not a RunOrigin" } }
+    }
+    Asked { sid: args[at].clone(), vault: number, inputs, label: setting("FLOW_LABEL"), origin }
+}
+
+priv fn start(a: Asked) -> reflex.run.RunFlowResult needs { std.sys.Env, std.sys.Net } fails { rpcbin.Fault } {
+    let name = service_name()
+    let router = rpcbin.router()
+    let ask = rpcbin.LocalSession { r#service: reflex.CONTRACT, clients: [rpcbin.ClientVersion { r#service: name.clone(), commit: rpcbin.Bin { bytes: [] } }], vid: a.vault }
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    let peer = rpcbin.Peer { r#service: name.clone(), path: rpcbin.socket_of(name), session: opened.rpc_session.bytes.clone() }
+    let r: Result<reflex.run.RunFlowResult, rpcbin.Fault> = try {
+        provide { reflex.run.RunApi.Remote(peer) } { reflex.run.RunApi.run_flow(reflex.run.RunFlowArgs { flow_sid: a.sid.clone(), inputs: a.inputs.clone(), label: a.label.clone(), allow_mutating: .Some(true), origin: a.origin.clone() })? }
+    }
+    let _ = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: opened.rpc_session.bytes.clone() }) ?? false }
+    r?
+}
+
+/// `args`: from the word `flow` on. The id of the run goes to the output.
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio } {
+    try {
+        let r = start(read(args)?)?
+        if !r.started || r.run_sid.is_empty() { std.sys.Stdio.eprintln("not started: ${std.text.join(r.errors, "; ")}"); 1 } else { std.sys.Stdio.write_out("${r.run_sid}\n") ?? (); 0 }
+    } catch {
+        Wrong { text } => { std.sys.Stdio.eprintln("hreflex: $text"); 1 },
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("hreflex: run_flow: $text"); 1 },
+    }
+}

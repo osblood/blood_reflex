@@ -10,6 +10,11 @@ pub const CONTRACT: str = "hero_reflex"
 
 priv const OWN: str = "
   --server NAME FILE   run the server here under another name, with another database: for tests
+
+  flow start [--vault <vid>] <flow_sid>
+                       start a stored flow as this Hero itself, and print the id of the run.
+                       FLOW_INPUTS (a JSON object), FLOW_LABEL, FLOW_ORIGIN and HERO_VAULT are read
+                       from the environment
 "
 
 /// What the log keeps in memory, as `event_log.Log.On` takes it.
@@ -19,7 +24,7 @@ priv const LOG_MEMORY: u64 = 8
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
 /// Whether a call may keep a transaction open. Not when it waits for another service, and not when it only writes files.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/compose/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !m.full.contains("/define/flow_check") && !asks_embedder(m) && !m.full.ends_with("/schedule_trigger") && !is_change(m) }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/compose/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !m.full.contains("/define/flow_check") && !asks_embedder(m) && !m.full.ends_with("/schedule_trigger") && !is_change(m) && !reflex.intents.is_work(m) }
 
 /// The cache asks for vectors, and writes a row at a time.
 priv fn asks_embedder(m: rpcbin.Method) -> bool { m.full.ends_with("/cache/cache_lookup") || m.full.ends_with("/cache/cache_retire") || m.full.ends_with("/cache/cache_clear") }
@@ -42,13 +47,14 @@ priv fn refuse(m: rpcbin.Method, who: rpcbin.SessionInfo, params: Vec<u8>) needs
     }
     if !who.box && !who.admin && (m.full.ends_with("/plan_set") || m.full.ends_with("/plan_delete")) { fail reflex.forbidden("plans are produced by check and never edited") }
     if !who.box && !who.admin && m.full.ends_with("/cache/cache_entry_set") { fail reflex.forbidden("cache entries are written only by compose_ask; use cache_retire or cache_clear") }
+    if !who.box && !who.admin && (m.full.ends_with("/intent_run_set") || m.full.ends_with("/intent_run_delete")) { fail reflex.forbidden("intent runs are written only by the generator; use intent_generate / intent_cancel") }
     for name in ["run_set", "run_delete", "step_run_set", "step_run_delete"] {
         if !who.box && !who.admin && m.full.ends_with("/run/$name") { fail reflex.forbidden("runs are written only by the executor; use run_start / run_cancel") }
     }
 }
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         refuse(methods[index], who, params)?
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
@@ -62,7 +68,7 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, stor
 }
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who), reflex.models.Models.Router, reflex.trace.Asking.For(reflex.trace.Ask {}) } {
         provide {
             reflex.cache.CacheRows.Stored,
@@ -94,7 +100,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
 }
 
 /// The same for a call that stays open and gets news.
-priv fn follow_one(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn follow_one(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.run.RunIds, reflex.run.Runner } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who), reflex.models.Models.Router, reflex.trace.Asking.For(reflex.trace.Ask {}) } {
         provide {
             reflex.cache.CacheRows.Stored,
@@ -140,7 +146,7 @@ priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } f
 }
 
 priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, log_files: event_log.Files, start: event_log.Start) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -149,7 +155,7 @@ priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, log_files: e
 
 /// A layer can only lend what came in as a param.
 priv fn listen_on(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, log_files: event_log.Files, start: event_log.Start) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory }
 {
     provide { rpcbin.Live.On(bus.state, bus.due) } {
         // The log tells its news on the bus, so it comes after it.
@@ -159,7 +165,7 @@ priv fn listen_on(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalW
 
 /// Serves, with the tasks of the log and the one that has the runs.
 priv fn listen_with_log(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live }
 {
     let jobs: std.sync.Channel<reflex.run.Job> = std.sync.Channel.unbounded()
     let numbers = std.sync.Mutex.new(reflex.run.Numbers.new())
@@ -182,19 +188,19 @@ priv fn listen_with_log(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.S
 }
 
 priv fn listen_with_trace(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, jobs: std.sync.Channel<reflex.run.Job>, numbers: std.sync.Mutex<reflex.run.Numbers>, links: reflex.run.Open, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, held: std.sync.Mutex<reflex.cache.Store>, lessons: std.sync.Channel<reflex.cache.Lesson>, words: std.sync.Channel<reflex.notify.Word>) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live }
 {
     provide { reflex.trace.Trace.In(book, lines), reflex.notify.Notices.On(words), reflex.cache.Held.In(held), reflex.cache.Learner.On(lessons) } { listen_with_runs(server, bus, watch, jobs, numbers, links, lines, lessons, words) }
 }
 
 priv fn listen_with_runs(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, jobs: std.sync.Channel<reflex.run.Job>, numbers: std.sync.Mutex<reflex.run.Numbers>, links: reflex.run.Open, lines: std.sync.Channel<reflex.compose.TraceEvent>, lessons: std.sync.Channel<reflex.cache.Lesson>, words: std.sync.Channel<reflex.notify.Word>) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices }
 {
     provide { reflex.run.Runner.On(jobs), reflex.run.RunIds.At(numbers), reflex.run.Links.Kept(links.lines, links.passes, links.kinds) } { listen_with_tasks(server, bus, watch, jobs, lines, lessons, words) }
 }
 
 priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, jobs: std.sync.Channel<reflex.run.Job>, told: std.sync.Channel<reflex.compose.TraceEvent>, lessons: std.sync.Channel<reflex.cache.Lesson>, words: std.sync.Channel<reflex.notify.Word>) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices, reflex.run.Runner, reflex.run.RunIds, reflex.run.Links }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices, reflex.run.Runner, reflex.run.RunIds, reflex.run.Links }
 {
     let folder = std.path.parent(server.path) ?? "."
     // Where programs send their lines: next to our own socket.
@@ -213,7 +219,9 @@ priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys
         let broom = fork { reflex.system.keep_clean() }
         let learner = fork { reflex.cache.keep_learning(lessons) }
         let teller = fork { reflex.notify.keep_telling(words) }
+        let thinker = fork { reflex.intents.keep_working() }
         let code = serve_calls(server, bus, watch)
+        std.tasks.Task.cancel(move thinker)
         std.tasks.Task.cancel(move teller)
         std.tasks.Task.cancel(move learner)
         std.tasks.Task.cancel(move broom)
@@ -229,14 +237,14 @@ priv fn listen_with_tasks(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys
 }
 
 priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices, reflex.run.Runner, reflex.run.RunIds }
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory, event_log.Log, rpcbin.Live, reflex.cache.Held, reflex.cache.Learner, reflex.trace.Trace, reflex.notify.Notices, reflex.run.Runner, reflex.run.RunIds }
 {
     provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
 }
 
 /// The server, with the task that brings its rows to the disk.
 priv fn run_server(server: rpcbin.Server, log_files: event_log.Files, start: event_log.Start) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, reflex.intents.Desk, Memory }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -273,7 +281,7 @@ priv fn serve_with(kept: std.sync.Mutex<Kept>, name: str, file: str, about: comm
     let cfg = std.sys.Env.var("PATH_CFG") ?? "$home/hero/cfg"
     let folder = std.path.parent(file) ?? "."
     try {
-        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Folders.At("$cfg/${name}_ai_profiles", folder, std.sys.Env.var("PATH_VAR") ?? "$home/hero/var"), Memory.Of(kept) } {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Folders.At("$cfg/${name}_ai_profiles", folder, std.sys.Env.var("PATH_VAR") ?? "$home/hero/var"), Memory.Of(kept), reflex.intents.Desk.On(std.sys.Env.var("PATH_CODE") ?? "$home/hero/code") } {
             reflex.ai_profile.unpack()
             store.make_tables()?
             open_all()?
@@ -302,7 +310,9 @@ pub fn main() -> u8 {
         let about = about(provide { Inside } { carried() })
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
+        if args[0] == "flow" { return reflex.flow_command.command(args) }
         if args[0] != "--server" || args.len() == 2 || args.len() > 3 { return command_line.wrong_command(NAME) }
+        provide { Allocator } { keep_little() }
         let usual = args.len() == 1
         let name = if usual { NAME.clone() } else { args[1].clone() }
         let file = if usual { usual_file() } else { args[2].clone() }

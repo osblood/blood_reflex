@@ -3,7 +3,7 @@ Package {
     name: "reflex"
     entry: "reflex.main"
     // services/<name> in the program: gen/carried.c is made by `make gen`.
-    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    ffi: Ffi { symbols: ["mallopt", "hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
