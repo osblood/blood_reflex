@@ -1,0 +1,60 @@
+/// What the log of all services (`logging`) gets of a run: a line when it starts, and with `trace` a line for each event.
+namespace reflex.run
+
+/// `hero_reflex.flow.<name>`, with only what the name of a source may have.
+pub fn log_source(flow: str) -> str {
+    let t = ""
+    let n: u64 = 0
+    for c in std.text.lower(flow).chars() {
+        if n >= 64 { break }
+        n += 1
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' { t.push_char(c) } else { t.push("_") }
+    }
+    if t.is_empty() { "hero_reflex.flow" } else { "hero_reflex.flow.$t" }
+}
+
+priv fn sent(r#source: str, level: event_log.LogLevel, message: str, at: i64, move tags: Vec<str>) -> event_log.Sent {
+    event_log.Sent { ctx: 0, entry: event_log.LogEntryIn { src: r#source.clone(), level, message: message.clone(), at: if at > 0 { .Some(rpcbin.Time { secs: at }) } else { .None }, tags: .Some(tags) } }
+}
+
+pub fn start_line(r: Run, from_flow: str) -> event_log.Sent {
+    let id: str = r.sid.clone() ?? ""
+    let tags: Vec<str> = ["flow:$id", "run:$id"]
+    if !r.acts_for.is_empty() { tags.push("person:${std.text.upper(std.text.trim(r.acts_for))}") }
+    if !std.text.trim(from_flow).is_empty() { tags.push("from_flow:${std.text.trim(from_flow)}") }
+    sent("reflex.flow", .Info, "run $id (${r.flow_name})", 0, tags)
+}
+
+priv fn level_of(e: RunEvent) -> event_log.LogLevel {
+    if e.error is .Some(_) { return .Error }
+    match e.kind {
+        .RunStarted => .Info, .RunFinished => .Info, .Log => .Info,
+        .RunCancelRequested => .Warning, .RetryScheduled => .Warning,
+        .ContractViolation => .Error, .Recovered => .Notice,
+        _ => .Debug,
+    }
+}
+
+pub fn event_line(e: RunEvent, r#source: str) -> event_log.Sent {
+    let kind = store.word(e.kind)
+    let tags: Vec<str> = [if e.step_id.is_empty() { "flow:${e.run_sid}" } else { "flow:${e.run_sid}:${e.step_id}" }, "run:${e.run_sid}", "kind:$kind"]
+    let text: str = kind.clone()
+    if !e.step_id.is_empty() { tags.push("step:${e.step_id}"); text.push(" ${e.step_id}") }
+    if !e.iteration.is_empty() { tags.push("iter:${e.iteration}") }
+    if !e.from_state.is_empty() || !e.to_state.is_empty() { text.push(" ${e.from_state}->${e.to_state}") }
+    if !e.method_id.is_empty() { text.push(" method=${e.method_id}") }
+    if e.duration_ms > 0 { text.push(" duration_ms=${e.duration_ms}") }
+    if !e.reason.is_empty() { text.push(" reason=${e.reason}") }
+    if e.error is .Some(x) { text.push(" error=${x.message}") }
+    sent(r#source, level_of(e), text, e.at.secs, tags)
+}
+
+/// A journal that also tells the log about each event.
+pub layer Journal.Mirrored(run: str, flow: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live, event_log.Log } {
+    fn event(e: RunEvent, flush: Flush) -> RunEvent {
+        let x = write_event(run, open, e, flush)
+        let _ = event_log.Log.insert([event_line(x, log_source(flow))], "", "")
+        x
+    }
+    fn log(level: LogLevel, step: str, message: str) { log_line(run, level, step, message) }
+}

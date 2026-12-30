@@ -68,20 +68,22 @@ priv fn log_line(run: str, level: LogLevel, step: str, message: str) needs { std
     }
 }
 
+priv fn write_event(run: str, open: std.sync.Mutex<OpenRun>, e: RunEvent, flush: Flush) -> RunEvent needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+    let x = e.clone()
+    x.run_sid = run.clone()
+    x.at = rpcbin.Time { secs: reflex.now() }
+    let sync = flush == Flush.ByKind && is_durable(x.kind)
+    let went: Result<u64, str> = open.with { mut o =>
+        x.seq = o.seq + 1
+        let text = event_text(x)
+        try { append(o.events, text, sync)?; o.seq = x.seq; rpcbin.Live.publish(topic_of(run), "run.event", text); Result.Ok(o.seq) } catch { std.sys.IoError { kind, .. } => Result.Err("$kind") }
+    }
+    if went is .Err(why) { log_line(run, .Error, x.step_id, "event store failed: $why"); x.seq = 0 }
+    x
+}
+
 /// `open`: from [[open_run]]. Events are told on the bus in the order of their numbers.
 pub layer Journal.Of(run: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
-    fn event(e: RunEvent, flush: Flush) -> RunEvent {
-        let x = e.clone()
-        x.run_sid = run.clone()
-        x.at = rpcbin.Time { secs: reflex.now() }
-        let sync = flush == Flush.ByKind && is_durable(x.kind)
-        let went: Result<u64, str> = open.with { mut o =>
-            x.seq = o.seq + 1
-            let text = event_text(x)
-            try { append(o.events, text, sync)?; o.seq = x.seq; rpcbin.Live.publish(topic_of(run), "run.event", text); Result.Ok(o.seq) } catch { std.sys.IoError { kind, .. } => Result.Err("$kind") }
-        }
-        if went is .Err(why) { log_line(run, .Error, x.step_id, "event store failed: $why"); x.seq = 0 }
-        x
-    }
+    fn event(e: RunEvent, flush: Flush) -> RunEvent { write_event(run, open, e, flush) }
     fn log(level: LogLevel, step: str, message: str) { log_line(run, level, step, message) }
 }

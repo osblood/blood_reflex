@@ -1,0 +1,20 @@
+/// The lines of a run in the log.
+namespace reflex.run
+
+priv fn seen(kind: EventKind) -> RunEvent { RunEvent { run_sid: "0a", at: rpcbin.Time { secs: 7 }, kind, method_id: "", payload: PayloadRef {} } }
+
+test "the source is a name that the log takes" {
+    assert log_source("Nightly backup-2") == "hero_reflex.flow.nightly_backup_2" && log_source("") == "hero_reflex.flow"
+}
+
+test "what is said of an event" {
+    let e = seen(.StepState)
+    e.step_id = "copy"; e.iteration = "2"; e.from_state = "ready"; e.to_state = "running"; e.method_id = "a/b/c"; e.duration_ms = 12; e.reason = "why"
+    let l = event_line(e, "hero_reflex.flow.x").entry
+    assert l.message == "step_state copy ready->running method=a/b/c duration_ms=12 reason=why" && l.level == event_log.LogLevel.Debug
+    assert (l.tags ?? []) == ["flow:0a:copy", "run:0a", "kind:step_state", "step:copy", "iter:2"]
+    e.error = .Some(step_error(.Limit, "too much"))
+    let bad = event_line(e, "x").entry
+    assert bad.level == event_log.LogLevel.Error && bad.message.ends_with(" error=too much")
+    assert event_line(seen(.Recovered), "x").entry.level == event_log.LogLevel.Notice
+}

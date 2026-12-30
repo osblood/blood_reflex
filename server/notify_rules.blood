@@ -1,0 +1,103 @@
+/// Which notices a person gets, and what they say: a flow that they or a schedule started is over, or a plan waits for them.
+namespace reflex.notify
+
+/// Where a click goes: there is no screen for runs or plans yet.
+priv const HREF: str = "hero.hero"
+/// The same notice about the same thing is not sent again within this time.
+priv const COOLDOWN_NS: u64 = 300000000000
+/// No more than so many in a minute, whatever they are about.
+priv const MOST_A_MINUTE: u64 = 30
+priv const MINUTE_NS: u64 = 60000000000
+/// The most of a request that a notice repeats.
+priv const MOST_REQUEST: u64 = 80
+
+/// `user`: the key of a person, in small letters; "" is every administrator. `about`: the flow or the session.
+@derive(std.Eq)
+pub struct Notice { pub kind: str, pub high: bool = false, pub user: str = "", pub title: str, pub text: str, pub about: str }
+
+/// A key of a person as it is stored, or "".
+pub fn user_key(s: str) -> str {
+    let t = std.text.lower(std.text.trim(s))
+    if t.len() != 40 { return "" }
+    for i in 0..t.len() { let b = t.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return "" } }
+    t
+}
+
+/// A name or a request that can be repeated: without brackets, quotes and links.
+pub fn plain(s: str) -> str {
+    let t = ""
+    for c in s.chars() { if c < 32 || c == 127 || c == '[' || c == ']' || c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || c == '`' { t.push(" ") } else { t.push_char(c) } }
+    std.text.join([w.clone() for w in std.text.split_whitespace(t) if !w.contains("://") && !std.text.lower(w).starts_with("www.")], " ")
+}
+
+/// At most so many letters, cut after a word.
+pub fn short(s: str, most: u64) -> str {
+    let c = reflex.compose.first_chars(s, most)
+    if c.len() == s.len() { return s.clone() }
+    let at: Option<u64> = try c.rfind(" ")
+    if at is .Some(i) { if i > most / 2 { c = c[0..i].clone() } }
+    "${std.text.trim_end(c)}..."
+}
+
+priv fn is_test(name: str) -> bool { std.text.lower(std.text.trim(name)).starts_with("test_") }
+
+/// What is told about a run that is over. Nothing about one that no person and no schedule started, or that another run,
+/// a view, a test or the coordinator did.
+pub fn of_run(r: reflex.run.Run) -> Option<Notice> {
+    let failed = r.status == reflex.run.RunStatus.Failed
+    if !failed && r.status != reflex.run.RunStatus.Succeeded { return .None }
+    if !r.parent_run.is_empty() || r.label.starts_with("view ") || r.label.starts_with("coord:") || is_test(r.flow_name) || is_test(r.label) { return .None }
+    let scheduled = r.label.starts_with(reflex.schedule.LABEL) && !is_test(r.label[reflex.schedule.LABEL.len()..])
+    let user = user_key(r.acts_for)
+    if !scheduled && user.is_empty() { return .None }
+    let name = plain(r.flow_name)
+    if name.is_empty() { name = "A flow" }
+    let which = if scheduled { "Its last scheduled run" } else { "Your run" }
+    let about: str = if r.flow_sid.is_empty() { r.sid.clone() ?? "" } else { r.flow_sid.clone() }
+    if failed {
+        let at = plain(r.failed_step)
+        return .Some(Notice { kind: "flow.run_failed", high: true, user, title: "$name failed", text: if at.is_empty() { "$which did not go through." } else { "$which stopped at the step $at." }, about })
+    }
+    let n = r.counts.succeeded
+    .Some(Notice { kind: "flow.run_done", user, title: "$name finished", text: if n == 0 { "$which went through." } else if n == 1 { "$which went through, 1 step." } else { "$which went through, all $n steps." }, about })
+}
+
+/// A plan waits for `person`, or for every administrator.
+pub fn of_plan(session: str, person: str, request: str) -> Notice {
+    let asked = short(plain(request), MOST_REQUEST)
+    Notice { kind: "flow.plan_waiting", high: true, user: user_key(person), title: "A plan waits for your approval", text: if asked.is_empty() { "It runs only once you approve it." } else { "For: $asked. It runs only once you approve it." }, about: session.clone() }
+}
+
+/// What was sent, and when.
+pub struct Gate { last: Map<str, u64>, times: Vec<u64> = [] }
+pub fn Gate.new() -> Gate { Gate { last: Map.new() } }
+
+priv fn key_of(n: Notice) -> str { "${n.about}\u{0}${n.kind}\u{0}${n.user}" }
+
+/// Whether this one may go now. When it may, it counts.
+pub fn Gate.admit(mut g: Gate, n: Notice, now: u64) -> bool {
+    let recent: Vec<u64> = []
+    for t in g.times { if now < t + MINUTE_NS { recent.push(t) } }
+    g.times = recent
+    if g.times.len() >= MOST_A_MINUTE { return false }
+    let key = key_of(n)
+    if g.last.lookup(key) is .Some(t) { if now < t + COOLDOWN_NS { return false } }
+    if g.last.len() > 1024 { for (k, t) in g.last.clone().entries() { if now >= t + COOLDOWN_NS { let _ = g.last.remove(k) } } }
+    let _ = g.last.insert(key, now)
+    g.times.push(now)
+    true
+}
+
+/// What it was about is done: the next notice about it may go at once.
+pub fn Gate.forget(mut g: Gate, about: str) { let head = "$about\u{0}"; for k in g.last.clone().keys() { if k.starts_with(head) { let _ = g.last.remove(k) } } }
+
+/// Who has read the notice of a plan that was answered: who got it, and who answered. "" is every administrator.
+/// `told` is nothing when that is not known any more.
+pub fn readers(told: Option<str>, answered_by: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if told is .Some(t) { if user_key(t).is_empty() { out.push("") } }
+    let both: Vec<str> = [answered_by.clone()]
+    if told is .Some(t) { both = [t.clone(), answered_by.clone()] }
+    for u in both { let k = user_key(u); if !k.is_empty() && !out.contains(k) { out.push(k) } }
+    out
+}

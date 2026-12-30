@@ -2,7 +2,7 @@
 namespace reflex.schedule
 
 /// The label of its runs is this and its name.
-priv const LABEL: str = "schedule:"
+pub const LABEL: str = "schedule:"
 
 /// `Due`: its time has come. The next time is written before the run starts, so a restart in between never fires twice.
 pub enum Why { Due, Asked }

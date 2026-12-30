@@ -1,0 +1,104 @@
+/// The calls to hero_communicator that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.communicator
+
+/// One thing that happened to one person; the item itself stays in its own domain.
+@derive(rpcbin.Wire, std.Json)
+pub struct Notification {
+    /// user_key of the person it is for
+    pub owner_user: str,
+    /// <area>.<event>, e.g. mail.received
+    pub kind: str,
+    pub priority: NotifyPriority,
+    /// one short line, shown bold
+    pub title: str,
+    /// ""=none
+    pub text: str = "",
+    /// user@<router key> | contact sid | ""=a service
+    pub actor: str = "",
+    /// ""=actor
+    pub actor_name: str = "",
+    /// raising service, e.g. hero_communicator
+    pub source: str,
+    /// what a click opens: hero.mail?mail=<sid>
+    pub href: str = "",
+    /// sid of the item; ""=none
+    pub ref_sid: str = "",
+    /// merge key; ""=never merged
+    pub group: str = "",
+    /// events merged into this row; 1 at first
+    pub count: u32 = 0,
+    /// last merged event
+    pub happened_at: rpcbin.Time,
+    /// ?=unread
+    pub read_at: std.Option<rpcbin.Time> = .None,
+    /// mail: the letter's subject; ?=not a letter
+    pub subject: std.Option<str> = .None,
+    /// mail: first body line
+    pub snippet: std.Option<str> = .None,
+    /// mail: files attached; ?=0
+    pub attachments: std.Option<u32> = .None,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct NotifyMarkReadReq {
+    /// ""=the caller, or every admin when the box names nobody; a person passes only her own key
+    pub user: str = "",
+    pub r#all: bool = false,
+    pub ids: std.Vec<str> = [],
+    /// ""=unused
+    pub ref_sid: str = "",
+}
+
+/// high=interrupt the person; low=bell only by default
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum NotifyPriority {
+    High,
+    Normal,
+    Low,
+}
+
+/// hero_communicator.notify — custom RPCs
+@derive(rpcbin.Wire, std.Json)
+pub struct NotifyRaiseReq {
+    /// user_key of a person of this Hero; ""=each admin person
+    pub user: str = "",
+    /// <area>.<event>
+    pub kind: str,
+    pub priority: NotifyPriority,
+    pub title: str,
+    pub text: str = "",
+    pub actor: str = "",
+    pub actor_name: str = "",
+    /// raising service; ""=box
+    pub source: str = "",
+    pub href: str = "",
+    /// ""=none; same user+kind+ref_sid unread=update
+    pub ref_sid: str = "",
+    /// ""=never merged
+    pub group: str = "",
+    /// ?=now
+    pub happened_at: std.Option<rpcbin.Time> = .None,
+    /// mail: the letter's subject
+    pub subject: std.Option<str> = .None,
+    /// mail: first body line
+    pub snippet: std.Option<str> = .None,
+    /// mail: files attached
+    pub attachments: std.Option<u32> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "notify")
+pub shareable service NotifyCalls {
+    fn notify_raise(req: NotifyRaiseReq) -> Notification fails { rpcbin.Fault }
+    fn notify_mark_read(req: NotifyMarkReadReq) -> u32 fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_communicator`: a test holds ours against it.
+pub const IDS: [(str, str, str); 2] = [("notify", "notify_raise", "daaa481a69db97fe"), ("notify", "notify_mark_read", "e1d2fdc9b471c15e")]

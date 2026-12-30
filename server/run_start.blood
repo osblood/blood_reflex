@@ -23,6 +23,8 @@ pub struct Wanted {
     pub sealed: bool = false,
     /// The plan was made from the contracts as they are now.
     pub fresh: bool = false,
+    /// Tell the log about each event.
+    pub trace: bool = false,
 }
 
 /// Only this Hero and its administrators start flows.
@@ -124,7 +126,7 @@ pub fn start(w: Wanted, who: reflex.catalog.Caller) -> Run
     while !make_run(run, id)? { fail rpcbin.Fault { status: 1, code: -32603, text: "run $id is there already" } }
     let stored = load_run(id)?
     let _ = reflex.Memory.claim(id)
-    Runner.begin(Start { run: stored.clone(), plan, inputs: bound, options: options_of(stored), restored: Map.new(), rows: [] })
+    Runner.begin(Start { run: stored.clone(), plan, inputs: bound, options: options_of(stored), restored: Map.new(), rows: [], trace: w.trace, from_flow: from.flow.clone() })
     stored
 }
 
@@ -137,7 +139,7 @@ pub fn start_flow(req: RunFlowArgs, who: reflex.catalog.Caller, parent: str) -> 
     let flow = reflex.define.load_flow(req.flow_sid)?
     if req.node is .Some(n) { if !std.text.trim(n).is_empty() { flow.node = .Some(std.text.trim(n)) } }
     let sealed = req.sealed == Option.Some(true) || req.label.starts_with(VIEW)
-    let w = Wanted { plan_sid: "", inputs: req.inputs.clone(), label: req.label.clone(), origin: req.origin.clone(), acts_for: req.acts_for.clone(), parent: parent.clone(), sealed, fresh: true }
+    let w = Wanted { plan_sid: "", inputs: req.inputs.clone(), label: req.label.clone(), origin: req.origin.clone(), acts_for: req.acts_for.clone(), parent: parent.clone(), sealed, fresh: true, trace: req.trace ?? false }
     // A plan of this revision, made from contracts that are still the same, is used again.
     let key: Option<str> = if who.limited() { .None } else { reflex.check.reuse_key(flow, who, sealed)? }
     if key is .Some(k) { if reflex.check.reused(k) is .Some(plan) {

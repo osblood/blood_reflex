@@ -23,6 +23,10 @@ pub struct Start {
     pub restored: Map<str, Restored>,
     pub rows: Vec<StepRun>,
     pub resumed: bool = false,
+    /// Tell the log about each event.
+    pub trace: bool = false,
+    /// The flow id of the call that started it, or "".
+    pub from_flow: str = "",
 }
 
 priv fn sid_of(r: Run) -> str { r.sid.clone() ?? "" }

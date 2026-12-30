@@ -1,0 +1,46 @@
+/// Who is told what.
+namespace reflex.notify
+
+priv const ALICE: str = "AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12"
+priv fn ran(status: reflex.run.RunStatus, label: str, person: str) -> reflex.run.Run {
+    reflex.run.Run { plan_sid: "", flow_sid: "f1", flow_name: "nightly_backup", status, label: label.clone(), acts_for: person.clone(), sid: .Some("r1"), inputs: reflex.run.PayloadRef {}, outputs: reflex.run.PayloadRef {}, counts: reflex.run.StepCounts { succeeded: 3 }, started_at: reflex.at(0), finished_at: reflex.at(0) }
+}
+
+test "a person hears of a run that is over" {
+    let .Some(n) = of_run(ran(.Succeeded, "", ALICE)) else { assert false; return }
+    assert n.kind == "flow.run_done" && !n.high && n.user == std.text.lower(ALICE) && n.title == "nightly_backup finished" && n.text == "Your run went through, all 3 steps." && n.about == "f1"
+    let bad = ran(.Failed, "${reflex.schedule.LABEL}every_night", "")
+    bad.failed_step = "copy"
+    let .Some(f) = of_run(bad) else { assert false; return }
+    assert f.high && f.user == "" && f.title == "nightly_backup failed" && f.text == "Its last scheduled run stopped at the step copy."
+}
+
+test "nobody hears of the others" {
+    assert of_run(ran(.Succeeded, "", "")) is .None && of_run(ran(.Running, "", ALICE)) is .None && of_run(ran(.Cancelled, "", ALICE)) is .None
+    for l in ["view x", "coord:x", "test_x", "${reflex.schedule.LABEL}test_x"] { assert of_run(ran(.Failed, l, if l.starts_with("view") || l.starts_with("coord") || l.starts_with("test") { ALICE } else { "" })) is .None }
+    let sub = ran(.Failed, "", ALICE)
+    sub.parent_run = "r0"
+    assert of_run(sub) is .None
+}
+
+test "a plan that waits" {
+    let n = of_plan("s1", "nobody", "delete [all] \"old\" files, see https://x.y/z now")
+    assert n.user == "" && n.high && n.about == "s1" && n.text == "For: delete all old files, see now. It runs only once you approve it." && of_plan("s", "", " ").text == "It runs only once you approve it."
+    assert short("one two three", 9) == "one two..." && short("one", 9) == "one" && short("abcdefghijkl", 5) == "abcde..."
+}
+
+test "not the same twice, and not too many" {
+    let g = Gate.new()
+    let n = of_plan("s1", "", "x")
+    assert g.admit(n, 1000) && !g.admit(n, 2000) && g.admit(n, 1000 + COOLDOWN_NS)
+    g.forget("s1")
+    assert g.admit(n, 1001 + COOLDOWN_NS)
+    let many: u64 = 0
+    for i in 0..50 { if g.admit(of_plan("p$i", "", "x"), 5 * COOLDOWN_NS) { many += 1 } }
+    assert many == MOST_A_MINUTE
+}
+
+test "whose notice is read" {
+    let a = std.text.lower(ALICE)
+    assert readers(.Some(""), "") == [""] && readers(.Some(a.clone()), ALICE) == [a.clone()] && readers(.Some(""), ALICE) == ["", a.clone()] && readers(.None, "") == []
+}

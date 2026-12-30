@@ -12,7 +12,7 @@ priv layer reflex.cache.Asks.End(status: str): reflex.cache.Asks {
     fn page(req: reflex.run.VisualizeArgs) -> Result<reflex.compose.Visualization, str> { .Err("not here") }
 }
 
-priv const JOBS: str = "flow test_jobs \"Jobs of a name\"\n\"What a name has to do\"\n\ninput who: string\n\nx = hero_proc.jobs.job_list(sid=who)\n\noutput x\n"
+priv const JOBS: str = "flow test_jobs \"Jobs of a name\"\n\ninput who: string\n\nx = hero_proc.jobs.job_list(sid=who)\n\noutput x\n"
 
 priv fn served(q: reflex.compose.AskArgs, a: reflex.trace.Ask, said: Vec<str>, status: str) -> (Option<reflex.compose.AskResult>, u64) needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let answers = std.sync.Mutex.new(said.clone())
@@ -20,26 +20,28 @@ priv fn served(q: reflex.compose.AskArgs, a: reflex.trace.Ask, said: Vec<str>, s
     let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
     let kept = std.sync.Mutex.new(reflex.nothing_kept(0, []))
     let held = std.sync.Mutex.new(reflex.cache.Store.new())
-    let out = served_in(q, a, status, answers, book, lines, kept, held)
+    let got: Option<(Option<reflex.compose.AskResult>, u64)> = try { .Some(served_in(q, a, status, answers, book, lines, kept, held)?) } catch { _ => .None }
     let _ = std.sync.Mutex.into_inner(move answers)
     let _ = std.sync.Mutex.into_inner(move book)
     let _ = std.sync.Mutex.into_inner(move kept)
     let _ = std.sync.Mutex.into_inner(move held)
     std.sync.Channel.release(move lines)
-    out
+    assert got is .Some(_)
+    got ?? (.None, 0)
 }
 
 /// Also how many calls of a model are left to the caller.
 priv fn served_in(q: reflex.compose.AskArgs, a: reflex.trace.Ask, status: str, answers: std.sync.Mutex<Vec<str>>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<reflex.cache.Store>) -> (Option<reflex.compose.AskResult>, u64)
-    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, rpcbin.Fault }
 {
     provide {
         reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(a), reflex.models.Models.Near(answers), reflex.cache.Held.In(held),
         reflex.compose.Ground.Told, reflex.cache.Asks.End(status), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
     } {
         let row = CheckedFlow { name: "test_jobs", title: "Jobs of a name", description: "What a name has to do", asks: ["list all the jobs of {who}"], flow: JOBS, flow_hash: hash_of_text(JOBS) ?? "", services: ["hero_proc"], mutating: false, ok: true, checked_by: "test", source: "person" }
-        let ready: Option<str> = try { let _ = store.make_tables() catch { e => fail store.broken(e) }; let _ = open_rows()?; store.set<CheckedFlow>(row)? }
-        assert ready is .Some(_)
+        store.make_tables()?
+        let _ = open_rows()?
+        let _ = store.set<CheckedFlow>(row)?
         reflex.Memory.keep_embedder("embed:64", reflex.cache.now_s())
         let calls: Vec<reflex.compose.ModelCall> = []
         let r = serve(q, "test", 1000, mut calls)

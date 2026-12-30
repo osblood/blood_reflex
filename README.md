@@ -8,12 +8,13 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | system | done; reset leaves `knowledge` out as long as there is none |
 | schedule | done |
 | research | the tree, the search and the contracts of the catalog |
-| define | done, except the library of checked flows (flow_check, flow_checked_*) |
-| check | the compiler: flows, documents, expressions, types; plans are signed and stored. Not yet: repair by a model, completion |
+| define | done. Finding a checked flow by meaning is not compared with Rust: no embedder ran here |
+| check | done: the compiler, signed plans, repair with and without a model, completion |
 | logging, eventmgt | done, not yet compared with Rust |
-| run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run, and live tracing |
+| run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run |
 | compose | all of it |
-| cache, coordinator, intent_gen | the stored rows only |
+| cache | done. Hits by meaning are not compared with Rust, for the same reason |
+| coordinator, intent_gen | the stored rows only |
 
 A method that is not written yet answers with error -32601.
 
@@ -27,6 +28,8 @@ A method that is not written yet answers with error -32601.
     compatibility_test/checks.py --broken   # every stored flow checked by both, also with a mistake put in
     compatibility_test/changes.py       # the same changes of test flows in both; it deletes them again
     compatibility_test/runs.py          # the same flows run in both: ends, steps, events, payloads; it deletes them again
+    compatibility_test/runlogs.py       # what a run writes in the log
+    compatibility_test/caches.py        # the cache of asks and the checked flows
     compatibility_test/timers.py        # schedules here that start real runs
     compatibility_test/resets.py        # takes everything away from the one under test
     compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash

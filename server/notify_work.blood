@@ -1,0 +1,71 @@
+/// Sends notices through the service `hero_communicator`. Nobody waits for it, and what goes wrong is one line in the log.
+namespace reflex.notify
+
+/// More than this do not wait: they are dropped.
+priv const MOST_WAITING: u64 = 64
+priv const LOOK_NS: u64 = 1000000000
+
+pub enum Word { Ended { run: str }, Waits { session: str, person: str, request: str }, Answered { session: str, by: str } }
+
+pub shareable service Notices {
+    /// A run is over, and its row says how.
+    fn run_ended(run: str)
+    /// A plan waits for this person, or with "" for every administrator.
+    fn plan_waits(session: str, person: str, request: str)
+    fn plan_answered(session: str, by: str)
+}
+pub layer Notices.On(words: std.sync.Channel<Word>): Notices {
+    fn run_ended(run: str) { let _ = std.sync.Channel.send(words, Word.Ended { run: run.clone() }) }
+    fn plan_waits(session: str, person: str, request: str) { let _ = std.sync.Channel.send(words, Word.Waits { session: session.clone(), person: person.clone(), request: request.clone() }) }
+    fn plan_answered(session: str, by: str) { let _ = std.sync.Channel.send(words, Word.Answered { session: session.clone(), by: by.clone() }) }
+}
+
+priv fn log(level: event_log.LogLevel, text: str) needs { event_log.Log } { let _ = event_log.Log.insert([event_log.Sent { ctx: 0, entry: event_log.LogEntryIn { src: "hero_reflex.notify", level, message: text.clone() } }], "", "") }
+
+priv fn raise(n: Notice) needs { event_log.Log, reflex.Router, std.sys.Net } {
+    try {
+        let peer = reflex.open_at("hero_communicator")?
+        let r: Result<reflex.communicator.Notification, rpcbin.Fault> = try {
+            provide { reflex.communicator.NotifyCalls.Remote(peer) } {
+                reflex.communicator.NotifyCalls.notify_raise(reflex.communicator.NotifyRaiseReq { user: n.user.clone(), kind: n.kind.clone(), priority: if n.high { .High } else { .Normal }, title: n.title.clone(), text: n.text.clone(), source: "hero_reflex", href: HREF, ref_sid: n.about.clone() })?
+            }
+        }
+        reflex.close_at(peer)
+        let _ = r?
+        log(.Info, "${n.kind} raised")
+    } catch { rpcbin.Fault { text, .. } => log(.Warning, "${n.kind} not raised: $text") }
+}
+
+priv fn mark_read(users: Vec<str>, about: str) needs { event_log.Log, reflex.Router, std.sys.Net } {
+    if users.is_empty() { return () }
+    try {
+        let peer = reflex.open_at("hero_communicator")?
+        let r: Result<(), rpcbin.Fault> = try {
+            provide { reflex.communicator.NotifyCalls.Remote(peer) } { for u in users { let _ = reflex.communicator.NotifyCalls.notify_mark_read(reflex.communicator.NotifyMarkReadReq { user: u.clone(), ref_sid: about.clone() })? } }
+        }
+        reflex.close_at(peer)
+        r?
+    } catch { rpcbin.Fault { text, .. } => log(.Warning, "$about not marked read: $text") }
+}
+
+/// Sends what is to be told, one after the other, until the program stops.
+pub fn keep_telling(words: std.sync.Channel<Word>) needs { sql.Db, event_log.Log, reflex.Router, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let gate = Gate.new()
+    // Who was told that a plan waits, by session.
+    let told: Map<str, str> = Map.new()
+    while !std.tasks.scope_cancelled() {
+        let w = match std.sync.Channel.recv_timeout(words, LOOK_NS) { .Ok(x) => x.clone(), .Err(_) => continue }
+        let notice: Option<Notice> = match w {
+            .Ended { run } => {
+                let row: Option<reflex.run.Run> = provide { store.Place.Is(reflex.CONTRACT, 0) } { try reflex.run.load_run(run) }
+                match row { .Some(r) => of_run(r), .None => .None }
+            },
+            .Waits { session, person, request } => { let n = of_plan(session, person, request); let _ = told.insert(session.clone(), n.user.clone()); .Some(n) },
+            .Answered { session, by } => { gate.forget(session); mark_read(readers(told.remove(session), by), session); .None },
+        }
+        let .Some(n) = notice else { continue }
+        if !gate.admit(n, std.sys.Clock.now()) { continue }
+        if std.sync.Channel.len(words) > MOST_WAITING { log(.Warning, "${n.kind} dropped: too many waiting"); continue }
+        raise(n)
+    }
+}

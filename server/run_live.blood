@@ -13,7 +13,7 @@ priv fn begin_with(b: Begin) -> Begun
     match b {
         .Plan { req } => {
             let who = fenced(req.allow_mutating, req.allow_services, req.allow_methods)?
-            .Run { run: start(Wanted { plan_sid: req.plan_sid.clone(), inputs: req.inputs.clone(), label: req.label.clone(), sealed: req.sealed ?? false }, who)? }
+            .Run { run: start(Wanted { plan_sid: req.plan_sid.clone(), inputs: req.inputs.clone(), label: req.label.clone(), sealed: req.sealed ?? false, trace: req.trace ?? false }, who)? }
         },
         .Flow { req, parent, fence } => {
             let who = fenced(req.allow_mutating, req.allow_services, req.allow_methods)?
