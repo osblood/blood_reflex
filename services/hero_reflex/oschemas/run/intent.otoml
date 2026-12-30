@@ -1,0 +1,435 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "run"
+summary = "Execute compiled plans, inspect state, read events, payloads and logs, and show an output as a page."
+source_hash = "sha256:eafe538c112e55b4d07d75a50b7472f858714a7d98bfecf6dbcaf91892f3e6f5"
+
+purposes = [
+  "delete all runs from yesterday",
+  "show me the details of step 'validate' in run abc",
+  "export all run records to /tmp/backup",
+  "seed run data from the backup directory",
+  "how many runs are currently running",
+  "which step failed in run abc",
+  "what changes would plan show for my run backup",
+  "the run finished but there's no output",
+  "the step is stuck in 'running' state",
+  "after applying the backup some runs are missing",
+  "I need to remove runs that finished yesterday to free storage",
+  "why is my run log missing entries",
+  "is my data pipeline run still executing",
+  "what does a step run contain",
+  "dump all run records to a file",
+  "import seed data from the backup archive",
+  "get step run for run 1234 step 'x'",
+  "apply the seed plan from the backup file",
+  "automate the synchronization of run data with backup",
+  "set up a nightly seed job for the run database",
+]
+
+[[method]]
+name    = "run_get"
+summary = "Load a single `Run` by SmartID"
+purposes = [
+  "fetch the run record for sid abc123",
+  "show me the full run object for sid 789",
+  "I cannot find the run record for sid 456",
+  "pull the complete run data for sid 123 for auditing",
+  "retrieve run sid 001122 from the database",
+]
+
+[[method]]
+name    = "run_set"
+summary = "Create or update a `Run` (upsert)"
+purposes = [
+  "set the label on run abc to completed",
+  "mark the run status as succeeded for run xyz",
+  "store a run with a specific label and origin metadata",
+  "change the run status to succeeded for sid 123",
+]
+
+[[method]]
+name    = "run_delete"
+summary = "Delete a `Run` by SmartID"
+purposes = [
+  "hard delete the run with sid abc",
+  "permanently delete run sid abc",
+  "delete the run with sid 123 from last month",
+  "remove the run with sid 98765 permanently",
+]
+
+[[method]]
+name    = "run_list"
+summary = "Return an **array of strings, each a `Run` SmartID (sid)**"
+purposes = [
+  "fetch all run identifiers in the database",
+  "list every run that exists in the system",
+  "list all run identifiers in the system",
+  "enumerate every run stored in the database",
+]
+
+[[method]]
+name    = "run_list_full"
+summary = "Return every `Run` **fully hydrated** (the whole object each)"
+purposes = [
+  "give me the full list of all runs",
+  "what are all the runs with their details",
+  "export the full set of run objects",
+  "dump all run objects at once",
+  "retrieve every run as a full object",
+]
+
+[[method]]
+name    = "run_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "confirm the run sid 123 is still in the database before referencing it",
+  "is run sid 456 stored in the database",
+  "see if the run with sid 789 is still there after the cleanup",
+  "verify that a run with sid 456 is present",
+  "test whether run sid 789 is stored",
+]
+
+[[method]]
+name    = "run_find"
+summary = "Filter `Run` rows by field value"
+purposes = [
+  "find runs with the flow name nightly",
+  "locate runs with flow name backup that have status succeeded",
+  "fetch runs with status queued and flow name equals prod",
+  "find runs for the flow named nightly backup",
+]
+
+[[method]]
+name    = "run_page"
+summary = "One WINDOW of `Run` SmartIDs"
+purposes = [
+  "show the first 50 run sids for the nightly flow",
+  "show the next 100 run sids",
+]
+
+[[method]]
+name    = "run_page_full"
+summary = "One WINDOW of `Run` rows, hydrated"
+purposes = [
+  "fetch a page of runs with full details for flow backup",
+  "display a page of runs with all their data",
+  "browse runs with complete details",
+]
+
+[[method]]
+name    = "step_run_get"
+summary = "Load a single `StepRun` by SmartID"
+purposes = [
+  "show me the step run for step 'validate' in run abc",
+  "what is the state of step run 123",
+  "why are the step run details for 456 not loading",
+  "I need the step run object for auditing",
+  "retrieve the step run with sid 456",
+]
+
+[[method]]
+name    = "step_run_set"
+summary = "Create or update a `StepRun` (upsert)"
+purposes = [
+  "update the step run state to succeeded",
+  "can I create a step run record",
+  "the step run record needs correction",
+  "save the step run with new attempts",
+  "set the step run state to failed for sid 789",
+]
+
+[[method]]
+name    = "step_run_delete"
+summary = "Delete a `StepRun` by SmartID"
+purposes = [
+  "delete step run abc from the system",
+  "how do I remove a step run",
+  "the old step run is no longer needed",
+  "purge step runs for a completed run",
+  "remove step run sid 12345",
+]
+
+[[method]]
+name    = "step_run_list"
+summary = "Return an **array of strings, each a `StepRun` SmartID (sid)**"
+purposes = [
+  "show me all step run identifiers",
+  "list all step runs in the store",
+  "enumerate step runs for the nightly run",
+  "give me all step run identifiers",
+  "enumerate all step runs in the store",
+]
+
+[[method]]
+name    = "step_run_list_full"
+summary = "Return every `StepRun` **fully hydrated** (the whole object each)"
+purposes = [
+  "give me all step runs with full data",
+  "what are the complete step run records",
+  "the full step run data is needed for report",
+  "dump all step run objects",
+  "retrieve every step run as full object",
+]
+
+[[method]]
+name    = "step_run_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check if step run sid abc exists",
+  "does step run 123 exist",
+  "the existence of step run xyz is unknown",
+  "verify step run presence",
+  "test whether step run sid 456 is stored",
+]
+
+[[method]]
+name    = "step_run_find"
+summary = "Filter `StepRun` rows by field value"
+purposes = [
+  "find step runs that belong to run 'abc'",
+  "which step runs have state 'failed'",
+  "this search for step runs in run xyz failed",
+  "filter step runs by their state",
+  "get all step runs where the step id equals 'validate'",
+]
+
+[[method]]
+name    = "step_run_page"
+summary = "One WINDOW of `StepRun` SmartIDs"
+purposes = [
+  "get a page of step run sids",
+  "how to page through step runs",
+  "the step run's page is incomplete",
+  "fetch step runs a page at a time",
+  "fetch the next 50 step run sids",
+]
+
+[[method]]
+name    = "step_run_page_full"
+summary = "One WINDOW of `StepRun` rows, hydrated"
+purposes = [
+  "load a page of full step run objects",
+  "fetch the next page of step runs with all details",
+  "this page of step runs is missing data",
+  "browse step runs with all their data",
+  "get step runs in chunks of 100",
+]
+
+[[method]]
+name    = "run_start"
+summary = ""
+purposes = [
+  "start a new run with plan sid abc and these inputs",
+  "can I launch a run with a specific plan",
+  "the run start for plan 789 is throwing an error, why?",
+  "execute a plan and get the run object",
+  "launch a run using plan sid 123 and my inputs",
+]
+
+[[method]]
+name    = "run_flow"
+summary = "Check + start"
+purposes = [
+  "run the flow nightly backup with mutations allowed",
+  "how to validate and start a flow in a single operation",
+  "why did my flow run fail at the validation step",
+  "execute a flow and get its run sid",
+  "start a flow with sid 456 and allow mutations",
+]
+
+[[method]]
+name    = "run_cancel"
+summary = ""
+purposes = [
+  "stop the run with sid abc gracefully",
+  "halt the frozen run with sid 789",
+  "request cancellation of run xyz",
+  "kill run sid 789 right now",
+]
+
+[[method]]
+name    = "run_kill"
+summary = "Hard stop, no cleanup"
+purposes = [
+  "shut down the stuck run immediately",
+  "force abort the unresponsive run",
+  "stop the frozen run immediately",
+  "terminate run xyz hard",
+  "hard stop the run that is stuck",
+]
+
+[[method]]
+name    = "run_rerun"
+summary = ""
+purposes = [
+  "restart the failed run with sid 123",
+  "repeat a run that finished successfully",
+  "re-execute the failed run from scratch",
+  "run again the last execution",
+  "launch a duplicate of the previous run",
+]
+
+[[method]]
+name    = "run_remove"
+summary = "Finished only"
+purposes = [
+  "remove the finished run abc",
+  "erase the completed run from the system",
+  "delete a completed run that has no children",
+  "clean up a finished run record",
+  "discard the finished run with sid 789",
+]
+
+[[method]]
+name    = "run_query"
+summary = "Newest first"
+purposes = [
+  "most recent run for the backup flow is gone",
+  "fetch failed runs for the backup flow in the last hour",
+]
+
+[[method]]
+name    = "run_inspect"
+summary = ""
+purposes = [
+  "display the execution graph for run 789",
+  "show the execution graph for run xyz",
+]
+
+[[method]]
+name    = "run_step"
+summary = ""
+purposes = [
+  "retrieve the error details of the validation step in run 789",
+  "what caused the transform step to error in run abc",
+  "step validate in run xyz has no output",
+  "fetch the error from step load in run 123",
+  "step outcome for the validation step in run 001",
+]
+
+[[method]]
+name    = "run_events"
+summary = ""
+purposes = [
+  "fetch the iteration started events from run 456",
+  "retrieve events from run nightly starting at sequence 20",
+]
+
+[[method]]
+name    = "run_payload"
+summary = ""
+purposes = [
+  "fetch the payload content for run 123 by reference",
+  "what is the output payload of run xyz",
+  "the payload ref in run 456 is empty",
+  "read the first kilobyte of the run input data from run xyz",
+  "get the content stored at reference id 'abc123' in run nightly",
+]
+
+[[method]]
+name    = "run_log"
+summary = ""
+purposes = [
+  "export the warn log lines from the data-load step in run 456",
+  "are there any warnings in the log of run xyz",
+  "log file for run xyz has no entries",
+  "I want the error log from step load in run 456",
+  "show the error logs from the transform step in run prod-deploy",
+]
+
+[[method]]
+name    = "run_report"
+summary = "Markdown summary"
+purposes = [
+  "compile a summary document for run abc123",
+  "can you summarize run xyz",
+  "the markdown report for run abc123 is missing",
+  "generate a summary document for the backup flow run",
+  "create a run report for the nightly backup as markdown",
+]
+
+[[method]]
+name    = "run_wait"
+summary = "Long-poll: returns once the run ends or timeout_ms passes"
+purposes = [
+  "wait for the nightly run to finish before I get the result",
+  "pause the script until the run sid 123 ends",
+  "hold the script until run abc123 ends",
+  "my automation needs to wait for run xyz to complete before continuing",
+]
+
+[[method]]
+name    = "run_visualize"
+summary = "Render run output as HTML/md"
+purposes = [
+  "render the result of run abc123 as an HTML page",
+  "how do I view the run result as a page",
+  "the visualization for run nightly is not showing any data",
+  "I want to see the run result as a dashboard",
+]
+
+[[method]]
+name    = "run_overview"
+summary = "Newest first"
+purposes = [
+  "give me a condensed overview of all runs in the production folder from this week",
+  "show the run overview for the development folder this month",
+  "the overview for the backup flow shows zero failures but I know it failed",
+  "display a summary of the most recent runs in the staging folder",
+  "pull the overview of the last successful run of the backup flow",
+]
+
+[[method]]
+name    = "run_follow"
+summary = ""
+purposes = [
+  "stream the live events from run abc123",
+  "can I watch the run xyz in real time",
+  "follow the step transitions of run abc123 as they happen",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "backup all run data to the /tmp/backup folder",
+  "write all run records to a directory",
+  "dump all run records to a directory for archiving",
+  "create a full dump of all runs to disk",
+  "save all runs to the /data/hero_reflex/runs path",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "load run records from the /tmp/corpus directory",
+  "load the saved run records from the /data/archive directory",
+  "import run records from the /data/corpus directory",
+  "ingest run data from the /data/corpus/run folder",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "refresh the run records from the /data/corpus/run folder",
+  "I loaded the runs from /data/runs but nothing changed",
+  "loading runs from /data/runs created duplicates",
+  "update the run records from the run folder",
+  "sync the run records in the database with the /data/corpus/run folder",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "show me what runs would change if I load the folder",
+  "would the run for flow X be replaced when I import the folder",
+  "check if a run would be added by the folder import",
+  "simulate the run folder import to see what happens",
+  "preview the effect of loading runs from the folder",
+]

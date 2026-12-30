@@ -1,0 +1,16 @@
+# hero_logger.eventmgt — Silence entity
+
+# Silence [rootobject]
+Silence = {
+  name:       str @nonblank @unique @index
+  reason:     str @nonblank
+  created_by: str @index
+  active:     bool = true @index
+  src_prefix: str @index                    # segment-aligned; ""=all
+  node:       str @index                    # ""=all
+  kinds:      [EventKind]                   # []=all
+  tags:       [str]                         # all required; []=any
+  starts_at:  otime                         # UTC
+  ends_at:    otime                         # UTC
+  ctx:        u32 @index                    # tenant ctx; 0=system
+}

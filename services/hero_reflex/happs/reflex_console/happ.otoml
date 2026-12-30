@@ -1,0 +1,27 @@
+O:
+format = "hero.happ/1"
+name   = "reflex_console"
+id     = "hero.reflex_console"
+title  = "Hero Reflex"
+line   = "Compiled Intelligence console for Hero Reflex: Ask in plain words, Multi-Flow Coordinator, Flow Editor, Flows, Runs, Schedules, Catalog, Map, Intents, Skills, AI Profiles, Settings, and Live Debug Trace."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "zap"
+group  = "Hero Reflex"
+core   = false
+tick   = true
+
+[needs]
+services   = ["hero_reflex", "hero_router"]
+rpc        = ["hero_reflex.system.*", "hero_reflex.compose.*", "hero_reflex.coordinator.*", "hero_reflex.define.*", "hero_reflex.check.*", "hero_reflex.run.*", "hero_reflex.schedule.*", "hero_reflex.ai_profile.*", "hero_reflex.cache.*", "hero_reflex.research.*", "hero_reflex.intent_gen.*", "hero_reflex.skills.*", "hero_reflex.logging.*", "hero_router.catalog.*"]
+streams    = ["hero_reflex.run", "hero_reflex.coordinator", "hero_reflex.logging"]
+flows      = []
+store_mb   = 4
+mutating   = true
+books      = false
+rents      = false
+privileged = true
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 8000000000

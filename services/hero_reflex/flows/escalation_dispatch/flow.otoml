@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "escalation_dispatch"
+title  = "Advance an escalation run and notify resolved targets"
+line   = "Advance one EscalationRun to its next step and deliver notifications to every resolved DispatchTarget across SMS, email, Telegram, telephone, Matrix, webhook or Hero Chat, recording each DeliveryAttempt on the run"

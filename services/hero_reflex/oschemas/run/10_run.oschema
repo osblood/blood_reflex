@@ -1,0 +1,95 @@
+# hero_reflex.run — Run and StepRun entities
+
+StepCounts = {
+  pending:   u32
+  ready:     u32
+  running:   u32
+  succeeded: u32
+  failed:    u32
+  skipped:   u32
+  cancelled: u32
+  unknown:   u32
+}
+
+OriginCall = {
+  purpose:       str
+  tier:          str  # AI profile step; ""=none
+  model:         str
+  upstream:      str  # ""=none
+  input_tokens:  u32
+  cached_tokens: u32
+  output_tokens: u32
+  latency_ms:    u32  # ms
+  cost_usd:      f64
+  error:         str  # ""=ok
+}
+
+RunOrigin = {
+  request:     str
+  persona:     str
+  profile:     str
+  mode:        str           # compile | run | show
+  expect:      str           # ""=none
+  draft_model: str           # ""=profile default
+  writer:      str           # AI profile step or "cache"
+  calls:       [OriginCall]
+  cost_usd:    f64
+}
+
+# Run [rootobject]
+Run = {
+  plan_sid:         str @index
+  plan_hash:        str
+  flow_sid:         str @index
+  flow_name:        str @index
+  flow_revision:    u32
+  status:           RunStatus @index
+  label:            str               # ""=none
+  origin?:          RunOrigin         # ?=manual start
+  inputs:           PayloadRef
+  outputs:          PayloadRef        # ref "" until succeeded
+  error?:           StepError
+  failed_step:      str               # ""=none
+  counts:           StepCounts
+  started_at:       otime             # 0=queued
+  finished_at:      otime             # 0=running/queued
+  duration_s?:      u64               # s; ?=running/queued
+  requested_by:     str
+  acts_for:         str               # person it is for, 40-hex; ""=box
+  source_key:       str               # router key that started it, 64-hex; ""=box
+  box_fallback:     bool              # DEPRECATED, ignored (REF-02): never retries as box
+  rerun_of:         str               # ""=original
+  parent_run:       str               # "<run_sid>" or "<run_sid>/<step_id>"; ""=top level
+  cancel_requested: bool
+  last_seq:         u64
+  sealed:           bool              # AI-service steps refused (sealed flow, sealed=true, label "view ...")
+}
+
+Attempt = {
+  attempt:     u32         # 1-based
+  rpc_id:      str
+  endpoint:    str         # "<node>/<service>/api/<domain>/rpc"
+  intent_at:   otime
+  sent_at:     otime       # 0=never sent
+  finished_at: otime       # 0=unknown
+  duration_ms: u64         # ms
+  ok:          bool
+  error?:      StepError
+}
+
+# StepRun [rootobject]
+StepRun = {
+  run_sid:     str @index
+  step_id:     str @index
+  iteration:   str              # ""=top level; "<foreach>[<idx>]"
+  state:       StepState @index
+  reason:      str
+  waiting_on:  [str]
+  inputs:      PayloadRef
+  output:      PayloadRef       # ref ""=none
+  error?:      StepError
+  condition:   str              # branch selected arm; ""=n/a
+  attempts:    [Attempt]
+  started_at:  otime            # 0=not started
+  finished_at: otime            # 0=unfinished
+}

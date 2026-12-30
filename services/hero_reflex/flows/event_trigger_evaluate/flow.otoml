@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "event_trigger_evaluate"
+title  = "Evaluate triggers and start escalations for an event"
+line   = "Evaluate all enabled Triggers for an Event and start any matched escalation policy"

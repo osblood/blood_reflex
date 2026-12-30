@@ -1,0 +1,93 @@
+# hero_logger.logging — RPC input and result types
+
+LogEntryIn = {
+  src:        str @nonblank  # dotted, 1..6 segments [a-z0-9_]
+  level:      LogLevel
+  message:    str            # truncated at 16 KiB
+  at?:        otime          # ?=server arrival
+  tags?:      [str]          # "key:value"
+  dict_name?: str            # requires dict
+  dict?:      {str: str}     # <= 64 keys, <= 16 KiB
+}
+
+LogInsertResult = {
+  first_seq: u64  # 0 if none accepted
+  accepted:  u32
+  refused:   u32  # bad src or oversize
+}
+
+LogQuery = {
+  src?:        str        # segment-aligned prefix; ?=all
+  level_min?:  LogLevel   # inclusive; ?=all
+  tags?:       [str]      # all required
+  contains?:   str        # substring/FTS5 on message
+  dict_name?:  str        # exact
+  from?:       otime      # inclusive
+  to?:         otime      # inclusive
+  before_seq?: u64        # page backwards (<)
+  after_seq?:  u64        # page forwards (>)
+  limit?:      u32        # ?=200, max 2000
+  ctx?:        u32        # ?=caller ctx (other requires admin)
+}
+
+LogPage = {
+  entries:     [LogEntry]  # newest-first unless after_seq set
+  next_before: u64         # cursor; 0=end
+  days_read:   u32
+  scanned:     u64
+  partial:     bool        # scan budget hit before limit
+}
+
+LogFollowArgs = {
+  src?:       str        # segment-aligned prefix; ?=all
+  level_min?: LogLevel   # inclusive; ?=all
+  tags?:      [str]      # all required
+  after_seq?: u64        # resume cursor
+}
+
+DictNamesArgs = {
+  prefix?: str  # ?=all
+  limit?:  u32  # ?=500, max 5000
+}
+
+DictLatestArgs = {
+  names?:  [str]  # exact; ?=match by prefix
+  prefix?: str    # used when names=?; ?=all
+  ctx?:    u32    # ?=caller ctx
+}
+
+DictHistoryArgs = {
+  name:        str @nonblank  # exact (discover via dict_names)
+  from?:       otime          # inclusive
+  to?:         otime          # inclusive
+  before_seq?: u64            # paging cursor
+  limit?:      u32            # ?=100, max 1000
+}
+
+DictPage = {
+  dicts:       [NamedDict]  # newest first
+  next_before: u64          # cursor; 0=end
+}
+
+DayDropResult = {
+  date:  str  # UTC YYYY-MM-DD
+  files: u32
+  bytes: u64
+  rows:  u64
+}
+
+LogCleanupArgs = {
+  before_date?: str  # UTC YYYY-MM-DD (drop days strictly < before_date); ?=derived from keep_days
+  keep_days?:   u32  # ?=7; ignored if before_date set
+  include_today?: bool  # ?=false; true drops every day, today's active one too (all logs)
+}
+
+LogCleanupResult = {
+  before_date:         str  # effective UTC YYYY-MM-DD cutoff
+  sqlite_days_dropped: u32
+  sqlite_files:        u32
+  sqlite_bytes:        u64
+  sqlite_rows:         u64
+  fallback_files:      u32
+  fallback_bytes:      u64
+}

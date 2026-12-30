@@ -1,0 +1,25 @@
+# hero_logger.eventmgt — Watchdog entity
+
+# Watchdog [rootobject]
+Watchdog = {
+  name:                   str @nonblank @unique @index
+  description:            str
+  kind:                   WatchdogKind @index
+  enabled:                bool = true @index
+  src:                    str @nonblank @index   # dotted source
+  node:                   str @index             # ""=any/local
+  ctx:                    u32 @index             # tenant ctx; 0=system
+  expected_interval_secs: u32 = 300              # s max healthy gap
+  grace_secs:             u32 = 60               # s extra tolerance
+  miss_threshold:         u32 = 1                # consecutive misses before missed
+  dict_name?:             str                    # metric_threshold: dict_latest name
+  metric_key?:            str                    # metric_threshold: key parsed as f64
+  metric_max?:            f64                    # alert if > metric_max
+  metric_min?:            f64                    # alert if < metric_min
+  severity:               EventSeverity = "p2_high"  # raised Event severity
+  recovery_auto_resolve:  bool = true            # resolve active_event_sid on beat
+  state:                  WatchdogState = "pending" @index
+  last_seen_at?:          otime
+  consecutive_misses:     u32 = 0
+  active_event_sid?:      str
+}

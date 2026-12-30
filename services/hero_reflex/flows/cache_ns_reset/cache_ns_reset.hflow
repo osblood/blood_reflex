@@ -1,0 +1,8 @@
+# Clear an isolated test namespace in the ask cache.
+flow cache_ns_reset "Cache Namespace Reset"
+
+input cache_ns: string = "lab_cache_test"
+
+cleared = hero_reflex.cache.cache_clear(ns=cache_ns)
+
+output cleared = cleared

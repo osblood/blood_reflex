@@ -1,0 +1,26 @@
+# hero_logger.eventmgt — Trigger entity
+
+# Trigger [rootobject]
+Trigger = {
+  name:            str @nonblank @unique @index
+  description:     str
+  enabled:         bool = true @index
+  priority:        u32 = 100                  # lower=first
+  source_kind:     TriggerSourceKind @index
+  src_prefix:      str @index                 # segment-aligned; ""=all
+  level_min?:      logging:LogLevel           # for source_kind="log"
+  event_kinds:     [EventKind]                # []=all
+  severities:      [EventSeverity]            # []=all
+  tags:            [str]                      # all required; []=any
+  text_contains?:  str                        # case-insensitive on title/message
+  threshold_count: u32 = 1                    # matches in window_secs before firing
+  window_secs:     u32 = 60                   # s; ignored if threshold_count=1
+  cooldown_secs:   u32 = 300                  # s between fires; 0=none
+  action_kind:     TriggerActionKind @index
+  raise_kind?:     EventKind                  # for action_kind="raise_event"
+  raise_severity?: EventSeverity              # for action_kind="raise_event"
+  raise_title?:    str                        # template for raise_event
+  hflow_name?:     str                        # for action_kind="run_hflow"
+  hflow_inputs:    {str: str}                 # merged with event context
+  ctx:             u32 @index                 # tenant ctx; 0=system
+}

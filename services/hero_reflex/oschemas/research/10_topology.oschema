@@ -1,0 +1,40 @@
+# hero_reflex.research — nodes, services and domains
+
+Health = "healthy" | "unhealthy" | "inactive" | "unknown"
+
+CatalogNode = {
+  name:        str @index  # "local" or remote router name
+  destination: str         # mycelium pubkey/IPv6; ""=local
+  description: str         # ""=none
+  enabled:     bool
+  health:      Health
+  last_sync:   otime       # unused; 0
+  last_error:  str         # ""=ok
+}
+
+CatalogService = {
+  service_key: str @index  # "<node>/<service>"
+  node:        str @index
+  service:     str @index
+  title:       str
+  description: str
+  version:     str
+  health:      Health
+  domains:     [str]
+  enabled:     bool
+  last_sync:   otime       # unused; 0
+  last_error:  str         # ""=ok
+}
+
+CatalogDomain = {
+  domain_key:   str @index  # "<service>/<domain>"
+  service:      str @index
+  domain:       str
+  description:  str
+  api_version:  str
+  spec_hash:    str
+  nodes:        [str]       # nodes with matching spec_hash
+  drift:        [str]       # nodes with different spec_hash
+  subjects:     [str]       # method subjects
+  method_count: u32
+}

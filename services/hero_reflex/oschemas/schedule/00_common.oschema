@@ -1,0 +1,28 @@
+# hero_reflex.schedule — SchedulePolicy and Schedule entity
+
+SchedulePolicy = {
+  nr_of_instances?: u8     # max concurrent runs; ?=1
+  cron:             str    # UTC; ""=none; 5-field=crontab (0/7=Sun), 6/7-field=cron crate (1=Sun); DOM+DOW=AND
+  interval_ms:      u32    # ms; 0=none; fires immediately then every N ms
+  start_time:       otime  # 0=no lower bound
+  end_time:         otime  # 0=no upper bound
+}
+
+# Schedule [rootobject]
+Schedule = {
+  name:         str @index      # [a-z0-9][a-z0-9_.-]*
+  flow:         str @index      # Flow name or sid
+  inputs:       str             # OTOML or JSON; ""=none
+  acts_for:     str             # person it is for, 40-hex; ""=box
+  node:         str             # ""=flow placement
+  policy:       SchedulePolicy
+  enabled:      bool
+  owner:        str             # ""=box
+  next_run:     otime           # 0=never
+  last_run:     otime           # 0=never
+  last_run_sid: str             # ""=none
+  last_status:  str             # ""=never | "refused" | RunStatus
+  last_error:   str             # ""=ok
+  fired:        u32
+  tags:         [str]
+}

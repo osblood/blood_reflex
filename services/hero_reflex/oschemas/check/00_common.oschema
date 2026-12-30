@@ -1,0 +1,36 @@
+# hero_reflex.check — compiler diagnostics and patches
+
+TypeRef = {
+  type_id:  str   # "bool" | "int" | "number" | "string" | "<domain>/<service>/<Name>"
+  nullable: bool  # JSON null permitted
+}
+
+# error=blocks Plan; warning=Plan still produced; info=advisory
+Severity = "error" | "warning" | "info"
+
+DiagCode = "DOC_INVALID" | "DSL_VERSION" | "DUPLICATE_STEP" | "BAD_STEP_ID" | "KIND_MISMATCH" | "UNKNOWN_METHOD" | "UNAUTHORIZED_METHOD" | "MUTATING_NOT_ALLOWED" | "SERVICE_NOT_ALLOWED" | "AI_SERVICE_SEALED" | "UNSUPPORTED_SCHEMA" | "DEPRECATED_METHOD" | "MISSING_ARG" | "MISSING_FIELD" | "UNKNOWN_ARG" | "UNKNOWN_INPUT" | "UNKNOWN_STEP" | "UNKNOWN_FIELD" | "TYPE_MISMATCH" | "OPTIONAL_VALUE" | "NULLABLE_VALUE" | "CONSTRAINT_WIDER" | "NOMINAL_MISMATCH" | "LITERAL_INVALID" | "UNHANDLED_UNION" | "EMPTY_LIST_INDEX" | "CEL_SYNTAX" | "CEL_TYPE" | "CEL_UNKNOWN_VAR" | "CEL_UNKNOWN_FUNCTION" | "CEL_RESULT_TYPE" | "CEL_COST" | "CYCLE" | "UNREACHABLE_STEP" | "BRANCH_NOT_TAKEN" | "BRANCH_NOT_EXHAUSTIVE" | "JOIN_INCOMPLETE" | "ERR_OUTCOME_NONE" | "FOREACH_UNBOUNDED" | "FOREACH_BODY" | "LIMIT_EXCEEDED" | "RETRY_UNSAFE" | "RETRY_CAPPED" | "OUTPUT_UNBOUND" | "FLOW_BODY" | "FLOW_DEPTH" | "LOOP_UNBOUNDED" | "LOOP_NO_TIME_LIMIT" | "NAME_CLASH" | "INPUT_INFERRED" | "INPUT_UNUSED" | "STEP_UNUSED" | "INPUT_TYPE_CONFLICT" | "INPUT_SUSPICIOUS" | "COERCED" | "UNKNOWN_NODE" | "PHASE_DEP" | "FLOW_SHADOWED" | "UNORDERED_WRITE" | "EMBEDDED_SCRIPT"
+
+FixOp = "add" | "remove" | "replace"
+
+# JSON-pointer patch against Flow; "/-" appends to list
+Fix = {
+  op:    FixOp
+  path:  str    # e.g. "/steps/4/args/pid", "/steps/-"
+  value: str    # OTOML value text; "" for remove
+  title: str
+}
+
+Diagnostic = {
+  code:       DiagCode
+  severity:   Severity
+  step:       str       # ""=document-level
+  location:   str       # document path
+  expected:   str       # ""=n/a
+  actual:     str       # ""=n/a
+  message:    str
+  suggestion: str
+  fixes:      [Fix]     # best first
+  related:    [str]     # related paths
+  line:       u32       # 1-based; 0=unknown
+  column:     u32       # 1-based; 0=unknown
+}

@@ -1,0 +1,14 @@
+# hero_reflex.check — custom RPCs (no business calls; Plan CRUD read-only)
+
+service CheckService {
+  version:     "0.1.0"
+  description: "Compile flows into immutable plans or return repairable diagnostics."
+
+  check_flow(flow_sid: str)              -> CheckResult
+  check_document(req: CheckDocumentArgs) -> CheckResult
+  check_expression(req: ExprCheckArgs)   -> ExprCheckResult @readonly
+  check_compat(req: CompatArgs)          -> CompatResult @readonly
+  check_codes()                          -> [DiagCodeInfo] @readonly
+  check_autofix(req: AutofixArgs)        -> AutofixResult   # proposal only, not stored
+  check_complete(req: CompleteArgs)      -> CompleteResult @readonly
+}

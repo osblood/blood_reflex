@@ -1,0 +1,18 @@
+# hero_reflex.research — custom RPCs
+
+service ResearchService {
+  version:     "0.2.0"
+  description: "Discover RPC capabilities across nodes, services and domains, read from hero_router."
+
+  catalog_tree(path: str)             -> [TreeEntry] @readonly  # ""=nodes, "local"=services, etc.
+  catalog_search(query: CatalogQuery) -> CatalogSearchResult @readonly
+  catalog_describe(req: DescribeArgs) -> MethodContracts @readonly
+
+  domain_candidates(query: DomainQuery) -> DomainCandidates @readonly  # every domain that may fit a sentence
+  domain_index_status()                 -> DomainIndexStatus @readonly
+  domain_index_sync()                   -> DomainIndexStatus  # reread the sentences now, embed new ones in the background
+
+  knowledge_graph(req: GraphArgs)     -> [KnowledgeEdge] @readonly  # method_ids=[] returns all
+  knowledge_sync()                    -> KnowledgeSyncReport
+  knowledge_links(req: LinkArgs)      -> LinkReport          # resumable; calls LLM
+}

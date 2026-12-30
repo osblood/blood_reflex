@@ -1,0 +1,59 @@
+# hero_logger.eventmgt — shared enums, value types and KvTable shapes
+
+# warning/perf/notice=closed by default; attention=always opens; recovery=resolves matching fingerprint
+EventKind = "error" | "warning" | "perf" | "attention" | "notice" | "recovery"
+
+# highest→lowest
+EventSeverity = "p1_critical" | "p2_high" | "p3_medium" | "p4_low" | "info"
+
+# suppressed=matched Silence; closed=no action needed
+EventState = "open" | "acked" | "suppressed" | "resolved" | "closed"
+
+TriggerSourceKind = "log" | "event" | "watchdog"
+
+TriggerActionKind = "raise_event" | "run_hflow"
+
+# metric_threshold checks dict_latest numeric key against min/max
+WatchdogKind = "heartbeat" | "log_activity" | "event_absence" | "metric_threshold"
+
+# late=missed < miss_threshold; missed=raised Event
+WatchdogState = "pending" | "healthy" | "late" | "missed" | "paused"
+
+EventNote = {
+  at:    otime
+  actor: str    # X-Hero-User or hflow name
+  text:  str    # <= 4 KiB
+}
+
+Occurrence = {
+  seq:       u64            # global monotonic seq (shared with logging)
+  at:        otime
+  event_sid: str            # folded Event sid
+  kind:      EventKind
+  severity:  EventSeverity
+  src:       str            # dotted source
+  ctx:       u32            # tenant ctx; 0=system
+  title:     str            # <= 200 chars
+  message:   str            # <= 16 KiB
+  dict:      {str: str}     # {}=none
+  tags:      [str]          # "key:value"
+  actor:     str
+  node:      str            # ""=local
+}
+
+# KvTable state for Trigger sliding-window/cooldown
+TriggerState = {
+  trigger_sid:   str
+  window_start:  otime
+  window_count:  u32
+  last_fired_at: otime
+  total_fires:   u64
+}
+
+# KvTable heartbeat record (avoids full Watchdog entity rewrites)
+WatchdogBeat = {
+  watchdog_sid: str
+  last_seen_at: otime
+  actor:        str
+  detail:       {str: str}
+}

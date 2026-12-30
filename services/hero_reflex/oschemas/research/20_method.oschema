@@ -1,0 +1,97 @@
+# hero_reflex.research — method catalog and PolicyOverlay entity
+
+ParamStyle = "by_name" | "by_position"
+
+# unknown=never auto-retried; keyed=idempotent when idempotency_param supplied
+Idempotency = "unknown" | "idempotent" | "keyed" | "not_idempotent"
+
+# unknown treated as mutating
+Effect = "read_only" | "mutating" | "unknown"
+
+ParamSpec = {
+  name:        str
+  position:    u32      # 0-based
+  type_ref:    TypeRef
+  required:    bool
+  description: str      # ""=undocumented
+}
+
+ErrorSpec = {
+  code:    i64  # JSON-RPC error code
+  message: str
+}
+
+ExampleSpec = {
+  name:        str
+  params_json: str
+  result_json: str  # ""=none
+}
+
+# Compensation for a method that changes a stored resource: before a run's
+# first write to a resource the executor calls read_method and keeps
+# version_field of the answer; if the run then fails it calls restore_method
+# with that value. All names are plain data, so any service can declare it.
+RestoreSpec = {
+  id_param:             str  # param of the write naming the resource (top level or one level inside a request object)
+  read_method:          str  # method of the same domain: read_method(<id_param>) -> record
+  version_field:        str  # field of that record to keep
+  restore_method:       str  # method of the same domain that puts the kept value back
+  restore_id_param:     str  # restore param carrying the resource id
+  restore_version_param: str # restore param carrying the kept value
+  restore_wrap:         str  # ""=flat params; else the restore params sit inside this request param
+}
+
+MethodPolicy = {
+  capabilities:      [str]
+  effect:            Effect
+  idempotency:       Idempotency
+  idempotency_param: str          # when idempotency="keyed"; ""=none
+  timeout_ms:        u64          # ms; 0=system default
+  retry_attempts:    u32          # 0=system default (3); 1=never retry
+  max_concurrency:   u32          # per run; 0=unlimited
+  redact:            [str]        # dotted field paths
+  restore?:          RestoreSpec  # x-reflex-restore or an overlay; none=not compensated
+}
+
+CatalogMethod = {
+  method_id:          str @index   # "<service>/<domain>/<method>"
+  service:            str @index
+  domain_key:         str @index   # "<service>/<domain>"
+  subject:            str @index   # entity prefix
+  action:             str          # verb suffix
+  crud:               bool
+  rpc_name:           str
+  nodes:              [str]        # nodes with matching schema_hash
+  summary:            str
+  description:        str
+  tags:               [str]
+  param_style:        ParamStyle
+  params:             [ParamSpec]
+  result:             TypeRef      # void="void"
+  result_description: str          # ""=undocumented
+  errors:             [ErrorSpec]
+  examples:           [ExampleSpec]
+  type_deps:          [str]
+  api_version:        str
+  schema_hash:        str @index
+  deprecated:         bool
+  supported:          bool
+  unsupported:        str          # ""=supported
+  policy:             MethodPolicy
+}
+
+# PolicyOverlay [rootobject]
+PolicyOverlay = {
+  pattern:           str @index    # method_id glob
+  priority:          u32           # higher wins field-by-field
+  description:       str
+  capabilities:      [str]         # []=no override
+  effect?:           Effect
+  idempotency?:      Idempotency
+  idempotency_param: str           # ""=no override
+  timeout_ms:        u64           # ms; 0=no override
+  retry_attempts:    u32           # 0=no override
+  max_concurrency:   u32           # 0=no override
+  redact:            [str]         # appended
+  restore?:          RestoreSpec   # none=no override
+}

@@ -1,0 +1,134 @@
+# hero_reflex.system — daemon introspection, limits and recovery
+
+SystemVersions = {
+  server:   str
+  compiler: str
+  cel:      str
+  dsl:      [str]
+}
+
+SystemStatus = {
+  versions:            SystemVersions
+  catalog:             RouterCatalog
+  flows:               u32
+  plans:               u32
+  runs_active:         u32
+  started_at:          otime
+  embedder_available?: bool   # true when hero_router embed role is healthy
+  embedder_model?:     str    # active embed model id; "" when unavailable
+  cache_enabled?:      bool   # true iff embedder_available
+}
+
+RouterCatalog = {
+  reachable:  bool
+  services:   u32
+  domains:    u32
+  methods:    u32
+  generation: u64   # 0=never scanned
+  scanned_at: str   # RFC-3339; ""=never
+  error:      str   # ""=ok
+}
+
+# Flow limits may only tighten these.
+SystemLimits = {
+  max_parallel:              u32
+  max_runs_active:           u32
+  run_timeout_ms:            u64   # ms; the longest any run may take; 0=the default, 24 h (there is no unlimited)
+  call_timeout_ms:           u64   # ms
+  max_steps:                 u32   # incl. bodies
+  max_foreach_items:         u32
+  max_payload_bytes:         u64   # bytes
+  cel_cost_limit:            u64
+  cel_max_depth:             u32
+  max_depth?:                u32   # nested flows; ?/0=8
+  max_inflight_per_service?: u32   # ?/0=unlimited
+  event_retention_days:      u32   # days; 0=forever (superseded by history_keep_hours)
+  history_keep_hours?:       u32   # hours; ended runs, plans, old flow revisions, coordinator sessions and intent runs older than this are deleted hourly; ?/0=24
+}
+
+RunStats = {
+  total:     u64
+  running:   u64
+  succeeded: u64
+  failed:    u64
+  cancelled: u64
+  unknown:   u64
+  p50_ms:    u64  # ms, last 1000
+  p95_ms:    u64  # ms, last 1000
+}
+
+RecoverReport = {
+  runs_checked:     u32
+  attempts_unknown: u32
+  runs_resumed:     u32
+  runs_unknown:     u32
+  notes:            [str]
+}
+
+# Stored in hero_router (core context).
+SystemSetting = {
+  key:         str
+  value:       str   # ""=unset (uses default)
+  default:     str   # ""=off
+  description: str
+  restart:     bool  # requires restart
+}
+
+SettingArgs = {
+  key:   str
+  value: str  # ""=unset
+}
+
+ResetTarget = "runs" | "flows" | "intent_runs" | "knowledge" | "overlays" | "limits" | "traces" | "profiles" | "cache"
+
+ResetReport = {
+  cleared: [str]
+  skipped: [str]
+}
+
+# One outgoing model request of hero_reflex (the tap; memory only, last 500).
+ModelRequest = {
+  seq:    u64
+  at:     i64   # unix ms
+  step:   str   # AI profile step and purpose, else the router name asked
+  kind:   str   # chat | embed | rerank
+  model:  str   # router role, alias or model asked; ""=default
+  prompt: str   # every message, as sent
+}
+
+ModelRequestListArgs = {
+  since?: i64   # unix ms; ?=all kept
+}
+
+ModelRequestScanArgs = {
+  needle: str   # min 1 char; exact substring
+  since?: i64   # unix ms; ?=all kept
+}
+
+ModelRequestHit = {
+  at:   i64     # unix ms
+  step: str
+}
+
+ModelRequestScan = {
+  scanned: u32
+  hits:    [ModelRequestHit]
+}
+
+service SystemService {
+  version:     "0.1.0"
+  description: "hero_reflex daemon status, limits, recovery and agent guidance."
+
+  system_ping()                            -> str @readonly  # "pong"
+  system_status()                          -> SystemStatus @readonly
+  system_limits()                          -> SystemLimits @readonly
+  system_limits_set(limits: SystemLimits)  -> SystemLimits    # admin
+  system_stats()                           -> RunStats @readonly
+  system_recover()                         -> RecoverReport
+  system_agent_guide()                     -> str @readonly  # markdown skill
+  system_settings()                        -> [SystemSetting] @readonly
+  system_setting_set(setting: SettingArgs) -> SystemSetting   # admin
+  system_reset(targets: [ResetTarget])     -> ResetReport     # admin; min 1 target
+  model_request_list(req: ModelRequestListArgs) -> [ModelRequest] @readonly  # admin; the tap
+  model_request_scan(req: ModelRequestScanArgs) -> ModelRequestScan # admin; needle in any kept request
+}

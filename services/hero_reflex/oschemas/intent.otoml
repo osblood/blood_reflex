@@ -1,0 +1,38 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_reflex"
+summary = "Hero Reflex, Compiled Intelligence: turns a request into a proven, typed flow (hflow / pyflow / jsflow / tomlflow), runs it and shows its output, and learns every task so it runs again by reflex"
+source_hash = "sha256:d1ce874a85f0e6cb9faa485a7c81f6337bbca44503c6b459c4168163926f753c"
+
+purposes = [
+  "research the RPC operations available on the hero_db service",
+  "create a new flow that sends an email on failure",
+  "check this flow for compilation errors",
+  "run the plan from the last ask",
+  "I need a flow that backs up my data nightly",
+  "list the cache entries that have the highest hit counts",
+  "schedule my backup flow to run at midnight",
+  "coordinate these three flows into one execution",
+  "list the skills that help the coordinator choose services",
+  "is hero_reflex running and healthy?",
+  "remove an old flow I no longer need",
+  "export a flow to a toml file",
+  "import a flow from a Python file",
+  "view the events of a running flow",
+  "update the schedule for my existing flow",
+  "refresh the intent descriptions for all domains",
+  "raise an event when the nightly backup completes",
+  "silence the noisy events coming from the hero_db node",
+  "ingest my app's log lines with severity and timestamp fields attached",
+  "fold the duplicate events from last night into one",
+  "how do I stream log entries to my terminal as they arrive",
+  "which events were triaged automatically today",
+  "the watchdog for the cache node keeps flapping between alive and dead",
+  "I need old log entries deleted after thirty days",
+  "where do I find the log entries from my first test run",
+  "triage the unhandled events from the mail service",
+  "delete the hero_proc log entries older than Monday",
+  "trigger an automation when the mail queue grows too large",
+  "set up a watchdog that alerts when the sync service stops",
+]

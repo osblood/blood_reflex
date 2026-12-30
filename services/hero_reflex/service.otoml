@@ -1,0 +1,14 @@
+O:
+format = "hero.service/1"
+name   = "hero_reflex"
+title  = "Hero Reflex"
+line   = "Executes .hflow flows, intent matching, and flow catalog"
+status = "ok"
+
+[[programs]]
+name = "hero_reflex"
+kind = "daemon"
+dir  = "crates/hero_reflex_server"
+
+[run]
+args = ["--server"]

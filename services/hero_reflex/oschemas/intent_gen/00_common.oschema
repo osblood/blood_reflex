@@ -1,0 +1,68 @@
+# hero_reflex.intent_gen — intent.otoml generator types and run entity
+
+# interrupted=server stopped mid-run
+IntentRunStatus = "running" | "succeeded" | "failed" | "cancelled" | "interrupted"
+
+IntentRunMode = "generate" | "reset" | "refine"
+
+# IntentRun [rootobject]
+IntentRun = {
+  mode:           IntentRunMode @index
+  status:         IntentRunStatus @index
+  repos:          [str]                   # []=all
+  all:            bool                    # include all under $PATH_CODE + libs
+  domain:         str                     # ""=all
+  force:          bool                    # regenerate fresh domains
+  embed:          bool                    # embedding gates enabled
+  model:          str
+  escalate_model: str
+  concurrency:    u32
+  domain_timeout: u32                     # s
+  started_at:     otime
+  finished_at:    otime                   # 0=running
+  pass:           str                     # plan | generate | refine; ""=done
+  planned:        u32
+  done:           u32
+  written:        u32
+  failed:         u32
+  calls:          u32
+  cost_usd:       f64
+  log_lines:      u32
+  summary:        str
+  error:          str                     # ""=ok
+  requested_by:   str
+}
+
+# One phrase of a search scope: the item it names (a module, domain or
+# method) and the wording.
+IntentScopeRow = {
+  item:   str
+  phrase: str
+}
+
+IntentScopeItem = {
+  summary: str
+  family:  str       # items of one family do not compete (CRUD variants); ""=itself
+}
+
+# A search scope's phrases and their vectors, in the key/value table
+# `intent_gen.scopes` (key "<model>:<scope>", scope = modules |
+# domains:<module> | methods:<module>/<domain> | a named scope). Searched
+# exactly inside the scope. Derived from the intent.otoml files: rebuilt by
+# the sync when its hash no longer matches.
+IntentScopeRecord = {
+  scope:  str
+  hash:   str                        # content hash of rows and items
+  dim:    u32
+  rows:   [IntentScopeRow]           # in file order
+  items:  {str: IntentScopeItem}
+  scales: [f32]                      # per row: value = code * scale
+  codes:  str                        # base64 int8, row-major, len(rows) x dim
+}
+
+# The content hash of every scope record of one embedding model, in the
+# key/value table `intent_gen.scope_hashes` (key "<model>"): a sync reads
+# these without loading any vectors.
+IntentScopeHashes = {
+  hashes: {str: str}                 # scope -> hash
+}

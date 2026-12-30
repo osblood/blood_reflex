@@ -1,0 +1,12 @@
+# hero_reflex.skills — custom RPCs
+
+service SkillsService {
+  version:     "0.1.0"
+  description: "List, read, match, and load embedded or disk skills that give the Coordinator domain context, service-selection rules, and tips."
+
+  skill_list(req: SkillListArgs)       -> [SkillSummary] @readonly
+  skill_get(req: SkillGetArgs)         -> SkillDoc @readonly
+  skill_match(req: SkillMatchArgs)     -> [SkillDoc] @readonly
+  skill_load_dir(req: SkillLoadDirArgs) -> SkillLoadResult
+  skill_reload()                       -> SkillLoadResult
+}

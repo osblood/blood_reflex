@@ -1,0 +1,141 @@
+# hero_logger.eventmgt — RPC input and result types
+
+EventRaise = {
+  kind:         EventKind
+  src:          str @nonblank  # dotted, 1..6 segments
+  title:        str @nonblank  # <= 200 chars
+  severity?:    EventSeverity  # ?=derived (error/attention→p2_high, warning/perf→p3_medium, else info)
+  message?:     str            # <= 16 KiB
+  dict?:        {str: str}
+  tags?:        [str]          # "key:value"
+  fingerprint?: str            # ?=hash(kind, src, title)
+  node?:        str            # ?=local
+  at?:          otime          # ?=server time
+}
+
+EventRaiseResult = {
+  seq:                 u64
+  event_sid:           str
+  folded:              bool
+  suppressed:          bool
+  count:               u64         # post-raise Event count
+  state:               EventState
+  triggered_rule_sids: [str]
+}
+
+EventAckArgs = {
+  event_sid: str @nonblank
+  note?:     str
+}
+
+EventResolveArgs = {
+  event_sid: str @nonblank
+  note?:     str
+}
+
+EventSuppressArgs = {
+  event_sid: str @nonblank
+  reason:    str @nonblank
+}
+
+EventReopenArgs = {
+  event_sid: str @nonblank
+  reason?:   str
+}
+
+EventNoteArgs = {
+  event_sid: str @nonblank
+  text:      str @nonblank  # <= 4 KiB
+}
+
+EventQuery = {
+  src?:        str              # dotted prefix
+  node?:       str              # exact
+  kinds?:      [EventKind]      # ?=all
+  severities?: [EventSeverity]  # ?=all
+  states?:     [EventState]     # ?=all
+  tags?:       [str]            # all required
+  owner?:      str
+  watch?:      str              # saved Watch name (ANDed)
+  from?:       otime            # last_at >= from
+  to?:         otime            # last_at <= to
+  offset?:     u32              # ?=0
+  limit?:      u32              # ?=100, max 1000
+  ctx?:        u32              # ?=caller ctx
+}
+
+OccurrenceQuery = {
+  event_sid?:  str
+  src?:        str          # prefix
+  kinds?:      [EventKind]
+  from?:       otime        # at >= from
+  to?:         otime        # at <= to
+  before_seq?: u64          # paging cursor
+  limit?:      u32          # ?=200, max 2000
+}
+
+OccurrencePage = {
+  occurrences: [Occurrence]  # newest first
+  next_before: u64           # cursor; 0=end
+}
+
+EventSummaryArgs = {
+  src?:  str      # prefix; ?=all
+  depth: u32 = 2  # dotted segments per group
+  ctx?:  u32      # ?=caller ctx
+}
+
+EventCount = {
+  src:        str
+  open:       u32
+  acked:      u32
+  suppressed: u32
+  p1_open:    u32
+  errors_24h: u32
+  perf_24h:   u32
+  last_at:    otime
+}
+
+EventFollowArgs = {
+  src?:        str              # prefix; ?=all
+  kinds?:      [EventKind]      # ?=all
+  severities?: [EventSeverity]  # ?=all
+  watch?:      str              # saved Watch (overrides src/kinds/severities)
+  after_seq?:  u64              # resume cursor
+}
+
+TriggerEvalResult = {
+  event_sid:        str
+  suppressed:       bool
+  matched_triggers: [TriggerMatch]
+}
+
+TriggerMatch = {
+  trigger_sid:  str
+  trigger_name: str
+  action_kind:  TriggerActionKind
+  hflow_name?:  str                # for run_hflow
+  hflow_inputs: {str: str}
+}
+
+WatchdogPingArgs = {
+  name:    str @nonblank
+  detail?: {str: str}
+  at?:     otime          # ?=server time
+}
+
+WatchdogPingResult = {
+  watchdog_sid:        str
+  previous_state:      WatchdogState
+  current_state:       WatchdogState
+  resolved_event_sid?: str
+}
+
+WatchdogTransition = {
+  watchdog_sid:       str
+  watchdog_name:      str
+  previous_state:     WatchdogState
+  current_state:      WatchdogState
+  consecutive_misses: u32
+  event_sid?:         str            # raised on miss or resolved on recovery
+}

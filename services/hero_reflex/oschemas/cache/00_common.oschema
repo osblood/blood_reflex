@@ -1,0 +1,64 @@
+# hero_reflex.cache — cached ask→flow entries and types
+
+CacheRole = "name" | "id" | "service" | "job" | "repo" | "user" | "count" | "number" | "size" | "flag" | "path" | "url" | "email" | "host" | "port" | "version" | "date" | "duration" | "text" | "tag"
+
+# suspect=failed since last ok (key-hit only); stale=recomposed next use; retired=never served
+CacheStatus = "active" | "suspect" | "stale" | "retired"
+
+CacheArg = {
+  name:   str        # role, +s list, +_2 repeat
+  role:   CacheRole
+  kind:   str        # string | int | float | bool
+  list:   bool       # true=[kind]
+  secret: bool       # true=values never stored
+}
+
+CacheExample = {
+  request:   str     # secrets masked
+  template:  str     # {name} placeholders
+  masked:    str     # literals as {type}
+  args:      str     # JSON; secrets masked
+  question?: str
+  layer:     str     # compose | exact | masked | retrieve (the CacheLayer that served it)
+  score:     f32     # 0 on compose; else as CacheHit.score
+  at:        i64     # unix s
+}
+
+# CacheEntry [rootobject]
+CacheEntry = {
+  ns:             str @index      # ""=default
+  cache_key:      str @index      # sha256(ns "\n" typed canonical)
+  canonical:      str             # {name} placeholders
+  template:       str             # first request wording with placeholders
+  signature:      [CacheArg]
+  scope:          [str]           # called modules, sorted
+  persona:        str
+  mutating:       bool
+  flow_name:      str @index
+  flow_sid:       str
+  flow:           str             # hflow
+  page_template:  str             # minijinja; ""=none
+  output_hash:    str             # output types hash for page_template
+  show_tips:      str
+  examples:       [CacheExample]  # max 20, FIFO
+  status:         CacheStatus @index
+  hits:           u32
+  fails:          u32             # failures since last success
+  last_hit:       i64             # unix s; 0=never
+  build_cost_usd: f64
+  build_ms:       u32             # ms
+  profile:        str             # AI profile used
+}
+
+# The Tier 3 embeddings of one entry, in the key/value table `cache.vectors`
+# (key "<index>/<entry_sid>", index = (ns, model, dim) partition). Searched
+# exactly: cosine against every row, no ANN index. Rows are unit vectors as
+# int8 codes with one scale each. Derived from the entry's examples, so an
+# empty table is rebuilt from them.
+CacheVectors = {
+  entry_sid: str
+  index:     str
+  dim:       u32
+  scales:    [f32]   # per row: value = code * scale
+  codes:     str     # base64 int8, row-major, len(scales) x dim
+}

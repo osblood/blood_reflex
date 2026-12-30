@@ -1,0 +1,260 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "schedule"
+summary = "Run stored flows on a timer: cron or interval schedules, kept across restarts, each fire one run_flow."
+source_hash = "sha256:0f2ccd26d5fdc15b9429f0f63009a89c9452bf4962ad50a22a3caceee6aff294"
+
+purposes = [
+  "I need a cron job that runs a daily summary flow at 6 AM",
+  "disable the nightly cleanup schedule",
+  "create a new cron job that runs every 15 minutes",
+  "delete a schedule that is no longer used",
+  "I want to create a cron schedule for a flow",
+  "can I see all the schedules that are currently enabled?",
+  "Show me which schedules would be removed by applying the backup directory",
+  "Check if the schedule directory has a cron job that is missing from the live store",
+  "Verify that the source directory has a valid schedule for the stuck flow",
+  "Apply the schedule files from the backup directory to the live system",
+  "See if the source directory includes a weekly backup schedule",
+  "Apply the daily sync schedule from the configuration files",
+  "Configure the periodic flow schedule from the source directory",
+  "Set up the 2-hour repeat schedule using the files in the backup",
+  "export all cron schedule definitions to disk",
+  "restore the schedule configuration from a backup file",
+  "Add the midnight rebuild schedule for hero_indexer from the source directory",
+  "List the schedule entries that would be added from the source directory",
+  "after deploy, apply all schedules from the corpus",
+  "seed the schedule domain with the backup files",
+]
+
+[[method]]
+name    = "schedule_get"
+summary = "Load a single `Schedule` by SmartID"
+purposes = [
+  "get the complete details of a schedule using its identifier",
+  "I have a schedule's ID and need to see all its settings",
+  "there is a schedule ID but need its full configuration",
+  "Give me the full schedule object for schedule ID 'daily-backup'",
+  "retrieve the schedule object associated with a given ID",
+]
+
+[[method]]
+name    = "schedule_set"
+summary = "Create or update a `Schedule` (upsert)"
+purposes = [
+  "I want to schedule a flow to run at a specific time each day",
+  "Replace the schedule configuration for the weekly report flow",
+  "Configure a schedule for the log archive flow to fire at 4am daily",
+  "Add a schedule that fires at 3am every day",
+  "Set the complete schedule parameters for the 'monthly-report' flow",
+]
+
+[[method]]
+name    = "schedule_delete"
+summary = "Delete a `Schedule` by SmartID"
+purposes = [
+  "delete the schedule with ID def456",
+  "how do I remove a schedule by its ID?",
+  "I accidentally created a duplicate schedule and need to remove it",
+  "Remove the schedule with ID 'test-123' from the system",
+  "erase a schedule record using its unique ID",
+]
+
+[[method]]
+name    = "schedule_list"
+summary = "Return an **array of strings, each a `Schedule` SmartID (sid)**"
+purposes = [
+  "list all schedule IDs",
+  "what schedules exist in the system?",
+  "List the IDs of every schedule in the schedule store",
+  "need a quick overview of all schedules by their IDs",
+  "retrieve the list of schedule identifiers",
+]
+
+[[method]]
+name    = "schedule_list_full"
+summary = "Return every `Schedule` **fully hydrated** (the whole object each)"
+purposes = [
+  "give me the complete configuration of all schedules",
+  "Pull the full record of every schedule from the store",
+  "I have only schedule IDs, I need the full schedule data",
+  "dump all schedule configurations for compliance review",
+  "retrieve the complete set of schedule records for backup",
+]
+
+[[method]]
+name    = "schedule_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check if a schedule with ID jkl012 exists",
+  "Test whether schedule 'ghi-012' exists in the database",
+  "confirm whether a specific schedule ID still exists",
+  "need to verify a schedule exists before referencing it",
+  "Is there a schedule with the ID 'abc-def'?",
+]
+
+[[method]]
+name    = "schedule_find"
+summary = "Filter `Schedule` rows by field value"
+purposes = [
+  "look for schedules with a specific cron frequency",
+  "search for a schedule by its name or other attributes",
+  "find schedules associated with a given flow name",
+  "search for schedules with tag 'production'",
+]
+
+[[method]]
+name    = "schedule_page"
+summary = "One WINDOW of `Schedule` SmartIDs"
+purposes = [
+  "retrieve the initial page of schedule IDs with a specified limit",
+  "can I paginate through schedule IDs?",
+  "there are too many schedules to list at once",
+  "need to browse schedules in chunks",
+  "Load schedule IDs 100 to 149 from the list",
+]
+
+[[method]]
+name    = "schedule_page_full"
+summary = "One WINDOW of `Schedule` rows, hydrated"
+purposes = [
+  "Fetch page 2 of complete schedule configurations",
+  "how do I get a paginated list of all schedule objects?",
+  "retrieve a limited set of full schedule objects",
+  "fetch schedules page by page with all configuration details",
+  "Give me a chunk of schedule objects filtered by flow name 'backup'",
+]
+
+[[method]]
+name    = "schedule_save"
+summary = "Preserves history"
+purposes = [
+  "create a schedule with a specific name and cron expression",
+  "modify the cron schedule of an existing schedule",
+  "Store the schedule with updated interval, preserving the previous configuration",
+  "Revise the schedule for the nightly backup and preserve history",
+  "save a schedule with a flow name and cron expression",
+]
+
+[[method]]
+name    = "schedule_remove"
+summary = "Keeps past runs"
+purposes = [
+  "delete a schedule by its name",
+  "Erase the schedule called 'daily-cleanup'",
+  "remove a schedule that is no longer needed",
+  "clean up a schedule by specifying its name",
+  "Delete the schedule that has the name 'nightly-sync'",
+]
+
+[[method]]
+name    = "schedule_enable"
+summary = ""
+purposes = [
+  "enable a schedule that is currently disabled",
+  "Reactivate the schedule that was turned off last week",
+  "my schedule stopped running after I disabled it",
+  "I need to turn the schedule back on",
+  "re-enable a schedule that was previously turned off",
+]
+
+[[method]]
+name    = "schedule_disable"
+summary = ""
+purposes = [
+  "disable a schedule that is running too frequently",
+  "how do I pause a schedule temporarily?",
+  "the schedule is running too often and I want to stop it",
+  "temporarily stop a schedule from executing",
+  "turn off a schedule to prevent it from firing",
+]
+
+[[method]]
+name    = "schedule_trigger"
+summary = "Fires now (even disabled)"
+purposes = [
+  "Execute the schedule right now, regardless of its enabled state",
+  "can I force a schedule to run immediately?",
+  "the scheduled time passed but nothing happened, I need to trigger it",
+  "want to run the schedule once manually now",
+  "Trigger the schedule immediately for a one-time run",
+]
+
+[[method]]
+name    = "schedule_clean"
+summary = "Deletes disabled/expired"
+purposes = [
+  "clean up all disabled and expired schedules",
+  "how many old schedules were removed?",
+  "there are too many old schedules cluttering the system",
+  "Purge all schedules that are no longer active or have expired",
+  "run schedule cleanup and tell me how many were deleted",
+]
+
+[[method]]
+name    = "schedule_next"
+summary = ""
+purposes = [
+  "get the next few run times for a given schedule",
+  "determine the next execution time of a schedule",
+  "I need to know the upcoming execution times for a schedule",
+  "want to see the next scheduled run times",
+  "list upcoming run times for a specific schedule",
+]
+
+[[method]]
+name    = "cron_check"
+summary = ""
+purposes = [
+  "validate my cron expression '0 6 * * 1-5'",
+  "is this cron string valid?",
+  "my cron expression doesn't seem to work, it never fires",
+  "I need to check if my cron syntax is correct",
+  "check cron '*/15 * * * *' and show next times",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "dump all schedules to the backup directory",
+  "Get a copy of every schedule for safekeeping",
+  "Create file copies of all schedules for archiving",
+  "want to save the entire schedule collection to disk",
+  "Write all schedule records to disk for backup",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "Populate schedules from a directory of files",
+  "how do I load schedules from a directory?",
+  "I have schedule files but they aren't loaded yet",
+  "need to import schedules from a previous export",
+  "load schedules from '/var/backups/schedules'",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "Reset the schedule database to exactly match the files in /etc/schedules",
+  "Update the schedule store with changes from the directory",
+  "I just replaced the schedule files, now make the system use them",
+  "Synchronize the schedule store with the configuration files",
+  "Use the files in /etc/schedules to update the system",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "What would the schedule store look like after applying the directory?",
+  "Tell me which new schedules would appear if I apply the directory",
+  "Check that applying the schedule directory won't remove any schedules I created manually",
+  "Show me the difference between my current schedules and the source directory",
+  "Preview the changes that would happen if I apply the schedule directory",
+]

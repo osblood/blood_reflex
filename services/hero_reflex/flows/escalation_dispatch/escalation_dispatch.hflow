@@ -1,0 +1,93 @@
+# Advance one EscalationRun to its next step and deliver notifications to every
+# resolved DispatchTarget across SMS, email, Telegram, telephone, Matrix,
+# webhook or Hero Chat, recording each DeliveryAttempt on the run.
+flow escalation_dispatch "Advance an escalation run and notify resolved targets"
+folder hero_logger
+on_failure continue
+
+# EscalationRun sid to advance and dispatch.
+input run_sid: string
+
+# Compute the next step targets (via skill matrix, on-call schedule, team or member).
+adv = hero_logger.escalation.escalation_advance(run_sid=run_sid)
+
+# Fetch the underlying Event so notifications carry title, severity, source and skills.
+ev = hero_logger.eventmgt.event_get(sid=adv.run.event_sid)
+
+# Route based on whether the escalation ladder has targets or is exhausted.
+route = branch
+    exhausted: adv.exhausted || size(adv.targets) == 0
+    notify: else
+
+# When exhausted, attach a visible note on the Event so operators see no one acked.
+exhausted_note = hero_logger.eventmgt.event_note(args={event_sid=adv.run.event_sid, text='Escalation run ' + run_sid + ' exhausted all steps without acknowledgement.'})
+    when route.exhausted
+
+# Fan out across all resolved targets for this step and record each delivery.
+deliveries = each adv.targets -> deliver_one(run_sid=run_sid, step_order=adv.step_order, target=item, title=ev.title, severity=ev.severity, src=ev.src, message=ev.last_message)
+    when route.notify
+    parallel 8
+    max 50
+    mode collect
+
+output step_order = adv.step_order
+output exhausted = adv.exhausted
+output target_count = size(adv.targets)
+
+# Deliver one notification on the chosen channel and persist the DeliveryAttempt.
+flow deliver_one "Send one notification and record the delivery attempt"
+input run_sid: string
+input step_order: i32
+input target: hero_logger/escalation/DispatchTarget
+input title: string
+input severity: string
+input src: string
+input message: string
+
+body = '[' + severity + '] ' + title + ' (' + src + '): ' + message
+
+# Select the transport service based on the target's ChannelKind.
+ch = branch
+    telegram: target.channel == 'telegram'
+    sms: target.channel == 'sms'
+    email: target.channel == 'email'
+    tel: target.channel == 'tel'
+    other: else
+
+# Dispatch via Hero Communicator for Telegram.
+sent_tg = hero_communicator.telegram.send_message(req={chat_id=target.target, text=body})
+    when ch.telegram
+    retry 2 backoff 1s max 5s
+
+# Dispatch via Hero Communicator for SMS.
+sent_sms = hero_communicator.sms.send_sms(req={to=target.target, text=body})
+    when ch.sms
+    retry 2 backoff 1s max 5s
+
+# Dispatch via Hero Communicator for Email.
+sent_email = hero_communicator.email.send_mail(req={to=target.target, subject='[Hero Alert] ' + title, body=body})
+    when ch.email
+    retry 2 backoff 2s max 10s
+
+# Dispatch via Hero Communicator for automated voice call (P1 wakeup).
+sent_tel = hero_communicator.voice.call_alert(req={to=target.target, message=body})
+    when ch.tel
+    retry 2 backoff 2s max 10s
+
+# Dispatch via generic webhook/chat bridge for matrix, webhook or hero_chat.
+sent_other = hero_communicator.notify.send(req={channel=target.channel, target=target.target, title=title, body=body})
+    when ch.other
+    retry 2 backoff 1s max 5s
+
+# Determine delivery status across whichever channel branch executed.
+delivery_status = join ch
+    telegram: 'sent'
+    sms: 'sent'
+    email: 'sent'
+    tel: 'sent'
+    other: 'sent'
+
+# Persist the DeliveryAttempt on the EscalationRun for full auditability.
+recorded = hero_logger.escalation.escalation_record_delivery(req={run_sid=run_sid, step_order=step_order, member_sid=target.member_sid, member_name=target.member_name, channel=target.channel, target=target.target, status=delivery_status, provider_ref='', error=''})
+
+output status = delivery_status

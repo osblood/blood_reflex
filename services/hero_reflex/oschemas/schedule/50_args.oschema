@@ -1,0 +1,29 @@
+# hero_reflex.schedule — RPC input and result types
+
+ScheduleSaveArgs = {
+  name:      str             # creates or replaces
+  flow:      str             # name or sid; must exist
+  inputs:    str             # OTOML or JSON; ""=none
+  policy:    SchedulePolicy  # cron or interval required
+  enabled?:  bool            # ?=true
+  acts_for?: str             # admin/box to name others; ?=""
+  node?:     str             # ?=flow placement
+  tags?:     [str]           # ?=keep existing ([] on create)
+}
+
+ScheduleNextArgs = {
+  name:   str   # name or sid
+  count?: u32   # ?=3, max 50
+}
+
+CronCheckArgs = {
+  cron:   str   # 5-field or 6/7-field
+  count?: u32   # ?=3, max 50
+}
+
+CronCheck = {
+  valid:      bool
+  error:      str      # ""=valid
+  normalized: str      # 7-field UTC form
+  next:       [otime]  # oldest first
+}

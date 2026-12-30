@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "coord_run_probe"
+title  = "Coordinator Run Probe"
+line   = "Run a full coordinator probe (plan | compile | run | show) and return session metrics, tier/escalation, verdict, and timing"

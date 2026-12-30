@@ -1,0 +1,39 @@
+# Run a full coordinator probe (plan | compile | run | show) and return session metrics, tier/escalation, verdict, and timing.
+flow coord_run_probe "Coordinator Run Probe"
+
+input prompt: string
+input mode: string = "plan"
+input tier: string = "default"
+input prefer_static: bool = true
+input allow_mutating: bool = false
+input max_cost_usd: double = 0.50
+
+res = hero_reflex.coordinator.coord_run(req={
+    prompt=prompt,
+    mode=(mode == "run" ? "run" : (mode == "compile" ? "compile" : (mode == "show" ? "show" : "plan"))),
+    tier=(tier == "pro" ? "pro" : "default"),
+    prefer_static=prefer_static,
+    save_flow=true,
+    fences={persona="", profile="", allow_mutating=allow_mutating},
+    budgets={max_loop_iters=6, max_replans=2, max_substeps=16, max_decompose_depth=2, max_parallel_compose=4, max_parallel_exec=8, max_cost_usd=max_cost_usd, deadline_s=300}
+})
+
+s = res.session
+
+output session_sid = has(s.sid) ? s.sid : ""
+output status = s.status
+output strategy = s.strategy
+output active_tier = s.active_tier
+output escalated = s.escalated
+output escalation_reason = s.escalation_reason
+output tasks_count = has(res.plan) && has(res.plan.tasks) ? size(res.plan.tasks) : 0
+output waves_count = has(res.plan) && has(res.plan.waves) ? size(res.plan.waves) : 0
+output top_flow_sid = s.top_flow_sid
+output top_run_sid = s.top_run_sid
+output verdict_action = has(s.final_verdict) && has(s.final_verdict.action) ? s.final_verdict.action : ""
+output verdict_confidence = has(s.final_verdict) && has(s.final_verdict.confidence) ? s.final_verdict.confidence : 0.0
+output cost_usd = s.total_cost_usd
+output elapsed_ms = s.elapsed_ms
+output error = s.error
+output top_flow_hflow = has(res.plan) ? res.plan.top_flow_hflow : ""
+output rationale = has(res.plan) ? res.plan.rationale : ""

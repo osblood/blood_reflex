@@ -1,0 +1,41 @@
+# Evaluate all enabled Triggers for an Event and start any matched escalation
+# policy. Runs after event_raise or when a Watchdog raises a new miss Event.
+flow event_trigger_evaluate "Evaluate triggers and start escalations for an event"
+folder hero_logger
+on_failure fail_fast
+
+# The Event sid to evaluate against enabled Triggers.
+input event_sid: string
+
+# Load the Event so we know its current state and title.
+ev = hero_logger.eventmgt.event_get(sid=event_sid)
+
+# Evaluate enabled Triggers (honoring Silences, sliding windows and cooldowns).
+eval = hero_logger.eventmgt.trigger_evaluate(event_sid=event_sid)
+    after ev
+
+# Collect triggers that request an escalation policy.
+escalations = eval.matched_triggers.filter(t, (t.action_kind == 'escalate' || t.action_kind == 'both') && has(t.escalation_policy_sid))
+
+# Start and dispatch each matched escalation policy.
+runs = each escalations -> start_and_dispatch(event_sid=event_sid, policy_sid=item.escalation_policy_sid)
+    parallel 4
+    max 20
+    mode collect
+
+output suppressed = eval.suppressed
+output matched_count = size(eval.matched_triggers)
+output runs
+
+# Start one EscalationRun for an Event + Policy and immediately dispatch step 1.
+flow start_and_dispatch "Start an escalation run and dispatch its first step"
+input event_sid: string
+input policy_sid: string
+
+run = hero_logger.escalation.escalation_start(req={event_sid=event_sid, policy_sid=policy_sid})
+run_sid = validate run.sid as string
+dispatched = escalation_dispatch(run_sid=run_sid)
+    after run
+
+output run_sid
+output dispatched

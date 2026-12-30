@@ -1,0 +1,184 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "logging"
+summary = "Ingest, search, stream and retain structured log entries and named state dictionaries."
+source_hash = "sha256:cd0d81f6cb0f4119bf4f95bf083224b5bd5195ba7df2c2f13b7408a1b8fe0cc1"
+
+purposes = [
+  "ingest this batch of log entries from the payment service",
+  "which log source wrote the latest tenant dict snapshot",
+  "delete log days older than thirty days",
+  "the logging pipeline is dropping info messages when the queue fills",
+  "how do I stream new log lines as they arrive",
+  "can I see how much disk each log day is using",
+  "list the log dict names that start with billing",
+  "the logs stopped showing up after midnight",
+  "show the current values stored in the config dict",
+  "messages at info level vanish when the logging queue backs up",
+  "I want a live tail of billing service errors in the log",
+  "how much space do the sealed day partitions use",
+  "where did all my log messages from last night go",
+  "what is the row count for today's day partition",
+  "dict dump for the latest snapshot",
+  "queue depth and subscriber count for the logging pipeline please",
+  "give me the ingest stats for node alpha",
+  "page through config dict history before Friday's deploy",
+  "pull the logging ingest counters every minute for the dashboard",
+  "delete the day partition for a specific date",
+]
+
+[[method]]
+name    = "log_insert"
+summary = "Returns seq"
+purposes = [
+  "write a log entry for the checkout service at warning level",
+  "can I record a single log line with a dictionary attached",
+  "record one log entry and give me back its sequence number",
+  "I want this one log record stored with its tags",
+  "log a warning from the ci runner about the failed deploy",
+]
+
+[[method]]
+name    = "log_insert_batch"
+summary = "Max 10000"
+purposes = [
+  "send a batch of log entries from the fleet collector",
+  "can I upload a thousand log lines in one go",
+  "half the batch of log lines got refused and I don't know why",
+  "I want all the buffered log lines uploaded together",
+  "bulk load 5000 log entries from the nightly import job",
+]
+
+[[method]]
+name    = "log_find"
+summary = ""
+purposes = [
+  "search the logs for timeouts in the payment service",
+  "which log entries mention a failed health check on the database node",
+  "I can't find any log lines from the auth service this morning",
+  "give me the errors from yesterday page by page",
+  "find log entries containing connection refused between 09:00 and 10:00",
+]
+
+[[method]]
+name    = "log_count"
+summary = "SLOW without src/level_min"
+purposes = [
+  "count the error log entries from the billing service today",
+  "how many warning log entries came from the payments service yesterday",
+  "the number of errors I get never matches what the dashboard says",
+  "I want a total of all critical log entries for the month",
+  "tally log entries from the api gateway since midnight",
+]
+
+[[method]]
+name    = "log_get"
+summary = ""
+purposes = [
+  "fetch the log entry with sequence number 1048576",
+  "can I look up one log line by its sequence number",
+  "the log entry I opened earlier is gone from my view",
+  "I want the full details of that one log record",
+  "pull up the log record with sequence 55021 for the incident report",
+]
+
+[[method]]
+name    = "log_sources"
+summary = '""=all'
+purposes = [
+  "list every log source writing to the system",
+  "which services have been sending logs this week",
+  "a service I expected is missing from the list of log sources",
+  "which log sources have written under the checkout prefix",
+  "show log sources starting with api",
+]
+
+[[method]]
+name    = "log_follow"
+summary = ""
+purposes = [
+  "stream new log lines from the billing service as they happen",
+  "keep a live feed of log lines from the search service open",
+  "my live log view stops updating after a few minutes",
+  "subscribe to log lines above warning level as they arrive",
+  "tail warning log lines from the checkout service during the release",
+]
+
+[[method]]
+name    = "dict_names"
+summary = ""
+purposes = [
+  "list all the named state dictionaries",
+  "which state dictionaries exist for the payment service",
+  "what dictionary names are stored under the session prefix",
+  "I want to see every dictionary name and its version count",
+  "show dictionary names starting with deploy",
+]
+
+[[method]]
+name    = "dict_latest"
+summary = ""
+purposes = [
+  "read me the newest snapshot of the billing dictionary",
+  "show me the newest values in the audit dictionary",
+  "the values I read from the config dictionary look out of date",
+  "I want the most recent snapshot of each state dictionary",
+  "get the latest values for the dictionaries under the cache prefix",
+]
+
+[[method]]
+name    = "dict_history"
+summary = ""
+purposes = [
+  "what did the inventory dictionary contain an hour ago",
+  "list the earlier snapshots of the routing dictionary from this morning",
+  "I can't see what the config dictionary held before the rollback",
+  "give me every past version of the routing dictionary",
+  "show me what the payment dictionary held before the last deploy",
+]
+
+[[method]]
+name    = "day_list"
+summary = ""
+purposes = [
+  "list all the log days with their sizes",
+  "which log days are still sealed",
+  "yesterday's log day is missing from the listing",
+  "I want an overview of every day of logs on disk",
+  "show the log day for 2024-05-01",
+]
+
+[[method]]
+name    = "day_drop"
+summary = "Admin"
+purposes = [
+  "drop the log day 2024-04-15",
+  "can I delete the logs for a single day",
+  "the old log day is still taking up space after I asked for removal",
+  "I want to remove one day of logs to free disk",
+  "purge the logs stored for 2024-03-02",
+]
+
+[[method]]
+name    = "log_cleanup"
+summary = "Admin"
+purposes = [
+  "clean up log days older than seven days",
+  "can I set the retention so only the last month of logs stays",
+  "the disk keeps filling because old logs are never removed",
+  "I want to drop every log day before the first of January",
+  "run the nightly cleanup keeping 30 days of logs",
+]
+
+[[method]]
+name    = "stats"
+summary = ""
+purposes = [
+  "show the current ingest statistics",
+  "how many log lines are being dropped because the queue is full",
+  "the ingest counters look wrong after the restart",
+  "is the logging pipeline keeping up with the incoming volume",
+  "report the queue bytes and subscriber count for the on-call dashboard",
+]

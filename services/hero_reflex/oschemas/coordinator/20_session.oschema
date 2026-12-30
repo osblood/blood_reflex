@@ -1,0 +1,50 @@
+# hero_reflex.coordinator — Session and live SSE event entities
+
+CoordIteration = {
+  iter:              u32       # 1-based loop iteration
+  phase:             str       # plan | compile | stitch | execute | gate | verify | revise | replan
+  tier:              CoordTier
+  model:             str
+  escalation_reason: EscalationReason
+  plan_revision:     u32
+  wave_index:        u32
+  verdict?:          QualityVerdict
+  cost_usd:          f64
+  elapsed_ms:        u32
+  note:              str
+}
+
+# CoordSession [rootobject]
+CoordSession = {
+  prompt:             str @index
+  mode:               CoordMode
+  strategy:           CoordStrategy
+  status:             CoordSessionStatus @index
+  active_tier:        CoordTier
+  escalated:          bool
+  escalation_reason:  EscalationReason
+  plan_sid:           str @index # latest CoordPlan sid
+  top_flow_sid:       str        # saved composite Flow sid; ""=none
+  top_run_sid:        str        # top-level run_sid; ""=adaptive-only or not run
+  iterations:         [CoordIteration]
+  final_verdict?:     QualityVerdict
+  final_outputs_json: str        # <= 32 KiB; full payload via payload_ref
+  payload_ref:        str        # PayloadRef.ref; ""=inline
+  changed:            bool       # true if any substep mutated state
+  total_cost_usd:     f64
+  elapsed_ms:         u32
+  trace_id:           str
+  error:              str        # ""=ok
+  contract_only:      bool       # no run data to a model or the result; static_dag; sealed runs
+}
+
+CoordEvent = {
+  seq:         u64               # 1-based monotonic within session
+  at_ms:       u64               # unix ms
+  session_sid: str
+  kind:        str               # plan | wave_start | task_compile | task_run | stitch | escalate | verdict | done | error
+  tier:        CoordTier
+  task_id:     str               # ""=session-level
+  message:     str
+  detail_json: str               # compact structured payload; ""=none
+}

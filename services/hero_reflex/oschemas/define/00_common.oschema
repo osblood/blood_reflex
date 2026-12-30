@@ -1,0 +1,17 @@
+# hero_reflex.define — shared enums
+
+StepKind = "call" | "transform" | "branch" | "join" | "foreach" | "validate" | "flow" | "loop"
+
+FailureMode = "fail_fast" | "continue"
+
+# abandon=stop waiting on cancel/fail, record as unknown
+InflightMode = "let_finish" | "abandon"
+
+# fail=cleanup on non-success; finally=always cleanup
+StepPhase = "main" | "fail" | "finally"
+
+# collect=run all items, output per-item outcome list
+ForeachMode = "fail_fast" | "collect"
+
+# tomlflow=canonical OTOML; hflow/jsflow/pyflow=text views
+DocFormat = "tomlflow" | "json" | "hflow" | "jsflow" | "pyflow"

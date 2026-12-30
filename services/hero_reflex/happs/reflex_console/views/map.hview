@@ -1,0 +1,112 @@
+# Hero Reflex Console — Service & Knowledge Graph Map (DagGraph with force / radial / dag layouts).
+view map "Service Map"
+
+import "widgets/shell"
+
+use hero_reflex.research
+use hero_reflex.system
+
+state layout_mode: string = "radial"
+state kind_filter: string = ""
+state selected_node: string = ""
+
+query services_q = hero_reflex.research.catalog_tree(path="local")
+query graph_q = hero_reflex.research.knowledge_graph(req={method_ids=[], depth=1, kinds=["feeds", "precedes", "requires"], min_probability=0.7})
+
+fn first_str(xs: [string], def: string) -> string = size(xs) > 0 ? xs[0] : def
+fn svc_prefix(m: string) -> string = first_str(m.split("/"), m)
+
+let services = services_q.?value.orValue([])
+let raw_edges = graph_q.?value.orValue([])
+let filtered_edges = kind_filter == "" ? raw_edges : raw_edges.filter(e, string(e.kind) == kind_filter)
+
+let graph_nodes = services.map(s, {
+    id = s.name,
+    label = s.name,
+    sub = (string(s.children) + " domains"),
+    tone = "info"
+})
+
+let graph_edges = filtered_edges.map(e, {
+    from = svc_prefix(e.from),
+    to = svc_prefix(e.to),
+    label = string(e.kind)
+}).filter(e, e.from != e.to)
+
+let sel_services = services.filter(s, s.name == selected_node)
+let sel_name = size(sel_services) > 0 ? sel_services[0].name : ""
+let sel_summary = size(sel_services) > 0 ? sel_services[0].summary : ""
+let sel_children = size(sel_services) > 0 ? sel_services[0].children : 0
+let sel_path = size(sel_services) > 0 ? sel_services[0].path : "local"
+
+action do_sync = call hero_reflex.research.knowledge_sync()
+    on ok
+        reload services_q
+        reload graph_q
+        toast success ("Synced " + string(result.services) + " services, " + string(result.edges) + " links")
+    on err: toast danger err.message
+
+action do_find_links = call hero_reflex.research.knowledge_links(req={scope="", max_batches=5, min_confidence=0.6})
+    on ok
+        reload graph_q
+        toast success ("Found " + string(result.kept) + " new links (scanned " + string(result.scanned) + ")")
+    on err: toast danger err.message
+
+ReflexShell page="map"
+    PageHead title="Service Map" sub="Interactive knowledge graph of services and cross-service call links."
+        Row gap=2 align=center
+            Button (do_sync.running ? "Syncing…" : "Sync Catalog") size=sm disabled=do_sync.running
+                on click: do_sync()
+            Button (do_find_links.running ? "Finding…" : "Find Links (AI)") size=sm tone=primary disabled=do_find_links.running
+                on click: do_find_links()
+
+    LoadError of=services_q title="Could not load services" method="hero_reflex.research.catalog_tree" retry=true
+        on retry: reload services_q
+
+    Card
+        Column gap=3
+            Row gap=3 wrap=true align=end
+                Field label="Graph Layout"
+                    Segmented value<=>layout_mode options=["force", "radial", "dag"] labels=["Force", "Radial", "DAG"]
+                Field label="Link Kind"
+                    Select value<=>kind_filter options=["", "feeds", "precedes", "requires", "undoes", "variant_of", "alternative", "affects"] labels=["All kinds", "feeds", "precedes", "requires", "undoes", "variant_of", "alternative", "affects"] width="160px"
+                Spacer
+                Badge (string(size(graph_nodes)) + " services · " + string(size(raw_edges)) + " links") tone="neutral"
+
+            if layout_mode == "force"
+                DagGraph graph_nodes edges=graph_edges selected<=>selected_node layout="force" height=480
+                    empty
+                        EmptyState "No services loaded in the map. Click Sync Catalog to refresh."
+            elif layout_mode == "radial"
+                DagGraph graph_nodes edges=graph_edges selected<=>selected_node layout="radial" height=480
+                    empty
+                        EmptyState "No services loaded in the map. Click Sync Catalog to refresh."
+            else
+                DagGraph graph_nodes edges=graph_edges selected<=>selected_node layout="dag" height=480
+                    empty
+                        EmptyState "No services loaded in the map. Click Sync Catalog to refresh."
+
+    if selected_node != "" and sel_name != ""
+        Card title=("Service · " + sel_name)
+            Column gap=2
+                Text sel_summary tone=mut
+                Row gap=2 align=center
+                    Badge (string(sel_children) + " domains") tone="info"
+                    Spacer
+                    Button "Browse in Catalog" size=sm tone=primary
+                        on click: go catalog(tree_path=sel_path)
+
+    Card title=("Services (" + string(size(services)) + ")")
+        Table services as s key=s.name selected=selected_node density="compact" narrow=0 page_size=15
+            on select: set selected_node = key
+            Col "Service" by=s.name width="200px"
+                Text s.name mono=true weight=medium
+            Col "Domains" by=s.children align=right width="90px"
+                Text string(s.children)
+            Col "Purpose" by=s.summary
+                Text s.summary tone=mut
+            Col "" width="130px"
+                Button "Open Catalog" size=sm
+                    on click: go catalog(tree_path=s.path)
+            empty
+                EmptyState "No services loaded."

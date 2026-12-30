@@ -1,0 +1,46 @@
+# hero_reflex.run — append-only run events and executor log lines
+
+EventKind = "run_started" | "run_finished" | "run_cancel_requested" | "step_state" | "dispatch_intent" | "dispatch_sent" | "response" | "retry_scheduled" | "condition" | "iteration_started" | "iteration_finished" | "contract_violation" | "recovered" | "log"
+
+RunEvent = {
+  seq:         u64         # 1-based per-run
+  run_sid:     str
+  at:          otime
+  kind:        EventKind
+  step_id:     str         # ""=run-level
+  iteration:   str         # ""=top level
+  attempt:     u32         # 0=not attempt-scoped
+  rpc_id:      str         # ""=none
+  from_state:  str
+  to_state:    str
+  reason:      str
+  method_id:   str
+  endpoint:    str
+  schema_hash: str
+  duration_ms: u64         # ms
+  payload:     PayloadRef  # ref ""=none
+  error?:      StepError
+}
+
+EventsQuery = {
+  run_sid:   str
+  after_seq: u64          # 0=start
+  limit:     u32          # ?=200, max 2000
+  step_id:   str          # ""=all
+  kinds:     [EventKind]  # []=all
+}
+
+EventPage = {
+  events:   [RunEvent]
+  next_seq: u64         # cursor for after_seq
+  done:     bool
+}
+
+LogLevel = "debug" | "info" | "warn" | "error"
+
+RunLogLine = {
+  at:      otime
+  level:   LogLevel
+  step_id: str       # ""=run-level
+  message: str
+}

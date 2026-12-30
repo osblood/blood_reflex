@@ -1,0 +1,55 @@
+# hero_reflex.research — method knowledge graph
+
+# feeds=output->input (type-provable); requires=state precondition; undoes=reverses effect; affects=mutates state read by target
+EdgeKind = "feeds" | "precedes" | "requires" | "undoes" | "variant_of" | "alternative" | "affects"
+
+Evidence = "llm" | "types" | "jev" | "embedder" | "usage" | "operator"
+
+KnowledgeEdge = {
+  key:           str         # "<from>|<kind>|<to>"
+  from:          str         # method_id
+  to:            str         # method_id
+  kind:          EdgeKind
+  statement:     str
+  evidence:      [Evidence]
+  probability:   f32         # 0.0..1.0
+  type_proven:   bool
+  uses:          u32         # successful runs
+  rejected:      bool
+  schema_hashes: [str]
+}
+
+GraphArgs = {
+  method_ids:      [str]       # []=all kept edges
+  kinds:           [EdgeKind]  # []=all
+  min_probability: f32         # ?=0.5
+  depth:           u32         # hops; ?=1, max 3 (ignored if method_ids=[])
+}
+
+KnowledgeSyncReport = {
+  services: i64
+  domains:  i64
+  methods:  i64
+  built:    i64    # deterministic edges built
+  kept_llm: i64
+  dropped:  i64
+  edges:    i64
+  stale:    i64    # domains needing links scan
+  errors:   [str]
+}
+
+LinkArgs = {
+  scope:          str  # ""=unscanned/changed; "<svc>" | "<svc>/<dom>"
+  max_batches:    u32  # 0=all
+  min_confidence: f32  # ?=0.5
+}
+
+LinkReport = {
+  scanned:   i64
+  remaining: i64  # loop until 0
+  proposed:  i64
+  kept:      i64
+  batches:   i64
+  cost_usd:  f64
+  note:      str  # ""=ok
+}

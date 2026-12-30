@@ -1,0 +1,26 @@
+# hero_reflex.define — custom RPCs
+
+service DefineService {
+  version:     "0.1.0"
+  description: "Author, edit, import and export flows in any of their four forms: hflow, pyflow, jsflow, tomlflow."
+
+  flow_import(req: FlowImportArgs)          -> FlowImportResult  # parse only, no check
+  flow_export(req: FlowExportArgs)          -> str @readonly
+  flow_convert(req: FlowConvertArgs)        -> FlowConvertResult @readonly
+  flow_clone(req: FlowCloneArgs)            -> Flow
+  flow_rename(req: FlowRenameArgs)          -> Flow
+  flow_remove(flow_sid: str)                -> bool              # refuses if called by other Flows
+  flow_caller_list(name: str)               -> [FlowCaller] @readonly
+  flow_revision_list_by_flow(flow_sid: str) -> [FlowRevision] @readonly  # newest first
+  flow_step_upsert(req: StepUpsertArgs)     -> Flow
+  flow_step_remove(req: StepRemoveArgs)     -> Flow
+  flow_step_rename(req: StepRenameArgs)     -> Flow
+  flow_layout_set(req: LayoutSetArgs)       -> bool              # no revision bump
+  flow_tag(req: FlowTagArgs)                -> u32               # Flows changed; tag-only revision, status kept
+  subflow_promote(req: SubflowPromoteArgs)  -> Flow
+  flow_schema()                             -> str @readonly  # this domain's oschema source
+  flow_check(req: FlowCheckArgs)            -> CheckedFlow
+  flow_checked_list()                       -> [CheckedFlow] @readonly  # newest first, incl. library
+  flow_checked_match(request: str)          -> [CheckedMatch] @readonly  # no AI
+  flow_overview(req: FlowOverviewArgs)      -> [FlowOverview] @readonly  # newest activity first
+}

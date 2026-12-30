@@ -1,0 +1,15 @@
+# hero_reflex.schedule — custom RPCs (writes via schedule_save/remove; CRUD set/delete are internal)
+
+service ScheduleService {
+  version:     "0.1.0"
+  description: "Run stored flows on a timer: cron or interval schedules, kept across restarts, each fire one run_flow."
+
+  schedule_save(req: ScheduleSaveArgs)  -> Schedule  # preserves history
+  schedule_remove(name: str)            -> bool      # keeps past runs
+  schedule_enable(name: str)            -> Schedule
+  schedule_disable(name: str)           -> Schedule
+  schedule_trigger(name: str)           -> str       # fires now (even disabled); returns run_sid (""=refused)
+  schedule_clean()                      -> u64       # deletes disabled/expired; returns count
+  schedule_next(req: ScheduleNextArgs)  -> [otime] @readonly
+  cron_check(req: CronCheckArgs)        -> CronCheck @readonly
+}

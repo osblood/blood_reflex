@@ -1,0 +1,565 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "define"
+summary = "Author, edit, import and export flows in any of their four forms: hflow, pyflow, jsflow, tomlflow."
+source_hash = "sha256:3765cf1b1112d8c699a256916f954a032f04bc0faabb8b876c2af8eff3687a37"
+
+purposes = [
+  "Create a new flow in hflow format",
+  "Edit the steps of an existing flow",
+  "Import a flow from toml content",
+  "Export a flow as jsflow",
+  "How do I see all flows in a folder",
+  "What changes will the apply command make",
+  "Check my flow for syntax errors before deployment",
+  "Verify that a restored flow is valid",
+  "Verify the converted flow for correctness",
+  "See if the flow name is already taken before renaming",
+  "Review the flow definition before renaming it",
+  "Promote a subflow to a top-level flow",
+  "Export a sample flow as a template for new automations",
+  "Inspect the flow steps to find the bug",
+  "Delete a step from my flow that is no longer needed",
+  "Export the current flow as a base for a new variant",
+  "Assess if a subflow is safe to promote",
+  "Set the layout positions for my flow steps",
+  "seed flows from the directory /corpus/flows",
+  "Apply the production tag to my flow",
+]
+
+[[method]]
+name    = "checked_flow_get"
+summary = "Load a single `CheckedFlow` by SmartID"
+purposes = [
+  "Retrieve a checked flow by its unique ID",
+  "I need the checked flow details to verify the source",
+  "Look up the checked flow by its ID to see its note",
+  "Get the checked flow details for validation",
+  "Retrieve the latest validated checked flow to review errors",
+]
+
+[[method]]
+name    = "checked_flow_set"
+summary = "Create or update a `CheckedFlow` (upsert)"
+purposes = [
+  "Save a new checked flow to the system",
+  "Can I update an existing checked flow with new asks",
+  "Update the checked flow with the compile result",
+  "Persist the checked flow after recompiling",
+  "Attach a new note to a checked flow",
+]
+
+[[method]]
+name    = "checked_flow_delete"
+summary = "Delete a `CheckedFlow` by SmartID"
+purposes = [
+  "Remove a checked flow by its identifier",
+  "How do I delete an old checked flow",
+  "There are stale checked flows cluttering the database",
+  "Clean up checked flows that are no longer needed",
+  "Purge a checked flow that has no references",
+]
+
+[[method]]
+name    = "checked_flow_list"
+summary = "Return an **array of strings, each a `CheckedFlow` SmartID (sid)**"
+purposes = [
+  "List all checked flow identifiers",
+  "What are the IDs of all checked flows",
+  "I need to iterate over all checked flows but only need IDs",
+  "Get a lightweight list of checked flow references",
+  "Run checked flow list in my script to gather all IDs",
+]
+
+[[method]]
+name    = "checked_flow_list_full"
+summary = "Return every `CheckedFlow` **fully hydrated** (the whole object each)"
+purposes = [
+  "Get all checked flows with complete details",
+  "Can I get the full list of checked flows including all fields",
+  "I need the entire set of checked flows for reporting",
+  "Export all checked flows to a local file",
+  "Load every checked flow into memory for bulk analysis",
+]
+
+[[method]]
+name    = "checked_flow_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "Check if a checked flow exists by its ID",
+  "Does checked flow abc123 exist in the database",
+  "Test whether a checked flow exists before loading",
+  "Verify that a checked flow record exists before using it",
+  "Confirm that a checked flow record is present in the database",
+]
+
+[[method]]
+name    = "checked_flow_find"
+summary = "Filter `CheckedFlow` rows by field value"
+purposes = [
+  "Find checked flows by name or flow hash",
+  "How do I search for checked flows with a specific hash",
+  "I have too many checked flows need to filter by source",
+  "Get only the checked flows that are marked ok",
+  "Find checked flows from the library source that are aligned",
+]
+
+[[method]]
+name    = "checked_flow_page"
+summary = "One WINDOW of `CheckedFlow` SmartIDs"
+purposes = [
+  "Page through checked flow identifiers with a limit",
+  "Can I get the next page of checked flow IDs",
+  "List checked flow IDs in batches of 50",
+  "Get the next window of checked flow identifiers",
+  "Show the first 100 checked flow IDs filtered by name",
+]
+
+[[method]]
+name    = "checked_flow_page_full"
+summary = "One WINDOW of `CheckedFlow` rows, hydrated"
+purposes = [
+  "Obtain a page of full checked flow objects",
+  "How do I get the next page of hydrated checked flows",
+  "Loading all checked flows at once is too heavy need paged objects",
+  "Retrieve a window of checked flows with all fields",
+  "Obtain a batch of complete checked flow objects with a filter on source",
+]
+
+[[method]]
+name    = "flow_get"
+summary = "Load a single `Flow` by SmartID"
+purposes = [
+  "Load a flow by its unique ID",
+  "I need to inspect the steps of a flow from its ID",
+  "View the steps of a flow using its ID",
+  "Get the flow object to inspect its inputs",
+  "Load the flow object to see its inputs and outputs",
+]
+
+[[method]]
+name    = "flow_set"
+summary = "Create or update a `Flow` (upsert)"
+purposes = [
+  "Add a new input definition to a flow",
+  "Create a new flow with initial steps",
+  "Update a flow to add missing outputs",
+  "Persist a flow after editing its limits",
+]
+
+[[method]]
+name    = "flow_delete"
+summary = "Delete a `Flow` by SmartID"
+purposes = [
+  "Discard a test flow that has no revisions",
+  "There is a test flow that I want to get rid of",
+  "Clean up unused flows from the repository",
+  "Purge an obsolete flow that is not called by anything",
+]
+
+[[method]]
+name    = "flow_list"
+summary = "Return an **array of strings, each a `Flow` SmartID (sid)**"
+purposes = [
+  "Get the list of flow identifiers to verify migration completeness",
+  "Enumerate all flow references for a migration script",
+  "I need to iterate over all flows but only need IDs",
+  "Get a lightweight enumeration of flow references",
+  "Count flows using the list of IDs",
+]
+
+[[method]]
+name    = "flow_list_full"
+summary = "Return every `Flow` **fully hydrated** (the whole object each)"
+purposes = [
+  "Get all flows with complete details",
+  "Can I get the full list of flows including all fields",
+  "I need the entire set of flows for a migration",
+  "Fetch every flow with complete fields for auditing",
+  "Load all flows including their steps and layout",
+]
+
+[[method]]
+name    = "flow_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "Verify if a flow exists by its ID",
+  "Check if a flow with a given ID is stored",
+  "Test whether a flow record exists before editing",
+  "Confirm a flow's existence by its sid",
+  "Use a lightweight check to see if a flow is in the database before running a script",
+]
+
+[[method]]
+name    = "flow_find"
+summary = "Filter `Flow` rows by field value"
+purposes = [
+  "Find flows by name or folder",
+  "How do I search for flows in a specific folder",
+  "I have too many flows need to filter by status",
+  "Get only the flows that are in draft status",
+  "Search for flows with tag production in folder deploy",
+]
+
+[[method]]
+name    = "flow_page"
+summary = "One WINDOW of `Flow` SmartIDs"
+purposes = [
+  "Continue fetching flow sids from where I left off",
+  "Fetch a page of flow sids for flows in the 'legacy' folder",
+  "List flow sids for flows that have a tag 'critical'",
+  "Pull a window of flow sids where the flow status is valid",
+]
+
+[[method]]
+name    = "flow_page_full"
+summary = "One WINDOW of `Flow` rows, hydrated"
+purposes = [
+  "Get full flow definitions for flows that have a step using service 'email'",
+  "Get a limited set of complete flows for processing",
+  "Gather a set of full flows for analysis",
+  "Pull 30 full flows at a time with a filter on folder",
+]
+
+[[method]]
+name    = "flow_revision_get"
+summary = "Load a single `FlowRevision` by SmartID"
+purposes = [
+  "I need the content of a particular revision",
+  "Get the revision document to compare with the current",
+  "Obtain the content of an old revision using its ID",
+  "Download the full revision document to compare with current",
+  "Retrieve a revision by its unique identifier",
+]
+
+[[method]]
+name    = "flow_revision_set"
+summary = "Create or update a `FlowRevision` (upsert)"
+purposes = [
+  "Store a new revision for a flow",
+  "Save a new revision after editing the flow",
+  "Persist a revision with a corrected hash",
+  "Create a revision to capture the latest changes",
+  "Update a revision with a new note",
+]
+
+[[method]]
+name    = "flow_revision_delete"
+summary = "Delete a `FlowRevision` by SmartID"
+purposes = [
+  "Remove a specific revision from the database",
+  "How do I delete an old revision that is no longer needed",
+  "There are too many revisions I want to purge old ones",
+  "Clean up revisions to save space",
+  "Delete a revision that was created by mistake",
+]
+
+[[method]]
+name    = "flow_revision_list"
+summary = "Return an **array of strings, each a `FlowRevision` SmartID (sid)**"
+purposes = [
+  "List all revision identifiers",
+  "What are the IDs of all stored revisions",
+  "I need to iterate over all revisions but only need IDs",
+  "Get a lightweight list of revision references",
+  "Run revision list in my script to get all IDs",
+]
+
+[[method]]
+name    = "flow_revision_list_full"
+summary = "Return every `FlowRevision` **fully hydrated** (the whole object each)"
+purposes = [
+  "Fetch all revisions with full details",
+  "Can I get the complete list of revisions including all fields",
+  "Get every revision object for a given flow",
+  "Load every revision object for archival",
+  "Load every revision record for audit purposes",
+]
+
+[[method]]
+name    = "flow_revision_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "Determine if a revision exists by its ID",
+  "check if a revision entry is still there after the outage",
+  "I want to double-check that the revision I just created really exists",
+  "Verify that a revision record exists before referencing it",
+  "Test existence of revision for flow backup before rollback",
+]
+
+[[method]]
+name    = "flow_revision_find"
+summary = "Filter `FlowRevision` rows by field value"
+purposes = [
+  "Can you find revisions for a flow if I give you its exact name",
+  "I want to know if my flow has any revision history",
+  "my flow revisions are missing when I search by name",
+  "Count the revisions for a specific flow",
+  "search flow revisions for flow names starting with 'test'",
+]
+
+[[method]]
+name    = "flow_revision_page"
+summary = "One WINDOW of `FlowRevision` SmartIDs"
+purposes = [
+  "show the first 20 flow revisions",
+  "can I get the next page of flow revisions?",
+  "I'm only seeing 10 flow revisions at a time",
+  "load flow revisions in batches of 50",
+  "get page 3 of flow revisions for flow ID 'abc'",
+]
+
+[[method]]
+name    = "flow_revision_page_full"
+summary = "One WINDOW of `FlowRevision` rows, hydrated"
+purposes = [
+  "show the full revision details for the first 10 revisions",
+  "can I get the complete flow revision objects in pages?",
+  "I need to get the complete details of several revisions in one go",
+  "Browse through all revisions with their full data in windows",
+  "Fetch the complete revision data for the next batch of revisions",
+]
+
+[[method]]
+name    = "flow_import"
+summary = "Parse only, no check"
+purposes = [
+  "import a flow from this hflow code",
+  "can I import a flow from a tomlflow string?",
+  "I have a flow in hflow format that I want to bring into the system but it fails",
+  "load a flow from a pyflow file into the system",
+  "bring in a flow from an export file",
+]
+
+[[method]]
+name    = "flow_export"
+summary = ""
+purposes = [
+  "Download the flow in pyflow format for a Python project",
+  "Pull the flow in hflow format for distribution",
+  "Could I have the flow in jsflow format",
+  "Download the current revision of my flow in jsflow",
+  "Give me the pyflow export of my flow",
+]
+
+[[method]]
+name    = "flow_convert"
+summary = ""
+purposes = [
+  "convert this hflow code to jsflow",
+  "Change my toml flow to hflow for editing",
+  "my flow doesn't work in jsflow format",
+  "turn this tomlflow into hflow",
+  "change the format of this flow from hflow to tomlflow for the export",
+]
+
+[[method]]
+name    = "flow_clone"
+summary = ""
+purposes = [
+  "I need to create a copy of a flow for a new project",
+  "Clone a flow to use as a template for a new project",
+  "Create a copy of my flow to experiment with changes",
+  "Make a duplicate of a flow with a custom name",
+  "Copy a flow for a staging environment",
+]
+
+[[method]]
+name    = "flow_rename"
+summary = ""
+purposes = [
+  "I need to change the name of my flow to something more descriptive",
+  "Rename a flow to follow the new naming convention",
+  "Fix a flow name that was set wrong",
+  "update the flow name and fix all references",
+  "Update the name of a flow given its ID",
+]
+
+[[method]]
+name    = "flow_remove"
+summary = "Refuses if called by other Flows"
+purposes = [
+  "Remove a flow that was part of a test suite that is no longer maintained",
+  "Delete a test flow that is no longer needed",
+  "Erase a deprecated flow from the system",
+]
+
+[[method]]
+name    = "flow_caller_list"
+summary = ""
+purposes = [
+  "I need to see which flows depend on a particular flow",
+  "A flow I removed still appears as a caller in another flow",
+  "my flow has callers I didn't expect",
+  "Discover which flows call a certain flow",
+  "Find all parent flows that use my flow as a step",
+]
+
+[[method]]
+name    = "flow_revision_list_by_flow"
+summary = "Newest first"
+purposes = [
+  "I want to see the revision history of a flow",
+  "I need a list of all revisions for a particular flow",
+  "I edited a flow and want to confirm that a new revision was saved",
+  "Show me the changelog of revisions for my flow",
+  "get the revisions for flow ID 'abc'",
+]
+
+[[method]]
+name    = "flow_step_upsert"
+summary = ""
+purposes = [
+  "I need to insert a new step into my flow",
+  "can I insert a new step between step1 and step2?",
+  "I am trying to update an existing step in my flow but the changes are not applied",
+  "I want to change the parameters of a step in my flow",
+]
+
+[[method]]
+name    = "flow_step_remove"
+summary = ""
+purposes = [
+  "I want to delete a step from my flow",
+  "can I delete step 'transform' from the flow?",
+  "Delete step 'validate' even though other steps reference it",
+  "Drop the 'log' action from my flow",
+  "I have a step ID and need to delete that step from its flow",
+]
+
+[[method]]
+name    = "flow_step_rename"
+summary = ""
+purposes = [
+  "Fix a step ID collision by renaming 'dup' to 'dup2'",
+  "Align step 'check' to the naming standard by renaming it to 'validate'",
+  "Update the identifier of the 'clean' node in my flow to 'sanitize'",
+  "Change the identifier of a node in my pipeline",
+]
+
+[[method]]
+name    = "flow_layout_set"
+summary = "No revision bump"
+purposes = [
+  "I want to arrange the nodes in my flow diagram",
+  "can I update the layout of the flow canvas?",
+  "my flow diagram is messy, I need to set coordinates",
+  "Set the coordinates for step 'check' to (100,200) to align with others",
+  "Save the visual positions of all nodes in my flow",
+]
+
+[[method]]
+name    = "flow_tag"
+summary = "Flows changed"
+purposes = [
+  "I want to label my flow with a priority tag",
+  "Batch tag multiple flows with 'production'",
+  "Assign the 'urgent' tag to flow 'alert' because it's missing",
+  "Replace the keywords on flow 'main' with ['critical', 'production']",
+]
+
+[[method]]
+name    = "subflow_promote"
+summary = ""
+purposes = [
+  "promote the subflow 'helper' to its own flow",
+  "can I extract a subflow into a standalone flow?",
+  "my subflow is too complex, I need to make it a separate flow",
+  "I want to turn a subflow inside a flow into an independent flow",
+  "Elevate a subflow to a full flow",
+]
+
+[[method]]
+name    = "flow_schema"
+summary = "This domain's oschema source"
+purposes = [
+  "show the schema for the hero_reflex define domain",
+  "can I get the schema source for the define service?",
+  "Retrieve the OTOML schema file for the define domain",
+  "Display the data model of the hero_reflex define domain",
+  "Fetch the definition file for the hero_reflex define domain",
+]
+
+[[method]]
+name    = "flow_check"
+summary = ""
+purposes = [
+  "verify my flow definition is valid",
+  "test the flow I imported from a file for correctness",
+  "Check if my flow 'nightly' is valid after I added a new step",
+  "make sure the flow I cloned passes all checks",
+]
+
+[[method]]
+name    = "flow_checked_list"
+summary = "Newest first, incl"
+purposes = [
+  "show all checked flows in the system",
+  "can I see the list of validated flows?",
+  "my checked flows are not showing up",
+  "list the checked flow library",
+  "get all checked flows newest first",
+]
+
+[[method]]
+name    = "flow_checked_match"
+summary = "No AI"
+purposes = [
+  "explain why no checked flow matches my request",
+  "can I match this user query to an existing flow?",
+  "my query didn't find any matching checked flow",
+  "search checked flows that align with 'generate report'",
+  "Search the flow library for a checked flow that fits 'generate report'",
+]
+
+[[method]]
+name    = "flow_overview"
+summary = "Newest activity first"
+purposes = [
+  "Get an overview of flows in the 'staging' folder",
+  "Display the flow overview for the 'production' folder to see which flows are failing",
+  "view overview of flows with invalid status",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "backup all flow definitions to a folder",
+  "dump the entire flow library to a directory",
+  "write every flow definition to a directory",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "load all flow definitions from a corpus folder into the system",
+  "Import all flow definitions from the 'corpus' directory after a system migration",
+  "populate the flow database from the exported files",
+  "fill the system with flows from a source directory",
+  "initialize the flow library from a corpus directory",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "sync the define domain with the corpus at /data/corpus",
+  "Make the define domain identical to the corpus",
+  "I need the define domain to match exactly what is in the corpus directory",
+  "Sync the entire define domain with the corpus, only modifying what changed",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "preview the changes that would happen if I sync from the corpus",
+  "Preview what would change if I sync the define domain with the corpus",
+  "Show the diff between the define domain and the corpus at /data/corpus",
+  "Enumerate the changes that apply would make to the define domain",
+  "simulate the corpus sync and list the changes",
+]

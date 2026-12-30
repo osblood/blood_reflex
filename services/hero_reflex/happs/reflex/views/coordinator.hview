@@ -1,0 +1,770 @@
+# Coordinator, as the Hero Reflex web UI draws it (hero_reflex_ui
+# views/coordinator.rs, views/coordinator_demos.json): a multi-flow agentic
+# planner. Four tabs: Demos (multi-service goals, run at once with the run
+# options), Compose (your own goal), Coordinator Run (the live flow of one
+# session: stages, graph, step drill-down, events, verdict) and Coordinator
+# Runs (the stored sessions).
+view coordinator "Coordinator"
+
+import "widgets/shell"
+
+use hero_reflex.coordinator
+use hero_reflex.research
+use hero_reflex.skills
+
+# The demo catalog (coordinator_demos.json of the web UI).
+let demos = [
+    {id="research_to_book_blueprint", title="Research → Hero Book Blueprint", category="Research & Docs", prompt="Research existing hero_reflex topics in hero_researcher, check what books and collections already exist in hero_doc_generator, and assemble a structured book outline with chapter goals ready for hero_doc_generator.", needs=["hero_researcher", "hero_doc_generator", "hero_reflex"]},
+    {id="docs_coverage_and_research_gaps", title="Docs Coverage & Research Gap Audit", category="Research & Docs", prompt="In parallel: (1) find all books in hero_doc_generator matching 'hero_reflex', (2) list existing research reports in hero_researcher, and (3) inspect live hero_reflex catalog domains for hero_doc_generator. Combine all three into a coverage and missing-topics report.", needs=["hero_doc_generator", "hero_researcher", "hero_reflex"]},
+    {id="research_to_slide_deck_plan", title="Research → Executive Slide Deck Plan", category="Presentations", prompt="Gather key findings from hero_researcher and hero_doc_generator books, inspect available slide themes in hero_slides, and produce a 6-slide executive presentation outline with visual diagram briefs.", needs=["hero_researcher", "hero_doc_generator", "hero_slides"]},
+    {id="docs_and_indexer_search_audit", title="Docs & Full-Text Search Index Audit", category="Research & Docs", prompt="In parallel: list hero_doc_generator doc collections, query hero_indexer full-text search stats for docs, and list hero_reflex embedded skills. Summarize documentation search readiness and any indexing gaps.", needs=["hero_doc_generator", "hero_indexer", "hero_reflex"]},
+    {id="code_docs_research_drift", title="Code vs Docs & Research Drift Check", category="Engineering", prompt="In parallel: inspect repositories in hero_code, find matching manuals in hero_doc_generator, and check related reports in hero_researcher. Produce a unified brief highlighting documentation drift.", needs=["hero_code", "hero_doc_generator", "hero_researcher"]},
+    {id="fleet_health_and_jobs_summary", title="Fleet Health & Failed Flows Correlation", category="Service Ops", prompt="In parallel: check hero_router service health, list hero_proc services and job states, and list recent hero_reflex runs. Correlate any unhealthy services with failing jobs or runs.", needs=["hero_proc", "hero_router", "hero_reflex"]},
+    {id="adaptive_failed_job_triage", title="Adaptive Failed-Job Root Cause Triage", category="Service Ops", prompt="First list failing or stopped hero_proc jobs; inspect recent hero_logger error events for those services and check recent hero_reflex runs; then recommend targeted remediation steps.", needs=["hero_proc", "hero_logger", "hero_reflex"]},
+    {id="forge_ci_and_code_audit", title="Forge CI & Codebase Triage Audit", category="Engineering", prompt="In parallel: inspect open issues and CI status in hero_forge, check local repository status in hero_code, and summarize the highest-priority fixes needed.", needs=["hero_forge", "hero_code", "hero_reflex"]},
+    {id="data_plane_db_indexer_graph", title="DB, Indexer & Knowledge Graph Readiness", category="Platform", prompt="In parallel: check hero_db health and server info, check hero_indexer index status, and inspect hero_reflex system status and stored flows. Produce a data-plane readiness report.", needs=["hero_db", "hero_indexer", "hero_reflex"]},
+    {id="platform_snapshot_docs_code_flows", title="Platform Snapshot (Docs + Code + Flows)", category="Platform", prompt="In parallel: (1) list hero_doc_generator books and collections, (2) list repositories in hero_code, and (3) check hero_reflex system status and stored flows. Synthesize a complete platform snapshot.", needs=["hero_doc_generator", "hero_code", "hero_reflex"]}
+]
+
+fn strategy_label(s: string) -> string = s == "direct" ? "Direct Flow" : (s == "static_dag" ? "Static Flow" : (s == "adaptive_waves" ? "Adaptive Waves" : (s == "hybrid" ? "Hybrid Flow" : s)))
+fn status_tone(s: string) -> 'neutral' | 'accent' | 'primary' | 'success' | 'warning' | 'danger' | 'info' = s == "done" ? "success" : (s == "failed" or s == "cancelled" ? "danger" : (s == "partial" or s == "awaiting_approval" ? "warning" : "primary"))
+fn is_active(s: string) -> bool = s == "planning" or s == "compiling" or s == "running" or s == "verifying"
+fn task_tone(s: string) -> 'neutral' | 'accent' | 'primary' | 'success' | 'warning' | 'danger' | 'info' = s == "succeeded" or s == "compiled" ? "success" : (s == "failed" ? "danger" : (s == "running" or s == "compiling" or s == "revising" ? "primary" : (s == "skipped" ? "warning" : "neutral")))
+fn event_tone(k: string) -> 'neutral' | 'accent' | 'primary' | 'success' | 'warning' | 'danger' | 'info' = k == "done" or k == "verdict" ? "success" : (k == "error" ? "danger" : (k == "escalate" ? "warning" : (k == "plan" or k == "wave_start" or k == "task_compile" or k == "task_run" or k == "stitch" or k == "start" ? "primary" : "neutral")))
+fn usd4(x: double) -> string = "$" + "%.4f".format([x])
+fn sid_of(x: string) -> string = x == "none" ? "" : x
+fn cut(s: string, n: int) -> string = size(s) > n ? s.substring(0, n) + "…" : s
+fn task_state(s: string) -> string = s == "succeeded" or s == "compiled" ? "succeeded" : (s == "failed" ? "failed" : (s == "running" or s == "compiling" or s == "revising" ? "running" : (s == "skipped" ? "skipped" : "pending")))
+
+# ─── Run options (shared by Demos and Compose) ──────────────────────────────
+state tab: string = "demos"
+state prompt: string = "Check hero_reflex system status and list stored flows, then summarize both."
+state mode: string = "show"
+state tier: string = "default"
+state max_cost: string = "0.50"
+state prefer_static: bool = True
+state allow_mutating: bool = False
+state require_approval: bool = True
+# The web UI's global "Cache: ON/OFF" switch: off composes every subflow fresh.
+state use_cache: bool = True
+
+# ─── The session on screen ─────────────────────────────────────────────────
+state sel_sid: string = ""
+state sel_node: string = ""
+state coord_error: string = ""
+state page_html: string = ""
+state preview_skills: [hero_reflex/skills/SkillDoc] = []
+
+query sessions_q = hero_reflex.coordinator.coord_session_list_full()
+
+# The live services here: a demo whose services do not all run is put aside.
+query running_q = hero_reflex.research.catalog_tree(path="local")
+
+let running_names = running_q.?value.orValue([]).map(n, n.name)
+let have_running = running_q.?value.hasValue()
+let ready_demos = demos.filter(d, not have_running or d.needs.all(n, n in running_names))
+let unavailable_demos = demos.filter(d, have_running and not d.needs.all(n, n in running_names))
+
+let cost_cap = max_cost.trim().matches("^[0-9]+(\\.[0-9]+)?$") ? double(max_cost.trim()) : 0.5
+
+# coord_start answers at once with the new session; the screen then follows it
+# (coord_follow stream, coord_events and coord_session_get queries).
+action coord(p: string, cache: bool) = call hero_reflex.coordinator.coord_start(req={
+    prompt = p,
+    mode = (mode == "plan" ? "plan" : (mode == "compile" ? "compile" : (mode == "run" ? "run" : "show"))),
+    tier = (tier == "pro" ? "pro" : "default"),
+    prefer_static = prefer_static,
+    require_approval = require_approval,
+    save_flow = True,
+    use_cache = cache,
+    fences = {persona="", profile="", allow_mutating=allow_mutating},
+    budgets = {max_loop_iters=6, max_replans=2, max_substeps=16, max_decompose_depth=2, max_parallel_compose=4, max_parallel_exec=8, max_cost_usd=cost_cap, deadline_s=900}
+})
+    on ok
+        set sel_sid = sid_of(result.?sid.orValue("none"))
+        reload sessions_q
+    on err: set coord_error = err.message
+
+let cur_sid = sel_sid
+
+query sess_q = hero_reflex.coordinator.coord_session_get(sid=cur_sid)
+    when cur_sid != ""
+
+let st = string(sess_q.?value.?status.orValue("planning"))
+let s_mode = string(sess_q.?value.?mode.orValue("show"))
+let s_strategy = string(sess_q.?value.?strategy.orValue("direct"))
+let s_tier = string(sess_q.?value.?active_tier.orValue("default"))
+let s_escalated = sess_q.?value.?escalated.orValue(False)
+let s_esc_reason = string(sess_q.?value.?escalation_reason.orValue("none"))
+let s_prompt = sess_q.?value.?prompt.orValue("")
+let s_trace = sess_q.?value.?trace_id.orValue("")
+let s_cost = sess_q.?value.?total_cost_usd.orValue(0.0)
+let s_ms = sess_q.?value.?elapsed_ms.orValue(0)
+let s_top_run = sess_q.?value.?top_run_sid.orValue("")
+let s_top_flow = sess_q.?value.?top_flow_sid.orValue("")
+let s_plan_sid = sess_q.?value.?plan_sid.orValue("")
+let s_error = sess_q.?value.?error.orValue("")
+let s_changed = sess_q.?value.?changed.orValue(False)
+let s_outputs = sess_q.?value.?final_outputs_json.orValue("")
+let s_iterations = sess_q.?value.?iterations.orValue([])
+let has_verdict = sess_q.?value.?final_verdict.hasValue()
+let v_ok = sess_q.?value.?final_verdict.?ok.orValue(False)
+let v_action = string(sess_q.?value.?final_verdict.?action.orValue("pass"))
+let v_conf = string(int(sess_q.?value.?final_verdict.?confidence.orValue(0.0) * 100.0 + 0.5)) + "%"
+let v_model = sess_q.?value.?final_verdict.?model.orValue("")
+let v_summary = sess_q.?value.?final_verdict.?summary.orValue("")
+let v_feedback = sess_q.?value.?final_verdict.?feedback.orValue("")
+let has_sess = cur_sid != "" and sess_q.?value.hasValue()
+let cur_active = has_sess and is_active(st)
+
+query plan_q = hero_reflex.coordinator.coord_plan_get(sid=s_plan_sid)
+    when s_plan_sid != ""
+
+query events_q = hero_reflex.coordinator.coord_events(req={session_sid=cur_sid, after_seq=0, limit=256})
+    when cur_sid != ""
+
+# The live stream of the session's steps; each event reloads what it changed.
+stream coord_live: hero_reflex/coordinator/CoordEvent = hero_reflex.coordinator.coord_follow(session_sid=cur_sid)
+    when cur_active
+    keep 50
+    on coord.event
+        reload events_q
+        reload sess_q
+        if s_plan_sid != ""
+            reload plan_q
+    on coord.done
+        reload events_q
+        reload sess_q
+        reload sessions_q
+        if s_plan_sid != ""
+            reload plan_q
+
+# The safety poll (3 s in the web UI, 5 s here, the poll limit for a list): a missed event never leaves the screen stuck.
+every 5s
+    if cur_active
+        reload sess_q
+        reload events_q
+        if s_plan_sid != ""
+            reload plan_q
+
+let has_plan = plan_q.?value.hasValue()
+let tasks = plan_q.?value.?tasks.orValue([])
+let waves = plan_q.?value.?waves.orValue([])
+let p_rev = plan_q.?value.?revision.orValue(0)
+let p_rationale = plan_q.?value.?rationale.orValue("")
+let p_top_name = plan_q.?value.?top_flow_name.orValue("")
+let p_hflow = plan_q.?value.?top_flow_hflow.orValue("")
+let events = events_q.?value.orValue([])
+let last_msg = events.last().?message.orValue("")
+
+action approve(ok: bool) = call hero_reflex.coordinator.coord_approve(req={session_sid=cur_sid, approve=ok, feedback=(ok ? "" : "rejected from Hero Reflex UI")})
+    on ok
+        set page_html = result.?page_html.orValue("")
+        reload sess_q
+        reload sessions_q
+        if s_plan_sid != ""
+            reload plan_q
+    on err: set coord_error = err.message
+
+action cancel = call hero_reflex.coordinator.coord_cancel(req={session_sid=cur_sid, reason="cancelled from Hero Reflex UI"})
+    on ok
+        reload sess_q
+        reload sessions_q
+    on err: toast danger err.message
+
+action match_skills(q: string, n: int) = call hero_reflex.skills.skill_match(req={query=q, limit=n})
+    on ok: set preview_skills = result
+    on err: toast danger err.message
+
+let running = coord.running or approve.running or cur_active
+let live_label = running ? "● Coordinator Run" : "Coordinator Run"
+
+# ─── Stage stepper ─────────────────────────────────────────────────────────
+let total_t = size(tasks)
+let compiled_t = size(tasks.filter(t, string(t.status) == "compiled" or string(t.status) == "succeeded"))
+let compiling_t = size(tasks.filter(t, string(t.status) == "compiling" or string(t.status) == "running" or string(t.status) == "revising"))
+let failed_tasks = tasks.filter(t, string(t.status) == "failed" or t.?error.orValue("") != "")
+let has_hflow = p_hflow != ""
+let discover_done = has_plan or events.exists(e, e.kind == "discover" or e.kind == "plan") or st != "planning"
+let compile_done = total_t > 0 and compiled_t == total_t
+let exec_done = st == "verifying" or st == "done"
+let gate_done = has_verdict and v_ok
+let gate_fail = has_verdict and not v_ok
+let err_events = events.filter(e, e.kind == "error")
+let has_any_error = st == "failed" or s_error != "" or size(failed_tasks) > 0 or size(err_events) > 0 or gate_fail
+
+# ─── The flow graph (coordinator.rs build_coord_graph) ─────────────────────
+let show_stitch = s_mode != "plan" and (s_strategy == "static_dag" or s_strategy == "hybrid")
+let show_execute = s_mode == "run" or s_mode == "show"
+let show_verdict = show_execute
+let all_deps = tasks.map(t, t.?depends_on.orValue([])).flatten()
+let discover_state = discover_done ? "succeeded" : (st == "failed" ? "failed" : "running")
+let plan_state = has_plan ? "succeeded" : (st == "failed" ? "failed" : (st == "planning" ? "running" : "pending"))
+let stitch_state = has_hflow ? "succeeded" : (st == "compiling" or events.exists(e, e.kind == "stitch") ? "running" : (st == "failed" ? "failed" : "pending"))
+let exec_state = st == "running" ? "running" : (st == "verifying" or st == "done" ? "succeeded" : (st == "failed" ? (has_verdict ? "succeeded" : "failed") : (st == "cancelled" ? "cancelled" : "pending")))
+let gate_state = has_verdict ? (v_ok ? "succeeded" : "failed") : (st == "verifying" or events.exists(e, e.kind == "verdict") ? "running" : (st == "done" ? "succeeded" : "pending"))
+let out_state = st == "done" ? "succeeded" : (st == "failed" ? "failed" : (st == "cancelled" ? "cancelled" : (st == "awaiting_approval" ? "pending" : (s_mode == "compile" or s_mode == "plan" ? "running" : "pending"))))
+let head_steps = [
+    {id="in", label="goal · " + s_mode, kind="inputs", call=cut(s_prompt, 36), state="succeeded", duration_ms=0, error=""},
+    {id="discover", label="discover · L1/L2", kind="transform", call=(discover_state == "running" ? "discovering services & skills…" : "router catalog + embedded skills"), state=discover_state, duration_ms=0, error=""},
+    {id="plan", label="plan · " + (s_escalated ? "L2 Pro" : "L1 Flash") + (has_plan ? " · rev " + string(p_rev) : ""), kind="call", call=(has_plan ? strategy_label(s_strategy) + " · " + string(total_t) + " subflows · " + string(size(waves)) + " wave(s)" : (plan_state == "running" ? cut(last_msg, 34) : strategy_label(s_strategy))), state=plan_state, duration_ms=0, error=""}
+]
+let task_steps = tasks.map(t, {id="task:" + t.id, label=t.id + (t.?mutating.orValue(False) ? " · mutating" : ""), kind="call", call=(size(t.?target_services.orValue([])) > 0 ? t.target_services.join(", ") : cut(t.?prompt.orValue(""), 34)), state=task_state(string(t.status)), duration_ms=0, error=cut(t.?error.orValue(""), 80)})
+let no_steps: [{id: string, label: string, kind: string, call: string, state: string, duration_ms: int, error: string}] = []
+let tail_steps = (show_stitch ? [{id="stitch", label="stitch", kind="transform", call=(p_top_name != "" ? p_top_name : "top-level .hflow"), state=stitch_state, duration_ms=0, error=""}] : no_steps) + (show_execute ? [{id="execute", label="execute · " + (s_changed ? "mutated" : "read-only"), kind="call", call=(s_top_run != "" ? "run " + s_top_run : "hero_reflex executor"), state=exec_state, duration_ms=(exec_done ? s_ms : 0), error=""}] : no_steps) + (show_verdict ? [{id="verdict", label="verdict", kind="validate", call=(has_verdict ? v_action + " (" + v_conf + ")" : "3-layer quality gate"), state=gate_state, duration_ms=0, error=""}] : no_steps) + [{id="out", label="outcome", kind="outputs", call=st + " · " + usd4(s_cost), state=out_state, duration_ms=0, error=""}]
+let graph_steps = head_steps + task_steps + tail_steps
+let leaf_ids = total_t > 0 ? tasks.filter(t, not (t.id in all_deps)).map(t, "task:" + t.id) : ["plan"]
+let tail_ids = tail_steps.map(s, s.id)
+let first_tail = tail_ids.first().orValue("out")
+let graph_edges = [{from="in", to="discover"}, {from="discover", to="plan"}] + tasks.filter(t, size(t.?depends_on.orValue([])) == 0).map(t, {from="plan", to="task:" + t.id}) + tasks.map(t, t.?depends_on.orValue([]).map(d, {from="task:" + d, to="task:" + t.id})).flatten() + leaf_ids.map(l, {from=l, to=first_tail}) + lists.range(size(tail_ids) - 1).map(i, {from=tail_ids.slice(i, i + 1).first().orValue(""), to=tail_ids.slice(i + 1, i + 2).first().orValue("")})
+
+let sel_task_id = sel_node.startsWith("task:") ? sel_node.substring(5) : ""
+let sel_tasks = tasks.filter(t, t.id == sel_task_id)
+let linked_tasks = tasks.filter(t, t.flow_sid != "" or t.run_sid != "")
+
+# ─── The agent debug prompt (coordinator.rs build_coord_agent_debug_prompt) ──
+let debug_prompt = "# Hero Reflex Coordinator Run — Debug & Troubleshooting Request\n\nPlease diagnose why this Hero Reflex **Coordinator Run** failed, identify the exact root cause (planner decomposition, subflow compilation / contract mismatch, missing or unhealthy service, runtime RPC error, or Layer 2/3 quality gate), and give concrete advice and/or code fixes.\n\n## Run Identifiers\n- **Coordinator Run SID:** `" + cur_sid + "`\n- **UI URL:** `http://127.0.0.1:9988/local/hero_reflex/ui/coordinator/run/" + cur_sid + "`\n- **Trace ID:** `" + s_trace + "`\n- **Status:** `" + st + "` | **Mode:** `" + s_mode + "` | **Strategy:** `" + strategy_label(s_strategy) + "`\n- **Tier:** `" + s_tier + "` (escalated=" + string(s_escalated) + ", reason=`" + s_esc_reason + "`)\n- **Cost / Latency:** `" + usd4(s_cost) + "` · `" + string(s_ms) + " ms` · `changed=" + string(s_changed) + "`\n" + (s_plan_sid != "" ? "- **Plan SID:** `" + s_plan_sid + "`\n" : "") + (s_top_flow != "" ? "- **Top Flow SID:** `" + s_top_flow + "`\n" : "") + (s_top_run != "" ? "- **Top Flow Run SID:** `" + s_top_run + "`\n" : "") + "\n## Goal Prompt\n```\n" + s_prompt + "\n```\n" + (s_error != "" ? "\n## Top-Level Coordinator Error\n```\n" + s_error + "\n```\n" : "") + (has_verdict ? "\n## Quality Gate Verdict\n- **ok:** `" + string(v_ok) + "` | **action:** `" + v_action + "` | **confidence:** `" + v_conf + "` | **model:** `" + v_model + "`\n- **summary:** " + v_summary + "\n" + (v_feedback != "" ? "- **feedback:** " + v_feedback + "\n" : "") : "") + (has_plan ? "\n## Flow Plan (rev " + string(p_rev) + ", top_flow=`" + p_top_name + "`)\n" + (p_rationale != "" ? "- **Rationale:** " + p_rationale + "\n" : "") + (size(failed_tasks) > 0 ? "\n### Failed Subflows\n" + failed_tasks.map(t, "- **`task:" + t.id + "`** (status=`" + string(t.status) + "`, services=`[" + t.?target_services.orValue([]).join(", ") + "]`, flow_sid=`" + t.flow_sid + "`, run_sid=`" + t.run_sid + "`)\n  - **Prompt:** " + t.?prompt.orValue("") + "\n" + (t.?error.orValue("") != "" ? "  - **Error:** `" + t.error + "`\n" : "")).join("") : "") + "\n### All Planned Subflows\n" + tasks.map(t, "- `task:" + t.id + "`: status=`" + string(t.status) + "`, services=`[" + t.?target_services.orValue([]).join(", ") + "]`, deps=`[" + t.?depends_on.orValue([]).join(", ") + "]`, flow_sid=`" + t.flow_sid + "`, run_sid=`" + t.run_sid + "`\n").join("") : "") + (size(s_iterations) > 0 ? "\n## Agentic Loop Trace\n" + s_iterations.map(it, "- `#" + string(it.?iter.orValue(0)) + " [" + it.?phase.orValue("") + "]` tier=`" + string(it.tier) + "` model=`" + it.?model.orValue("") + "` elapsed=`" + string(it.?elapsed_ms.orValue(0)) + "ms` cost=`" + usd4(it.?cost_usd.orValue(0.0)) + "` — " + it.?note.orValue("") + "\n").join("") : "") + (size(events) > 0 ? "\n## Recent Coordinator Events\n" + events.slice(math.greatest(0, size(events) - 25), size(events)).map(ev, "- `#" + string(ev.?seq.orValue(0)) + " [" + ev.?kind.orValue("") + "]` tier=`" + string(ev.tier) + "` task=`" + ev.task_id + "` — " + ev.?message.orValue("") + "\n").join("") : "") + "\n## How to Troubleshoot (Commands for Agent)\nRun these against the local `hero_router` (`http://127.0.0.1:9988`) to inspect full state:\n\n```bash\n# 1. Fetch full Coordinator Run session\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/coordinator/rpc -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"coord_session_get\",\"params\":{\"sid\":\"" + cur_sid + "\"}}'\n# 2. Fetch buffered Coordinator events\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/coordinator/rpc -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"coord_events\",\"params\":{\"req\":{\"session_sid\":\"" + cur_sid + "\",\"after_seq\":0,\"limit\":256}}}'\n```\n\n## What to Check & Advise\n1. If a subflow failed compilation (`no draft checked valid`), check the target service's live OpenRPC contract in `hero_router` and whether an embedded skill in `hero_reflex/skills/` should document the required parameters.\n2. If a subflow failed at runtime inside `top_run_sid`, inspect `run_get` / `run_events` for the exact RPC error code and parameter mismatch.\n3. If `hero_router` returned `ai_unavailable`, check model availability in `hero_reflex` Profiles.\n4. Summarize the root cause clearly and propose the minimal fix.\n"
+
+let sessions_rows = sessions_q.?value.orValue([]).reverse()
+
+# One demo card (the web UI's `flow-demo` button).
+component DemoCard(d: {id: string, title: string, category: string, prompt: string, needs: [string]}, gone: [string] = [], ok: bool = True)
+    event pick()
+    El tag="button" class="card" disabled=(not ok) title=(ok ? "Click to run live: " + d.prompt : "Missing services: " + gone.join(", ")) style=("padding:12px;display:flex;flex-direction:column;gap:8px;text-align:left;border:1px solid var(--line2);min-height:150px" + (ok ? ";cursor:pointer" : ";opacity:.55;cursor:default"))
+        on click: emit pick()
+        Text d.title size=13 weight="bold"
+        Text d.prompt size=14 tone=mut
+        Spacer
+        Row gap=1.5 wrap=true align=center
+            Badge (ok ? "▶ Run · " + d.category : d.category) tone=(ok ? "primary" : "neutral")
+            for n in d.needs key n max 20
+                Badge ((n in gone) ? "✗ " + n : "✓ " + n) tone=((n in gone) ? "danger" : "success")
+
+ReflexShell page="coordinator"
+    slot actions
+        if running
+            Badge (coord_live.open ? "● LIVE SSE" : "starting…") tone="primary"
+
+    Column gap=3
+        Row gap=3 align=center wrap=true
+            # Too little room beside the switch: the tabs take the line, the switch the next.
+            El style="flex:1 1 480px;min-width:0;max-width:100%"
+                Tabs value<=>tab
+                    Tab ("Demos (" + string(size(ready_demos)) + "/" + string(size(demos)) + ")") value="demos"
+                    Tab "Compose" value="compose"
+                    Tab live_label value="live"
+                    Tab "Coordinator Runs" value="sessions"
+            Switch value<=>use_cache label=(use_cache ? "Cache: ON" : "Cache: OFF (fresh compose)")
+
+        if coord_error != ""
+            Alert coord_error title="Coordinator Error" tone=danger
+
+        # Without the live services every demo looks ready, so say it is not known.
+        if tab == "demos"
+            LoadError of=running_q title="Could not check which services run here" method="hero_reflex.research.catalog_tree" retry=true
+                on retry: reload running_q
+
+        # The shared run options bar (Demos and Compose).
+        if tab == "demos" or tab == "compose"
+            Card
+                Row gap=3 wrap=true align=end
+                    Field label="Mode"
+                        Select value<=>mode options=["plan", "compile", "run", "show"] labels=["plan (flow plan only)", "compile (stitch & check)", "run (execute & verify)", "show (execute, verify & render)"] width="250px"
+                    Field label="Initial Tier"
+                        Select value<=>tier options=["default", "pro"] labels=["L1: reflex_coordinator (Flash)", "L2: reflex_coordinator_pro (Pro)"] width="270px"
+                    Field label="Max Cost (USD)"
+                        TextInput value<=>max_cost placeholder="0.50" width="120px"
+                    Checkbox "Prefer static top-flow" value<=>prefer_static
+                    Checkbox "Allow mutating" value<=>allow_mutating
+                    Checkbox "Require approval" value<=>require_approval
+
+        # TAB 1: multi-service demos.
+        if tab == "demos"
+            Card
+                Column gap=3
+                    Row gap=2 align=center wrap=true
+                        Text ("Coordinator Multi-Service Demos (" + string(size(ready_demos)) + "/" + string(size(demos)) + " active)") size=14 weight="bold"
+                        Text "Click any active demo card to launch it live using the Run Options & Cache switch above." size=14 weight="medium" tone=mut
+                    if size(ready_demos) == 0 and have_running
+                        Alert "None of the multi-service demo prompts have all required services running yet. Start the missing services shown below." tone=warning
+                    else
+                        Grid columns=4 gap=2.5
+                            for d in ready_demos key d.id max 50
+                                DemoCard d=d
+                                    on pick
+                                        set prompt = d.prompt
+                                        set sel_sid = ""
+                                        set sel_node = "discover"
+                                        set page_html = ""
+                                        set coord_error = ""
+                                        set tab = "live"
+                                        coord(p=d.prompt, cache=use_cache)
+                    if size(unavailable_demos) > 0
+                        Disclosure (string(size(unavailable_demos)) + " unavailable demo(s) — click to see missing services")
+                            Grid columns=4 gap=2.5
+                                for d in unavailable_demos key d.id max 50
+                                    DemoCard d=d gone=d.needs.filter(n, not (n in running_names)) ok=False
+
+        # TAB 2: your own goal.
+        if tab == "compose"
+            Card title="Multi-Flow Coordinator"
+                Column gap=3
+                    Text "2-level capability discovery · parallel subflow waves · static-first top-flow synthesis · live SSE flow-step tracking" size=14 weight="medium" tone=mut
+                    TextArea value<=>prompt rows=3 mono=true placeholder="Describe a complex multi-service goal..."
+                    Row gap=2 align=center wrap=true
+                        Button (running ? "Coordinating (Live)…" : "Run Coordinator") tone=primary disabled=(running or prompt.trim() == "")
+                            on click
+                                set sel_sid = ""
+                                set sel_node = "discover"
+                                set page_html = ""
+                                set coord_error = ""
+                                set tab = "live"
+                                coord(p=prompt.trim(), cache=use_cache)
+                        Button "Preview Matched Skills" disabled=(prompt.trim() == "")
+                            on click: match_skills(q=prompt.trim(), n=3)
+                    if size(preview_skills) > 0
+                        Row gap=2 align=center wrap=true
+                            Text "Skills injected into planner:" size=12 tone=mut
+                            for sk in preview_skills key sk.name max 20
+                                Button sk.name tone=success size=sm icon="external"
+                                    on click: go skills(active_name=sk.name)
+
+        # TAB 3: the live flow of one session.
+        if tab == "live" and not has_sess
+            Card title="Live Coordinator Flow"
+                Column gap=2
+                    if coord.running
+                        Spinner label="Starting the Coordinator: discovering live services & embedded skills…"
+                    else
+                        Text "No active session selected yet." size=13 weight="medium" tone=mut
+                        Row gap=2 align=center
+                            Text "Pick a demo or run a custom prompt to watch the Coordinator plan and execute subflows live." size=14 tone=mut
+                            Button "Open Demos" tone=primary size=sm
+                                on click: set tab = "demos"
+
+        if tab == "live" and has_sess
+            Card title=("Coordinator Run · " + cur_sid)
+                Column gap=3
+                    Text ("trace " + s_trace + " · " + strategy_label(s_strategy) + " · " + usd4(s_cost) + " · " + string(s_ms) + " ms · click any step to inspect, double-click a subflow to open its Flow Run") size=14 weight="medium" tone=mut
+                    Row gap=2 align=center wrap=true
+                        Badge st tone=status_tone(st)
+                        Badge strategy_label(s_strategy) tone="primary"
+                        Badge (s_escalated ? "L2 Pro (" + s_esc_reason + ")" : "L1 Flash (" + s_tier + ")") tone=(s_escalated ? "warning" : "success")
+                        if cur_active and coord_live.open
+                            Badge "● LIVE STREAM" tone="success"
+                        if s_changed
+                            Badge "mutated state" tone="warning"
+                        if s_top_run != ""
+                            Button "Live Flow Graph" tone=primary size=sm icon="external"
+                                on click: go runs(selected_run=s_top_run, detail_tab="graph")
+                            Button ("Run " + s_top_run) size=sm
+                                on click: go runs(selected_run=s_top_run)
+                        if s_top_flow != ""
+                            Button ("Edit Flow " + s_top_flow) size=sm
+                                on click: go edit(sid=s_top_flow)
+                        if cur_active
+                            Button "Cancel" tone=danger size=sm disabled=cancel.running
+                                on click: cancel()
+                        CopyButton debug_prompt label="Copy Debug Prompt" size="sm"
+
+                    # Breadcrumb strip.
+                    Row gap=1.5 align=center wrap=true
+                        Link "Coordinator"
+                            on click: set tab = "demos"
+                        Text "›" size=12 tone=mut
+                        Link "Coordinator Runs"
+                            on click: set tab = "sessions"
+                        Text "›" size=12 tone=mut
+                        Text ("/coordinator/run/" + cur_sid) size=12 mono=true
+                        if sel_node != ""
+                            Text "›" size=12 tone=mut
+                            Text sel_node size=12 mono=true
+                        Spacer
+                        Link "Flows (/flows)"
+                            on click: go flows
+                        Link "Flow Runs (/runs)"
+                            on click: go runs
+
+                    # Stage stepper.
+                    Box padding=2 surface="sunken" radius=8
+                        Row gap=2 align=center wrap=true
+                            Badge (discover_done ? "✓ 1. Discover" : "● 1. Discover") tone=(discover_done ? "success" : "primary")
+                            Text "→" size=12 tone=mut
+                            Badge (has_plan ? "✓ 2. Plan (" + string(total_t) + ")" : "● 2. Plan") tone=(has_plan ? "success" : (discover_done ? "primary" : "neutral"))
+                            Text "→" size=12 tone=mut
+                            if size(failed_tasks) > 0 and not has_hflow
+                                Badge ("✗ 3. Compile (" + string(compiled_t) + "/" + string(total_t) + ")") tone="danger"
+                            else
+                                Badge (compile_done ? "✓ 3. Compile (" + string(compiled_t) + "/" + string(total_t) + ")" : (compiling_t > 0 ? "● 3. Compile (" + string(compiled_t) + "/" + string(total_t) + ")" : "○ 3. Compile")) tone=(compile_done ? "success" : (compiling_t > 0 ? "primary" : "neutral"))
+                            Text "→" size=12 tone=mut
+                            Badge (has_hflow ? "✓ 4. Stitch" : "○ 4. Stitch") tone=(has_hflow ? "success" : (compile_done ? "primary" : "neutral"))
+                            Text "→" size=12 tone=mut
+                            Badge (exec_done ? "✓ 5. Run Subflows" : (st == "running" ? "● 5. Running Subflows…" : "○ 5. Run Subflows")) tone=(exec_done ? "success" : (st == "running" ? "primary" : "neutral"))
+                            Text "→" size=12 tone=mut
+                            Badge (gate_fail ? "✗ 6. Quality Gate" : (gate_done ? "✓ 6. Quality Gate" : (st == "verifying" ? "● 6. Verifying…" : "○ 6. Quality Gate"))) tone=(gate_fail ? "danger" : (gate_done ? "success" : (st == "verifying" ? "primary" : "neutral")))
+                            Spacer
+                            if s_top_run != ""
+                                Button "Zoom Into Live Subflows (FlowView)" tone=primary size=sm
+                                    on click: go runs(selected_run=s_top_run, detail_tab="graph")
+                            elif s_top_flow != ""
+                                Button "Zoom Into Top Flow Graph" tone=primary size=sm icon="external"
+                                    on click: go edit(sid=s_top_flow)
+
+                    # Live progress, failure or success banner.
+                    if cur_active
+                        Box padding=2 surface="sunken" radius=8
+                            Row gap=2 align=center
+                                Spinner
+                                Text (st + ":") size=13 weight="bold"
+                                Text (last_msg != "" ? last_msg : "Discovering live services & embedded skills…") size=13
+                                Spacer
+                                Text (string(size(events)) + " event(s)") size=12 tone=mut mono=true
+                    if has_any_error
+                        Box padding=3 surface="sunken" radius=8
+                            Column gap=2
+                                Row gap=2 align=center wrap=true
+                                    Badge "ERROR" tone="danger"
+                                    Text ("Coordinator Error (" + st + " · " + string(size(failed_tasks)) + " failed subflow(s))") size=13 weight="bold" tone=danger
+                                    Spacer
+                                    CopyButton debug_prompt label="Copy Debug Prompt for Agent" size="sm"
+                                    Button "Retry Fresh (Cache OFF)" size=sm disabled=running
+                                        on click
+                                            set use_cache = False
+                                            set mode = s_mode
+                                            set prefer_static = s_strategy == "static_dag" or s_strategy == "hybrid"
+                                            set sel_sid = ""
+                                            set sel_node = "discover"
+                                            set page_html = ""
+                                            set coord_error = ""
+                                            coord(p=s_prompt, cache=False)
+                                if s_error != ""
+                                    Text s_error size=12 mono=true weight="medium" tone=danger
+                                for ft in failed_tasks key ft.id max 50
+                                    Column gap=1
+                                        Row gap=2 align=center wrap=true
+                                            Badge "FAILED" tone="danger"
+                                            Text ("task:" + ft.id) size=12 mono=true
+                                            if size(ft.?target_services.orValue([])) > 0
+                                                Text ("(" + ft.target_services.join(", ") + ")") size=12 tone=mut
+                                            Spacer
+                                            Button ("Inspect " + ft.id) size=sm
+                                                on click: set sel_node = "task:" + ft.id
+                                        Text (ft.?error.orValue("") != "" ? ft.error : "Subflow failed (see session error above or click Inspect)") size=12 mono=true tone=danger
+                                for ee in err_events key ee.seq max 3
+                                    Text ("#" + string(ee.seq) + " " + ee.message) size=12 mono=true tone=danger
+                                Disclosure "Preview Agent Debug Prompt"
+                                    Code debug_prompt wrap=true
+                    elif st == "done"
+                        Alert ("Finished in " + string(s_ms) + " ms (" + usd4(s_cost) + ").") title="Coordinator Run Completed" tone=success
+                        Row gap=2
+                            if s_top_run != ""
+                                Button "Open Top Flow Graph" tone=primary size=sm icon="external"
+                                    on click: go runs(selected_run=s_top_run, detail_tab="graph")
+                            if s_top_flow != ""
+                                Button "Edit Top .hflow" size=sm
+                                    on click: go edit(sid=s_top_flow)
+
+                    # The step-flow graph.
+                    FlowGraph graph_steps edges=graph_edges selected<=>sel_node height="260px"
+                        on open
+                            if id.startsWith("task:")
+                                if tasks.filter(t, "task:" + t.id == id).map(t, t.run_sid).first().orValue("") != ""
+                                    go runs(selected_run=tasks.filter(t, "task:" + t.id == id).map(t, t.run_sid).first().orValue(""), detail_tab="graph")
+                                elif tasks.filter(t, "task:" + t.id == id).map(t, t.flow_sid).first().orValue("") != ""
+                                    go edit(sid=tasks.filter(t, "task:" + t.id == id).map(t, t.flow_sid).first().orValue(""))
+                                else
+                                    toast info ("Subflow '" + id.substring(5) + "' has no compiled flow yet — see Step Drill-Down below.")
+                            elif id == "discover"
+                                go skills
+                            elif id == "execute" and s_top_run != ""
+                                go runs(selected_run=s_top_run, detail_tab="graph")
+                            elif id == "stitch" and s_top_flow != ""
+                                go edit(sid=s_top_flow)
+                            else
+                                toast info ("Opened Step Drill-Down for '" + id + "' below.")
+
+                    # Jump to the generated flows.
+                    if s_top_run != "" or s_top_flow != "" or size(linked_tasks) > 0
+                        Box padding=2 surface="sunken" radius=8
+                            Row gap=2 align=center wrap=true
+                                Text "Jump to Generated Flows:" size=12 weight="bold"
+                                if s_top_run != ""
+                                    Button "Top Flow Live Graph" tone=primary size=sm icon="external"
+                                        on click: go runs(selected_run=s_top_run, detail_tab="graph")
+                                elif s_top_flow != ""
+                                    Button "Top Flow Graph" tone=primary size=sm icon="external"
+                                        on click: go edit(sid=s_top_flow)
+                                for lt in linked_tasks key lt.id max 50
+                                    Button ("Subflow: " + lt.id) size=sm icon="external"
+                                        on click
+                                            if lt.run_sid != ""
+                                                go runs(selected_run=lt.run_sid, detail_tab="graph")
+                                            else
+                                                go edit(sid=lt.flow_sid)
+
+                    # Step drill-down for the selected node.
+                    if sel_node != ""
+                        Box padding=3 surface="sunken" radius=8
+                            Column gap=2
+                                Row gap=2 align=center
+                                    Text "Step Drill-Down:" size=13 weight="bold"
+                                    Text sel_node size=12 mono=true
+                                    Spacer
+                                    Button "Close" icon="x" size=sm
+                                        on click: set sel_node = ""
+                                if size(sel_tasks) > 0
+                                    for task in sel_tasks key task.id max 1
+                                        Row gap=2 align=center wrap=true
+                                            Badge string(task.status) tone=task_tone(string(task.status))
+                                            if task.?mutating.orValue(False)
+                                                Badge "mutating" tone="warning"
+                                            for svc in task.?target_services.orValue([]) key svc max 20
+                                                Badge svc tone="primary"
+                                            if size(task.?depends_on.orValue([])) > 0
+                                                Text ("depends on: " + task.depends_on.join(", ")) size=12 tone=mut
+                                        Text ("Subflow Prompt: " + task.?prompt.orValue("")) size=13
+                                        if size(task.?expected_outputs.orValue([])) > 0
+                                            Text ("Expected outputs: " + task.expected_outputs.join(", ")) size=12 tone=mut
+                                        if size(task.?acceptance_criteria.orValue([])) > 0
+                                            Text ("Acceptance criteria: " + task.acceptance_criteria.join("; ")) size=12 tone=mut
+                                        if task.?error.orValue("") != ""
+                                            Alert task.error title="Subflow Error" tone=danger
+                                        Row gap=2 wrap=true
+                                            if task.run_sid != ""
+                                                Button "Dive Into Live Flow Graph" tone=primary size=sm icon="external"
+                                                    on click: go runs(selected_run=task.run_sid, detail_tab="graph")
+                                                Button ("Open Run " + task.run_sid) size=sm
+                                                    on click: go runs(selected_run=task.run_sid)
+                                            if task.flow_sid != ""
+                                                Button ("Edit Subflow " + task.flow_sid) size=sm
+                                                    on click: go edit(sid=task.flow_sid)
+                                            Button "Open Prompt in Compose" size=sm
+                                                on click
+                                                    set prompt = task.?prompt.orValue("")
+                                                    set tab = "compose"
+                                        if size(events.filter(e, e.task_id == task.id)) > 0
+                                            Text ("Events for " + task.id + " (" + string(size(events.filter(e, e.task_id == task.id))) + ")") size=12 weight="bold"
+                                            for ev in events.filter(e, e.task_id == task.id) key ev.seq max 100
+                                                Row gap=2 align=center wrap=true
+                                                    Badge ("#" + string(ev.seq))
+                                                    Badge ev.kind tone=event_tone(ev.kind)
+                                                    Text ev.message size=12
+                                                if ev.?detail_json.orValue("") != "" and ev.detail_json != "{}"
+                                                    Code ev.detail_json lang="json" wrap=true
+                                elif sel_node == "in"
+                                    Text ("Goal Prompt: " + s_prompt) size=13
+                                    Text ("mode: " + s_mode + "   strategy: " + strategy_label(s_strategy) + "   trace: " + s_trace) size=12 tone=mut
+                                elif sel_node == "discover"
+                                    Text "Level 1 discovers all live services/domains from hero_router and embedded skills from hero_reflex/skills/. Level 2 expands only the candidate services and matched skills for this goal." size=14
+                                    Row gap=2 wrap=true
+                                        Button "Inspect Matched Skills" tone=primary size=sm
+                                            on click: match_skills(q=s_prompt, n=4)
+                                        Button "Browse All Skills" size=sm icon="external"
+                                            on click: go skills
+                                    if size(preview_skills) > 0
+                                        Row gap=2 wrap=true
+                                            for sk in preview_skills key sk.name max 20
+                                                Button sk.name tone=success size=sm icon="external"
+                                                    on click: go skills(active_name=sk.name)
+                                elif sel_node == "plan"
+                                    if has_plan
+                                        Row gap=2 wrap=true
+                                            Badge ("rev " + string(p_rev)) tone="primary"
+                                            Badge (string(total_t) + " subflows")
+                                            Badge (string(size(waves)) + " wave(s)")
+                                            if s_escalated
+                                                Badge ("escalated: " + s_esc_reason) tone="warning"
+                                        Text ("Planner Rationale: " + p_rationale) size=13
+                                    else
+                                        Text "Planner is decomposing the goal into parallel subflow waves…" size=14 tone=mut
+                                    for i, it in s_iterations.filter(x, x.?phase.orValue("") == "plan" or x.?phase.orValue("") == "replan") key i max 50
+                                        Row gap=2 align=center wrap=true
+                                            Badge ("#" + string(it.?iter.orValue(0)))
+                                            Badge it.?phase.orValue("") tone="primary"
+                                            Text (it.?model.orValue("") + " · " + string(it.?elapsed_ms.orValue(0)) + " ms · " + usd4(it.?cost_usd.orValue(0.0))) size=12 mono=true tone=mut
+                                            Text it.?note.orValue("") size=12
+                                elif sel_node == "stitch"
+                                    if s_top_flow != ""
+                                        Row gap=2
+                                            Button "Open in Editor (Visual + Code)" tone=success size=sm
+                                                on click: go edit(sid=s_top_flow)
+                                    if has_hflow
+                                        CodeEditor value=p_hflow lang="hflow" readonly=true wrap=true height="360px"
+                                    else
+                                        Text "No stitched top-level .hflow yet (waiting for subflows to compile)." size=14 tone=mut
+                                elif sel_node == "execute"
+                                    if s_top_run != ""
+                                        Row gap=2
+                                            Button "Dive Into Live Top Run Graph" tone=primary size=sm icon="external"
+                                                on click: go runs(selected_run=s_top_run, detail_tab="graph")
+                                            Button ("Open Run " + s_top_run) size=sm
+                                                on click: go runs(selected_run=s_top_run)
+                                    if s_outputs != ""
+                                        Code s_outputs lang="json" wrap=true
+                                    else
+                                        Text "No execution outputs recorded yet." size=12 tone=mut
+                                elif sel_node == "verdict"
+                                    if has_verdict
+                                        Row gap=2 align=center
+                                            Badge v_action tone=(v_ok ? "success" : "danger")
+                                            Badge ("conf " + v_conf)
+                                            Text v_model size=12 mono=true tone=mut
+                                        Text v_summary size=13
+                                        if v_feedback != ""
+                                            Text ("Feedback: " + v_feedback) size=12 tone=mut
+                                    else
+                                        Text "Quality gate has not run yet." size=12 tone=mut
+                                else
+                                    Row gap=2 align=center
+                                        Badge st tone=status_tone(st)
+                                        Text (usd4(s_cost) + " · " + string(s_ms) + " ms") size=12 mono=true
+                                    if s_error != ""
+                                        Alert s_error tone=danger
+                                    if s_outputs != ""
+                                        Code s_outputs lang="json" wrap=true
+
+                    if st == "awaiting_approval"
+                        Alert "The plan is ready. Approve it to compile and run the subflows, or reject it." title="Awaiting Approval" tone=warning
+                        Row gap=2
+                            Button "Approve & Execute" tone=success size=sm disabled=approve.running
+                                on click: approve(ok=True)
+                            Button "Reject Plan" tone=danger size=sm disabled=approve.running
+                                on click: approve(ok=False)
+
+                    if has_verdict
+                        Box padding=2 surface="sunken" radius=8
+                            Column gap=1
+                                Row gap=2 align=center
+                                    Text "Quality Gate Verdict" size=13 weight="bold"
+                                    Badge v_action tone=(v_ok ? "success" : "danger")
+                                    Badge ("conf " + v_conf)
+                                    Text v_model size=12 mono=true tone=mut
+                                Text v_summary size=13
+                                if v_feedback != ""
+                                    Text ("Feedback: " + v_feedback) size=12 tone=mut
+
+                    # Live step events, newest first.
+                    if size(events) > 0
+                        Box padding=2 surface="sunken" radius=8
+                            Column gap=1
+                                Row gap=2 align=center
+                                    Text ("Live Step Events (" + string(size(events)) + ")") size=12 weight="bold"
+                                    if cur_active and coord_live.open
+                                        Badge "streaming" tone="primary"
+                                for ev in events.reverse() key ev.seq max 25
+                                    Row gap=2 align=center wrap=true
+                                        Badge ("#" + string(ev.seq))
+                                        Badge ev.kind tone=event_tone(ev.kind)
+                                        Badge string(ev.tier) tone=(string(ev.tier) == "pro" ? "warning" : "success")
+                                        if ev.task_id != ""
+                                            Text ev.task_id size=12 mono=true
+                                        Text ev.message size=12 mono=(ev.kind == "error") tone=(ev.kind == "error" ? "danger" : "text")
+
+                    if size(s_iterations) > 0
+                        Disclosure ("Agentic Loop Trace (" + string(size(s_iterations)) + " step(s))")
+                            Column gap=1
+                                for i, it in s_iterations key i max 100
+                                    Row gap=2 align=center wrap=true
+                                        Badge ("#" + string(it.?iter.orValue(0)))
+                                        Badge it.?phase.orValue("") tone="primary"
+                                        Badge string(it.tier) tone=(string(it.tier) == "pro" ? "warning" : "success")
+                                        Text it.?model.orValue("") size=12 mono=true tone=mut
+                                        Text (string(it.?elapsed_ms.orValue(0)) + " ms · " + usd4(it.?cost_usd.orValue(0.0))) size=12 mono=true tone=mut
+                                        Text it.?note.orValue("") size=12
+
+                    if s_outputs != ""
+                        Disclosure "Final Outputs JSON"
+                            Code s_outputs lang="json" wrap=true
+
+            # The plan: waves, subflows and the stitched top flow.
+            if has_plan
+                Card title=("Flow Plan Details (rev " + string(p_rev) + " · " + p_top_name + ")")
+                    Column gap=3
+                        Text (string(total_t) + " subflows across " + string(size(waves)) + " wave(s) — " + p_rationale) size=14 weight="medium" tone=mut
+                        for w in waves key w.?index.orValue(0) max 50
+                            Box padding=2 surface="sunken" radius=8
+                                Column gap=2
+                                    Row gap=2 align=center
+                                        Text ("Wave " + string(w.?index.orValue(0))) size=13 weight="bold"
+                                        if size(w.?task_ids.orValue([])) > 1
+                                            Badge (string(size(w.task_ids)) + " parallel") tone="success"
+                                        if w.?has_gate.orValue(False)
+                                            Badge "LLM inspection gate" tone="warning"
+                                    Row gap=2 wrap=true align=stretch
+                                        for task in tasks.filter(t, t.id in w.?task_ids.orValue([])) key task.id max 50
+                                            Box padding=2 surface="card" radius=8 grow=1
+                                                Column gap=1
+                                                    Row gap=2 align=center
+                                                        Text task.id size=12 mono=true
+                                                        Badge string(task.status) tone=task_tone(string(task.status))
+                                                        if task.?mutating.orValue(False)
+                                                            Badge "mutating" tone="warning"
+                                                    Text task.?prompt.orValue("") size=12
+                                                    if size(task.?target_services.orValue([])) > 0
+                                                        Text ("services: " + task.target_services.join(", ")) size=12 tone=mut
+                                                    if task.flow_sid != "" or task.run_sid != ""
+                                                        Row gap=1.5 wrap=true
+                                                            if task.run_sid != ""
+                                                                Button "Flow Graph" tone=primary size=sm icon="external"
+                                                                    on click: go runs(selected_run=task.run_sid, detail_tab="graph")
+                                                                Button "Run" size=sm
+                                                                    on click: go runs(selected_run=task.run_sid)
+                                                            if task.flow_sid != ""
+                                                                Button "Edit Flow" size=sm
+                                                                    on click: go edit(sid=task.flow_sid)
+                                                    if task.?error.orValue("") != ""
+                                                        Text task.error size=12 tone=danger
+                        if has_hflow
+                            Column gap=2
+                                Row gap=2 align=center
+                                    Text "Synthesized Top-Level .hflow" size=12 weight="bold"
+                                    Spacer
+                                    if s_top_flow != ""
+                                        Button "Open in Editor (Visual + Code)" tone=primary size=sm
+                                            on click: go edit(sid=s_top_flow)
+                                CodeEditor value=p_hflow lang="hflow" readonly=true wrap=true height="420px"
+
+            # The rendered page (mode show).
+            if page_html != ""
+                Card title="Rendered Result"
+                    Html page_html links=true
+
+        # TAB 4: the stored coordinator runs.
+        if tab == "sessions"
+            Card title="Coordinator Runs"
+                Column gap=2
+                    Row
+                        Button "Refresh Coordinator Runs" size=sm
+                            on click: reload sessions_q
+                    LoadError of=sessions_q title="Could not load the coordinator runs" method="hero_reflex.coordinator.coord_session_list_full" retry=true
+                        on retry: reload sessions_q
+                    if sessions_q.loading
+                        Spinner label="Loading sessions…"
+                    elif size(sessions_rows) == 0 and not sessions_q.?error.hasValue()
+                        Text "No coordinator sessions yet. Run your first goal above." size=14 tone=mut
+                    else
+                        Table sessions_rows.slice(0, math.least(20, size(sessions_rows))) as s key=s.?sid.orValue("none") density="compact"
+                            Col "SID" width="90px"
+                                Text sid_of(s.?sid.orValue("none")) size=12 mono=true
+                            Col "Prompt" by=s.prompt
+                                Column gap=0.5
+                                    Text s.prompt size=12
+                                    if s.?error.orValue("") != ""
+                                        Text ("Error: " + s.error) size=12 mono=true tone=danger
+                            Col "Strategy" by=string(s.strategy) width="120px"
+                                Badge strategy_label(string(s.strategy)) tone="primary"
+                            Col "Status" by=string(s.status) width="130px"
+                                Badge string(s.status) tone=status_tone(string(s.status))
+                            Col "Tier" width="90px"
+                                Badge (s.?escalated.orValue(False) ? "Pro (esc)" : "Flash") tone=(s.?escalated.orValue(False) ? "warning" : "success")
+                            Col "Cost" by=s.?total_cost_usd.orValue(0.0) align=right width="90px"
+                                Text usd4(s.?total_cost_usd.orValue(0.0)) size=12 mono=true
+                            Col "Latency" by=s.?elapsed_ms.orValue(0) align=right width="100px"
+                                Text (string(s.?elapsed_ms.orValue(0)) + " ms") size=12 mono=true
+                            Col "" width="90px"
+                                Button "Inspect" size=sm
+                                    on click
+                                        set sel_sid = sid_of(s.?sid.orValue("none"))
+                                        set sel_node = ""
+                                        set page_html = ""
+                                        set tab = "live"

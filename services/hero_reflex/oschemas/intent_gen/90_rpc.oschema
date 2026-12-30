@@ -1,0 +1,19 @@
+# hero_reflex.intent_gen — custom RPCs
+
+service IntentGenService {
+  version:     "0.1.0"
+  description: "Generate the intent.otoml purpose sentences of every oschema: status, check, dry-run plan, and background generate / reset / refine runs with live progress."
+
+  intent_status(req: IntentScope)          -> IntentStatus @readonly  # no AI
+  intent_check(req: IntentScope)           -> IntentCheckResult @readonly  # no AI
+  intent_plan(req: IntentGenerateArgs)     -> IntentPlanResult @readonly  # dry-run; no AI
+  intent_generate(req: IntentGenerateArgs) -> IntentRun         # ASYNC→intent_progress/intent_follow; single active run
+  intent_cancel(run_sid: str)              -> IntentRun         # keeps written files
+  intent_active()                          -> [IntentRun] @readonly
+  intent_progress(run_sid: str)            -> IntentProgress @readonly
+  intent_log(req: IntentLogArgs)           -> IntentLogPage @readonly
+  intent_quality(req: IntentQualityArgs)   -> str               # syncs the scope vectors; no LLM
+  intent_index()                           -> IntentIndexResult # syncs hero_db vectors; no LLM
+
+  intent_follow(run_sid: str) @sse(emits = ["intent.line", "intent.progress", "intent.done"], filter = "run_sid", done = "intent.done")
+}

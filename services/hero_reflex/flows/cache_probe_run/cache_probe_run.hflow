@@ -1,0 +1,25 @@
+# Run a single cache dry-run lookup or full compose_ask probe and return timing, cost, tier, and extracted args.
+flow cache_probe_run "Cache Probe Run"
+
+input prompt: string
+input cache_ns: string = "lab_cache_test"
+input persona: string = ""
+input execute_ask: bool = false
+
+lk = hero_reflex.cache.cache_lookup(req={request=prompt, ns=cache_ns, persona=persona})
+
+mode_branch = branch
+    do_ask: execute_ask
+    skip: else
+
+ask = hero_reflex.compose.compose_ask(req={persona=persona, request=prompt, cache_ns=cache_ns, mode="run"})
+    when mode_branch.do_ask
+
+output layer = lk.hit.layer
+output lookup_ms = lk.elapsed_ms
+output cost_usd = lk.cost_usd
+output canonical = lk.hit.canonical
+output args = lk.hit.args
+output reason = lk.hit.reason
+output masked = lk.masked
+output candidates_count = has(lk.candidates) ? size(lk.candidates) : 0

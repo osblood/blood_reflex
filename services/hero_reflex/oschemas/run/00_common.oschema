@@ -1,0 +1,23 @@
+# hero_reflex.run — execution states, errors and payload refs
+
+RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelling" | "cancelled" | "unknown"
+
+# ready is transient (never recorded)
+StepState = "pending" | "ready" | "running" | "succeeded" | "failed" | "skipped" | "cancelled" | "unknown"
+
+ErrorClass = "transport" | "protocol" | "contract" | "application" | "cel" | "validation" | "timeout" | "limit" | "cancelled" | "unknown"
+
+StepError = {
+  class:    ErrorClass
+  code:     i64         # JSON-RPC code when class="application"; 0 otherwise
+  message:  str
+  data_ref: str         # PayloadRef.ref; ""=none
+}
+
+PayloadRef = {
+  ref:          str   # ""=none
+  size_bytes:   u64   # bytes
+  content_hash: str
+  preview:      str   # redacted JSON, <= 512 bytes
+  redacted:     bool
+}

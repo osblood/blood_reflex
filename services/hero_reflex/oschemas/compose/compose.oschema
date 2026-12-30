@@ -1,0 +1,499 @@
+# hero_reflex.compose — plain-language request to checked flow
+
+ModelCall = {
+  purpose:       str  # select | select_system | draft | fix N | verify flow | verify outcome | cache match | cache learn | template | autofix | split | intent_match | repair | bench | bench_judge | action_links
+  model:         str
+  input_tokens:  u32
+  cached_tokens: u32  # from prompt cache
+  output_tokens: u32
+  latency_ms:    u32  # ms
+  cost_usd:      f64  # 0 for local local model
+  upstream:      str  # OpenRouter provider; ""=unset
+  request:       str  # JSON; max 24 KB
+  response:      str  # JSON; ""=error; max 24 KB
+  error:         str  # ""=ok
+  tier:          str  # AI profile step; ""=none
+}
+
+# jjv=intent_match hit signatures; jji=chosen domain instructions
+ScopedApproach = "jjv" | "jji"
+
+ScopedArgs = {
+  request:          str
+  approach:         ScopedApproach
+  draft_model:      str             # step / alias / profile / model id; ""=links step
+  split_model:      str             # ""=links step
+  max_rounds:       u32             # 0=3
+  methods_per_part: u32             # 0=8
+  reasoning:        str             # ""=default, "off"=disabled
+}
+
+ScopedPart = {
+  text:           str
+  module:         str    # best hit; ""=none
+  module_p:       f64    # 0..1
+  domain:         str
+  domain_p:       f64    # 0..1
+  methods:        [str]  # hits in domain, best first
+  modules_ranked: [str]  # "<module> <score>"
+  domains_ranked: [str]  # "<module>.<domain> <score>"
+}
+
+ScopedResult = {
+  request:             str
+  approach:            ScopedApproach
+  draft_model:         str
+  parts:               [ScopedPart]
+  flow:                str            # last draft
+  valid:               bool
+  rounds:              u32            # 0=never valid
+  diagnostics:         [str]          # "CODE path: message"
+  context_chars:       u32
+  calls:               [ModelCall]
+  input_tokens:        u32
+  output_tokens:       u32
+  cost_usd:            f64
+  elapsed_ms:          u32            # ms
+  error:               str            # ""=ok
+  autofix_tried:       bool
+  autofixed:           bool
+  first_errors:        [str]
+  first_draft:         str
+  autofix_before:      str            # ""=not tried
+  autofix_explanation: str
+}
+
+BenchPromptArgs = {
+  count:      u32  # 0=100
+  seed:       u32
+  multi_part: f64  # share needing >=2 domains; 0=0.3
+  model:      str  # ""=links step
+}
+
+BenchPrompt = {
+  id:      str    # b001, b002, ...
+  request: str
+  expect:  [str]  # service.domain.method
+}
+
+PersonaDomain = {
+  name:     str
+  purposes: [str]
+}
+
+PersonaModule = {
+  name:        str
+  description: str              # <= 400 chars
+  domains:     [PersonaDomain]  # file order
+}
+
+PersonaInfo = {
+  name:        str
+  description: str
+  modules:     [PersonaModule]  # most relevant first
+}
+
+PersonaArgs = {
+  persona:      str    # ""=auto from live services in allow_services
+  request:      str
+  profile:      str    # ""=active
+  model?:       str    # overrides all steps (thinking off)
+  select_only?: bool   # stop after Phase 1
+  runs_next?:   bool   # require all inputs have values/defaults
+  expect:       str    # ""=no verifier
+  fixes:        u32    # 0=profile rounds (else 3); max 5
+  previous:     str    # hflow with wrong outcome; ""=first try
+  feedback:     str    # from compose_verify; ""=first try
+  inputs:       str    # hflow input lines; ""=none
+}
+
+PersonaPart = {
+  text:    str
+  module:  str
+  domains: [str]  # most important first
+}
+
+PersonaAttempt = {
+  provider:   str    # draft | escalate | escalate_last
+  model:      str
+  kind:       str    # draft | fix
+  flow:       str
+  valid:      bool
+  errors:     [str]  # "line N: CODE: message"
+  latency_ms: u32    # ms
+  check_ms:   u32    # ms
+}
+
+# never=all attempts refused; unavailable=module/domain not running
+PersonaStatus = "valid" | "never" | "unavailable" | "error"
+
+PersonaFetch = {
+  module:     str
+  domain:     str
+  request:    str
+  cached:     bool
+  chars:      u32
+  elapsed_ms: u32   # ms; 0=cached
+  cost_usd:   f64   # 0=cached
+  flow:       str   # ""=cached
+  run_sid:    str   # ""=cached
+  error:      str   # ""=ok
+}
+
+FlowReference = {
+  kind:    str   # cache | flow
+  id:      str   # entry/flow sid
+  name:    str
+  task:    str
+  score:   f32   # cross-encoder score
+  chars:   u32
+  checked: bool
+}
+
+PersonaResult = {
+  persona:         str
+  request:         str
+  status:          PersonaStatus
+  error:           str
+  writer:          str               # step that produced valid flow; ""=none
+  flow:            str               # valid or last refused
+  parts:           [PersonaPart]
+  offered_domains: [str]             # "<module>.<domain>"
+  system_services: [str]
+  attempts:        [PersonaAttempt]
+  calls:           [ModelCall]
+  context_chars:   u32
+  input_tokens:    u32
+  cached_tokens:   u32
+  output_tokens:   u32
+  cost_usd:        f64
+  select_ms:       u32               # ms
+  context_ms:      u32               # ms
+  draft_ms:        u32               # ms
+  elapsed_ms:      u32               # ms
+  trace_id:        str
+  verdicts:        [Verdict]         # [] when no expect
+  profile:         str
+  fetches:         [PersonaFetch]
+  references:      [FlowReference]   # best first
+}
+
+Verdict = {
+  stage:  str   # flow | outcome
+  ok:     bool
+  reason: str
+  fix:    str   # "" when ok
+  model:  str
+}
+
+VerifyArgs = {
+  request: str
+  expect:  str
+  flow:    str  # ""=flow of run_sid
+  run_sid: str  # ""=judge flow alone
+}
+
+VerifyResult = {
+  verdict:  Verdict
+  calls:    [ModelCall]
+  cost_usd: f64
+}
+
+VisualAttempt = {
+  tier:     str  # visualize | escalate_last
+  model:    str
+  template: str  # minijinja
+  error:    str  # ""=ok
+}
+
+Visualization = {
+  run_sid:    str
+  request:    str
+  ok:         bool
+  error:      str              # ""=ok
+  schema:     str              # output types only
+  template:   str
+  markdown:   str
+  html:       str              # raw HTML escaped
+  attempts:   [VisualAttempt]
+  calls:      [ModelCall]
+  cost_usd:   f64
+  elapsed_ms: u32              # ms
+}
+
+AskMode = "compile" | "run" | "show"
+
+# refresh=recompose and replace cache; off=no read/write
+CacheMode = "use" | "refresh" | "off"
+
+CacheLayer = "exact" | "masked" | "retrieve" | "miss"
+
+CacheHit = {
+  layer:     CacheLayer
+  entry_sid: str         # ""=none
+  canonical: str         # {name} placeholders
+  args:      str         # JSON
+  extract:   str         # exact | align | question | slots | choice; ""=miss
+  score:     f32         # 1 on exact/masked; cosine on retrieve
+  stored:    bool
+  reason:    str
+  lookup_ms: u32         # ms
+  cost_usd:  f64
+}
+
+AskArgs = {
+  persona:         str         # ""=auto
+  request:         str
+  expect:          str         # ""=no verifier
+  verify:          bool        # SLOW when true
+  show_tips:       str         # mode="show" only; ""=auto
+  mode:            AskMode
+  fixes:           u32         # 0=profile rounds (else 3)
+  corrections:     u32         # 0=2; needs expect or failed run
+  templates:       u32         # max 4; 0=visualize passes + 1
+  profile:         str         # ""=active
+  draft_model:     str         # ""=profile models
+  cache?:          CacheMode   # ?=use
+  cache_ns:        str         # ""=default; fences prefix "_fence_<digest>"
+  allow_mutating?: bool        # ?=true
+  allow_services?: [str]       # ?=any
+  allow_methods?:  [str]       # globs "<svc>/<dom>/<method>"; ?=any
+  runs_next?:      bool        # mode="compile": require all inputs bound/defaulted
+  context?:        str         # prompt context (excluded from cache lookup)
+  question?:       str         # verbatim user question for cache key
+  checked?:        bool        # false=skip CheckedFlow; ?=true
+  deadline_s?:     u32         # s; ?/0=900
+  reread?:         bool        # true=rescan all catalogs; ?=changed only
+  contract_only?:  bool        # ?=false; no run data reaches a model or the result; flow stored sealed
+}
+
+AskRound = {
+  compile:    PersonaResult
+  flow_sid:   str            # "" in mode="compile" or invalid
+  run_sid:    str            # ""=not run
+  run_status: str            # succeeded | failed | cancelled | unknown | timeout; ""=not run
+  run_error:  str
+  verdict?:   Verdict
+}
+
+AskStatus = "done" | "unverified" | "failed"
+
+StepFailure = {
+  step_id:   str
+  iteration: str   # ""=top level; else e.g. "restart[3]"
+  state:     str   # failed | unknown | cancelled
+  method_id: str   # ""=non-call
+  mutating:  bool
+  class:     str   # ""=none
+  code:      i64   # JSON-RPC code; 0=none
+  message:   str   # contract_only: withheld
+}
+
+AskOutcome = {
+  run_status:   str            # succeeded | failed | cancelled | unknown | timeout
+  partial:      bool
+  changed:      bool           # mutating call succeeded or may have
+  outputs_json: str            # JSON, max 16 KiB; ""=none or contract_only
+  truncated:    bool           # read rest via run_payload
+  failed_steps: [StepFailure]  # max 20
+  how?:         [str]          # only when an output is an empty list or record, or zero: what each top-level step returned, sizes not records; max 20; ?=no empty output, not run, or contract_only
+}
+
+AskResult = {
+  status:     AskStatus
+  error:      str            # ""=done
+  flow:       str
+  flow_sid:   str
+  run_sid:    str
+  rounds:     [AskRound]
+  page?:      Visualization  # mode="show" on success
+  cost_usd:   f64
+  elapsed_ms: u32            # ms
+  profile:    str
+  cache?:     CacheHit       # ?=cache off
+  outcome?:   AskOutcome     # ?=not run
+  checked?:   CheckedServe   # ?=composed or cached
+  timing?:    AskTiming
+  output_schema?: str        # output types of the run's flow; set in contract_only
+}
+
+AskTiming = {
+  trace:    str            # e.g. "ask-7"
+  total_ms: u32            # ms
+  model_ms: u32            # ms summed (incl. parallel)
+  calls:    u32
+  failed:   u32
+  models:   [ModelTiming]  # order of first call
+}
+
+ModelTiming = {
+  model:         str
+  calls:         u32
+  failed:        u32
+  ms:            u32  # ms summed
+  input_tokens:  u32
+  cached_tokens: u32
+  output_tokens: u32
+  cost_usd:      f64
+}
+
+CheckedInput = {
+  name:        str
+  type:        str  # hflow type
+  description: str
+}
+
+CheckedServe = {
+  name:       str
+  title:      str
+  source:     str             # person | library
+  checked_by: str
+  checked_at: i64             # unix s
+  score:      f32             # cross-encoder score
+  ask:        str
+  inputs:     str             # JSON
+  bound_by:   str             # align | fill | none
+  needs:      [CheckedInput]  # open required inputs
+  match_ms:   u32             # ms
+}
+
+TraceEvent = {
+  seq:     u64  # 1-based monotonic
+  at_ms:   u64  # unix ms
+  trace:   str  # ""=none
+  kind:    str  # ask | catalog | checked | cache | profile | select | round | call | check | verdict | store | run | page | timing
+  level:   str  # info | warn | error
+  message: str
+  detail:  str  # ""=none
+}
+
+TraceArgs = {
+  after:  u64   # 0=all
+  limit:  u32   # 0=500
+  trace?: str   # ?/""=all
+  tail?:  bool  # true=cursor+active only, no events
+}
+
+TracePage = {
+  events: [TraceEvent]
+  next:   u64           # cursor for `after`
+  active: [str]
+}
+
+FoundFlow = {
+  reference: FlowReference
+  flow:      str            # hflow slice
+}
+
+FindArgs = {
+  request:         str
+  context?:        str
+  allow_mutating?: bool  # ?=true
+  checked?:        bool  # ?=true
+  reread?:         bool  # true=rescan all catalogs; ?=changed only
+}
+
+FindResult = {
+  served:     bool
+  draft:      DraftResult
+  checked?:   CheckedServe
+  flows:      [FoundFlow]   # best first
+  elapsed_ms: u32           # ms
+}
+
+IntentArgs = {
+  request:         str
+  context?:        str
+  persona:         str   # ""=all live services
+  profile:         str   # ""=active
+  model?:          str   # overrides intent model (thinking off)
+  allow_mutating?: bool  # ?=true
+}
+
+IntentResult = {
+  status:          PersonaStatus
+  error:           str            # ""=valid
+  parts:           [PersonaPart]
+  offered_domains: [str]
+  system_services: [str]
+  calls:           [ModelCall]
+  input_tokens:    u32
+  cached_tokens:   u32
+  output_tokens:   u32
+  cost_usd:        f64
+  elapsed_ms:      u32            # ms
+  trace_id:        str
+}
+
+DraftArgs = {
+  request:         str
+  context?:        str
+  parts:           [PersonaPart]
+  flows:           [FoundFlow]
+  persona:         str
+  profile:         str            # ""=active
+  model?:          str            # overrides draft/fix (thinking off)
+  allow_mutating?: bool           # ?=true
+  runs_next?:      bool           # ?=false
+}
+
+# unresolved=missing required input value (ask user using `question`)
+DraftStatus = "valid" | "unresolved" | "never" | "error"
+
+DraftResult = {
+  status:          DraftStatus
+  error:           str               # ""=valid
+  question:        str               # set when status="unresolved"
+  flow:            str               # hflow
+  name:            str
+  writer:          str
+  attempts:        u32
+  attempts_detail: [PersonaAttempt]
+  calls:           [ModelCall]
+  context_chars:   u32
+  input_tokens:    u32
+  cached_tokens:   u32
+  output_tokens:   u32
+  cost_usd:        f64
+  elapsed_ms:      u32               # ms
+  trace_id:        str
+}
+
+ComposeRunArgs = {
+  flow:            str   # hflow; saved under its name
+  inputs:          str   # JSON; ""=none
+  label:           str
+  note:            str   # ""=none
+  parent:          str   # parent run_sid; ""=none
+  parent_step:     str   # parent step_id; ""=none
+  allow_mutating?: bool  # ?=true
+  acts_for?:       str
+  box_fallback?:   bool  # DEPRECATED, ignored (REF-02)
+  wait_s?:         u32   # s; ?/0=600
+}
+
+ComposeRunResult = {
+  run_sid:    str
+  flow_sid:   str
+  status:     str  # succeeded | failed | cancelled | unknown | timeout | refused
+  error:      str  # ""=succeeded
+  outputs:    str  # PayloadRef.ref; ""=none
+  elapsed_ms: u32  # ms
+}
+
+service ComposeService {
+  version:     "0.1.0"
+  description: "Turn a plain-language request, asked as a persona, into a checked flow."
+
+  compose_scoped(req: ScopedArgs)             -> ScopedResult     # benchmark; nothing saved
+  compose_bench_prompts(req: BenchPromptArgs) -> [BenchPrompt] @readonly
+  compose_personas()                          -> [PersonaInfo] @readonly
+  compose_persona(req: PersonaArgs)           -> PersonaResult    # nothing saved
+  compose_verify(req: VerifyArgs)             -> VerifyResult
+  compose_ask(req: AskArgs)                   -> AskResult
+  compose_trace(req: TraceArgs)               -> TracePage @readonly
+  compose_find(req: FindArgs)                 -> FindResult      # ask stage 1
+  compose_intent(req: IntentArgs)             -> IntentResult    # ask stage 2
+  compose_draft(req: DraftArgs)               -> DraftResult     # ask stage 3; nothing saved
+  compose_run(req: ComposeRunArgs)            -> ComposeRunResult # ask stage 4
+}

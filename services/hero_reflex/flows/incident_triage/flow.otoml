@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "incident_triage"
+title  = "Gather log context and skill-matrix candidates for an event"
+line   = "Automated incident triage for an open Event"

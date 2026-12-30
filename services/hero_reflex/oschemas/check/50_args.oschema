@@ -1,0 +1,97 @@
+# hero_reflex.check — RPC input and result types
+
+CheckDocumentArgs = {
+  format:  define:DocFormat
+  content: str
+  save:    bool              # true=import Flow revision on success
+  store?:  bool              # false=no Plan stored (plan_sid/hash ""); ?=true; ignored if save=true
+  sealed?: bool              # true=AI-service calls are AI_SERVICE_SEALED errors; ?=false
+}
+
+CheckResult = {
+  valid:       bool
+  plan_sid:    str             # ""=invalid
+  plan_hash:   str             # ""=invalid
+  diagnostics: [Diagnostic]    # errors, warnings, info
+  edges:       [PlanEdge]      # partial if invalid
+  nodes:       [PlanNode]      # the steps, stored or not; partial if invalid
+  inputs:      [InferredType]  # location="/inputs/<name>"; []=invalid
+  outputs:     [InferredType]  # location="/outputs/<name>"; []=invalid
+  types:       [InferredType]  # partial if invalid
+  duration_us: u64             # us
+}
+
+VarDecl = {
+  name:     str
+  type_ref: TypeRef
+}
+
+ExprCheckArgs = {
+  expression: str
+  vars:       [VarDecl]
+  expected?:  TypeRef    # ?=infer only
+}
+
+ExprCheckResult = {
+  valid:        bool
+  result_type?: TypeRef
+  rendered:     str           # ""=invalid
+  cost:         u64           # static CEL cost
+  diagnostics:  [Diagnostic]
+}
+
+CompatArgs = {
+  source: TypeRef
+  target: TypeRef
+}
+
+CompatResult = {
+  assignable:  bool
+  diagnostics: [Diagnostic]
+}
+
+DiagCodeInfo = {
+  code:     DiagCode
+  severity: Severity  # default severity
+  meaning:  str
+  repair:   str
+}
+
+AutofixArgs = {
+  content: str
+  note:    str               # extra instruction; ""=none
+  format?: define:DocFormat  # hflow/jsflow/pyflow; ?=hflow (tomlflow/json refused)
+}
+
+AutofixResult = {
+  content:     str
+  explanation: str
+  valid:       bool
+  diagnostics: [Diagnostic]
+  fixed:       u32
+  rounds:      u32           # max 3
+  model:       str
+  cost_usd:    f64
+}
+
+CompletionKind = "keyword" | "modifier" | "service" | "domain" | "method" | "arg" | "step" | "input" | "field" | "flow" | "function" | "node" | "variable"
+
+CompleteArgs = {
+  content: str
+  line:    u32   # 1-based
+  column:  u32   # 1-based chars
+  node?:   str   # ?=flow header node, else "local"; step node wins
+}
+
+Completion = {
+  label:  str
+  kind:   CompletionKind
+  insert: str             # replaces `replace` chars before cursor
+  detail: str             # ""=none
+  doc:    str             # ""=none
+}
+
+CompleteResult = {
+  replace: u32           # chars before cursor to replace
+  items:   [Completion]  # max 200
+}

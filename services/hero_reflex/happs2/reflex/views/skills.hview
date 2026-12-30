@@ -1,0 +1,193 @@
+# Skills: test which embedded skills the Coordinator's SkillProcessor picks
+# for a prompt, inspect a skill's expanded Markdown, and list every skill.
+# The web UI's Skills screen (hero_reflex_ui views/skills.rs).
+view skills "Skills"
+
+import "widgets/shell"
+import "widgets/admin_parts"
+
+use hero_reflex.skills
+
+state match_query: string = "Make an executive presentation deck with slides from our hero_reflex docs"
+state services_csv: string = "hero_doc_generator"
+# The prompt and services last sent with Match Skills ("" = not asked yet).
+state ask_q: string = ""
+state ask_svcs: [string] = []
+state active_name: string = ""
+state popout: bool = False
+state raw_mode: string = "rendered"
+
+# Load directory dialog (skills.skill_load_dir; not on the web screen).
+state load_open: bool = False
+state load_dir_path: string = ""
+state load_overwrite: bool = True
+
+query skills_q = hero_reflex.skills.skill_list(req={category="", tag=""})
+
+let svcs = services_csv.split(",").map(s, s.trim()).filter(s, s != "")
+
+query match_q = hero_reflex.skills.skill_match(req={query=ask_q, services=ask_svcs, limit=4})
+    when ask_q != ""
+
+let matched = match_q.?value.orValue([])
+# The skill inspected: the one picked, else the best match.
+let cur_name = active_name != "" ? active_name : matched.map(r, r.name).first().orValue("")
+
+query doc_q = hero_reflex.skills.skill_get(req={name=cur_name, expand_includes=True})
+    when cur_name != ""
+
+let skills = skills_q.?value.orValue([])
+
+fn source_label(src: string) -> string = src == "disk" ? "Disk" : (src == "stored" ? "Stored" : "Embedded")
+
+action run_match = local
+    do
+        set ask_q = match_query.trim()
+        set ask_svcs = svcs
+        set active_name = ""
+        reload match_q
+
+action reload_skills = call hero_reflex.skills.skill_reload()
+    on ok
+        toast success ("Reloaded " + string(result.loaded) + " skill(s) into index")
+        reload skills_q
+    on err: toast danger err.message
+
+action load_dir = call hero_reflex.skills.skill_load_dir(req={path=load_dir_path.trim(), overwrite=load_overwrite})
+    on ok
+        toast success ("Loaded " + string(result.loaded) + " skill(s) from the directory")
+        set load_open = False
+        set load_dir_path = ""
+        reload skills_q
+    on err: toast danger err.message
+
+ReflexShell page="skills"
+    slot actions
+        Button "Load directory…" size=sm
+            on click: set load_open = True
+
+    # On top: the list itself is far down on a phone.
+    LoadError of=skills_q title="Could not load the skills" method="hero_reflex.skills.skill_list" retry=true
+        on retry: reload skills_q
+    if skills_q.?value.hasValue() and size(skills) == 0
+        Text "No skills loaded yet." tone=mut size=14
+
+    # SkillProcessor Live Matcher
+    SubCard title="SkillProcessor Live Matcher" sub="Test which skills the Coordinator automatically injects into its planning context for any prompt."
+        Column gap=2
+            Row gap=2 wrap=true
+                Button "Presentation / Slides" size=sm
+                    on click
+                        set match_query = "Make an executive pitch deck presentation with themed slides"
+                        set services_csv = "hero_doc_generator"
+                Button "Write Hero Docs" size=sm
+                    on click
+                        set match_query = "Write a specification book with SVG diagrams and compile PDF"
+                        set services_csv = "hero_doc_generator"
+                Button "hflow & hview" size=sm
+                    on click
+                        set match_query = "Write an hflow calling parallel subflows and an hview screen"
+                        set services_csv = "hero_reflex"
+                Button "Service Ops" size=sm
+                    on click
+                        set match_query = "Diagnose crashed hero_proc jobs and inspect hero_logger alerts"
+                        set services_csv = "hero_proc, hero_logger"
+                Button "Code & Forge Audit" size=sm
+                    on click
+                        set match_query = "Audit failing CI pipelines and outdated Cargo dependencies"
+                        set services_csv = "hero_forge, hero_code"
+            Row gap=2 align=end wrap=true
+                El style="flex:1 1 260px;min-width:0"
+                    TextInput value<=>match_query label="Prompt / Goal" placeholder="Describe what the Coordinator will plan..." grow=true
+                        on enter
+                            if match_query.trim() != "" and not match_q.loading: run_match()
+                TextInput value<=>services_csv label="Candidate Services (optional CSV)" placeholder="hero_doc_generator, hero_reflex" width="260px"
+                Button (match_q.loading ? "Matching…" : "Match Skills") tone=primary size=sm
+                    disabled = match_q.loading or match_query.trim() == ""
+                    on click: run_match()
+            LoadError of=match_q title="Could not match the skills" method="hero_reflex.skills.skill_match" retry=true
+                on retry: reload match_q
+            if ask_q != "" and match_q.?value.hasValue() and size(matched) == 0
+                Text "No skill matched that prompt" size=12 tone=mut
+            if size(matched) > 0
+                Row gap=2 align=center wrap=true
+                    Text "Top matches:" size=12 tone=mut
+                    for m in matched key m.name max 20
+                        Button m.name size=sm tone=success
+                            on click: set active_name = m.name
+
+    # Selected Skill Inspector
+    if cur_name != ""
+        SubCard title=("Skill: " + cur_name) sub=(doc_q.?value.hasValue() ? ("category: " + doc_q.?value.?category.orValue("") + " · " + doc_q.?value.?description.orValue("")) : "")
+            LoadError of=doc_q title="Could not load the skill" method="hero_reflex.skills.skill_get" retry=true
+                on retry: reload doc_q
+            if doc_q.?value.hasValue()
+                Column gap=2
+                    Row gap=2 align=center wrap=true
+                        Badge source_label(string(doc_q.?value.?source.orValue("embedded"))) tone=(string(doc_q.?value.?source.orValue("embedded")) == "disk" ? "success" : string(doc_q.?value.?source.orValue("embedded")) == "stored" ? "warning" : "primary")
+                        for t in doc_q.?value.?tags.orValue([]) key ("tag-" + t) max 40
+                            Badge t
+                        for t in doc_q.?value.?technology.orValue([]) key ("tech-" + t) max 40
+                            Badge t tone=primary
+                        if size(doc_q.?value.?links.orValue([])) > 0
+                            Text ("links: " + doc_q.?value.?links.orValue([]).join(", ")) size=12 tone=mut
+                        Spacer
+                        Button "Pop out preview" size=sm icon="expand"
+                            on click: set popout = True
+                    if size(doc_q.?value.?purposes.orValue([])) > 0
+                        Column gap=1
+                            for p in doc_q.?value.?purposes.orValue([]) key p max 40
+                                Text ("•  " + p) size=12
+                    Code doc_q.?value.?body.orValue("") wrap=True
+            elif doc_q.loading
+                Skeleton rows=5
+
+    # All Available Skills Table
+    SubCard title="Embedded hero_reflex Skills" sub="Curated skills embedded in hero_reflex/skills/ for flow planning, docs, presentations, and hflow/hview."
+        Table skills as s key=s.name selected=cur_name search=true page_size=0 placeholder="Filter by name, category, or tag…"
+            on select: set active_name = key
+            tools
+                Button "Reload Embedded" size=sm disabled=reload_skills.running
+                    on click: reload_skills()
+            Col "Skill" by=s.name
+                Text s.name mono=true size=12
+            Col "Category" by=s.category width="110px"
+                Text s.category size=12
+            Col "Source" by=string(s.source) width="100px"
+                Badge source_label(string(s.source)) tone=(string(s.source) == "disk" ? "success" : string(s.source) == "stored" ? "warning" : "primary")
+            Col "Tags" by=s.tags.join(", ") width="120px"
+                Text s.tags.join(", ") size=14
+            Col "Description" by=s.description
+                Text s.description size=14
+            Col "" width="90px" sort=false
+                Button "Inspect" size=sm
+                    on click: set active_name = s.name
+            empty
+                EmptyState (skills_q.loading ? "Loading skills…" : "No skills match the filter")
+
+    # Pop out preview: the skill's Markdown rendered or raw.
+    Modal ("Skill: " + cur_name) open=popout width=920
+        on close: set popout = False
+        Column gap=2
+            Row gap=2 align=center
+                Text doc_q.?value.?category.orValue("") size=12 tone=mut
+                Spacer
+                Segmented value<=>raw_mode options=["rendered", "markdown"] labels=["Rendered", "Markdown"]
+                CopyButton doc_q.?value.?body.orValue("") size=sm
+            Scroll height="560px"
+                if raw_mode == "markdown"
+                    Code doc_q.?value.?body.orValue("") wrap=True
+                else
+                    Markdown doc_q.?value.?body.orValue("")
+
+    Modal "Load skills directory" open=load_open width=480
+        on close: set load_open = False
+        Column gap=2
+            Field "Directory path" hint="Absolute path to a .collection_skills directory"
+                TextInput value<=>load_dir_path placeholder="/path/to/skills" mono=true
+            Checkbox "Overwrite existing skills with the same name" value<=>load_overwrite
+            Row gap=2 justify=end
+                Button "Cancel"
+                    on click: set load_open = False
+                Button "Load" tone=primary disabled=(load_dir_path.trim() == "" or load_dir.running)
+                    on click: load_dir()

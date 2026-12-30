@@ -1,0 +1,42 @@
+# Automated incident triage for an open Event. Gathers the Event, its recent
+# raw Occurrences, surrounding error/warning logs from the same source, the
+# latest named dict for that source, and top skill-matrix candidates, then
+# attaches a concise triage summary note to the Event.
+flow incident_triage "Gather log context and skill-matrix candidates for an event"
+folder hero_logger
+on_failure continue
+
+# The Event sid to triage.
+input event_sid: string
+# Maximum recent log entries to include in context lookup.
+input log_limit: i32 = 25
+
+# Load the folded Event.
+ev = hero_logger.eventmgt.event_get(sid=event_sid)
+
+# Fetch recent raw Occurrences, surrounding logs and latest dicts in parallel.
+occ = hero_logger.eventmgt.event_occurrences(query={event_sid=event_sid, limit=10})
+logs = hero_logger.logging.log_find(query={src=ev.src, level_min='warning', limit=log_limit})
+dicts = hero_logger.logging.dict_latest(args={prefix=ev.src})
+
+# Query the skill matrix when the Event declares required_skills.
+has_skills = size(ev.required_skills) > 0
+route = branch
+    match_skills: has_skills
+    no_skills: else
+
+candidates = hero_logger.escalation.skill_matrix_match(req={required_skills=ev.required_skills, prefer_oncall=true, limit=3})
+    when route.match_skills
+
+top_responder = join route
+    match_skills: size(candidates) > 0 ? candidates[0].display_name + ' (' + candidates[0].handle + ', score ' + string(candidates[0].score) + ')' : 'no matching responder'
+    no_skills: 'none specified'
+
+summary = 'Auto-triage: ' + string(size(occ.occurrences)) + ' recent occurrences, ' + string(size(logs.entries)) + ' warning+ logs under ' + ev.src + ', ' + string(size(dicts)) + ' latest dicts. Recommended responder: ' + top_responder + '.'
+
+# Attach the triage note to the Event.
+noted = hero_logger.eventmgt.event_note(args={event_sid=event_sid, text=summary})
+
+output summary
+output candidate_count = has_skills ? size(candidates) : 0
+output log_count = size(logs.entries)

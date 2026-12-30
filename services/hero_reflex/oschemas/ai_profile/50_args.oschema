@@ -1,0 +1,16 @@
+# hero_reflex.ai_profile — RPC input types
+
+AiProfileStepArgs = {
+  profile: str         # ""=active profile
+  step:    AiStepName
+}
+
+AiProfileRenameArgs = {
+  from: str
+  to:   str  # must not exist
+}
+
+AiProfileTomlSetArgs = {
+  name: str  # must match TOML `name` if present
+  toml: str
+}

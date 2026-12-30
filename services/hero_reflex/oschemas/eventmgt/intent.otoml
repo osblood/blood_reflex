@@ -1,0 +1,741 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "eventmgt"
+summary = "Event management: raise, fold, silence, triage, trigger automation and watchdog liveness monitoring."
+source_hash = "sha256:9b9b9c515f5ac97aede55a55c9b55536a883bc3526916c1b99165056c6b833fd"
+
+purposes = [
+  "raise an event for the failing payment worker",
+  "silence the noisy disk warnings for the next two hours",
+  "pause the watchdog watching the nightly batch node",
+  "export every event and silence record to a folder",
+  "how do I acknowledge an event that someone already fixed",
+  "show me the event records that are still open on the billing source",
+  "which watchdogs have not reported in today",
+  "why does the payment event keep coming back after I resolve it",
+  "my watchdog stopped firing alerts after the restart",
+  "the queue backlog event should have paged the on-call team",
+  "set up a saved watch that only shows errors from the checkout source",
+  "create a trigger that runs the paging flow when errors spike",
+  "watch the billing source and page me when a critical event appears",
+  "alert me if the nightly backup watchdog misses its beat",
+  "load the checked-in silence rules into this fresh instance",
+  "seed the trigger definitions from the ops repo into the logger",
+  "dry run the seed of the watchdog corpus before it writes",
+  "silence the disk space warnings on node db-07 until Monday",
+  "the trigger rules in the repo need to land in this instance",
+  "check which watchdogs are overdue from the cron job",
+]
+
+[[method]]
+name    = "event_get"
+summary = "Load a single `Event` by SmartID"
+purposes = [
+  "open event 3312 and show me everything it holds",
+  "what does the event for the queue backlog say",
+  "I have the event id but no idea what it contains",
+  "fetch the complete event record for id 8801",
+  "get event 4821 with all its notes",
+]
+
+[[method]]
+name    = "event_set"
+summary = "Create or update a `Event` (upsert)"
+purposes = [
+  "save this event record with the updated severity",
+  "can I update the owner on an existing event",
+  "our edits to the event keep getting overwritten",
+  "I want the event row written with the new tags",
+  "write a new event record with owner and tags set",
+]
+
+[[method]]
+name    = "event_delete"
+summary = "Delete a `Event` by SmartID"
+purposes = [
+  "remove the stale event record from the table",
+  "how do I get rid of an event that was raised by mistake",
+  "old test events are still cluttering the list",
+  "I want that duplicate event gone for good",
+  "delete event 7731 from yesterday",
+]
+
+[[method]]
+name    = "event_list"
+summary = "Return an **array of strings, each a `Event` SmartID (sid)**"
+purposes = [
+  "list every event id you have",
+  "can I get just the ids of all events",
+  "the event table is huge and I only need the ids",
+  "I want a plain list of event ids to loop over",
+  "give me all event ids for the script",
+]
+
+[[method]]
+name    = "event_list_full"
+summary = "Return every `Event` **fully hydrated** (the whole object each)"
+purposes = [
+  "send back all event rows with every attribute filled in",
+  "can I get all events fully loaded in one go",
+  "loading events one at a time is painfully slow",
+  "I want the whole event table in a single response",
+  "fetch all events complete for the dashboard",
+]
+
+[[method]]
+name    = "event_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether that event id is still there",
+  "does the event with id 5201 still exist",
+  "tell me whether event 6600 is still present",
+  "confirm event 7700 is still around before I reference it",
+  "verify event 1001 exists before I link it",
+]
+
+[[method]]
+name    = "event_find"
+summary = "Filter `Event` rows by field value"
+purposes = [
+  "which event ids match the checkout source and open state",
+  "give me the event ids owned by the payments team",
+  "narrow the event ids down to critical ones from today",
+  "list event ids tagged deploy:prod that are still open",
+  "show me event ids whose source starts with api-gateway",
+]
+
+[[method]]
+name    = "event_page"
+summary = "One WINDOW of `Event` SmartIDs"
+purposes = [
+  "give me the first page of event ids",
+  "how do I walk through a huge event table in chunks",
+  "pulling every event id at once times out",
+  "I want events in small batches with a cursor",
+  "page through the event ids fifty at a time",
+]
+
+[[method]]
+name    = "event_page_full"
+summary = "One WINDOW of `Event` rows, hydrated"
+purposes = [
+  "show me a page of full event records",
+  "can I page through events with all fields included",
+  "the event table is too large to load all at once",
+  "I want a bounded slice of complete events",
+  "fetch two hundred events with everything for the report",
+]
+
+[[method]]
+name    = "silence_get"
+summary = "Load a single `Silence` by SmartID"
+purposes = [
+  "show me the silence rule that is muting the alerts",
+  "what does the silence for the disk warnings cover",
+  "I forgot when this silence is set to end",
+  "open silence 17 and show its whole definition",
+  "what time window does silence 42 cover",
+]
+
+[[method]]
+name    = "silence_set"
+summary = "Create or update a `Silence` (upsert)"
+purposes = [
+  "save a silence covering the staging node tonight",
+  "can I extend an existing silence by an hour",
+  "our silence rule has the wrong source prefix",
+  "I want a silence written for the deploy window",
+  "update silence 9 to end on Monday morning",
+]
+
+[[method]]
+name    = "silence_delete"
+summary = "Delete a `Silence` by SmartID"
+purposes = [
+  "remove the silence that is hiding real alerts",
+  "how do I cancel a silence I created earlier",
+  "a silence is still active long after the maintenance",
+  "I want that silence gone so alerts come back",
+  "delete silence 17 from the list",
+]
+
+[[method]]
+name    = "silence_list"
+summary = "Return an **array of strings, each a `Silence` SmartID (sid)**"
+purposes = [
+  "list all the silence ids currently defined",
+  "can I get just the ids of every silence",
+  "the silence table is long and I only need ids",
+  "I want a plain list of silence ids",
+  "give me every silence id for the audit script",
+]
+
+[[method]]
+name    = "silence_list_full"
+summary = "Return every `Silence` **fully hydrated** (the whole object each)"
+purposes = [
+  "dump every silence rule with all its fields",
+  "can I see all silences fully expanded at once",
+  "checking silences one by one is too slow",
+  "I want the whole silence table in one response",
+  "fetch all silences complete for the review",
+]
+
+[[method]]
+name    = "silence_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether that silence id is still valid",
+  "does silence 3 still exist",
+  "I keep referencing a silence that was removed",
+  "tell me if silence 55 is still around",
+  "verify silence 88 is present before I reuse it",
+]
+
+[[method]]
+name    = "silence_find"
+summary = "Filter `Silence` rows by field value"
+purposes = [
+  "find all active silences for the staging node",
+  "can I filter silences by who created them",
+  "too many silences to look through by hand",
+  "I want only the silences that are still active",
+  "search silences with prefix billing:",
+]
+
+[[method]]
+name    = "silence_page"
+summary = "One WINDOW of `Silence` SmartIDs"
+purposes = [
+  "give me the first page of silence ids",
+  "how do I step through hundreds of silences",
+  "loading all silences at once blows up the client",
+  "I want silences in chunks with a cursor",
+  "page through the silence ids thirty at a time",
+]
+
+[[method]]
+name    = "silence_page_full"
+summary = "One WINDOW of `Silence` rows, hydrated"
+purposes = [
+  "show me a page of complete silence rules",
+  "can I page through silences with every field shown",
+  "the silence table is too big to pull in one call",
+  "I want a bounded window of full silences",
+  "fetch a hundred silences with all details for the audit",
+]
+
+[[method]]
+name    = "trigger_get"
+summary = "Load a single `Trigger` by SmartID"
+purposes = [
+  "open trigger 12 and show what it does when it fires",
+  "what does the trigger for the queue backlog do",
+  "I cannot remember what action this trigger runs",
+  "look up trigger 42 to check its cooldown and priority",
+  "show me the threshold settings on trigger 5",
+]
+
+[[method]]
+name    = "trigger_set"
+summary = "Create or update a `Trigger` (upsert)"
+purposes = [
+  "save this trigger with a longer cooldown",
+  "can I change the window on an existing trigger",
+  "change the trigger so it only fires once per hour",
+  "I want the trigger updated to run the restart flow",
+  "create a trigger for the batch source that runs the restart flow",
+]
+
+[[method]]
+name    = "trigger_delete"
+summary = "Delete a `Trigger` by SmartID"
+purposes = [
+  "remove the trigger that pages us at night",
+  "how do I delete a rule I no longer need",
+  "an old trigger is still firing on every error",
+  "I want that trigger gone so it stops running",
+  "delete trigger 12 from the list",
+]
+
+[[method]]
+name    = "trigger_list"
+summary = "Return an **array of strings, each a `Trigger` SmartID (sid)**"
+purposes = [
+  "list every trigger id in the system",
+  "can I get just the ids of all triggers",
+  "the trigger table is big and I only need ids",
+  "I want a plain list of trigger ids",
+  "give me all trigger ids for the migration script",
+]
+
+[[method]]
+name    = "trigger_list_full"
+summary = "Return every `Trigger` **fully hydrated** (the whole object each)"
+purposes = [
+  "dump every trigger with all its settings",
+  "can I see all triggers fully loaded at once",
+  "reading triggers one by one takes forever",
+  "I want the whole trigger table in one response",
+  "fetch all triggers complete for the config review",
+]
+
+[[method]]
+name    = "trigger_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether that trigger id is still registered",
+  "does trigger 9 still exist",
+  "I keep calling a trigger that was deleted",
+  "tell me whether trigger 30 is still around",
+  "verify trigger 44 exists before I enable it",
+]
+
+[[method]]
+name    = "trigger_find"
+summary = "Filter `Trigger` rows by field value"
+purposes = [
+  "list every trigger that is turned off",
+  "which triggers run a flow when they fire",
+  "I cannot find the trigger that watches the payments source",
+  "give me the trigger ids for the checkout prefix",
+  "show triggers named alert-on-crash",
+]
+
+[[method]]
+name    = "trigger_page"
+summary = "One WINDOW of `Trigger` SmartIDs"
+purposes = [
+  "page through the trigger list 100 at a time",
+  "how do I get the next batch of triggers after the first 500",
+  "the trigger listing times out because there are too many rows",
+  "I want a bounded window of triggers for the admin page",
+  "fetch triggers offset 200 limit 50",
+]
+
+[[method]]
+name    = "trigger_page_full"
+summary = "One WINDOW of `Trigger` rows, hydrated"
+purposes = [
+  "page through triggers with all their fields filled in",
+  "how do I get a page of full trigger records",
+  "the trigger admin table needs the whole row for each entry it shows",
+  "I want a filtered page of complete trigger records in one call",
+  "load 200 triggers starting at offset 400 with every field",
+]
+
+[[method]]
+name    = "watch_get"
+summary = "Load a single `Watch` by SmartID"
+purposes = [
+  "open the watch named checkout-errors",
+  "pull up watch 8 and its filter settings",
+  "I lost the details of my saved watch and need them back",
+  "fetch the saved watch with id 44",
+  "show the watch with id abc123",
+]
+
+[[method]]
+name    = "watch_set"
+summary = "Create or update a `Watch` (upsert)"
+purposes = [
+  "save a new watch for error events from billing",
+  "how do I update the severities on an existing watch",
+  "my watch keeps matching the wrong kinds and needs fixing",
+  "I want to store a saved watch that only shows critical events",
+  "create a watch named nightly-perf for perf events",
+]
+
+[[method]]
+name    = "watch_delete"
+summary = "Delete a `Watch` by SmartID"
+purposes = [
+  "delete the watch named checkout-errors",
+  "how do I remove a saved watch I no longer need",
+  "stale watches are cluttering my follow list",
+  "I want that old watch gone from my saved views",
+  "remove the watch with id abc123",
+]
+
+[[method]]
+name    = "watch_list"
+summary = "Return an **array of strings, each a `Watch` SmartID (sid)**"
+purposes = [
+  "list all saved watches",
+  "give me the ids of all my watches",
+  "I cannot remember the names of the watches I created",
+  "enumerate all saved watch ids",
+  "dump the watch index for the ops team",
+]
+
+[[method]]
+name    = "watch_list_full"
+summary = "Return every `Watch` **fully hydrated** (the whole object each)"
+purposes = [
+  "list every watch with its full filter settings",
+  "which watches exist and what do they each match",
+  "I need the complete watch definitions in one response",
+  "give me every watch row with its kinds and severities",
+  "fetch all watches fully loaded for the dashboard",
+]
+
+[[method]]
+name    = "watch_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether a watch named checkout-errors exists",
+  "confirm the watch id 7f3a is registered",
+  "I keep creating duplicate watches because I cannot tell if one exists",
+  "confirm whether the name checkout-errors is taken by a watch",
+  "verify that watch id abc123 is still present",
+]
+
+[[method]]
+name    = "watch_find"
+summary = "Filter `Watch` rows by field value"
+purposes = [
+  "find watches owned by the payments team",
+  "which watches cover the billing source",
+  "I cannot locate the watch that filters the checkout prefix",
+  "give me the watch ids owned by the platform group",
+  "search watches with source prefix api-gateway",
+]
+
+[[method]]
+name    = "watch_page"
+summary = "One WINDOW of `Watch` SmartIDs"
+purposes = [
+  "page through saved watches 50 at a time",
+  "how do I fetch the next window of watches",
+  "the watch list is too long to load in one go",
+  "I want a bounded slice of the watch index",
+  "get watches offset 100 limit 25",
+]
+
+[[method]]
+name    = "watch_page_full"
+summary = "One WINDOW of `Watch` rows, hydrated"
+purposes = [
+  "page through saved watches with every field included",
+  "how do I get a page of complete watch records",
+  "the watch table needs full rows and there are thousands",
+  "give me a window of complete watch records that match a filter",
+  "load 100 watches from offset 200 fully hydrated",
+]
+
+[[method]]
+name    = "watchdog_get"
+summary = "Load a single `Watchdog` by SmartID"
+purposes = [
+  "open the watchdog named heartbeat-api",
+  "what is the expected interval on watchdog 7",
+  "I need the settings of one liveness watchdog",
+  "fetch the watchdog with id 19 and its settings",
+  "show watchdog id wd-42",
+]
+
+[[method]]
+name    = "watchdog_set"
+summary = "Create or update a `Watchdog` (upsert)"
+purposes = [
+  "create a heartbeat watchdog for the billing service",
+  "how do I change the expected interval on a watchdog",
+  "my watchdog fires too often because the grace period is wrong",
+  "I want to store a watchdog that alerts when metrics go above a limit",
+  "change the nightly backup watchdog to allow a longer gap between beats",
+]
+
+[[method]]
+name    = "watchdog_delete"
+summary = "Delete a `Watchdog` by SmartID"
+purposes = [
+  "delete the watchdog named heartbeat-api",
+  "how do I remove a watchdog I no longer monitor",
+  "old watchdogs keep raising misses for services that are gone",
+  "I want that watchdog removed from monitoring",
+  "remove watchdog id wd-42",
+]
+
+[[method]]
+name    = "watchdog_list"
+summary = "Return an **array of strings, each a `Watchdog` SmartID (sid)**"
+purposes = [
+  "list all watchdogs",
+  "which watchdogs are configured right now",
+  "I cannot see the names of the watchdogs I set up",
+  "give me the watchdog ids for the whole fleet",
+  "dump the watchdog index for the on-call review",
+]
+
+[[method]]
+name    = "watchdog_list_full"
+summary = "Return every `Watchdog` **fully hydrated** (the whole object each)"
+purposes = [
+  "list every watchdog with its full configuration",
+  "which watchdogs are enabled and what do they check",
+  "the watchdog page only shows ids and I need the details",
+  "I want all watchdogs with their intervals and severities",
+  "fetch all watchdogs fully loaded for the ops dashboard",
+]
+
+[[method]]
+name    = "watchdog_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether a watchdog named heartbeat-api exists",
+  "is there already a watchdog for the payments node",
+  "is the watchdog id wd-9 still registered",
+  "tell me whether the name heartbeat-api is already taken by a watchdog",
+  "verify that watchdog id wd-42 is still there",
+]
+
+[[method]]
+name    = "watchdog_find"
+summary = "Filter `Watchdog` rows by field value"
+purposes = [
+  "find watchdogs that are paused",
+  "which watchdogs are missing their beats",
+  "show me the ids of watchdogs that are disabled",
+  "list watchdog ids attached to node db-07",
+  "search watchdogs of kind heartbeat that are enabled",
+]
+
+[[method]]
+name    = "watchdog_page"
+summary = "One WINDOW of `Watchdog` SmartIDs"
+purposes = [
+  "page through watchdogs 100 at a time",
+  "how do I get the next batch of watchdogs",
+  "the watchdog list is too big to load at once",
+  "I want a bounded window of the watchdog index",
+  "get watchdogs offset 50 limit 20",
+]
+
+[[method]]
+name    = "watchdog_page_full"
+summary = "One WINDOW of `Watchdog` rows, hydrated"
+purposes = [
+  "page through watchdogs with all fields filled in",
+  "how do I fetch a page of complete watchdog records",
+  "give me a batch of watchdog rows with every field filled in",
+  "hand me a batch of complete watchdog records matching a filter",
+  "pull 50 watchdog rows starting at offset 100 with all fields",
+]
+
+[[method]]
+name    = "event_raise"
+summary = ""
+purposes = [
+  "log a critical event for the payments outage with a title",
+  "how do I report a warning from my script into the event stream",
+  "send an error event for the checkout service crash",
+  "I want a new error event recorded with a title and source",
+  "file a notice event from the billing worker with a short message",
+]
+
+[[method]]
+name    = "event_ack"
+summary = ""
+purposes = [
+  "mark the payments outage event as seen by me",
+  "I am taking event 4477, mark it acknowledged",
+  "claim the disk warning event and note that I am on it",
+  "acknowledge event 8899 with a note that I am handling it",
+  "let the team know I saw the billing event 2201",
+]
+
+[[method]]
+name    = "event_resolve"
+summary = ""
+purposes = [
+  "resolve the event about the database failover",
+  "how do I close out an event once the problem is fixed",
+  "the event is still open even though the incident ended",
+  "I want to mark an event as fixed with a short note",
+  "close out event ev-456 with a note that the disk was replaced",
+]
+
+[[method]]
+name    = "event_suppress"
+summary = ""
+purposes = [
+  "suppress the checkout error event and give a reason",
+  "how do I suppress an event so it stops alerting the on-call",
+  "this event keeps firing and I want it muted with a justification",
+  "I need this noisy event marked suppressed until the deploy finishes",
+  "put event 5500 on hold with a reason while we patch",
+]
+
+[[method]]
+name    = "event_reopen"
+summary = ""
+purposes = [
+  "reopen the resolved payment event, it started failing again",
+  "can I reopen an event that someone closed by mistake?",
+  "the fault returned, put event 7712 back to open",
+  "I want this event active again after it was wrongly closed",
+  "bring event sid 9f2c back to open with a reason",
+]
+
+[[method]]
+name    = "event_note"
+summary = ""
+purposes = [
+  "attach my findings to event 4400 as a comment",
+  "how do I leave a comment on an event for the next person?",
+  "leave a comment on event 6600 explaining what I found",
+  "write down my investigation notes on event 8800 before handing it over",
+  "add a timeline note to event 4400 with the customer's ticket number",
+]
+
+[[method]]
+name    = "event_search"
+summary = ""
+purposes = [
+  "list all open critical events from the billing service",
+  "show me events assigned to alice that are still open",
+  "search for events on node db-3 between midnight and 6am",
+  "show events that are suppressed on the billing source",
+  "find events from the last 24 hours with critical severity",
+]
+
+[[method]]
+name    = "event_occurrences"
+summary = ""
+purposes = [
+  "give me the sequence of times the payment event fired yesterday",
+  "show me each time the login failure event happened this morning",
+  "list occurrences from the billing source between noon and 2 pm",
+  "fetch the occurrence history for the database timeout event",
+  "page through the occurrences of the checkout event before sequence 5000",
+]
+
+[[method]]
+name    = "event_summary"
+summary = ""
+purposes = [
+  "give me a count of open events per service",
+  "I need a tally of critical events per namespace",
+  "tell me how many events each service has open right now",
+  "break down open and acknowledged events by namespace",
+  "how many errors and perf events does each service have",
+]
+
+[[method]]
+name    = "event_follow"
+summary = ""
+purposes = [
+  "stream new events to me as they happen",
+  "can I watch events live from the billing service?",
+  "subscribe to the event stream for the checkout source",
+  "want a live feed of critical events only",
+  "resume the live event feed from sequence 9000",
+]
+
+[[method]]
+name    = "trigger_evaluate"
+summary = ""
+purposes = [
+  "run the triggers against this event now",
+  "which automation rules match this event?",
+  "check what actions event sid 456 would trigger",
+  "test which triggers respond to event sid 789",
+  "evaluate triggers for event sid 88c",
+]
+
+[[method]]
+name    = "trigger_test"
+summary = "Dry-run"
+purposes = [
+  "dry run the triggers on this event before I trust them",
+  "can I test what a trigger would do without firing it?",
+  "I am scared a new rule will spam the alert channel",
+  "want a safe preview of the automation for this event",
+  "test trigger matching for event sid 5b2 without running anything",
+]
+
+[[method]]
+name    = "watchdog_ping"
+summary = ""
+purposes = [
+  "report a successful run to the data-sync watchdog",
+  "how do I tell the watchdog my job is still alive?",
+  "the watchdog thinks my cron is dead but it just finished",
+  "I want my worker to report in so the watchdog stays happy",
+  "let the heartbeat-api watchdog know the worker is alive",
+]
+
+[[method]]
+name    = "watchdog_pause"
+summary = ""
+purposes = [
+  "pause the nightly backup watchdog during maintenance",
+  "how do I stop a watchdog from alerting for a while?",
+  "the watchdog keeps firing while I am deploying",
+  "I want the database watchdog quiet until the migration ends",
+  "hold watchdog sid 3f9 quiet for the upgrade window",
+]
+
+[[method]]
+name    = "watchdog_resume"
+summary = ""
+purposes = [
+  "resume the nightly backup watchdog now that maintenance is done",
+  "how do I turn a paused watchdog back on?",
+  "a watchdog I paused never started checking again",
+  "I want the database watchdog watching again",
+  "turn watchdog sid 3f9 back on after the upgrade",
+]
+
+[[method]]
+name    = "watchdog_check_due"
+summary = ""
+purposes = [
+  "check which watchdogs have missed their deadline",
+  "which watchdogs are overdue right now?",
+  "run the overdue check and tell me which watchdogs flipped to missed",
+  "I want a sweep of late watchdogs and their state changes",
+  "trigger the overdue watchdog scan from the scheduler",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "write every event and watchdog record to /backup/events",
+  "how do I dump the whole event domain to files?",
+  "save the whole eventmgt domain as otoml files under /backup",
+  "I want the event configuration saved as otoml files",
+  "dump the eventmgt corpus to /backup/events from CI",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "import the event configuration files from the repo into this instance",
+  "how do I load a directory of event configs?",
+  "I want the checked-in event setup loaded into this instance",
+  "load /etc/hero/events into the running instance",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "the silence rules in git changed, push them into the running instance",
+  "how do I make the live event config match what is in git?",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "show what applying the event corpus would change",
+  "how do I preview the event config diff before applying?",
+  "before I apply the corpus, show the diff it would make",
+  "dry-run the event corpus sync and show removals",
+  "check what the event config apply would change without writing",
+]

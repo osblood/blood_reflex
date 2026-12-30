@@ -1,0 +1,134 @@
+# Hero Reflex Console — AI Profiles viewer, resolved pipeline steps, create/delete, and TOML editor.
+view profiles "AI Profiles"
+
+import "widgets/shell"
+
+use hero_reflex.ai_profile
+
+query list_q = hero_reflex.ai_profile.ai_profile_list()
+    refresh every 30s
+
+let rows = list_q.?value.orValue([])
+
+state selected: string = ""
+state editor_tab: string = "steps"
+state toml_src: string = ""
+state new_name: string = ""
+state resolved_steps: [{step: string, models: string, thinking: string, passes: int, rounds: int, timeout_s: int}] = []
+
+action load_steps(name: string) = call hero_reflex.ai_profile.ai_profile_steps(name=name)
+    on ok
+        set resolved_steps = result.map(st, {
+            step = string(st.step),
+            models = (size(st.models) > 0 ? st.models.join(" → ") : "—"),
+            thinking = string(st.thinking),
+            passes = st.passes,
+            rounds = st.rounds,
+            timeout_s = st.timeout_s
+        })
+    on err: toast danger err.message
+
+action load_profile(name: string) = call hero_reflex.ai_profile.ai_profile_toml_get(name=name)
+    on ok
+        set selected = name
+        set toml_src = result
+        load_steps(name=name)
+    on err: toast danger err.message
+
+action save_toml = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=selected, toml=toml_src})
+    on ok
+        toast success ("Saved profile " + selected)
+        reload list_q
+        load_steps(name=selected)
+    on err: toast danger err.message
+
+action set_active(name: string) = call hero_reflex.ai_profile.ai_profile_active_set(name=name)
+    on ok
+        toast success ("Active profile: " + name)
+        reload list_q
+    on err: toast danger err.message
+
+action create_profile = call hero_reflex.ai_profile.ai_profile_default_toml(name=new_name)
+    on ok
+        set selected = new_name
+        set toml_src = result
+        set editor_tab = "toml"
+        set new_name = ""
+        toast info "Loaded default template — click Save TOML to create"
+    on err: toast danger err.message
+
+action delete_profile(name: string) = call hero_reflex.ai_profile.ai_profile_delete(name=name)
+    confirm "Delete this AI profile permanently?"
+    on ok
+        if selected == name
+            set selected = ""
+            set toml_src = ""
+        reload list_q
+        toast warning ("Deleted profile " + name)
+    on err: toast danger err.message
+
+ReflexShell page="profiles"
+    PageHead title="AI Profiles" sub="Per-step model routing (intent, draft, fix, escalate, verify, visualize) in ~/hero/cfg/hero_reflex_ai_profiles/."
+        Button "Refresh" size=sm
+            on click: reload list_q
+
+    LoadError of=list_q title="Could not load AI profiles" method="hero_reflex.ai_profile.ai_profile_list" retry=true
+        on retry: reload list_q
+
+    Row gap=2 align=end
+        TextInput value<=>new_name placeholder="new_profile_name" mono=true width="240px"
+            on enter
+                if new_name != ""
+                    create_profile()
+        Button "New Profile" size=sm tone=primary disabled=(new_name == "" or create_profile.running)
+            on click: create_profile()
+
+    Table rows as p key=p.name selected=selected density="compact" narrow=0 page_size=15
+        on select: load_profile(name=key)
+        Col "Profile" by=p.name width="160px"
+            Text p.name mono=true weight=medium
+        Col "Description" by=p.description
+            Text p.description
+        Col "Status" by=(p.active ? "active" : "available") filter=true width="100px"
+            Badge (p.active ? "active" : "available") tone=(p.active ? "success" : "neutral")
+        Col "" width="240px"
+            Row gap=1
+                Button "Inspect" size=sm
+                    on click: load_profile(name=p.name)
+                if not p.active
+                    Button "Activate" size=sm tone=primary
+                        on click: set_active(name=p.name)
+                    Button "Delete" size=sm tone=danger
+                        on click: delete_profile(name=p.name)
+        empty
+            EmptyState "No AI profiles found."
+
+    if selected != ""
+        Card title=("Profile · " + selected)
+            Column gap=3
+                Tabs value<=>editor_tab
+                    Tab "Resolved Steps" value="steps"
+                        Table resolved_steps as st key=st.step density="compact" narrow=0 search=false page_size=15
+                            Col "Step" by=st.step width="120px"
+                                Text st.step mono=true weight=medium
+                            Col "Models (failover chain)" by=st.models
+                                Text st.models mono=true
+                            Col "Thinking" by=st.thinking width="90px"
+                                Badge st.thinking tone=(st.thinking == "off" ? "neutral" : "info")
+                            Col "Passes" by=st.passes align=right width="70px"
+                                Text string(st.passes)
+                            Col "Rounds" by=st.rounds align=right width="75px"
+                                Text string(st.rounds)
+                            Col "Timeout" by=st.timeout_s align=right width="85px"
+                                Duration st.timeout_s unit="s"
+                            empty
+                                EmptyState "Save the profile first to see resolved steps."
+
+                    Tab "TOML Editor" value="toml"
+                        Column gap=3
+                            CodeEditor value<=>toml_src lang="toml" height="340px"
+                            Row gap=2
+                                CopyButton toml_src label="Copy TOML" size="sm"
+                                Spacer
+                                Button (save_toml.running ? "Saving…" : "Save TOML") tone=primary disabled=save_toml.running
+                                    on click: save_toml()

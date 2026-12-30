@@ -1,0 +1,116 @@
+# hero_reflex.ai_profile — per-step model profiles (~/hero/cfg/hero_reflex_ai_profiles/*.toml)
+
+# pipeline steps; intent_gen last repair round = escalate_last
+AiStepName = "intent" | "draft" | "fix" | "escalate" | "escalate_last" | "verify" | "visualize" | "links" | "intent_gen" | "cache" | "coordinator" | "coordinator_pro"
+
+AiThinking = "off" | "low" | "medium" | "high"
+
+# first=stop on first verified pass; vote=majority; union=merge lists; best=highest verify score
+AiPassMerge = "first" | "vote" | "union" | "best"
+
+# checker=deterministic; model=LLM judge; run=exec+LLM judge
+AiVerifyKind = "checker" | "model" | "run"
+
+AiVerifyAccept = "all" | "majority" | "any"
+
+AiVerifyFail = "retry" | "escalate" | "fail" | "warn"
+
+AiProfileProtocol = "openai" | "openrouter" | "anthropic"
+
+AiVerify = {
+  name:         str            # unique within step
+  kind:         AiVerifyKind
+  models?:      [str]          # failover order; ?=verify step models
+  passes?:      u32            # ?=1
+  accept?:      AiVerifyAccept # ?=majority
+  prompt?:      str            # judge rubric; ?=persona/prompts/verify.md
+  temperature?: f64            # ?=0
+  max_tokens?:  u32            # ?=2048
+  thinking?:    AiThinking     # ?=low
+  on_fail?:     AiVerifyFail   # ?=retry
+  escalate_to?: AiStepName     # when on_fail="escalate"
+}
+
+# unset fields inherit profile defaults, then built-ins
+AiStepParams = {
+  models?:      [str]        # router roles/aliases/profiles, failover order
+  passes?:      u32          # ?=1
+  merge?:       AiPassMerge  # ?=first
+  rounds?:      u32          # repair turns; ?=0 (draft: 3)
+  temperature?: f64          # ?=0
+  top_p?:       f64          # ?=provider default
+  max_tokens?:  u32          # ?=4096
+  thinking?:    AiThinking   # ?=off
+  json?:        bool         # ?=false (intent/cache: true)
+  timeout_s?:   u32          # s per call; ?=300
+  verify?:      [AiVerify]   # ?=defaults.verify; []=none
+}
+
+AiStep = {
+  step:        AiStepName   # once per profile
+  description: str          # ""=none
+  params:      AiStepParams
+}
+
+AiProfile = {
+  name:        str          # [a-z0-9][a-z0-9_.-]*; matches filename
+  description: str
+  defaults:    AiStepParams
+  steps:       [AiStep]     # unlisted steps use defaults
+}
+
+AiProfileInfo = {
+  name:        str
+  description: str
+  steps:       [str]
+  active:      bool
+  premade:     bool
+  modified:    bool  # premade differs on disk
+  path:        str   # TOML file path
+  error:       str   # parse error; ""=ok
+}
+
+AiStepRoute = {
+  route:      str               # "<model>" or "<model>@<provider>"
+  model:      str               # model profile name
+  model_id:   str               # provider-native id
+  connection: str
+  endpoint:   str               # ""=hero_broker_ai
+  protocol:   AiProfileProtocol
+  key_name:   str               # hero_router secret; ""=none
+  provider:   str               # pinned openrouter provider; ""=unpinned
+  sticky:     str               # sticky openrouter provider tag for prompt cache; ""=none
+}
+
+AiVerifyResolved = {
+  name:        str
+  kind:        AiVerifyKind
+  routes:      [AiStepRoute]   # [] for checker
+  passes:      u32
+  accept:      AiVerifyAccept
+  prompt:      str             # ""=built-in
+  temperature: f64
+  max_tokens:  u32
+  thinking:    AiThinking
+  on_fail:     AiVerifyFail
+  escalate_to: str             # ""=none
+}
+
+AiStepResolved = {
+  profile:     str
+  step:        AiStepName
+  description: str
+  models:      [str]
+  routes:      [AiStepRoute]
+  passes:      u32
+  merge:       AiPassMerge
+  rounds:      u32
+  temperature: f64
+  top_p:       f64             # 0=provider default
+  max_tokens:  u32
+  thinking:    AiThinking
+  json:        bool
+  timeout_s:   u32
+  verify:      [AiVerifyResolved]
+  warnings:    [str]           # unresolved names, disabled connections
+}

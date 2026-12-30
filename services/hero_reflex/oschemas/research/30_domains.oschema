@@ -1,0 +1,32 @@
+# hero_reflex.research — which service domains can do what a sentence asks
+
+DomainQuery = {
+  text:  str  # the request in the person's own words, any language
+  limit: u32  # 0=300
+}
+
+DomainCandidate = {
+  service: str
+  domain:  str
+  summary: str
+  matched: str  # the known sentence closest to the request; ""=not searched
+  score:   f32  # higher is closer; compare within one answer only
+}
+
+# Broad on purpose: the right domain must be among them, a later AI step chooses. Never empty for want of a match.
+DomainCandidates = {
+  candidates: [DomainCandidate]  # best first
+  total:      u32                # domains known
+  models:     [str]              # embedding models that searched; []=not searched, all domains returned
+  note:       str                # why the search was not complete; ""=complete
+  brief:      str                # the candidates as "service.domain: summary" lines, for an AI prompt
+}
+
+DomainIndexStatus = {
+  domains:  u32
+  texts:    u32
+  embedded: [u32]  # texts with a vector, per model in the order of models
+  models:   [str]
+  building: bool
+  error:    str    # last failure; ""=none
+}

@@ -1,0 +1,231 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "check"
+summary = "Compile flows into immutable plans or return repairable diagnostics."
+source_hash = "sha256:420405cbe0dbab0aeb9952c5ffa22799ed99d65fbaceef48394e9adace3b6f46"
+
+purposes = [
+  "apply the corpus changes to the check store",
+  "export all plans to the backup directory",
+  "seed the database from the saved plans",
+  "export the plan for the hero_db flow",
+  "the check store is missing the plan for flow invoice",
+  "the check diagnostics don't explain what went wrong",
+  "which flows have valid plans",
+  "the check diagnostics say step 5 and step 7 have incompatible types",
+  "apply command didn't produce any changes",
+  "the check says method publish is not allowed",
+  "I need to save the plan for the hero_indexer flow as a file",
+  "the check autofix didn't resolve the missing argument error",
+  "the check service gave a warning about an unused input",
+  "archive the plan for the payment flow to a local file",
+  "list all diagnostic codes that the check service knows",
+  "sync the check domain from the corpus",
+  "seed from /backup/check-2025-03-01",
+  "the check service version is too old for my flow",
+  "save all plans as JSON during the CI build",
+  "update the check store using the nightly corpus folder",
+]
+
+[[method]]
+name    = "plan_get"
+summary = "Load a single `Plan` by SmartID"
+purposes = [
+  "retrieve the plan with sid p-123",
+  "what is in plan p-456",
+  "the plan sid I have does not exist",
+  "I need the plan object for sid p-789",
+  "load plan sid p-abc from the store",
+]
+
+[[method]]
+name    = "plan_set"
+summary = "Create or update a `Plan` (upsert)"
+purposes = [
+  "the store refused to save the updated plan",
+  "store the corrected plan for the checkout flow",
+  "the plan I tried to save was rejected",
+  "write the compiled plan for the checkout flow to the database",
+]
+
+[[method]]
+name    = "plan_delete"
+summary = "Delete a `Plan` by SmartID"
+purposes = [
+  "delete the plan with sid p-123",
+  "erase a plan from the store by its id",
+  "the plan I tried to delete is not found",
+  "remove plan sid p-999 from the database",
+]
+
+[[method]]
+name    = "plan_list"
+summary = "Return an **array of strings, each a `Plan` SmartID (sid)**"
+purposes = [
+  "get all plan identifiers from the store",
+  "retrieve a lightweight list of every plan id",
+  "my automation script requires a list of all plan identifiers",
+]
+
+[[method]]
+name    = "plan_list_full"
+summary = "Return every `Plan` **fully hydrated** (the whole object each)"
+purposes = [
+  "retrieve the complete set of plan objects",
+  "get every plan with all its properties in a single call",
+  "dump all plan objects to inspect them",
+  "get every plan object to analyze the plan hash distribution",
+]
+
+[[method]]
+name    = "plan_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "test whether plan sid p-123 is in the store",
+  "check if plan sid p-456 still exists after the apply",
+  "ensure the plan sid p-789 exists before fetching",
+  "before deploying, confirm the plan sid for the hero_db flow is present",
+]
+
+[[method]]
+name    = "plan_find"
+summary = "Filter `Plan` rows by field value"
+purposes = [
+  "search plans for the data ingestion flow",
+  "retrieve the plan that matches a given flow id",
+  "my plan search for the old flow returned nothing",
+  "I need to find the plan for a specific flow",
+  "look up plans where flow name contains the word order",
+]
+
+[[method]]
+name    = "plan_page"
+summary = "One WINDOW of `Plan` SmartIDs"
+purposes = [
+  "paginate through the list of plans in pages",
+  "iterate over all plans using paginated requests",
+]
+
+[[method]]
+name    = "plan_page_full"
+summary = "One WINDOW of `Plan` rows, hydrated"
+purposes = [
+  "load a page of full plans",
+  "retrieve a page of full plan objects with a filter",
+  "the full plan page is missing entries",
+  "I want to retrieve a subset of plans completely",
+  "fetch a page of full plans starting at sid 100",
+]
+
+[[method]]
+name    = "check_flow"
+summary = ""
+purposes = [
+  "check the flow with sid abc123",
+  "is the flow with sid def456 valid",
+  "the compilation of flow abc123 produced errors",
+  "compile the order flow and show me any errors",
+  "I want to see if the payment pipeline compiles correctly",
+]
+
+[[method]]
+name    = "check_document"
+summary = ""
+purposes = [
+  "validate this flow document",
+  "I pasted a flow into the editor, check if it's correct",
+  "my flow document has a syntax error on line 12",
+  "verify that the flow I pasted compiles without errors",
+  "validate the hflow document for the payment flow",
+]
+
+[[method]]
+name    = "check_expression"
+summary = ""
+purposes = [
+  "test this CEL expression",
+  "run a CEL expression check standalone",
+  "the expression check failed",
+  "check what type a CEL snippet returns",
+  "test if the CEL expression 'flow.inputs.total' is valid with a number variable",
+]
+
+[[method]]
+name    = "check_compat"
+summary = ""
+purposes = [
+  "check if these two types are compatible",
+  "is type A assignable to type B",
+  "the type compatibility check returned errors",
+  "I need to know if I can assign a number to a string",
+  "compare type int and type string for compatibility",
+]
+
+[[method]]
+name    = "check_codes"
+summary = ""
+purposes = [
+  "show all diagnostic code definitions",
+  "list the possible error codes for the check service",
+  "get a reference document of all check diagnostic codes",
+  "retrieve all diagnostic code definitions with their descriptions",
+]
+
+[[method]]
+name    = "check_autofix"
+summary = "Proposal only, not stored"
+purposes = [
+  "auto-fix the errors in this flow",
+  "can you repair the flow automatically",
+  "the autofix didn't fix everything",
+  "fix all compilation issues in the flow in one operation",
+  "run autofix on the payment flow with note add retry",
+]
+
+[[method]]
+name    = "check_complete"
+summary = ""
+purposes = [
+  "request code completions for the flow document",
+  "list the available completions at the cursor position",
+  "I'm not getting any autocomplete suggestions in the flow editor",
+  "get autocomplete suggestions for step arguments",
+  "provide completions at line 10 column 5 in the flow",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "write all plans to a directory",
+  "I want to archive all plans to a folder",
+  "before upgrading the reflex compiler, archive all plans to a folder",
+  "Save the plans to a folder so I can review them manually",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "Import plans from a corpus directory",
+  "how do I load plans from a corpus",
+  "can I load plans from a corpus created by an older compiler",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "sync the check store plans with the plans in the corpus folder",
+  "delete plans that are missing from the corpus",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "run a what-if analysis of the corpus apply on the check store",
+  "test the corpus apply without committing any changes to the check store",
+]

@@ -1,0 +1,290 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "intent_gen"
+summary = "Generate the intent.otoml purpose sentences of every oschema: status, check, dry-run plan, and background generate / reset / refine runs with live progress."
+source_hash = "sha256:278ccb5d0cf1af6484b18c992fecaca9951b4c203d0bceb026c1c75bf1ea2a78"
+
+purposes = [
+  "generate the intent.otoml files for the pipeline oschemas",
+  "reset all intent sentences from scratch and refine against the fleet",
+  "sync the intent scope vectors to the embedding database",
+  "cancel the active intent generation run",
+  "how many intent files are missing or changed?",
+  "can I see the quality report for the intent phrases?",
+  "make sure the apply does not touch records that are mid-generation",
+  "plan the generation with a higher timeout to avoid refine failures",
+  "can the apply step remove duplicate sentences from intent files?",
+  "plan the reindexing of scope vectors after a seed run",
+  "the seed corpus does not reflect the current generation state",
+  "plan the seed import skipping invalid records",
+  "explain the plan for the hero_catalog module in plain English",
+  "plan the generation to include purpose sentences for every function",
+  "apply should reindex the scope vectors after writing",
+  "dry-run the seed import to preview records before writing",
+  "limit the plan to the hero_catalog domain",
+  "seed the intent corpus and verify the import status of each record",
+  "the plan should fail if any validation error exists",
+  "apply the validation checks to intent files automatically on commit",
+]
+
+[[method]]
+name    = "intent_run_get"
+summary = "Load a single `IntentRun` by SmartID"
+purposes = [
+  "get the full record of the last failed generation run",
+  "show me the complete summary of the cancelled generation run",
+  "pull up the generation run from this morning to see its model and settings",
+  "I need the full record of the generation run that worked on the pipeline module",
+  "I want the generation run record from March 1st 2025 to check its model",
+]
+
+[[method]]
+name    = "intent_run_set"
+summary = "Create or update a `IntentRun` (upsert)"
+purposes = [
+  "create a new IntentRun record for a generate run",
+  "can I update the summary of an existing IntentRun?",
+  "update the generation run status to failed after a timeout",
+  "store the error message of a failed generation run",
+  "mark the recently finished generation run as succeeded",
+]
+
+[[method]]
+name    = "intent_run_delete"
+summary = "Delete a `IntentRun` by SmartID"
+purposes = [
+  "delete the generation run that completed last week",
+  "can I remove a completed IntentRun to free up space?",
+  "I tried to delete a generation run but it said it is still active",
+  "purge old IntentRun entries older than last month",
+  "remove the generation run created on December 1st 2024",
+]
+
+[[method]]
+name    = "intent_run_list"
+summary = "Return an **array of strings, each a `IntentRun` SmartID (sid)**"
+purposes = [
+  "list all IntentRun sids currently in the store",
+  "what are the sids of all generation runs ever made?",
+  "fetch me the sids of all intent generation runs",
+  "I need the sids of all IntentRun records to iterate",
+  "get the list of IntentRun sids and loop over them in script",
+]
+
+[[method]]
+name    = "intent_run_list_full"
+summary = "Return every `IntentRun` **fully hydrated** (the whole object each)"
+purposes = [
+  "dump all intent generation run objects with full details",
+  "can I get every IntentRun object at once without individual lookups?",
+  "I want the complete set of IntentRun objects for export",
+  "give me every IntentRun object in one response for my migration script",
+]
+
+[[method]]
+name    = "intent_run_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check if the generation run from this afternoon exists",
+  "does the generation run started yesterday still exist",
+  "does the generation run for the pipeline module still exist?",
+  "verify that the generation run I'm about to modify is still in the store",
+  "test if the generation run from March 1st 2025 exists in a script",
+]
+
+[[method]]
+name    = "intent_run_find"
+summary = "Filter `IntentRun` rows by field value"
+purposes = [
+  "find all IntentRun records with mode generate and status succeeded",
+  "the sid of the run that generated intents for hero_catalog is lost",
+  "which IntentRun records have mode reset and were created after last week?",
+  "query IntentRun where domain is hero_catalog and mode is reset",
+]
+
+[[method]]
+name    = "intent_run_page"
+summary = "One WINDOW of `IntentRun` SmartIDs"
+purposes = [
+  "page through the IntentRun sids starting from offset 0 with limit 50",
+  "can I get the next page of IntentRun sids after the first 100?",
+  "the full list of generation runs is too large I need it in pages",
+  "I want to browse IntentRun sids in chunks of 200",
+  "I want to see the generation runs from the middle of the list",
+]
+
+[[method]]
+name    = "intent_run_page_full"
+summary = "One WINDOW of `IntentRun` rows, hydrated"
+purposes = [
+  "give me the first 20 IntentRun objects ordered by sid ascending",
+  "how can I get a paginated list of full IntentRun records?",
+  "loading all IntentRun objects at once consumes too much memory",
+  "I need to fetch IntentRun objects in batches for processing",
+  "get page of IntentRun objects with filter mode refine and limit 30",
+]
+
+[[method]]
+name    = "intent_status"
+summary = "No AI"
+purposes = [
+  "are there any missing intent files in the pipeline module",
+  "I need a report of which intent files are incomplete in the pipeline module",
+  "the intent generation says some files are incomplete",
+  "I need a summary of which intent files need regeneration",
+  "what is the overall health of intent files across all repos?",
+]
+
+[[method]]
+name    = "intent_check"
+summary = "No AI"
+purposes = [
+  "validate all intent.otoml files in the current repo",
+  "do the intent phrases pass the validation checks?",
+  "there are errors in the intent.otoml files after a merge",
+  "I want to ensure all intent files are syntactically correct",
+  "validate the intent files in the hero_catalog domain and exit with errors if warnings exist",
+]
+
+[[method]]
+name    = "intent_plan"
+summary = "Dry-run"
+purposes = [
+  "dry-run the intent generation plan without making changes",
+  "what would a reset generation do to the existing intent files?",
+  "the reset might delete some hand-written intents",
+  "list the IntentRun records that the reset plan would affect",
+  "preview which intent files a reset generation would overwrite",
+]
+
+[[method]]
+name    = "intent_generate"
+summary = "ASYNC→intent_progress/intent_follow"
+purposes = [
+  "trigger a fresh generation of all intent files across all modules",
+  "start a generation run that only refines the existing phrases without full reset",
+  "the intent phrases are outdated, generate new ones for the updated code",
+  "initiate a full generation run for the entire codebase",
+  "generate intent files for all repos with model gpt-4",
+]
+
+[[method]]
+name    = "intent_cancel"
+summary = "Keeps written files"
+purposes = [
+  "stop the generation run that has been running for an hour",
+  "can I abort a running generation without losing written files?",
+  "halt the generation run that has exceeded its time limit",
+  "abort the generation run because the LLM call timed out",
+  "cancel the generation run created on March 1st 2025 via automation",
+]
+
+[[method]]
+name    = "intent_active"
+summary = ""
+purposes = [
+  "show me all currently running intent generation jobs",
+  "how many intent generation runs are active right now?",
+  "find all active generation runs",
+  "list the active generation runs that have been running for over an hour",
+  "get the list of currently running generation jobs and see if any are hung",
+]
+
+[[method]]
+name    = "intent_progress"
+summary = ""
+purposes = [
+  "I need the progress of the generation run that is processing the pipeline module",
+  "what is the current progress of the generation run?",
+  "the generation run seems to have no progress updates",
+  "show me the status of the generation run and its latest log lines",
+  "poll the generation run status every 10 seconds",
+]
+
+[[method]]
+name    = "intent_log"
+summary = ""
+purposes = [
+  "I need to see the log of the generation run to debug a timeout",
+  "can I see the log lines after line 500 from the generation run?",
+  "the generation run finished with errors but I can't see the log",
+  "get the full trace of the generation run",
+  "show me 200 lines from the March 1st generation run log",
+]
+
+[[method]]
+name    = "intent_quality"
+summary = "Syncs the scope vectors"
+purposes = [
+  "run quality check on the intent scope vectors for the top 10 misfires",
+  "how can I assess the quality of the intent phrases?",
+  "the intent matching is returning irrelevant results",
+  "I want to improve the intent scope vectors by checking misfires",
+  "My hero_router intent vectors are matching wrong, show me the top misfires",
+]
+
+[[method]]
+name    = "intent_index"
+summary = "Syncs hero_db vectors"
+purposes = [
+  "reindex all intent scope vectors to the database",
+  "are the intent vectors in the database up to date?",
+  "After regenerating intent files, the search still uses old data, need to reindex",
+  "I need to sync the intent scope vectors to match the current intent files",
+  "Set up automatic syncing so intent search uses latest files",
+]
+
+[[method]]
+name    = "intent_follow"
+summary = ""
+purposes = [
+  "Notify me when the generation run finishes, no polling",
+  "can I follow a generation run's progress in real time via SSE?",
+  "Stream the generation run log lines live as they are produced",
+  "I want to stream the generation run output as it happens",
+  "Get live updates for the generation run that started yesterday",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "dump all IntentRun records as otoml files to backup intents",
+  "can I dump the intent generation run database to disk?",
+  "need to back up the IntentRun records before a migration",
+  "I want to save the current IntentRun data as a corpus for later seeding",
+  "write the IntentRun records to disk for version control tracking",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "restore the IntentRun store from the corpus in corpus intents",
+  "how do I import the saved IntentRun records back into the system?",
+  "the IntentRun records were lost after a database reset I need to restore",
+  "I want to load a backup of IntentRun records from disk",
+  "import the IntentRun records from the backup directory",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "restore the IntentRun store from the snapshot backup",
+  "I want to synchronize the IntentRun store with a snapshot directory",
+  "Make the IntentRun store match a snapshot directory exactly",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "dry-run the IntentRun apply to see which records would be removed",
+  "which IntentRun records would be changed or deleted by the apply?",
+  "Preview what changes a partial corpus apply would make to IntentRun records",
+  "Show me a diff of IntentRun records that would be affected by a corpus apply",
+  "Check if a specific IntentRun record would be removed when I apply the latest corpus",
+]

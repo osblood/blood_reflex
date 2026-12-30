@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "log_retention_sweep"
+title  = "Drop sealed log day partitions past retention"
+line   = "Daily log retention housekeeping"

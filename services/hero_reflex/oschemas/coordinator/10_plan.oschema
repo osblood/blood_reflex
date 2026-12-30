@@ -1,0 +1,57 @@
+# hero_reflex.coordinator — Plan entities
+
+PlanInputWire = {
+  name:        str             # target subflow input name
+  from_task:   str             # upstream task_id; ""=literal/top-input
+  from_output: str             # upstream output field; ""=literal
+  literal_cel: str             # CEL literal when from_task==""
+}
+
+PlanTask = {
+  id:                  str     # [a-z][a-z0-9_]*; becomes step id in top flow
+  title:               str
+  prompt:              str     # focused single-concern prompt for compose_ask
+  target_services:     [str]   # expected services (advisory + fence-checked)
+  depends_on:          [str]   # upstream task ids
+  inputs:              [PlanInputWire]
+  expected_outputs:    [str]   # output field names expected from this subflow
+  mutating:            bool    # true if task may modify state
+  needs_llm_gate:      bool    # true if coordinator must inspect live output before downstream
+  checked_flow_hint:   str     # optional CheckedFlow name; ""=none
+  acceptance_criteria: [str]
+  decompose_depth:     u32     # 0=top-level task, 1..max_decompose_depth
+  status:              TaskStatus
+  flow_name:           str     # compiled subflow name; ""=not compiled
+  flow_sid:            str     # stored Flow sid; ""=inline or not stored
+  run_sid:             str     # executed run_sid in adaptive mode; ""=top-flow run
+  changed:             bool    # true if mutating call succeeded or may have
+  output_summary:      str     # compact JSON/text summary (<= 4 KiB)
+  error:               str     # ""=ok
+}
+
+PlanFinalOutput = {
+  name: str                    # top-flow output name, as the goal names it; [a-z_][a-z0-9_]*
+  cel:  str                    # CEL over task step ids, e.g. `a.count + b.count`
+}
+
+PlanWave = {
+  index:    u32                # 0-based Kahn topological level
+  task_ids: [str]              # tasks eligible to run in parallel
+  has_gate: bool               # true if any task in wave sets needs_llm_gate
+}
+
+# CoordPlan [rootobject]
+CoordPlan = {
+  session_sid:         str @index
+  revision:            u32     # 1-based; bumped on each replan
+  strategy:            CoordStrategy
+  rationale:           str
+  tasks:               [PlanTask]
+  waves:               [PlanWave]
+  acceptance_criteria: [str]
+  top_flow_name:       str     # ""=not assembled
+  top_flow_hflow:      str     # full synthesized .hflow (with inline subflows if Pattern A)
+  top_flow_sid:        str     # stored Flow sid; ""=not stored
+  tier:                CoordTier
+  final_outputs:       [PlanFinalOutput]  # top-flow outputs the goal names; []=one per final-wave task
+}

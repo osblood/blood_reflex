@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "watchdog_sweep"
+title  = "Check due watchdogs and escalate missed liveness checks"
+line   = "Periodic watchdog liveness sweep run every 30-60 s"

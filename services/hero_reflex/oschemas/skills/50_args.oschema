@@ -1,0 +1,29 @@
+# hero_reflex.skills — RPC arguments and results
+
+SkillListArgs = {
+  category?: str               # filter by category; ""=all
+  tag?:      str               # filter by tag; ""=all
+}
+
+SkillGetArgs = {
+  name:            str
+  expand_includes?: bool       # ?=true (expand !!include:<name>)
+}
+
+SkillMatchArgs = {
+  query:     str               # prompt or goal text
+  services?: [str]             # optional candidate service names
+  limit?:    u32               # ?=4
+}
+
+SkillLoadDirArgs = {
+  path:       str              # absolute path to a skills/ directory (.collection_skills)
+  overwrite?: bool             # ?=true
+}
+
+SkillLoadResult = {
+  loaded:  u32
+  skipped: u32
+  names:   [str]
+  errors:  [str]
+}

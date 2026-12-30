@@ -1,0 +1,158 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "system"
+summary = "hero_reflex daemon status, limits, recovery and agent guidance."
+source_hash = "sha256:2ce0bfd6b24db0cdb0dbb714f07347534e6859639f15011fe8e119498d4f22a1"
+
+purposes = [
+  "show me the hero_reflex system status and limits",
+  "an admin notices the system is not recovering stuck runs automatically",
+  "we need to reset the runtime state of flows and cache in the reflex system",
+  "list the recent model requests the reflex made",
+  "an operator reports the system is slow to respond to health checks",
+  "an operator wants to see the run statistics for the hero_reflex system",
+  "which settings are available for the reflex system?",
+  "a user complains the system is sluggish due to too many pending runs",
+  "I see a lot of failed runs in the system",
+  "the system is not recovering after a crash",
+  "an admin wants to clear old run data from the reflex system",
+  "a higher maximum parallel runs limit is needed for the hero_reflex system",
+  "is the hero_reflex automation system alive and responding",
+  "what capabilities does the hero_reflex system offer",
+  "verify the hero_reflex daemon is reachable and healthy",
+  "reset the overlays and profiles in the hero_reflex system",
+  "what is the retention days setting for events in the reflex system",
+  "reset the runs and flows targets in the hero_reflex system",
+  "our monitoring needs the hero_reflex system status in JSON",
+  "after deployment, reset all targets in the hero_reflex system",
+]
+
+[[method]]
+name    = "system_ping"
+summary = '"pong"'
+purposes = [
+  "the hero_reflex daemon is not responding to pings from the load balancer",
+  "after deploying a new version, verify the hero_reflex daemon returns pong",
+  "a CI script expects a pong from the daemon",
+  "does the daemon respond with pong to a health check",
+  "I need a quick connectivity test to the hero_reflex daemon",
+]
+
+[[method]]
+name    = "system_status"
+summary = ""
+purposes = [
+  "the hero_reflex system status is needed for troubleshooting a failed run",
+  "a low number of active runs appears in the hero_reflex system status",
+]
+
+[[method]]
+name    = "system_limits"
+summary = ""
+purposes = [
+  "what are the current limits for runs and timeouts?",
+  "the run timeout limit is too short",
+  "we'd like to check the maximum parallel runs setting",
+  "get the maximum parallel limit value",
+]
+
+[[method]]
+name    = "system_limits_set"
+summary = "Admin"
+purposes = [
+  "increase the maximum parallel limit to 50",
+  "set the max steps to 5000",
+  "the limits are too restrictive, need to raise them",
+  "an admin wants to update the limits to new values",
+  "set maximum parallel to 20 and run timeout to 60000",
+]
+
+[[method]]
+name    = "system_stats"
+summary = ""
+purposes = [
+  "the hero_reflex run statistics are needed for the weekly report",
+  "an analyst wants the success rate of hero_reflex runs",
+  "the hero_reflex run failure rate has spiked above 10 percent",
+  "p95 latency of hero_reflex runs is required for the SLA report",
+  "our ops team needs hero_reflex run stats for the last hour",
+]
+
+[[method]]
+name    = "system_recover"
+summary = ""
+purposes = [
+  "the hero_reflex daemon needs a recovery after the unexpected shutdown",
+  "will recovery resume my stuck runs?",
+  "several hero_reflex runs are in unknown state and need recovery",
+  "we need to recover all unknown runs",
+  "trigger recovery after the crash",
+]
+
+[[method]]
+name    = "system_agent_guide"
+summary = "Markdown skill"
+purposes = [
+  "show the agent guide for hero_reflex",
+  "what guidance does the reflex agent have?",
+  "a new agent guide is needed for the hero_reflex system",
+  "I need the reflex system's help content",
+  "setup requires the hero_reflex system guidance text",
+]
+
+[[method]]
+name    = "system_settings"
+summary = ""
+purposes = [
+  "show all the hero_reflex system settings",
+  "which hero_reflex system settings have non-default values",
+  "the daemon settings are not showing the correct defaults",
+  "we need the descriptions of all daemon configuration options",
+  "enumerate the hero_reflex system settings and their current values",
+]
+
+[[method]]
+name    = "system_setting_set"
+summary = "Admin"
+purposes = [
+  "set the history retention hours to 48 in the hero_reflex system",
+  "change the event retention days setting in the hero_reflex system",
+  "the daemon cache retention time needs to be reduced",
+  "update the history retention hours setting in the daemon",
+  "increase the maximum parallel runs value in the daemon",
+]
+
+[[method]]
+name    = "system_reset"
+summary = "Admin"
+purposes = [
+  "clear the traces in the daemon",
+  "purge the profiles in the hero_reflex system",
+  "reset the overlays in the hero_reflex system due to corruption",
+  "clear all knowledge entries in the daemon",
+  "the daemon targets for runs, flows and cache need resetting",
+]
+
+[[method]]
+name    = "model_request_list"
+summary = "Admin"
+purposes = [
+  "show the recent model requests from the tap",
+  "list the model requests made by the hero_reflex system in the last hour",
+  "the hero_reflex model request log appears empty",
+  "fetch all model log entries since a given timestamp",
+  "fetch model log entries starting from a Unix timestamp",
+]
+
+[[method]]
+name    = "model_request_scan"
+summary = "Admin"
+purposes = [
+  "search the hero_reflex model request log for the substring embed",
+  "find hero_reflex model requests that contain a specific model name",
+  "the hero_reflex model request scan returned no results for my query",
+  "search the model log for any substring",
+  "run a search on model log for the term timeout since yesterday",
+]

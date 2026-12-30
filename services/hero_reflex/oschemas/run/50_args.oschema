@@ -1,0 +1,157 @@
+# hero_reflex.run — RPC input and result types
+
+RunStartArgs = {
+  plan_sid:        str
+  inputs:          str    # OTOML or JSON object
+  label:           str    # ""=none
+  allow_mutating?: bool   # ?=true
+  allow_services?: [str]  # ?/[]=any
+  allow_methods?:  [str]  # globs "<svc>/<dom>/<method>"; ?/[]=any
+  trace?:          bool   # ?=false; emit debug trace to hero_logger
+  sealed?:         bool   # ?=false; refuse AI-service steps (always on for a sealed flow or a "view ..." label)
+}
+
+RunFlowArgs = {
+  flow_sid:        str        # of a stored Flow; or "<service>/flows/<name>": the one a running service carries, not imported
+  inputs:          str        # OTOML or JSON object
+  label:           str        # ""=none
+  allow_mutating?: bool       # ?=true
+  allow_services?: [str]      # ?/[]=any
+  allow_methods?:  [str]      # globs "<svc>/<dom>/<method>"; ?/[]=any
+  origin?:         RunOrigin
+  box_fallback?:   bool       # DEPRECATED, ignored (REF-02); ?=false
+  acts_for?:       str        # X-Hero-User (admin/box to name others); ?/""=caller
+  node?:           str        # ?/""=flow placement
+  trace?:          bool       # ?=false; emit debug trace to hero_logger
+  sealed?:         bool       # ?=false; refuse AI-service steps (always on for a sealed flow or a "view ..." label)
+}
+
+RunFlowResult = {
+  started:     bool
+  run_sid:     str    # ""=not started
+  plan_sid:    str    # ""=check failed
+  error_count: u32
+  errors:      [str]  # "CODE step: message"
+}
+
+NodeView = {
+  step_id:         str
+  kind:            define:StepKind
+  label:           str
+  method_id:       str              # ""=non-call
+  state:           StepState        # foreach: worst iteration
+  reason:          str
+  waiting_on:      [str]
+  attempts:        u32
+  iterations:      u32              # foreach total; 0 otherwise
+  done_iterations: u32
+  duration_ms:     u64              # ms
+}
+
+EdgeView = {
+  from: str             # ""=inputs
+  to:   str             # ""=outputs
+  kind: check:EdgeKind
+}
+
+RunInspect = {
+  run:   Run
+  nodes: [NodeView]
+  edges: [EdgeView]
+}
+
+StepDetailArgs = {
+  run_sid:   str
+  step_id:   str
+  iteration: str  # ""=top level / aggregated
+}
+
+PayloadArgs = {
+  run_sid: str
+  ref:     str
+  offset:  u64  # bytes
+  limit:   u64  # bytes; ?=64 KiB, max 1 MiB
+}
+
+PayloadChunk = {
+  ref:         str
+  total_bytes: u64
+  offset:      u64
+  data:        str   # JSON slice
+  redacted:    bool
+  eof:         bool
+}
+
+RunQuery = {
+  flow_name: str          # ""=any
+  status:    [RunStatus]  # []=any
+  since:     otime        # 0=no lower bound
+  limit:     u32          # ?=50
+  offset:    u32
+}
+
+RunReport = {
+  run_sid: str
+  text:    str  # markdown
+}
+
+# input of run_wait: how long one call waits for the run to end
+RunWaitArgs = {
+  run_sid:     str
+  timeout_ms?: u32  # ?=25000; capped at 30000
+}
+
+RunLogArgs = {
+  run_sid: str
+  step_id: str  # ""=all
+  limit:   u32  # ?=500
+}
+
+VisualizeArgs = {
+  run_sid:   str  # succeeded run
+  request:   str  # ""=run label
+  profile:   str  # ""=active
+  tips:      str  # ""=auto
+  templates: u32  # max 4; 0=visualize passes + 1
+}
+
+RunOverviewArgs = {
+  since:     otime        # 0=any
+  until:     otime        # 0=now
+  flow_name: str          # ""=any
+  folder:    str          # prefix; ""=any
+  status:    [RunStatus]  # []=any
+  top_level: bool         # exclude child/foreach runs
+  per_flow:  bool         # one row per flow (newest)
+  outline:   bool         # include step graph+states
+  limit:     u32          # 0=30
+}
+
+RunMark = {
+  run_sid:    str
+  status:     RunStatus
+  started_at: otime      # 0=queued
+}
+
+RunOverview = {
+  run_sid:     str
+  flow_sid:    str
+  flow_name:   str
+  title:       str                   # ""=flow deleted
+  folder:      str
+  status:      RunStatus
+  started_at:  otime                 # 0=queued
+  finished_at: otime                 # 0=unfinished
+  duration_s?: u64                   # s
+  asked:       str                   # ""=none
+  label:       str                   # ""=none
+  acts_for:    str                   # ""=box
+  parent_run:  str                   # ""=top level
+  counts:      StepCounts
+  failed_step: str                   # ""=none
+  error:       str                   # ""=none
+  outline:     [define:OutlineStep]
+  runs:        u32
+  failed:      u32
+  recent:      [RunMark]             # per_flow, max 24
+}

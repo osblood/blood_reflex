@@ -1,0 +1,15 @@
+# hero_reflex.skills — persisted runtime-loaded skill records
+
+# SkillRecord [rootobject]
+SkillRecord = {
+  name:        str @index
+  category:    str @index
+  description: str
+  tags:        [str]
+  technology:  [str]
+  links:       [str]
+  purposes:    [str]
+  body:        str
+  source:      SkillSource
+  origin_path: str
+}

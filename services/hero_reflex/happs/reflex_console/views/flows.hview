@@ -1,0 +1,203 @@
+# Hero Reflex Console — Flows browser, create/import, bulk actions, check, and run.
+view flows "Flows"
+
+import "widgets/shell"
+
+use hero_reflex.define
+use hero_reflex.check
+use hero_reflex.run
+
+query overview = hero_reflex.define.flow_overview(req={query="", folder="", archived=false, outline=false, limit=200})
+    refresh every 15s
+
+fn first_str(xs: [string], def: string) -> string = size(xs) > 0 ? xs[0] : def
+
+let rows = overview.?value.orValue([])
+
+state selected_sid: string = ""
+state selected_name: string = ""
+state checked_sids: [string] = []
+state source: string = ""
+state check_msg: string = ""
+state check_ok: bool = false
+state inputs_json: string = "{}"
+state new_flow_name: string = ""
+state import_open: bool = false
+state import_fmt: string = "hflow"
+state import_content: string = ""
+
+action create_flow = call hero_reflex.define.flow_import(req={
+    content = ("flow " + new_flow_name + " \"" + new_flow_name + "\"\n\noutput ok = true\n"),
+    format = "hflow",
+    overwrite = false,
+    note = "created from Flows"
+})
+    on ok
+        if size(result.errors) > 0
+            toast danger first_str(result.errors, "Create failed")
+        else
+            set new_flow_name = ""
+            reload overview
+            toast success "Flow created — opening editor"
+            go edit(sid=result.flow_sid)
+    on err: toast danger err.message
+
+action import_flow = call hero_reflex.define.flow_import(req={
+    content = import_content,
+    format = "hflow",
+    overwrite = true,
+    note = "imported in Navigator"
+})
+    on ok
+        if size(result.errors) > 0
+            toast danger first_str(result.errors, "Import failed")
+        else
+            set import_open = false
+            set import_content = ""
+            reload overview
+            toast success ("Imported flow rev " + string(result.revision))
+    on err: toast danger err.message
+
+action load_flow(sid: string, name: string) = call hero_reflex.define.flow_export(req={flow_sid=sid, format="hflow", revision=0, canonical=false})
+    on ok
+        set selected_sid = sid
+        set selected_name = name
+        set source = result
+        set check_msg = ""
+    on err: toast danger err.message
+
+action check_one(sid: string) = call hero_reflex.check.check_flow(flow_sid=sid)
+    on ok
+        reload overview
+        if result.valid
+            toast success ("Valid: " + result.plan_hash)
+        else
+            toast warning ("Invalid (" + string(size(result.diagnostics)) + " diagnostics)")
+    on err: toast danger err.message
+
+action check_src = call hero_reflex.check.check_document(req={content=source, format="hflow", save=false})
+    on ok
+        set check_ok = result.valid
+        set check_msg = result.valid ? ("Valid · " + result.plan_hash) : ("Invalid (" + string(size(result.diagnostics)) + " diagnostics)")
+        if result.valid
+            toast success check_msg
+        else
+            toast warning check_msg
+    on err: toast danger err.message
+
+action run_selected = call hero_reflex.run.run_flow(req={flow_sid=selected_sid, inputs=inputs_json, label="navigator_console"})
+    on ok
+        if result.started
+            toast success ("Run started: " + result.run_sid)
+            go runs(selected_run=result.run_sid)
+        else
+            toast danger ("Not started: " + (size(result.errors) > 0 ? result.errors[0] : "error"))
+    on err: toast danger err.message
+
+action run_one(sid: string) = call hero_reflex.run.run_flow(req={flow_sid=sid, inputs="{}", label="bulk_from_flows"})
+    on ok
+        if result.started
+            toast success ("Started run " + result.run_sid)
+        else
+            toast warning ("Not started: " + (size(result.errors) > 0 ? result.errors[0] : "error"))
+    on err: toast danger err.message
+
+action delete_flow(sid: string) = call hero_reflex.define.flow_remove(flow_sid=sid)
+    confirm "Delete this flow permanently?"
+    on ok
+        if selected_sid == sid
+            set selected_sid = ""
+            set source = ""
+        reload overview
+        toast warning "Flow deleted"
+    on err: toast danger err.message
+
+ReflexShell page="flows"
+    PageHead title="Flows" sub="Stored flows in Hero Reflex — create, import, check against live contracts, schedule, and run."
+        Row gap=2 align=center
+            Button "Import…" size=sm
+                on click: set import_open = true
+            Button "Refresh" size=sm
+                on click: reload overview
+
+    LoadError of=overview title="Could not load flows" method="hero_reflex.define.flow_overview" retry=true
+        on retry: reload overview
+
+    Row gap=2 align=end
+        TextInput value<=>new_flow_name placeholder="new_flow_name" mono=true width="240px"
+            on enter
+                if new_flow_name != ""
+                    create_flow()
+        Button "New Flow" size=sm tone=primary disabled=(new_flow_name == "" or create_flow.running)
+            on click: create_flow()
+        Spacer
+        Button "Open Scratch Pad" size=sm
+            on click: go edit
+
+    Table rows as f key=f.sid selected=selected_sid multi=true selection<=>checked_sids density="compact" narrow=0 page_size=18
+        on select
+            load_flow(sid=key, name=first_str(rows.filter(x, x.sid == key).map(x, x.name), key))
+        bulk
+            BulkAction "Check"
+                on run: check_one(sid=key)
+            BulkAction "Run" tone=primary
+                on run: run_one(sid=key)
+            BulkAction "Delete" tone=danger confirm="Delete the selected flow(s)?"
+                on run: delete_flow(sid=key)
+        Col "Flow" by=f.name
+            Column gap=0.5
+                Text f.name mono=true weight=medium
+                if f.title != ""
+                    Text f.title size=12 tone=mut
+        Col "Folder" by=(f.folder != "" ? f.folder : "—") filter=true width="115px"
+            Text (f.folder != "" ? f.folder : "—") tone=mut size=12
+        Col "Status" by=string(f.status) filter=true width="80px"
+            Badge string(f.status) tone=(f.status == "valid" ? "success" : (f.status == "invalid" ? "danger" : "warning"))
+        Col "Runs" by=f.runs align=right width="55px"
+            Text string(f.runs)
+        Col "" width="175px"
+            Row gap=1
+                Button "Edit" size=sm
+                    on click: go edit(sid=f.sid)
+                Button "Runs" size=sm
+                    on click: go runs(filter_flow=f.name)
+                MenuButton icon="more-horizontal" size="sm" title="More actions"
+                    menu
+                        MenuItem "Schedule"
+                            on click: go schedules(new_flow=f.name)
+                        MenuItem "Check"
+                            on click: check_one(sid=f.sid)
+                        MenuSeparator
+                        MenuItem "Delete" tone="danger"
+                            on click: delete_flow(sid=f.sid)
+        empty
+            EmptyState "No flows stored yet. Create one above or Ask Hero Reflex to compile one."
+
+    if selected_sid != ""
+        Card title=("Flow Preview · " + selected_name)
+            Column gap=3
+                Row gap=2 align=center wrap=true
+                    Button "Open in Editor" size=sm
+                        on click: go edit(sid=selected_sid)
+                    Button "Check" size=sm disabled=check_src.running
+                        on click: check_src()
+                    TextInput value<=>inputs_json placeholder="{}" label="Inputs JSON" mono=true grow=true
+                    Button "Run Flow" size=sm tone=primary disabled=run_selected.running
+                        on click: run_selected()
+                    CopyButton source label="Copy" size="sm"
+                    if check_msg != ""
+                        Badge check_msg tone=(check_ok ? "success" : "danger")
+                CodeEditor value<=>source lang="hflow" height="300px"
+
+    Modal title="Import Flow" open=import_open width=620
+        on close: set import_open = false
+        Column gap=3
+            Field label="Format"
+                Segmented value<=>import_fmt options=["hflow", "jsflow", "pyflow", "tomlflow"] labels=["hflow", "jsflow", "pyflow", "OTOML"]
+            Field label="Flow Source"
+                TextArea value<=>import_content rows=12 mono=true placeholder="Paste hflow, jsflow, pyflow, or OTOML…"
+        slot actions
+            Button "Cancel"
+                on click: set import_open = false
+            Button "Import Flow" tone=primary disabled=(import_content == "" or import_flow.running)
+                on click: import_flow()

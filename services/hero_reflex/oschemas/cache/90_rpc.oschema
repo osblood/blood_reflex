@@ -1,0 +1,11 @@
+# hero_reflex.cache — custom RPCs
+
+service CacheService {
+  version:     "0.1.0"
+  description: "Requests already turned into flows: explain a lookup, count hits, retire or clear entries."
+
+  cache_lookup(req: CacheLookupArgs) -> CacheLookup @readonly  # dry-run lookup
+  cache_stats(ns: str)               -> CacheStats @readonly
+  cache_retire(req: CacheRetireArgs) -> bool
+  cache_clear(ns: str)               -> u32          # default ns requires ns="default"; deletes entries+flows
+}

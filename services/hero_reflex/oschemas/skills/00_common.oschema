@@ -1,0 +1,28 @@
+# hero_reflex.skills — embedded and dynamically loaded skills for Coordinator context
+
+SkillSource = "embedded" | "disk" | "stored"
+
+SkillSummary = {
+  name:        str
+  category:    str
+  description: str
+  tags:        [str]
+  technology:  [str]
+  links:       [str]
+  purposes:    [str]
+  source:      SkillSource
+  origin_path: str             # "" for embedded
+}
+
+SkillDoc = {
+  name:        str
+  category:    str
+  description: str
+  tags:        [str]
+  technology:  [str]
+  links:       [str]
+  purposes:    [str]
+  body:        str             # Markdown body with !!include:<skill> expanded
+  source:      SkillSource
+  origin_path: str
+}

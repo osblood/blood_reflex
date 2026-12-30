@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "escalation_sweep"
+title  = "Sweep due escalations and advance unacked runs"
+line   = "Periodic escalation sweep run every 15-30 s by hero_reflex"

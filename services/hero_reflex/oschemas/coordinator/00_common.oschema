@@ -1,0 +1,48 @@
+# hero_reflex.coordinator — shared enums, fences, budgets and verdicts
+
+CoordMode = "plan" | "compile" | "run" | "show"
+
+CoordStrategy = "direct" | "static_dag" | "adaptive_waves" | "hybrid"
+
+CoordTier = "default" | "pro"
+
+CoordSessionStatus = "planning" | "compiling" | "running" | "verifying" | "awaiting_approval" | "done" | "partial" | "failed" | "cancelled"
+
+TaskStatus = "pending" | "compiling" | "compiled" | "running" | "succeeded" | "failed" | "skipped" | "revising"
+
+QualityAction = "pass" | "revise_step" | "replan" | "escalate_pro" | "fail"
+
+EscalationReason = "none" | "plan_invalid" | "compiler_exhausted" | "loop_stall" | "quality_low_confidence" | "quality_failed_after_revision" | "caller_override" | "high_risk_pre_escalate"
+
+CoordFences = {
+  persona:         str         # ""=auto
+  profile:         str         # ""=active
+  allow_mutating?: bool        # ?=true
+  allow_services?: [str]       # ?=any
+  allow_methods?:  [str]       # globs "<svc>/<dom>/<method>"; ?=any
+  acts_for?:       str         # caller identity
+}
+
+CoordBudgets = {
+  max_loop_iters:       u32    # 0=6
+  max_replans?:         u32    # ?=2; 0=no replan
+  max_substeps:         u32    # 0=16
+  max_decompose_depth?: u32    # ?=2; 0=no task split
+  max_parallel_compose: u32    # 0=4
+  max_parallel_exec:    u32    # 0=8
+  max_cost_usd:         f64    # 0=1.00
+  deadline_s:           u32    # 0=900
+}
+
+QualityVerdict = {
+  action:          QualityAction
+  ok:              bool
+  confidence:      f32         # 0.0..1.0
+  tier:            CoordTier
+  model:           str
+  summary:         str
+  failed_task_id:  str         # ""=none; target for revise_step
+  feedback:        str         # actionable fix instruction
+  criteria_met:    [str]
+  criteria_missed: [str]
+}

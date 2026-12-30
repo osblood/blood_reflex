@@ -1,0 +1,129 @@
+# Parts of the run inspector (views/runs.hview), as the Hero Reflex web UI
+# draws them in hero_reflex_ui views/runview.rs and views/inspect.rs:
+# a stored payload (Payload), the server logs of a run or a step
+# (ServerLogs) and the plan a run was checked against (PlanDetails).
+use hero_reflex.run
+use hero_reflex.check
+use hero_reflex.logging
+
+# One stored payload of a run (inputs, an output, the results): read with
+# run_payload when it is shown, as JSON; copied, or read full screen.
+component RunPayload(run_sid: string, ref: string, title: string = "payload")
+    state full: bool = False
+
+    # run_payload only reads (x-readonly): a query, read when shown.
+    query pq = hero_reflex.run.run_payload(req={run_sid=run_sid, ref=ref, offset=0, limit=262144})
+        when ref != ""
+
+    let text = pq.?value.?data.orValue("")
+    let bytes = pq.?value.?total_bytes.orValue(0)
+    let failed = pq.?error.?message.orValue("")
+
+    Column gap=1.5
+        Row gap=2 align=center
+            Text title size=11 tone=mut weight=medium
+            if bytes > 0
+                Size bytes
+            Spacer
+            CopyButton text label="Copy" size="sm" disabled=(text == "")
+            IconButton "expand" label="Full screen"
+                on click: set full = True
+        if failed != ""
+            Text failed tone=danger size=12
+        elif text == ""
+            Text "…" tone=mut
+        else
+            JsonView text open=1 height="320px"
+        Modal title=title open=full width=900
+            on close: set full = False
+            JsonView text open=2 height="70vh"
+            slot actions
+                CopyButton text label="Copy" size="sm"
+
+# The log lines every service wrote for a run (`flow:<run>`) or one step
+# (`flow:<run>:<step>`), oldest first, from hero_reflex's logging domain.
+component ServerLogs(flow_id: string, scope: string = "whole run", live: bool = false)
+    state level: hero_reflex/logging/LogLevel = "debug"
+
+    query logs = hero_reflex.logging.log_find(query={tags=["flow:" + flow_id], level_min=level, limit=200})
+        refresh every 3s
+
+    let entries = logs.?value.?entries.orValue([])
+    let lines = entries.sortBy(e, e.seq).map(e, {at=e.at, level=string(e.level), source=e.src, text=e.message})
+
+    Card title="Server logs"
+        Column gap=2
+            Text scope size=12 tone=mut
+            Row gap=1 align=center wrap=true
+                Button "all" size=sm tone=(level == "debug" ? "primary" : "neutral")
+                    on click: set level = "debug"
+                Button "info+" size=sm tone=(level == "info" ? "primary" : "neutral")
+                    on click: set level = "info"
+                Button "warn+" size=sm tone=(level == "warning" ? "primary" : "neutral")
+                    on click: set level = "warning"
+                Button "error+" size=sm tone=(level == "error" ? "primary" : "neutral")
+                    on click: set level = "error"
+                Spacer
+                if live
+                    Badge "live" tone="success"
+                Button "refresh" size=sm
+                    on click: reload logs
+            LoadError of=logs title="hero_logger unavailable" method="hero_reflex.logging.log_find"
+            if size(lines) == 0
+                Text (live ? "No server logs for this scope yet; new lines appear here as they are logged." : "No server logs recorded for this scope.") tone=mut size=13
+            else
+                LogView lines=lines height=260
+
+# What a run was checked against: the plan, its pinned contracts and its
+# compiled steps (check.plan_get), folded until asked for.
+component PlanDetails(plan_sid: string)
+    state open: bool = False
+
+    query plan = hero_reflex.check.plan_get(sid=plan_sid)
+        when open && plan_sid != ""
+
+
+    Disclosure "What was it checked against?" open<=>open
+        if plan_sid == ""
+            Text "This run has no stored plan." tone=mut size=13
+        else
+            match plan
+                loading
+                    Text ("loading plan " + plan_sid + "…") tone=mut size=13
+                err e
+                    LoadError of=plan title="Could not read the plan" method="hero_reflex.check.plan_get" retry=true
+                        on retry: reload plan
+                ok pv
+                    Column gap=2
+                        Text "Every call is pinned to the exact contract (schema hash) the catalog held when it was checked. If a service changes that contract, the run refuses to start instead of sending a wrong request." tone=mut size=13
+                        KeyValue [["plan", plan_sid + " · " + pv.plan_hash], ["flow", pv.flow_name + " rev " + string(pv.flow_revision)], ["catalog state", pv.catalog_hash], ["checker", "compiler " + pv.compiler_version + " · CEL " + pv.cel_version + " · DSL " + pv.dsl_version], ["claims needed", size(pv.capabilities) == 0 ? "none" : pv.capabilities.join(", ")]]
+                        Text "pinned contracts" size=11 tone=mut weight=medium
+                        Table pv.pinned as m key=(m.method_id + m.node) search=false page_size=0 narrow=0
+                            Col "method"
+                                Text m.method_id mono=true size=12
+                            Col "node"
+                                Text m.node size=12
+                            Col "schema hash"
+                                Text m.schema_hash mono=true size=12
+                        Text "compiled steps" size=11 tone=mut weight=medium
+                        Table pv.nodes as n key=n.step_id search=false page_size=0 narrow=0
+                            Col "step"
+                                Text n.step_id mono=true size=12
+                            Col "kind"
+                                Text string(n.kind) size=12
+                            Col "method"
+                                Text n.method_id mono=true size=12
+                            Col "after"
+                                Text n.depends_on.join(", ") size=12
+                            Col "attempts" align=right
+                                Text string(n.max_attempts) size=12
+                            Col "timeout" align=right
+                                Text (n.timeout_ms > 0 ? string(n.timeout_ms) + " ms" : "default") size=12
+                            Col "changes state"
+                                Text (n.mutating ? "yes" : "no") size=12
+                        if size(pv.warnings) > 0
+                            Text "warnings" size=11 tone=mut weight=medium
+                            for i, w in pv.warnings key i max 100
+                                Text (w.step + ": " + w.message) size=12 tone=warn
+                        Disclosure "plan document (what the executor runs)"
+                            Code pv.document lang="json" wrap=true

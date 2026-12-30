@@ -1,0 +1,263 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "research"
+summary = "Discover RPC capabilities across nodes, services and domains, read from hero_router."
+source_hash = "sha256:4265d5f832ac927646d784f6eea24ea8ce6cfcac7068fdab0f1acf465f968f59"
+
+purposes = [
+  "Browse the catalog tree from the root node",
+  "Export policy overlays to a directory",
+  "Load a corpus into the research catalog",
+  "Apply the corpus changes to the research domain",
+  "How many domains does the hero_proc service have?",
+  "Find a service in the catalog that handles user registration",
+  "Does any policy overlay apply to the job processing methods",
+  "The domain index is not built yet",
+  "Knowledge graph edges are missing between services",
+  "Catalog search returned no methods for my query",
+  "See all RPC methods grouped by domain",
+  "I need to find the right domain for a sentence about resetting passwords",
+  "Show me the list of all domains available in the research catalog",
+  "I need an overview of all methods across every domain",
+  "Dump overlay configs to /tmp/backup",
+  "Reindex domain embeddings",
+  "Show the catalog tree for the jobs domain on node alpha",
+  "Retrieve the knowledge edge connecting the list and create methods in the jobs domain",
+  "Check if domain index is up to date before deployment",
+  "Sync knowledge graph in CI after schema changes",
+]
+
+[[method]]
+name    = "policy_overlay_get"
+summary = "Load a single `PolicyOverlay` by SmartID"
+purposes = [
+  "Load the overlay with sid abc123",
+  "Fetch the overlay that applies to the job listing method",
+  "I cannot find the overlay with sid 12345 that I created last week",
+  "Retrieve the policy overlay that targets the batch processing method",
+  "Need to get the overlay that was applied to the job listing method",
+]
+
+[[method]]
+name    = "policy_overlay_set"
+summary = "Create or update a `PolicyOverlay` (upsert)"
+purposes = [
+  "Set a new policy overlay for the job execution method with a custom timeout",
+  "Update the overlay that controls the job listing method",
+  "I want to set an overlay for the job execution method with a timeout of 5000ms",
+  "Configure a retry policy via an overlay for the batch processing method",
+  "Upsert an overlay for the list method in the jobs domain",
+]
+
+[[method]]
+name    = "policy_overlay_delete"
+summary = "Delete a `PolicyOverlay` by SmartID"
+purposes = [
+  "Delete the policy overlay with sid abc123",
+  "How do I remove an overlay?",
+  "How do I get rid of the overlay for the job listing method",
+  "I need to delete the overlay that is no longer needed for the job processing method",
+  "Remove overlay sid xyz789 from the system",
+]
+
+[[method]]
+name    = "policy_overlay_list"
+summary = "Return an **array of strings, each a `PolicyOverlay` SmartID (sid)**"
+purposes = [
+  "Give me the SIDs of every policy overlay stored",
+  "What overlays exist in the system?",
+  "I see no overlays when I call list",
+  "Show the complete list of overlay SIDs",
+  "Show me every policy overlay that is stored in the system",
+]
+
+[[method]]
+name    = "policy_overlay_list_full"
+summary = "Return every `PolicyOverlay` **fully hydrated** (the whole object each)"
+purposes = [
+  "Return the full details of all overlays",
+  "Can I get every overlay object in one call?",
+  "The request for all overlay objects returned nothing",
+  "Want the complete overlay collection",
+  "Dump all overlay objects to inspect them",
+]
+
+[[method]]
+name    = "policy_overlay_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "Check if there is a policy overlay with sid 99999",
+  "Is there an overlay that targets the job creation method",
+  "The existence check returned false for pattern job_*",
+  "Check if any policy overlay is registered for the job execution domain",
+  "Test overlay existence for pattern job_*",
+]
+
+[[method]]
+name    = "policy_overlay_find"
+summary = "Filter `PolicyOverlay` rows by field value"
+purposes = [
+  "Find overlays matching pattern job_*",
+  "I need overlays that have a priority higher than 3 for the billing domain",
+  "The filter returned no matching overlays",
+  "Which overlays are configured for the billing domain",
+  "Retrieve overlays that are set to read-only effect",
+]
+
+[[method]]
+name    = "policy_overlay_page"
+summary = "One WINDOW of `PolicyOverlay` SmartIDs"
+purposes = [
+  "Retrieve page one of overlay identifiers with the default limit",
+  "List overlay identifiers with the highest priority first",
+  "The overlay page shows fewer results than I expected for the given limit",
+  "I want to walk through the overlay identifiers in order",
+  "Fetch the next batch of overlay identifiers starting from offset 100",
+]
+
+[[method]]
+name    = "policy_overlay_page_full"
+summary = "One WINDOW of `PolicyOverlay` rows, hydrated"
+purposes = [
+  "Load the first page of full overlays",
+  "Can I see the second page of hydrated overlays?",
+  "The request for a page of full overlay objects took too long and failed",
+  "Load a window of complete overlay objects with the next offset",
+  "Fetch the third window of hydrated overlay objects with a limit of 150",
+]
+
+[[method]]
+name    = "catalog_tree"
+summary = '""=nodes, "local"=services, etc'
+purposes = [
+  "Display the catalog tree starting from the root level",
+  "The catalog tree shows duplicate entries under the services node",
+  "Navigate the catalog hierarchy from the top level",
+  "How many services are listed under the local node in the catalog tree?",
+]
+
+[[method]]
+name    = "catalog_search"
+summary = ""
+purposes = [
+  "Search the catalog for methods about user login",
+  "Which catalog method handles password reset?",
+  "My catalog search for user deletion methods yielded zero results",
+  "Find a catalog method that can generate new order records",
+  "I need a catalog method to archive old records",
+]
+
+[[method]]
+name    = "catalog_describe"
+summary = ""
+purposes = [
+  "Describe the method for registering a new user in the authentication domain",
+  "List the possible error codes for the job creation method",
+]
+
+[[method]]
+name    = "domain_candidates"
+summary = "Every domain that may fit a sentence"
+purposes = [
+  "Which domains are capable of processing a password change request",
+  "Which domain can handle a request to reset a user password",
+  "I asked about cancelling an invoice but got no domain suggestions",
+  "I want domains that can handle bulk deletion",
+  "Suggest domains that can process a request to cancel an order",
+]
+
+[[method]]
+name    = "domain_index_status"
+summary = ""
+purposes = [
+  "Check the status of the domain index",
+  "Is the domain index built?",
+  "The domain index building process reported errors during the last attempt",
+  "Has the domain search index finished building",
+  "What is the health of the domain embedding index",
+]
+
+[[method]]
+name    = "domain_index_sync"
+summary = "Reread the sentences now, embed new ones in the background"
+purposes = [
+  "Sync the domain index now",
+  "When was the domain index last synced?",
+  "Domain index is stale and needs a refresh",
+  "Force a refresh of the domain embeddings now",
+  "Update the domain search index with the latest sentences",
+]
+
+[[method]]
+name    = "knowledge_graph"
+summary = "Method_ids=[] returns all"
+purposes = [
+  "Show the knowledge connections for the job listing method",
+  "List all knowledge edges that originate from the job creation method",
+  "Show knowledge edges with probability above 0.8",
+  "I want to understand how the method for listing jobs relates to the method for creating jobs",
+  "Fetch knowledge edges for the billing domain",
+]
+
+[[method]]
+name    = "knowledge_sync"
+summary = ""
+purposes = [
+  "Rebuild the knowledge graph from scratch",
+  "Did the knowledge sync drop any edges",
+  "The knowledge sync failed with errors",
+  "Start a full knowledge edge rebuild",
+  "Recompute the entire knowledge edge set",
+]
+
+[[method]]
+name    = "knowledge_links"
+summary = "Resumable"
+purposes = [
+  "How many batches did the last link scan run",
+  "What links were proposed in the last scan?",
+  "Run a link scan for the payment domain",
+  "Limit the next link scan to 5 batches",
+  "Check the cost of the last link scan",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "Archive the overlay policies to a directory",
+  "Dump all policy overlays to a file",
+  "The overlay backup stopped because of a permission error",
+  "Backup the overlay policies to a directory",
+  "Make a copy of the overlay policies to a folder",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "Import the overlay definitions from a directory into the research store",
+  "How do I import overlays from a folder",
+  "Bring in the overlay definitions from a backup directory",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "Make the research domain match the source folder",
+  "Will the domain update remove any overlays that I added manually",
+  "The domain update removed custom overlays that were not in the source",
+  "Synchronize the research domain with the contents of a source folder",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "Show me what the update would remove",
+  "I want to see the difference before I update",
+  "Check what the update will do without making changes",
+]

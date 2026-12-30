@@ -1,0 +1,13 @@
+# hero_logger.eventmgt — Watch entity
+
+# Watch [rootobject]
+Watch = {
+  name:       str @nonblank @unique @index  # dotted watch name
+  owner:      str @index
+  src:        str @index                    # dotted prefix; ""=all
+  kinds:      [EventKind]                   # []=all
+  severities: [EventSeverity]               # []=all
+  states:     [EventState]                  # []=all
+  log_level?: logging:LogLevel              # min log level to stream; ?=events only
+  ctx:        u32 @index                    # tenant ctx; 0=system
+}

@@ -1,0 +1,216 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "cache"
+summary = "Requests already turned into flows: explain a lookup, count hits, retire or clear entries."
+source_hash = "sha256:84d3748e512f5b190d595dabfc5fa42cc38a99d6324cbe9dc65165b72fe5a656"
+
+purposes = [
+  "Show me the cache statistics",
+  "Clear all entries from the default namespace",
+  "Plan what would change if I apply the corpus to the cache",
+  "Export the entire cache corpus to a directory",
+  "How many cache entries are active right now",
+  "Retrieve the cache entries that have been marked as suspect",
+  "Which cache entries have the highest hit count",
+  "Check which cache entries would be added by applying the corpus",
+  "Fetch the cache entries with the lowest hit count",
+  "Preview which cache entries will be deactivated when syncing with the corpus",
+  "Apply the corpus to sync the cache with the backup",
+  "Restore the cache from the backup directory",
+  "What changes would syncing with the corpus make to the cache",
+  "How can I view the cache entries that store learned flows",
+  "Which cache entries would be deleted when I sync with the corpus",
+  "Preview which cache entries the corpus sync would deactivate",
+  "Show me which cache entries in production namespace would be marked inactive by the sync",
+  "Preview which hero_indexer cache entries the corpus sync would remove",
+  "Export cache to /backups/cache/2025-01-01",
+  "Import the cache from the corpus directory",
+]
+
+[[method]]
+name    = "cache_entry_get"
+summary = "Load a single `CacheEntry` by SmartID"
+purposes = [
+  "Get the cache entry with sid abc123",
+  "I need to inspect the flow stored in cache entry abc123",
+  "Cache entry abc123 seems to have a bad flow",
+  "Retrieve the cache entry with sid abc123",
+  "Pull the cache entry abc123 from storage",
+]
+
+[[method]]
+name    = "cache_entry_set"
+summary = "Create or update a `CacheEntry` (upsert)"
+purposes = [
+  "Save this cache entry to the store",
+  "How do I create a new cache entry for a request",
+  "The cache entry I saved earlier is not being found",
+  "I want to update the flow of an existing cache entry",
+  "Create a cache entry that maps a request to a flow",
+]
+
+[[method]]
+name    = "cache_entry_delete"
+summary = "Delete a `CacheEntry` by SmartID"
+purposes = [
+  "Delete the cache entry with sid abc123",
+  "Can I remove a cache entry permanently",
+  "The cache entry sid abc123 is no longer needed",
+  "I want to erase a specific cached flow from the system",
+  "Remove cache entry abc123 from the namespace",
+]
+
+[[method]]
+name    = "cache_entry_list"
+summary = "Return an **array of strings, each a `CacheEntry` SmartID (sid)**"
+purposes = [
+  "List all cache entry sids",
+  "I need the sid of every cache entry for an audit",
+  "The sids of all cache entries are required for the script",
+  "Provide the sids of all cache entries",
+  "Get the sids of all cache entries for batch processing",
+]
+
+[[method]]
+name    = "cache_entry_list_full"
+summary = "Return every `CacheEntry` **fully hydrated** (the whole object each)"
+purposes = [
+  "Fetch all cache entries with full details",
+  "Can I get the complete list of all cached flows",
+  "The cache is huge and I need to analyze every entry",
+  "Load every cache entry into memory for analysis",
+  "Retrieve all cache entries for a full export",
+]
+
+[[method]]
+name    = "cache_entry_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "Check if cache entry sid abc123 exists",
+  "Does a cache entry with sid abc123 exist",
+  "The cache entry sid abc123 might have been deleted",
+  "I need to verify a cache entry is still present before using it",
+  "Test existence of cache entry abc123 before lookup",
+]
+
+[[method]]
+name    = "cache_entry_find"
+summary = "Filter `CacheEntry` rows by field value"
+purposes = [
+  "Find cache entries with status suspect",
+  "How do I search for cache entries by namespace",
+  "Search for cache entries related to application deployment",
+  "I want to get all cache entries in namespace billing",
+  "Locate cache entries where the request begins with deploy",
+]
+
+[[method]]
+name    = "cache_entry_page"
+summary = "One WINDOW of `CacheEntry` SmartIDs"
+purposes = [
+  "Page through cache entry sids with limit 50",
+  "How can I get the next batch of cache entry sids",
+  "I need to iterate over cache entry sids in chunks",
+  "Walk through all cache entry sids one page at a time",
+  "Get page of 100 cache entry sids starting from offset 200",
+]
+
+[[method]]
+name    = "cache_entry_page_full"
+summary = "One WINDOW of `CacheEntry` rows, hydrated"
+purposes = [
+  "Fetch a page of cache entries with full data",
+  "Can I get a paginated list of complete cache entries",
+  "Loading all cache entries at once is too slow",
+  "I need to browse cache entries in chunks with all details",
+  "Get the next 50 complete cache entries from the list",
+]
+
+[[method]]
+name    = "cache_lookup"
+summary = "Dry-run lookup"
+purposes = [
+  "Dry-run a cache lookup for a request",
+  "How would the cache respond to this question",
+  "The cache lookup is not finding the right flow",
+  "I want to see what the cache would return for this request",
+  "Test cache lookup with request 'restart hero_db' in namespace test",
+]
+
+[[method]]
+name    = "cache_stats"
+summary = ""
+purposes = [
+  "Show cache statistics for namespace default",
+  "What is the hit rate of the cache",
+  "The cache stats show a low hit count",
+  "Get cache stats for namespace production",
+]
+
+[[method]]
+name    = "cache_retire"
+summary = ""
+purposes = [
+  "Retire the cache entry with sid abc123",
+  "How do I mark a cache entry as retired",
+  "A cache entry is returning wrong flows and should be retired",
+  "Deactivate a cache entry that is causing problems",
+  "Change the status of cache entry abc123 to inactive",
+]
+
+[[method]]
+name    = "cache_clear"
+summary = 'Default ns requires ns="default"'
+purposes = [
+  "Clear the cache namespace default",
+  "How do I remove all entries from a cache namespace",
+  "The cache namespace 'test' has too many stale entries",
+  "Remove all entries from the cache for a fresh start",
+  "Delete all cache entries in namespace 'billing'",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "Save the entire cache corpus to /tmp/cache",
+  "How do I back up the cache corpus",
+  "The cache corpus needs to be saved for migration",
+  "Dump the cache corpus to /tmp",
+  "Backup cache entries to directory /backups",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "Load the cache from the corpus at /corpus/cache",
+  "How can I restore the cache from a saved corpus",
+  "I need to populate the cache from the corpus after migration",
+  "Fill the cache with entries from the corpus",
+  "Import the cache entries from /corpus/cache",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "Synchronize the cache with the corpus at /corpus",
+  "Run the corpus sync to update the cache",
+  "The cache entries are out of sync with the corpus, I need to update them",
+  "I want to update the cache to match the corpus without full reload",
+  "Make the cache identical to the corpus at /corpus/cache",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "What would the corpus sync change in the cache",
+  "How do I preview changes before applying a cache corpus",
+  "Show me what cache entries will be deleted if I sync with the corpus",
+  "I want to see the diff between the cache and the corpus",
+  "Preview apply of cache corpus from /corpus/cache",
+]

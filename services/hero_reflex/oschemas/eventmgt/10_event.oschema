@@ -1,0 +1,25 @@
+# hero_logger.eventmgt — Event entity
+
+# Event [rootobject]
+Event = {
+  fingerprint:   str @nonblank @index  # folding key: caller or hash(kind, src, title)
+  kind:          EventKind @index      # first occurrence kind
+  severity:      EventSeverity @index  # escalates to highest seen
+  state:         EventState @index
+  src:           str @nonblank @index  # dotted source
+  node:          str @index            # ""=local
+  ctx:           u32 @index            # tenant ctx; 0=system
+  title:         str @nonblank
+  last_message:  str
+  dict:          {str: str}            # merged/latest attributes
+  tags:          [str] @index          # "key:value"
+  first_at:      otime
+  last_at:       otime
+  count:         u64                   # folded occurrences
+  first_seq:     u64                   # global seq
+  last_seq:      u64                   # global seq
+  owner:         str @index            # ""=unowned
+  resolved_by:   str                   # actor | "recovery:<seq>" | "watchdog:<name>"; ""=unresolved
+  watchdog_sid?: str
+  notes:         [EventNote]
+}

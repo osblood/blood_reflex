@@ -1,0 +1,572 @@
+# Profiles: how hero_reflex runs its AI work, step by step (ai_profile).
+# Left every profile, the active one marked; right the editor of the one
+# picked: its toolbar, description and the Steps / Resolved / TOML tabs.
+# The web UI's Profiles screen (hero_reflex_ui views/profiles.rs): the Steps
+# tab is an editor, as on the web. Each row's models are a failover chain
+# (add, remove, move earlier), its numbers and choices are fields; ▸ opens a
+# step's description, merge, top_p and verify checks. Every edit stays in a
+# draft until Save, which writes the whole profile with ai_profile_set.
+view profiles "AI Profiles"
+
+import "widgets/shell"
+import "widgets/admin_parts"
+import "widgets/profile_parts"
+
+use hero_reflex.ai_profile
+use hero_router.aimodels
+
+# Every step, in pipeline order.
+let steps_def = [
+    {k="intent", label="Intent", what="Cut the request into parts and pick service + domains."},
+    {k="draft", label="Draft", what="Write the flow from the chosen domains' interfaces."},
+    {k="fix", label="Fix", what="Repair a draft from the checker's errors, same conversation."},
+    {k="escalate", label="Escalate", what="A fresh draft by a stronger setup when draft + fix were refused."},
+    {k="escalate_last", label="Escalate (last)", what="The last escalation."},
+    {k="verify", label="Verify", what="Judge a flow and its outcome against the expected outcome."},
+    {k="visualize", label="Visualize", what="Write the page template that shows a run's output."},
+    {k="links", label="Links", what="Map links / split a request."},
+    {k="intent_gen", label="Intent sentences", what="Write intent sentences for a module / domain / method."},
+    {k="cache", label="Ask cache", what="Split a request into task and arguments; fill a cached task's arguments."}
+]
+let step_keys = steps_def.map(s, s.k)
+# The rows of the steps grid: the defaults, then every step.
+let grid_def = [{k="defaults", label="Defaults", what="What a step leaves empty."}] + steps_def
+
+state sel: string = ""
+state tab: string = "steps"
+state creating: bool = False
+state new_name: string = ""
+state renaming: bool = False
+state rename_to: string = ""
+state desc_edit: string = ""
+state desc_touched: bool = False
+state toml_edit: string = ""
+state toml_touched: bool = False
+# The steps being edited (the draft), once something was changed; the step
+# opened with ▸.
+state ed: [{k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}] = []
+state ed_on: bool = False
+state open_step: string = ""
+
+query list_q = hero_reflex.ai_profile.ai_profile_list()
+# What hero_router can call: its aliases and models, offered by every chain's ⌄.
+query aliases_q = hero_router.aimodels.ai_alias_list_full()
+query models_q = hero_router.aimodels.ai_model_list_full()
+
+let rows = list_q.?value.orValue([])
+let cur = sel != "" ? sel : rows.filter(r, r.active).map(r, r.name).first().orValue("")
+let info = rows.filter(r, r.name == cur)
+let cur_active = info.exists(r, r.active)
+let cur_premade = info.exists(r, r.premade)
+let cur_modified = info.exists(r, r.modified)
+let cur_path = info.map(r, r.path).first().orValue("")
+let cur_error = info.map(r, r.error).first().orValue("")
+
+query prof_q = hero_reflex.ai_profile.ai_profile_get(name=cur)
+    when cur != ""
+
+# What the server calls for each step of the picked profile now.
+query resolved_q = hero_reflex.ai_profile.ai_profile_steps(name=cur)
+    when cur != "" and tab == "resolved"
+let resolved = resolved_q.?value.orValue([])
+
+# The active profile, whose defaults a new profile starts from.
+query active_q = hero_reflex.ai_profile.ai_profile_get(name="")
+    when creating
+
+# The premade TOML of the picked profile, for Reset to premade.
+query premade_q = hero_reflex.ai_profile.ai_profile_default_toml(name=cur)
+    when cur != "" and cur_premade and cur_modified
+
+query toml_q = hero_reflex.ai_profile.ai_profile_toml_get(name=cur)
+    when cur != "" and tab == "toml"
+
+let prof_desc = prof_q.?value.?description.orValue("")
+let desc_shown = desc_touched ? desc_edit : prof_desc
+let desc_dirty = desc_touched and desc_edit != prof_desc
+let toml_orig = toml_q.?value.orValue("")
+let toml_shown = toml_touched ? toml_edit : toml_orig
+
+# A whole number as text, "" where the profile leaves it unset.
+fn ostr(i: int) -> string = i < 0 ? "" : string(i)
+# 0.0 as "0", 0.7 as "0.7", as the web shows a number.
+fn fmtd(x: double) -> string = double(int(x)) == x ? string(int(x)) : string(x)
+
+# The closed word lists of the contract, typed: a picked word becomes the
+# enum value the profile stores.
+let th_words: [hero_reflex/ai_profile/AiThinking] = ["off", "low", "medium", "high"]
+let mg_words: [hero_reflex/ai_profile/AiPassMerge] = ["first", "vote", "union", "best"]
+let vk_words: [hero_reflex/ai_profile/AiVerifyKind] = ["checker", "model", "run"]
+let ac_words: [hero_reflex/ai_profile/AiVerifyAccept] = ["majority", "all", "any"]
+let of_words: [hero_reflex/ai_profile/AiVerifyFail] = ["retry", "escalate", "fail", "warn"]
+let st_words: [hero_reflex/ai_profile/AiStepName] = ["intent", "draft", "fix", "escalate", "escalate_last", "verify", "visualize", "links", "intent_gen", "cache"]
+
+fn okint(s: string) -> bool = s == "" or s.matches('^[0-9]+$')
+fn okdec(s: string) -> bool = s == "" or s.matches('^[0-9]*[.]?[0-9]+$')
+fn num(s: string) -> string = s.startsWith(".") ? "0" + s : s
+
+# One grid row from the profile: the step's own values as text, "" = unset
+# (it inherits); its own verify checks (`vset` false = inherit).
+fn er(k: string, set: bool, desc: string, p: hero_reflex/ai_profile/AiStepParams) -> {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]} = {
+    k = k, set = set, desc = desc,
+    models = p.?models.orValue([]),
+    passes = ostr(p.?passes.orValue(-1)),
+    rounds = ostr(p.?rounds.orValue(-1)),
+    thinking = p.?thinking.hasValue() ? string(p.?thinking.orValue("off")) : "",
+    temp = p.?temperature.hasValue() ? fmtd(p.?temperature.orValue(0.0)) : "",
+    max_tok = ostr(p.?max_tokens.orValue(-1)),
+    json = p.?json.hasValue() ? (p.?json.orValue(False) ? "yes" : "no") : "",
+    timeout = ostr(p.?timeout_s.orValue(-1)),
+    merge = p.?merge.hasValue() ? string(p.?merge.orValue("first")) : "",
+    top_p = p.?top_p.hasValue() ? fmtd(p.?top_p.orValue(0.0)) : "",
+    vset = p.?verify.hasValue(),
+    verify = p.?verify.orValue([])
+}
+# A step that runs on the defaults.
+fn blank(k: string) -> {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]} = {k=k, set=False, desc="", models=[], passes="", rounds="", thinking="", temp="", max_tok="", json="", timeout="", merge="", top_p="", vset=False, verify=[]}
+# A row with one text field changed ("set" = "1" gives the step its own settings).
+fn upd(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, f: string, v: string) -> {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]} = {
+    k = r.k, set = f == "set" ? v == "1" : r.set, desc = f == "desc" ? v : r.desc, models = r.models,
+    passes = f == "passes" ? v : r.passes, rounds = f == "rounds" ? v : r.rounds,
+    thinking = f == "thinking" ? v : r.thinking, temp = f == "temp" ? v : r.temp,
+    max_tok = f == "max_tok" ? v : r.max_tok, json = f == "json" ? v : r.json,
+    timeout = f == "timeout" ? v : r.timeout, merge = f == "merge" ? v : r.merge,
+    top_p = f == "top_p" ? v : r.top_p, vset = r.vset, verify = r.verify
+}
+# A row with a new model chain.
+fn updm(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, m: [string]) -> {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]} = {k=r.k, set=r.set, desc=r.desc, models=m, passes=r.passes, rounds=r.rounds, thinking=r.thinking, temp=r.temp, max_tok=r.max_tok, json=r.json, timeout=r.timeout, merge=r.merge, top_p=r.top_p, vset=r.vset, verify=r.verify}
+# A row with its own verify checks (`on` false = inherit them again).
+fn updv(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, on: bool, v: [hero_reflex/ai_profile/AiVerify]) -> {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]} = {k=r.k, set=r.set, desc=r.desc, models=r.models, passes=r.passes, rounds=r.rounds, thinking=r.thinking, temp=r.temp, max_tok=r.max_tok, json=r.json, timeout=r.timeout, merge=r.merge, top_p=r.top_p, vset=on, verify=(on ? v : [])}
+# One verify check with one field changed: `s` the text or word, `m` a model chain.
+fn vupd(v: hero_reflex/ai_profile/AiVerify, f: string, s: string, m: [string], vk: [hero_reflex/ai_profile/AiVerifyKind], ac: [hero_reflex/ai_profile/AiVerifyAccept], of: [hero_reflex/ai_profile/AiVerifyFail], th: [hero_reflex/ai_profile/AiThinking], st: [hero_reflex/ai_profile/AiStepName]) -> hero_reflex/ai_profile/AiVerify = {
+    name = f == "name" ? s : v.name,
+    kind = f == "kind" ? vk.filter(x, string(x) == s).first().orValue(v.kind) : v.kind,
+    accept = f == "accept" ? ac.filter(x, string(x) == s).first() : v.?accept,
+    escalate_to = f == "escalate_to" ? st.filter(x, string(x) == s).first() : v.?escalate_to,
+    max_tokens = v.?max_tokens,
+    models = f == "models" ? [m].filter(x, size(x) > 0).first() : v.?models,
+    on_fail = f == "on_fail" ? of.filter(x, string(x) == s).first() : v.?on_fail,
+    passes = f == "passes" ? [s].filter(x, x != "" and okint(x)).map(x, int(x)).first() : v.?passes,
+    prompt = f == "prompt" ? [s].filter(x, x.trim() != "").first() : v.?prompt,
+    temperature = v.?temperature,
+    thinking = f == "thinking" ? th.filter(x, string(x) == s).first() : v.?thinking
+}
+fn getf(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, f: string) -> string = f == "passes" ? r.passes : f == "rounds" ? r.rounds : f == "thinking" ? r.thinking : f == "temp" ? r.temp : f == "max_tok" ? r.max_tok : f == "json" ? r.json : f == "timeout" ? r.timeout : f == "merge" ? r.merge : f == "top_p" ? r.top_p : ""
+# The built-in value of a field, shown when nothing sets it.
+fn bi(k: string, f: string) -> string = (k == "draft" and f == "rounds") ? "3" : ((k == "intent" or k == "cache") and f == "json") ? "yes" : f == "passes" ? "1" : f == "rounds" ? "0" : f == "thinking" ? "off" : f == "temp" ? "0" : f == "max_tok" ? "4096" : f == "json" ? "no" : f == "timeout" ? "300" : f == "merge" ? "first" : f == "top_p" ? "provider default" : ""
+# What an empty field of step `k` inherits: the defaults row `d`, then the built-in.
+fn ph(d: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, k: string, f: string) -> string = k == "defaults" ? bi(k, f) : (getf(d, f) != "" ? getf(d, f) : bi(k, f))
+fn rok(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}) -> bool = okint(r.passes) and okint(r.rounds) and okint(r.max_tok) and okint(r.timeout) and okdec(r.temp) and okdec(r.top_p)
+# A row as the AiStepParams it saves: only the fields it sets.
+fn tp(r: {k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}, th: [hero_reflex/ai_profile/AiThinking], mg: [hero_reflex/ai_profile/AiPassMerge]) -> hero_reflex/ai_profile/AiStepParams = {
+    models = [r.models].filter(x, size(x) > 0).first(),
+    passes = [r.passes].filter(x, x != "" and okint(x)).map(x, int(x)).first(),
+    rounds = [r.rounds].filter(x, x != "" and okint(x)).map(x, int(x)).first(),
+    thinking = th.filter(x, string(x) == r.thinking).first(),
+    temperature = [r.temp].filter(x, x != "" and okdec(x)).map(x, double(num(x))).first(),
+    max_tokens = [r.max_tok].filter(x, x != "" and okint(x)).map(x, int(x)).first(),
+    json = [r.json].filter(x, x != "").map(x, x == "yes").first(),
+    timeout_s = [r.timeout].filter(x, x != "" and okint(x)).map(x, int(x)).first(),
+    merge = mg.filter(x, string(x) == r.merge).first(),
+    top_p = [r.top_p].filter(x, x != "" and okdec(x)).map(x, double(num(x))).first(),
+    verify = [r.verify].filter(x, r.vset).first()
+}
+
+let prof_steps = prof_q.?value.?steps.orValue([])
+# The profile as the server has it, as grid rows.
+let base_rows = [er("defaults", True, "", prof_q.?value.?defaults.orValue({}))] + steps_def.map(s, prof_steps.filter(x, string(x.step) == s.k).map(x, er(s.k, True, x.description, x.params)).first().orValue(blank(s.k)))
+# The rows shown: the draft once edited, else the saved profile.
+let ed_rows = ed_on ? ed : base_rows
+let drow = ed_rows.filter(r, r.k == "defaults").first().orValue(blank("defaults"))
+# Steps this screen does not list (coordinator, coordinator_pro) are kept as they are.
+let extra_steps = prof_steps.filter(x, not (string(x.step) in step_keys))
+let steps_dirty = ed_on and ed != base_rows
+let dirty = desc_dirty or steps_dirty
+let bad_rows = ed_rows.filter(r, not rok(r)).map(r, grid_def.filter(g, g.k == r.k).map(g, g.label).first().orValue(r.k))
+# Every model name used in the profile: what a chain's ⌄ offers first.
+let known = ed_rows.map(r, r.models + r.verify.map(v, v.?models.orValue([])).flatten()).flatten().distinct()
+# hero_router's aliases, then its models ([] while they load: no name is marked unknown then).
+let router_names = (aliases_q.?value.orValue([]).map(a, a.name) + models_q.?value.orValue([]).map(m, m.name)).distinct()
+# The draft as the AiProfile Save writes.
+let draft_steps = ed_rows.filter(r, r.k != "defaults" and r.set).map(r, st_words.filter(x, string(x) == r.k).map(x, {step=x, description=r.desc, params=tp(r, th_words, mg_words)})).flatten() + extra_steps
+let draft: hero_reflex/ai_profile/AiProfile = {name=cur, description=desc_shown, defaults=tp(drow, th_words, mg_words), steps=draft_steps}
+let can_save = prof_q.?value.hasValue() and size(bad_rows) == 0
+
+fn what_of(k: string) -> string = k == "intent" ? "Cut the request into parts and pick service + domains." : k == "draft" ? "Write the flow from the chosen domains' interfaces." : k == "fix" ? "Repair a draft from the checker's errors, same conversation." : k == "escalate" ? "A fresh draft by a stronger setup when draft + fix were refused." : k == "escalate_last" ? "The last escalation." : k == "verify" ? "Judge a flow and its outcome against the expected outcome." : k == "visualize" ? "Write the page template that shows a run's output." : k == "links" ? "Map links / split a request." : k == "intent_gen" ? "Write intent sentences for a module / domain / method." : k == "cache" ? "Split a request into task and arguments; fill a cached task's arguments." : k == "defaults" ? "What a step leaves empty." : ""
+fn step_label(k: string) -> string = k == "defaults" ? "Defaults" : k == "intent" ? "Intent" : k == "draft" ? "Draft" : k == "fix" ? "Fix" : k == "escalate" ? "Escalate" : k == "escalate_last" ? "Escalate (last)" : k == "verify" ? "Verify" : k == "visualize" ? "Visualize" : k == "links" ? "Links" : k == "intent_gen" ? "Intent sentences" : k == "cache" ? "Ask cache" : k
+
+# Edits to the draft.
+action edit_f(k: string, f: string, v: string) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? upd(x, f, v) : x)
+        set ed_on = True
+
+action edit_m(k: string, m: [string]) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? updm(x, m) : x)
+        set ed_on = True
+
+# Give a step its own settings, or send it back to the defaults.
+action own_step(k: string, on: bool) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? (on ? upd(x, "set", "1") : blank(k)) : x)
+        set ed_on = True
+        if not on and open_step == k: set open_step = ""
+
+# A step's verify checks: add one, inherit them, change or remove check `i`.
+action verify_add(k: string) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify + vk_words.filter(w, string(w) == "checker").map(w, {name="check" + string(size(x.verify) + 1), kind=w})) : x)
+        set ed_on = True
+
+action verify_inherit(k: string) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? updv(x, False, []) : x)
+        set ed_on = True
+
+action verify_set(k: string, i: int, f: string, s: string, m: [string]) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify.slice(0, i) + x.verify.slice(i, i + 1).map(v, vupd(v, f, s, m, vk_words, ac_words, of_words, th_words, st_words)) + x.verify.slice(i + 1, size(x.verify))) : x)
+        set ed_on = True
+
+action verify_remove(k: string, i: int) = local
+    do
+        set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify.slice(0, i) + x.verify.slice(i + 1, size(x.verify))) : x)
+        set ed_on = True
+
+# Forget the draft (another profile was picked, or it was saved).
+action forget = local
+    do
+        set ed_on = False
+        set ed = []
+        set desc_touched = False
+        set toml_touched = False
+        set open_step = ""
+
+# A new profile starts as a copy of the active one's defaults.
+action create_profile(d: hero_reflex/ai_profile/AiStepParams) = call hero_reflex.ai_profile.ai_profile_set(profile={name=new_name.trim().lowerAscii(), description="", defaults=d, steps=[]})
+    on ok
+        set creating = False
+        set sel = result.name
+        set new_name = ""
+        forget()
+        reload list_q
+    on err: toast danger err.message
+
+action restore_premade = call hero_reflex.ai_profile.ai_profile_seed(replace=False)
+    on ok
+        if size(result) == 0: toast info "Every premade profile is there"
+        if size(result) > 0: toast success ("Restored: " + result.join(", "))
+        reload list_q
+    on err: toast danger err.message
+
+action make_active = call hero_reflex.ai_profile.ai_profile_active_set(name=cur)
+    on ok
+        toast success ("hero_reflex now runs on " + cur)
+        reload list_q
+    on err: toast danger err.message
+
+action do_rename = call hero_reflex.ai_profile.ai_profile_rename(req={from=cur, to=rename_to.trim().lowerAscii()})
+    on ok
+        set renaming = False
+        set sel = result.name
+        forget()
+        reload list_q
+    on err: toast danger err.message
+
+# The copy holds the draft, as on the web.
+action duplicate = call hero_reflex.ai_profile.ai_profile_set(profile={name=cur + "_copy", description=draft.description, defaults=draft.defaults, steps=draft.steps})
+    on ok
+        set sel = result.name
+        forget()
+        reload list_q
+    on err: toast danger err.message
+
+# Save the draft: description, defaults and every step.
+action save_profile = call hero_reflex.ai_profile.ai_profile_set(profile=draft)
+    confirm {title="Save the AI profile " + draft.name + "?", effect="Its TOML file in ~/hero/cfg/hero_reflex_ai_profiles/ is written again from this form; hero_reflex uses it from its next step on.", verb="Save", tone="primary"}
+    on ok
+        toast success "Saved"
+        forget()
+        reload prof_q
+        reload list_q
+    on err: toast danger err.message
+
+action delete_profile = call hero_reflex.ai_profile.ai_profile_delete(name=cur)
+    confirm {title="Delete the AI profile " + cur + "?", effect="Its TOML file is removed from ~/hero/cfg/hero_reflex_ai_profiles/.", verb="Delete"}
+    on ok
+        toast success ("Deleted " + cur)
+        set sel = ""
+        forget()
+        reload list_q
+    on err: toast danger err.message
+
+action reset_apply(text: string) = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=cur, toml=text})
+    confirm {title="Reset to the premade version?", effect="Your changes to this premade profile are overwritten.", verb="Reset"}
+    on ok
+        toast success "Back to the premade version"
+        forget()
+        reload prof_q
+        reload toml_q
+        reload list_q
+    on err: toast danger err.message
+
+action save_toml = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=cur, toml=toml_edit})
+    on ok
+        toast success "Saved"
+        set toml_touched = False
+        set ed_on = False
+        reload toml_q
+        reload prof_q
+        reload list_q
+    on err: toast danger err.message
+
+ReflexShell page="profiles"
+    Text "An AI profile says which hero_router models each step of hero_reflex's pipeline uses and how it calls them. Each is a TOML file in ~/hero/cfg/hero_reflex_ai_profiles/, read on every use: edit it here or on disk." size=14 tone=mut
+
+    Row gap=3 align=start
+        # The list of profiles
+        Column width="240px"
+            SubCard title="Profiles"
+                Column gap=2
+                    LoadError of=list_q title="Could not load the AI profiles" method="hero_reflex.ai_profile.ai_profile_list" retry=true
+                        on retry: reload list_q
+                    if list_q.loading and size(rows) == 0
+                        Spinner
+                    for r in rows key r.name max 200
+                        ListRow on=(r.name == cur)
+                            on click
+                                set sel = r.name
+                                set renaming = False
+                                forget()
+                            Column gap=1
+                                Row gap=1.5 align=center wrap=true
+                                    Text r.name weight="bold" size=13
+                                    if r.active
+                                        Badge "active" tone=success
+                                    if r.premade and r.modified
+                                        Badge "changed" tone=warning
+                                    if r.premade and not r.modified
+                                        Badge "premade"
+                                    if r.error != ""
+                                        Badge "broken" tone=danger
+                                if r.description != ""
+                                    Text r.description size=14 tone=mut
+                                if size(r.steps) > 0
+                                    Text r.steps.join(" · ") size=14 tone=faint
+                    Row gap=2 wrap=true
+                        if creating
+                            TextInput value<=>new_name placeholder="name, e.g. fast_local" grow=true
+                                on enter
+                                    if new_name.trim() != "" and active_q.?value.hasValue(): create_profile(d=active_q.?value.?defaults.orValue({}))
+                            Button "Create" size=sm tone=primary disabled=(new_name.trim() == "" or not active_q.?value.hasValue() or create_profile.running)
+                                on click: create_profile(d=active_q.?value.?defaults.orValue({}))
+                            Button "Cancel" size=sm
+                                on click: set creating = False
+                        else
+                            Button "+ New profile" size=sm tone=primary
+                                on click: set creating = True
+                            Button "Restore premade" size=sm disabled=restore_premade.running
+                                on click: restore_premade()
+
+        # The editor of the picked profile
+        Column grow=1
+            if cur == ""
+                Alert "Pick a profile, or create one." tone=neutral
+            else
+                SubCard title=cur sub=cur_path
+                    Column gap=3
+                        if cur_error != ""
+                            Alert cur_error tone=danger title="The file does not parse. Fix it in the TOML tab or on disk."
+                        Row gap=2 align=center wrap=true
+                            if cur_active
+                                Badge "active — hero_reflex runs on this one" tone=success
+                            else
+                                Button "Make active" size=sm disabled=make_active.running
+                                    on click: make_active()
+                            if renaming
+                                TextInput value<=>rename_to width="200px"
+                                Button "Rename" size=sm tone=primary disabled=(rename_to.trim() == "" or do_rename.running)
+                                    on click: do_rename()
+                                Button "Cancel" size=sm
+                                    on click: set renaming = False
+                            else
+                                Button "Rename" size=sm
+                                    on click
+                                        set rename_to = cur
+                                        set renaming = True
+                            Button "Duplicate" size=sm disabled=(duplicate.running or not can_save)
+                                on click: duplicate()
+                            if cur_premade and cur_modified
+                                Button "Reset to premade" size=sm disabled=(reset_apply.running or premade_q.?value.orValue("") == "")
+                                    on click: reset_apply(text=premade_q.?value.orValue(""))
+                            if not cur_active
+                                Button "Delete" size=sm tone=danger disabled=delete_profile.running
+                                    on click: delete_profile()
+                            Spacer
+                            if dirty
+                                Button "Discard" size=sm
+                                    on click: forget()
+                                Button "Save" size=sm tone=primary disabled=(save_profile.running or not can_save)
+                                    on click: save_profile()
+                        Row gap=3 align=center
+                            Text "Description" size=12 tone=mut
+                            TextInput value=desc_shown placeholder="what this profile is for, in a sentence" grow=true
+                                on input
+                                    set desc_edit = value
+                                    set desc_touched = True
+
+                        Tabs value<=>tab
+                            Tab "Steps" value="steps"
+                                Column gap=2
+                                    LoadError of=prof_q title="Could not read the profile" method="hero_reflex.ai_profile.ai_profile_get" retry=true
+                                        on retry: reload prof_q
+                                    if size(bad_rows) > 0
+                                        Alert ("Not a number in: " + bad_rows.join(", ") + ". Passes, rounds, max tokens and timeout are whole numbers; temp and top_p decimals.") tone=danger
+                                    El style="display:flex;flex-direction:column;min-width:0;overflow-x:auto"
+                                        El style="display:grid;grid-template-columns:minmax(88px,128px) minmax(130px,1fr) 42px 44px 74px 46px 62px 72px 54px 58px;gap:4px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--line)"
+                                            GridHead "Step"
+                                            GridHead "Models (failover order)"
+                                            GridHead "Passes"
+                                            GridHead "Rounds"
+                                            GridHead "Thinking"
+                                            GridHead "Temp"
+                                            GridHead "Max tok"
+                                            GridHead "JSON"
+                                            GridHead "Timeout s"
+                                            El tag="span"
+                                        for r in ed_rows key r.k max 20
+                                            El style=("display:grid;grid-template-columns:minmax(88px,128px) minmax(130px,1fr) 42px 44px 74px 46px 62px 72px 54px 58px;gap:4px;align-items:center;padding:5px 4px;border-bottom:1px solid var(--line)" + (r.k == "defaults" ? ";background:var(--raised2)" : ""))
+                                                El tag="span" title=what_of(r.k) style="display:flex;flex-direction:column;min-width:0"
+                                                    El step_label(r.k) tag="b" style="font-size:13px;font-weight:600"
+                                                    El what_of(r.k) tag="small" style="color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
+                                                if not r.set
+                                                    El "runs on the defaults" tag="span" style="grid-column:span 8;color:var(--faint);font-size:12px"
+                                                    El style="display:flex;gap:4px;justify-content:flex-end"
+                                                        GlyphButton "+" title="Give this step its own settings"
+                                                            on click: own_step(k=r.k, on=True)
+                                                else
+                                                    ModelChain chain=r.models inherit=(r.k == "defaults" ? [] : drow.models) known=known router=router_names
+                                                        on change: edit_m(k=r.k, m=value)
+                                                    TextInput value=r.passes placeholder=ph(drow, r.k, "passes") width="100%"
+                                                        on input: edit_f(k=r.k, f="passes", v=value.trim())
+                                                    TextInput value=r.rounds placeholder=ph(drow, r.k, "rounds") width="100%"
+                                                        on input: edit_f(k=r.k, f="rounds", v=value.trim())
+                                                    Select options=["", "off", "low", "medium", "high"] labels=["(" + ph(drow, r.k, "thinking") + ")", "off", "low", "medium", "high"] value=r.thinking width="100%"
+                                                        on change: edit_f(k=r.k, f="thinking", v=value)
+                                                    TextInput value=r.temp placeholder=ph(drow, r.k, "temp") width="100%"
+                                                        on input: edit_f(k=r.k, f="temp", v=value.trim())
+                                                    TextInput value=r.max_tok placeholder=ph(drow, r.k, "max_tok") width="100%"
+                                                        on input: edit_f(k=r.k, f="max_tok", v=value.trim())
+                                                    Select options=["", "yes", "no"] labels=["(" + ph(drow, r.k, "json") + ")", "yes", "no"] value=r.json width="100%"
+                                                        on change: edit_f(k=r.k, f="json", v=value)
+                                                    TextInput value=r.timeout placeholder=ph(drow, r.k, "timeout") width="100%"
+                                                        on input: edit_f(k=r.k, f="timeout", v=value.trim())
+                                                    El style="display:flex;gap:4px;justify-content:flex-end"
+                                                        if r.k != "defaults"
+                                                            GlyphButton (open_step == r.k ? "▾" : "▸") title="Description, merge, top_p, verify checks"
+                                                                on click: set open_step = (open_step == r.k ? "" : r.k)
+                                                            GlyphButton "×" title="Back to the defaults (remove the step's own settings)"
+                                                                on click: own_step(k=r.k, on=False)
+                                            if r.set and open_step == r.k
+                                                El style="display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;border-bottom:1px solid var(--line);background:var(--raised2)"
+                                                    El style="display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:10px"
+                                                        Field "Description"
+                                                            TextInput value=r.desc placeholder="what this step does in this profile" width="100%"
+                                                                on input: edit_f(k=r.k, f="desc", v=value)
+                                                        Field "Merge passes"
+                                                            Select options=["", "first", "vote", "union", "best"] labels=["(" + ph(drow, r.k, "merge") + ")", "first", "vote", "union", "best"] value=r.merge width="100%"
+                                                                on change: edit_f(k=r.k, f="merge", v=value)
+                                                        Field "top_p"
+                                                            TextInput value=r.top_p placeholder=ph(drow, r.k, "top_p") width="100%"
+                                                                on input: edit_f(k=r.k, f="top_p", v=value.trim())
+                                                    Row gap=2 align=center wrap=true
+                                                        Text "Verify checks" weight="bold" size=13
+                                                        Text (not r.vset ? (size(drow.verify) > 0 ? "inherited from the defaults; add one to give this step its own" : "none: the answer is accepted as it is") : (size(r.verify) == 0 ? "none: the answer is accepted as it is" : "every answer must pass these, in order")) size=12 tone=mut
+                                                        Spacer
+                                                        Button "+ Check" size=sm
+                                                            on click: verify_add(k=r.k)
+                                                        if r.vset
+                                                            Button "Inherit" size=sm
+                                                                on click: verify_inherit(k=r.k)
+                                                    for vi, v in r.verify key string(vi) max 20
+                                                        El style="display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px"
+                                                            El style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start"
+                                                                TextInput value=v.name width="130px"
+                                                                    on input: verify_set(k=r.k, i=vi, f="name", s=value.trim(), m=[])
+                                                                Select options=["checker", "model", "run"] value=string(v.kind) width="100px"
+                                                                    on change: verify_set(k=r.k, i=vi, f="kind", s=value, m=[])
+                                                                if string(v.kind) != "checker"
+                                                                    ModelChain chain=v.?models.orValue([]) inherit=["the step's models"] known=known router=router_names inherit_tip="the step's models judge"
+                                                                        on change: verify_set(k=r.k, i=vi, f="models", s="", m=value)
+                                                                    TextInput value=(v.?passes.hasValue() ? string(v.?passes.orValue(1)) : "") placeholder="1 judge" width="80px"
+                                                                        on input: verify_set(k=r.k, i=vi, f="passes", s=value.trim(), m=[])
+                                                                    Select options=["majority", "all", "any"] value=string(v.?accept.orValue("majority")) width="104px"
+                                                                        on change: verify_set(k=r.k, i=vi, f="accept", s=value, m=[])
+                                                                    Select options=["off", "low", "medium", "high"] labels=["think off", "think low", "think medium", "think high"] value=string(v.?thinking.orValue("low")) width="124px"
+                                                                        on change: verify_set(k=r.k, i=vi, f="thinking", s=value, m=[])
+                                                                Select options=["retry", "escalate", "fail", "warn"] labels=["on fail: retry", "on fail: escalate", "on fail: fail", "on fail: warn"] value=string(v.?on_fail.orValue("retry")) width="140px"
+                                                                    on change: verify_set(k=r.k, i=vi, f="on_fail", s=value, m=[])
+                                                                if string(v.?on_fail.orValue("retry")) == "escalate"
+                                                                    Select options=step_keys labels=steps_def.map(s, "→ " + s.label) placeholder="→ step…" value=(v.?escalate_to.hasValue() ? string(v.?escalate_to.orValue("escalate")) : "") width="150px"
+                                                                        on change: verify_set(k=r.k, i=vi, f="escalate_to", s=value, m=[])
+                                                                GlyphButton "×" title="Remove the check"
+                                                                    on click: verify_remove(k=r.k, i=vi)
+                                                            if string(v.kind) != "checker"
+                                                                TextArea value=v.?prompt.orValue("") rows=2 placeholder="rubric for the judge; empty = hero_reflex's own (persona/prompts/verify.md)"
+                                                                    on input: verify_set(k=r.k, i=vi, f="prompt", s=value, m=[])
+                                    Text "An empty field inherits: a step from the defaults, the defaults from the built-in (shown grey). passes = independent runs merged into one answer; rounds = repair turns after a refused answer. ▸ opens a step: description, merge, top_p and its verify checks." size=14 tone=mut
+                                    if dirty
+                                        Row gap=2
+                                            Spacer
+                                            Button "Discard" size=sm
+                                                on click: forget()
+                                            Button "Save" size=sm tone=primary disabled=(save_profile.running or not can_save)
+                                                on click: save_profile()
+
+                            Tab "Resolved" value="resolved"
+                                Column gap=2
+                                    if desc_dirty
+                                        Alert "Unsaved changes: this shows the saved profile." tone=warning
+                                    Text "What the server calls for each listed step now: hero_router's failover order for each model." size=14 tone=mut
+                                    LoadError of=resolved_q title="Could not resolve the steps" method="hero_reflex.ai_profile.ai_profile_steps" retry=true
+                                        on retry: reload resolved_q
+                                    Table resolved as s key=string(s.step) search=false page_size=0 narrow=0
+                                        Col "Step" by=string(s.step) width="120px" sort=false
+                                            Text step_label(string(s.step)) weight="bold" size=13
+                                        Col "Routes, in call order" sort=false
+                                            Column gap=1
+                                                for rt in s.routes key rt.route max 20
+                                                    Tooltip (rt.model_id + " · " + rt.connection + " · " + rt.endpoint)
+                                                        Row gap=1.5 align=center wrap=true
+                                                            Text rt.route size=12 weight="medium" mono=true
+                                                            Text (rt.model_id + (rt.sticky != "" ? (" · sticky " + rt.sticky) : "")) size=11 tone=mut
+                                                for w in s.warnings key w max 20
+                                                    Text ("⚠ " + w) size=12 tone=danger
+                                        Col "Runs" width="200px" sort=false
+                                            Text (string(s.passes) + "× " + string(s.merge) + " · rounds " + string(s.rounds) + " · think " + string(s.thinking) + " · t " + fmtd(s.temperature) + " · " + string(s.max_tokens) + " tok · " + string(s.timeout_s) + " s" + (s.json ? " · json" : "")) size=12 tone=mut
+                                        Col "Verify" width="150px" sort=false
+                                            Column gap=0
+                                                for v in s.verify key v.name max 20
+                                                    Text (v.name + ": " + string(v.kind) + ", on fail " + string(v.on_fail)) size=12 tone=mut
+                                        empty
+                                            EmptyState (resolved_q.loading ? "Resolving…" : "No steps")
+
+                            Tab "TOML" value="toml"
+                                Column gap=2
+                                    if desc_dirty
+                                        Alert "Unsaved changes in the form: save them first, or the TOML overwrites them." tone=warning
+                                    Text "The file as it is on disk; comments are kept. Saving checks it first." size=14 tone=mut
+                                    LoadError of=toml_q title="Could not read the TOML" method="hero_reflex.ai_profile.ai_profile_toml_get" retry=true
+                                        on retry: reload toml_q
+                                    CodeEditor value=toml_shown lang="toml" height="520px"
+                                        on input
+                                            set toml_edit = value
+                                            set toml_touched = True
+                                    if toml_touched and toml_edit != toml_orig
+                                        Row gap=2
+                                            Spacer
+                                            Button "Discard" size=sm
+                                                on click: set toml_touched = False
+                                            Button "Save TOML" size=sm tone=primary disabled=save_toml.running
+                                                on click: save_toml()

@@ -1,0 +1,21 @@
+# hero_reflex.ai_profile — custom RPCs
+
+service AiProfileService {
+  version:     "0.1.0"
+  description: "AI run profiles for hero_reflex's pipeline: per-step models, passes, repair rounds, sampling, thinking and verify checks, on top of hero_router's models."
+
+  ai_profile_list()                             -> [AiProfileInfo] @readonly
+  ai_profile_get(name: str)                     -> AiProfile @readonly  # ""=active
+  ai_profile_set(profile: AiProfile)            -> AiProfile        # validates models
+  ai_profile_rename(req: AiProfileRenameArgs)   -> AiProfile
+  ai_profile_delete(name: str)                  -> bool             # refuses active
+  ai_profile_toml_get(name: str)                -> str @readonly
+  ai_profile_toml_set(req: AiProfileTomlSetArgs) -> AiProfile       # validates models
+  ai_profile_default_toml(name: str)            -> str @readonly  # ""=not premade
+
+  ai_profile_step(req: AiProfileStepArgs)       -> AiStepResolved @readonly
+  ai_profile_steps(name: str)                   -> [AiStepResolved] @readonly  # ""=active
+  ai_profile_active_get()                       -> str @readonly
+  ai_profile_active_set(name: str)              -> bool
+  ai_profile_seed(replace: bool)                -> [str]            # replace=overwrite modified; returns written names
+}

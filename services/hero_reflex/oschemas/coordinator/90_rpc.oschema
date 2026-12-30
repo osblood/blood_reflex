@@ -1,0 +1,15 @@
+# hero_reflex.coordinator — custom RPCs
+
+service CoordinatorService {
+  version:     "0.1.0"
+  description: "Plan, decompose, assemble, execute, and verify complex multi-flow goals."
+
+  coord_run(req: CoordRunArgs)         -> CoordRunResult
+  coord_start(req: CoordRunArgs)       -> CoordSession
+  coord_plan(req: CoordRunArgs)        -> CoordPlan
+  coord_approve(req: CoordApproveArgs) -> CoordRunResult
+  coord_cancel(req: CoordCancelArgs)   -> CoordSession
+  coord_events(req: CoordEventsArgs)   -> [CoordEvent] @readonly
+
+  coord_follow(session_sid: str) @sse(emits = ["coord.event", "coord.done"], filter = "session_sid", done = "coord.done")
+}

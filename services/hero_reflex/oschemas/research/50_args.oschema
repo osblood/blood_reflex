@@ -1,0 +1,67 @@
+# hero_reflex.research — RPC input and result types
+
+TreeLevel = "node" | "service" | "domain" | "method"
+
+TreeEntry = {
+  path:       str        # e.g. "local/hero_proc/jobs/job_list"
+  name:       str
+  level:      TreeLevel
+  summary:    str
+  children:   u32        # 0 at method level
+  method_id:  str        # level="method": "<svc>/<dom>/<method>"; ""=none
+  deprecated: bool
+}
+
+CatalogQuery = {
+  text:    str
+  service: str  # ""=any
+  domain:  str  # ""=any
+  limit:   u32  # ?=10, max 50
+}
+
+MethodSummary = {
+  method_id: str  # "<svc>/<dom>/<method>"
+  summary:   str
+  matched:   str
+  score:     f32  # 0.0..1.0
+  redirect:  str  # ""=none
+}
+
+CatalogSearchResult = {
+  total:   u32
+  results: [MethodSummary]  # best first
+}
+
+DescribeArgs = {
+  method_ids: [str]  # "<svc>/<dom>/<method>"
+  node:       str    # ""=local
+  full:       bool   # true=include CatalogMethod + TypeShape
+}
+
+MethodContracts = {
+  compact: str              # signatures + referenced types
+  methods: [CatalogMethod]  # when full=true
+  missing: [str]
+  types:   [TypeShape]      # when full=true
+}
+
+TypeShape = {
+  type_id:     str
+  name:        str
+  kind:        str           # bool | int | number | string | void | null | enum | record | list | map | union | nominal
+  description: str           # ""=none
+  fields:      [FieldShape]  # kind="record"
+  options:     [str]         # kind="enum" | "union"
+  elem:        str           # kind="list" | "map" | "nominal"
+  format:      str           # ""=none
+  limits:      str           # ""=none
+}
+
+FieldShape = {
+  name:        str
+  type_id:     str
+  required:    bool
+  nullable:    bool
+  description: str   # ""=none
+  default:     str   # JSON; ""=none
+}

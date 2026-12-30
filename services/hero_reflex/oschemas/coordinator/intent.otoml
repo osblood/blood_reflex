@@ -1,0 +1,342 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "coordinator"
+summary = "Plan, decompose, assemble, execute, and verify complex multi-flow goals."
+source_hash = "sha256:44f9966cbd180c07806cea919cc9eb504c90f8f66a5bb5b166b7b8ada735342a"
+
+purposes = [
+  "export all coordinator plans to files",
+  "seed coordinator data from a backup directory",
+  "apply the coordinator snapshot from the staging directory",
+  "approve the proposed plan for the deployment",
+  "how can I see the events of a coordinator session",
+  "which plans are stored in the coordinator",
+  "can I cancel a running coordinator session",
+  "The coordinator quality check triggered a replan after a gate timeout",
+  "apply snapshot removed records I expected",
+  "Some coordinator plans vanished after the last export",
+  "Create a coordinator plan that requires manual approval at each wave",
+  "copy all coordinator plans to a backup directory before the upgrade",
+  "synchronize coordinator state from a corpus directory",
+  "Configure the coordinator to decompose tasks into more parallel subflows",
+  "The coordinator dashboard is not showing active sessions",
+  "backup the coordinator plans to a tar archive",
+  "Fetch the coordinator plan that was generated for the latest deployment",
+  "save a snapshot of all coordinator plans and sessions to a timestamped folder",
+  "apply coordinator changes from a git repo after merge",
+  "seed coordinator from backup after restore",
+]
+
+[[method]]
+name    = "coord_plan_get"
+summary = "Load a single `CoordPlan` by SmartID"
+purposes = [
+  "load the coordinator plan with ID abc123",
+  "fetch the coordinator plan tied to session sess-456",
+  "I cannot retrieve the coordinator plan for session def456",
+  "give me the complete coordinator plan for id pln-333",
+  "get plan sid-pln-789 from the coordinator",
+]
+
+[[method]]
+name    = "coord_plan_set"
+summary = "Create or update a `CoordPlan` (upsert)"
+purposes = [
+  "store a new coordinator plan for the nightly batch job",
+  "modify the coordinator plan pln-555 to add a verification step",
+  "the plan I tried to save is rejected because session sid is missing",
+  "insert or update a coordinator plan with tasks and waves",
+  "save a plan with session sid sess-001 and three tasks",
+]
+
+[[method]]
+name    = "coord_plan_delete"
+summary = "Delete a `CoordPlan` by SmartID"
+purposes = [
+  "delete the coordinator plan with sid pln-555",
+  "how do I remove a plan I no longer need",
+  "the delete function is not removing the plan record",
+  "want to purge an old plan from the database",
+  "erase plan sid pln-888 from the coordinator",
+]
+
+[[method]]
+name    = "coord_plan_list"
+summary = "Return an **array of strings, each a `CoordPlan` SmartID (sid)**"
+purposes = [
+  "list all coordinator plan IDs",
+  "what are the sids of all stored plans",
+  "the coordinator plan listing shows no entries even though I created one earlier",
+  "need an index of all plan smart IDs",
+  "get a list of plan sids from the coordinator store",
+]
+
+[[method]]
+name    = "coord_plan_list_full"
+summary = "Return every `CoordPlan` **fully hydrated** (the whole object each)"
+purposes = [
+  "retrieve every coordinator plan object including tasks and waves",
+  "can I get the complete plan objects for all plans",
+  "Compare tasks across all coordinator plans to find duplicates",
+  "dump the full coordinator plan list with task definitions",
+  "fetch every plan object from the coordinator in one call",
+]
+
+[[method]]
+name    = "coord_plan_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check if a plan with ID pln-123 exists",
+  "Is plan pln-001 stored in the coordinator",
+  "the plan exists check returns false but I know it is there",
+  "need to verify a plan ID is valid before using it",
+  "verify that the coordinator plan with id pln-456 is present",
+]
+
+[[method]]
+name    = "coord_plan_find"
+summary = "Filter `CoordPlan` rows by field value"
+purposes = [
+  "find plans that belong to session sid sess-xyz",
+  "how can I search for plans by their session sid",
+  "the find by session sid returns too many results",
+  "need to filter plans to only those with a specific session",
+  "locate coordinator plans attached to session sess-001",
+]
+
+[[method]]
+name    = "coord_plan_page"
+summary = "One WINDOW of `CoordPlan` SmartIDs"
+purposes = [
+  "get a page of 50 plan sids starting from offset 100",
+  "navigate coordinator plan sids in pages of 100",
+  "Show me a page of coordinator plan sids for session sess-001",
+  "need to browse plan sids in chunks of 200",
+  "request page of plan sids with offset 50 and limit 30",
+]
+
+[[method]]
+name    = "coord_plan_page_full"
+summary = "One WINDOW of `CoordPlan` rows, hydrated"
+purposes = [
+  "retrieve a window of complete coordinator plans with a limit of 20",
+  "is it possible to load a subset of full coordinator plans by specifying an offset",
+  "the coordinator plan page only gives me 200 rows even though there are thousands",
+  "Fetch a window of complete coordinator plans for a given session",
+  "I need to load full coordinator plans that have a certain revision number",
+]
+
+[[method]]
+name    = "coord_session_get"
+summary = "Load a single `CoordSession` by SmartID"
+purposes = [
+  "load the coordinator session with ID sess-abc",
+  "check the current status of coordinator session sess-xyz",
+  "I cannot find the coordinator session that was created for my request",
+  "pull the coordinator session object for id sess-999",
+  "get session sess-789 from the coordinator store",
+]
+
+[[method]]
+name    = "coord_session_set"
+summary = "Create or update a `CoordSession` (upsert)"
+purposes = [
+  "manually set the status of coordinator session sess-333 to done",
+  "Update the mode of coordinator session sess-222 to plan",
+]
+
+[[method]]
+name    = "coord_session_delete"
+summary = "Delete a `CoordSession` by SmartID"
+purposes = [
+  "delete the coordinator session with sid sess-555",
+  "purge a finished coordinator session from the store",
+  "Cannot delete coordinator session sess-444 because it is still running",
+  "clean up an old coordinator session that is no longer needed",
+  "erase session sid sess-888 from the coordinator",
+]
+
+[[method]]
+name    = "coord_session_list"
+summary = "Return an **array of strings, each a `CoordSession` SmartID (sid)**"
+purposes = [
+  "The coordinator session list call is slow for large numbers of sessions",
+  "what are the sids of all stored sessions",
+  "Why does the coordinator session list not include sessions from yesterday",
+  "retrieve an index of all coordinator session sids",
+  "get a list of session sids from the coordinator",
+]
+
+[[method]]
+name    = "coord_session_list_full"
+summary = "Return every `CoordSession` **fully hydrated** (the whole object each)"
+purposes = [
+  "display the full details of every coordinator session",
+  "can I get the complete session objects for all sessions",
+  "the request for all coordinator session details is taking too long",
+  "need to export all sessions with their iterations",
+  "fetch every session object from the coordinator",
+]
+
+[[method]]
+name    = "coord_session_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "verify whether coordinator session sess-123 is stored",
+  "The coordinator session sess-999 does not exist according to the check",
+  "Does the coordinator session sess-222 exist",
+  "confirm that a given coordinator session id exists before proceeding",
+  "Check if coordinator session sess-333 exists before updating",
+]
+
+[[method]]
+name    = "coord_session_find"
+summary = "Filter `CoordSession` rows by field value"
+purposes = [
+  "find sessions that have status running",
+  "how can I search for sessions by their status",
+  "filtering coordinator sessions by status returns more results than expected",
+  "need to filter sessions to only those in failed state",
+  "search for sessions with status equal to done",
+]
+
+[[method]]
+name    = "coord_session_page"
+summary = "One WINDOW of `CoordSession` SmartIDs"
+purposes = [
+  "get a page of 50 session sids starting from offset 100",
+  "walk through coordinator session sids page by page using an offset",
+  "the session page request gives a limit too large error",
+  "need to browse session sids in chunks of 200",
+  "request page of session sids with offset 50 and limit 30",
+]
+
+[[method]]
+name    = "coord_session_page_full"
+summary = "One WINDOW of `CoordSession` rows, hydrated"
+purposes = [
+  "load a window of complete coordinator sessions with a limit of 30",
+  "is it possible to retrieve a subset of full coordinator sessions by specifying an offset",
+  "the coordinator session page only returns 200 entries even though I have more",
+  "step through coordinator sessions one page at a time with final output details",
+  "Fetch a window of full coordinator sessions with status failed",
+]
+
+[[method]]
+name    = "coord_run"
+summary = ""
+purposes = [
+  "run the coordinator plan for the database migration",
+  "begin a multi-step coordinator workflow with approval",
+]
+
+[[method]]
+name    = "coord_start"
+summary = ""
+purposes = [
+  "start a new coordinator session for the approval flow",
+  "how do I initiate a coordinator session without running",
+  "the coordinator start returns a session but no plan",
+  "need to create a session and get the initial plan",
+  "Create a coordinator session with a deadline of 300 seconds",
+]
+
+[[method]]
+name    = "coord_plan"
+summary = ""
+purposes = [
+  "generate a coordinator plan for the database schema update",
+  "Produce a coordinator plan for the weekly cleanup task",
+  "the coordinator plan generation is slow because of deep decomposition",
+  "I want a coordinator plan for a complex multi-step operation",
+  "Draft a coordinator plan for the nightly backup process",
+]
+
+[[method]]
+name    = "coord_approve"
+summary = ""
+purposes = [
+  "approve the plan for session sid sess-123",
+  "how do I approve a coordinator plan",
+  "the approval of the plan failed because session is cancelled",
+  "need to approve the plan to continue execution",
+  "accept the plan for session sess-abc with feedback looks good",
+]
+
+[[method]]
+name    = "coord_cancel"
+summary = ""
+purposes = [
+  "cancel the coordinator session with sid sess-123",
+  "how do I stop a running coordinator session",
+  "the cancel command for coordinator session sess-456 has no effect",
+  "need to abort a stuck coordinator session",
+  "halt session sess-xyz with reason timeout",
+]
+
+[[method]]
+name    = "coord_events"
+summary = ""
+purposes = [
+  "get events for coordinator session sid sess-123",
+  "how can I see the event log of a coordinator session",
+  "the events for session sess-abc are missing after seq 50",
+  "Fetch coordinator events for session sess-123 starting after seq 10",
+  "retrieve coordinator session events starting from the beginning with a limit of 100",
+]
+
+[[method]]
+name    = "coord_follow"
+summary = ""
+purposes = [
+  "Stream the live events for coordinator session abc123",
+  "Can I watch the coordinator session progress in real time?",
+  "The coordinator session is not showing any updates on the UI",
+  "I need to see the coordinator events as they happen",
+  "Monitor the coordinator session abc123 for task completion",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "Save the coordinator sessions to a backup file",
+  "How do I save the coordinator data to disk?",
+  "Not all coordinator records were saved to disk",
+  "I want a backup of the coordinator database",
+  "Schedule daily backups of the coordinator data",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "Import coordinator data from a snapshot folder",
+  "Restore coordinator plans from a backup archive",
+  "Sync coordinator records from a backup folder",
+  "Read coordinator records from a backup folder",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "Sync the coordinator records with an external folder",
+  "Check if coordinator records will be deleted during sync",
+  "The coordinator sync removed records I wanted to keep",
+  "Make the coordinator data match the backup folder",
+  "Replace the coordinator records with the snapshot from a folder",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "Preview what the coordinator sync will change",
+  "See what changes the coordinator sync would make",
+  "Why does the coordinator preview show removals",
+  "Test the coordinator sync before applying",
+  "Simulate the coordinator sync without writing anything",
+]

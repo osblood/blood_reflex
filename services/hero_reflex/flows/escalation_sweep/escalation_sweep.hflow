@@ -1,0 +1,47 @@
+# Periodic escalation sweep run every 15-30 s by hero_reflex. Checks every
+# active EscalationRun whose next_step_at is due: cancels runs whose Event has
+# already been acked or resolved, and advances all remaining unacked runs.
+flow escalation_sweep "Sweep due escalations and advance unacked runs"
+folder hero_logger
+on_failure continue
+
+# Maximum due escalation runs to process in one sweep.
+input limit: i32 = 100
+
+# Fetch active EscalationRuns whose step timer has expired.
+due = hero_logger.escalation.escalation_due(limit=limit)
+
+# Process each due run in parallel.
+results = each due -> process_due_run(run=item)
+    parallel 8
+    max 100
+    mode collect
+
+output checked = size(due)
+output results
+
+# Inspect one due EscalationRun: cancel if Event is handled, else advance.
+flow process_due_run "Cancel handled run or advance to next escalation step"
+input run: hero_logger/escalation/EscalationRun
+
+run_sid = validate run.sid as string
+ev = hero_logger.eventmgt.event_get(sid=run.event_sid)
+
+decision = branch
+    stop: ev.state == 'acked' || ev.state == 'resolved' || ev.state == 'closed' || ev.state == 'suppressed'
+    advance: else
+
+# Cancel the escalation cleanly if the Event no longer needs paging.
+cancelled = hero_logger.escalation.escalation_cancel(req={run_sid=run_sid, reason='Event is ' + ev.state})
+    when decision.stop
+
+# Advance to the next step and notify the next tier of responders.
+advanced = escalation_dispatch(run_sid=run_sid)
+    when decision.advance
+
+action = join decision
+    stop: 'cancelled'
+    advance: 'advanced'
+
+output run_sid
+output action

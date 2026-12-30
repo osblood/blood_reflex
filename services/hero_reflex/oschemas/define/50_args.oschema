@@ -1,0 +1,151 @@
+# hero_reflex.define — RPC input and result types
+
+FlowImportArgs = {
+  format:    DocFormat
+  content:   str
+  overwrite: bool       # true=new revision if name exists
+  note:      str        # ""=none
+}
+
+FlowImportResult = {
+  flow_sid: str    # "" on parse error
+  revision: u32
+  errors:   [str]  # "<path>: <message>"
+}
+
+FlowExportArgs = {
+  flow_sid:  str
+  revision:  u32        # 0=current
+  format:    DocFormat
+  canonical: bool       # tomlflow only: true=full, false=authored
+}
+
+FlowConvertArgs = {
+  from:    DocFormat
+  to:      DocFormat
+  content: str
+}
+
+FlowConvertResult = {
+  content: str    # "" on error
+  errors:  [str]  # "<path>: <message> @<line>:<col>"
+}
+
+StepUpsertArgs = {
+  flow_sid: str
+  step:     Step  # matched by step.id
+}
+
+StepRemoveArgs = {
+  flow_sid: str
+  step_id:  str
+  cascade:  bool  # true=strip refs; false=refuse if referenced
+}
+
+StepRenameArgs = {
+  flow_sid: str
+  from:     str
+  to:       str
+}
+
+# Tags of one or many Flows: `set` replaces first, then `add`, then `remove`.
+FlowTagArgs = {
+  flow_sids: [str]   # Flow sids or names
+  set?:      [str]   # ?=keep current tags
+  add?:      [str]   # ?=none
+  remove?:   [str]   # ?=none
+}
+
+LayoutSetArgs = {
+  flow_sid: str
+  layout:   [NodeLayout]
+}
+
+FlowCloneArgs = {
+  flow_sid: str
+  name:     str
+}
+
+SubflowPromoteArgs = {
+  flow_sid: str
+  name:     str  # refused if stored Flow exists
+}
+
+FlowRenameArgs = {
+  flow_sid:       str
+  name:           str
+  update_callers: bool  # rewrite caller body refs (new revisions + recheck)
+}
+
+FlowCaller = {
+  flow_sid: str
+  name:     str
+  steps:    [str]
+}
+
+# Identify target via one of `name`, `cache_sid`, or `flow`.
+FlowCheckArgs = {
+  name:      str    # stored / checked / library flow
+  cache_sid: str
+  flow:      str    # hflow
+  ok:        bool   # false=block serving + retire matching cache
+  by:        str    # ""=caller (box-only to name another)
+  asks:      [str]  # {input} placeholders; []=from cache/title
+  note:      str    # ""=none
+}
+
+CheckedMatch = {
+  name:    str
+  source:  str    # person | library
+  score:   f32    # cross-encoder logit
+  dense:   f32    # cosine
+  ask:     str
+  aligned: bool   # exact template match
+  near:    bool
+  inputs:  str    # JSON; "{}" when not aligned
+  needs:   [str]  # unbound required inputs
+  why:     str
+}
+
+FlowOverviewArgs = {
+  folder:   str   # prefix; ""=all
+  query:    str   # word match on name/title/desc/folder/tags; ""=all
+  archived: bool
+  outline:  bool  # include graph
+  limit:    u32   # 0=all
+}
+
+OutlineStep = {
+  id:    str
+  label: str       # ""=id
+  kind:  StepKind
+  level: u32       # topological depth
+  after: [str]
+  state: str       # run state; "" for stored flow
+}
+
+LastRun = {
+  run_sid:     str
+  status:      str
+  started_at:  otime  # 0=queued
+  finished_at: otime  # 0=unfinished
+  asked:       str    # ""=none
+  label:       str    # ""=none
+}
+
+FlowOverview = {
+  sid:         str
+  name:        str
+  title:       str
+  description: str
+  folder:      str            # ""=root
+  tags:        [str]
+  status:      FlowStatus
+  revision:    u32
+  steps:       u32
+  outline:     [OutlineStep]
+  calls:       [str]          # called Flow names
+  runs:        u32
+  last_run?:   LastRun
+  saved_at:    otime
+}

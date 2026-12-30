@@ -1,0 +1,39 @@
+# hero_reflex.coordinator — RPC arguments and results
+
+CoordRunArgs = {
+  prompt:            str
+  mode?:             CoordMode     # ?=run
+  tier?:             CoordTier     # ?=default (reflex_coordinator)
+  prefer_static?:    bool          # ?=true (create full top-level flow upfront if possible)
+  require_approval?: bool          # ?=false (pause after plan for human approval)
+  save_flow?:        bool          # ?=true (save composite flow on pass)
+  use_cache?:        bool          # ?=true (false disables subflow compose cache & checked-flow reuse)
+  contract_only?:    bool          # ?=false; static_dag only, no run data to a model or the result, sealed runs
+  fences?:           CoordFences
+  budgets?:          CoordBudgets
+  context?:          str           # extra caller context
+}
+
+CoordRunResult = {
+  session:   CoordSession
+  plan?:     CoordPlan
+  page_md:   str                   # populated when mode=="show"
+  page_html: str
+}
+
+CoordApproveArgs = {
+  session_sid: str
+  approve:     bool
+  feedback:    str                 # optional edits when approve==false
+}
+
+CoordCancelArgs = {
+  session_sid: str
+  reason:      str
+}
+
+CoordEventsArgs = {
+  session_sid: str
+  after_seq:   u64                 # 0=from beginning
+  limit:       u32                 # 0=200
+}

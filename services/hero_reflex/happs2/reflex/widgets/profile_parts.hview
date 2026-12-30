@@ -1,0 +1,59 @@
+# Parts of the AI Profiles screen, drawn as the Hero Reflex web UI draws them
+# (hero_reflex_ui views/profiles.rs: ModelChain, the steps grid).
+
+# A model failover chain, as the web's `ModelChain`: one chip per model in
+# call order (its number when there is more than one), ‹ moves a model one
+# place earlier, × removes it, and the ⌄ button adds one: a name already
+# used in this profile (`known`), one of hero_router's aliases and models
+# (`router`), or any name typed in. A name hero_router does not know is red.
+# An empty chain inherits: `inherit` is shown grey. Raises `change` with the
+# new chain ([] = inherit).
+component ModelChain(chain: [string], inherit: [string] = [], known: [string] = [], router: [string] = [], inherit_tip: string = "inherited")
+    event change(value: [string])
+    state other: string = ""
+    let offer = known.filter(x, not (x in chain))
+    let more = router.filter(x, not (x in chain) and not (x in known))
+    El style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0"
+        if size(chain) == 0
+            El (size(inherit) == 0 ? "no model" : inherit.join(" → ")) tag="span" title=inherit_tip style="color:var(--faint);font-size:12px;padding:4px 0"
+        for i, m in chain key m max 20
+            El tag="span" title=m style="display:inline-flex;align-items:center;gap:5px;max-width:100%;height:24px;padding:0 3px 0 7px;border:1px solid var(--line2);border-radius:6px;background:var(--raised);font-size:12px;white-space:nowrap"
+                if size(chain) > 1
+                    El string(i + 1) tag="span" style="color:var(--faint);font-size:11px"
+                El m tag="b" title=((size(router) > 0 and not (m in router)) ? "not in hero_router: add it in its aimodels" : m) style=((size(router) > 0 and not (m in router)) ? "font-weight:600;overflow:hidden;text-overflow:ellipsis;color:var(--danger)" : "font-weight:600;overflow:hidden;text-overflow:ellipsis")
+                if i > 0
+                    El "‹" tag="button" title="Try earlier" style="border:0;background:none;color:var(--mut);cursor:pointer;padding:0 3px;font-size:13px"
+                        on click: emit change(value=chain.slice(0, i - 1) + [m] + chain.slice(i - 1, i) + chain.slice(i + 1, size(chain)))
+                El "×" tag="button" title="Remove" style="border:0;background:none;color:var(--mut);cursor:pointer;padding:0 3px;font-size:13px"
+                    on click: emit change(value=chain.filter(x, x != m))
+        Popup menu=true width=260 scroll=300
+            El tag="button" class="in hcu-trig" title="Add a model to the chain" style="height:26px;width:30px;padding:0 4px;display:inline-flex;align-items:center;justify-content:center"
+                Icon "chevron" size=14
+            popup
+                if size(offer) > 0
+                    El "Used in this profile" tag="div" style="padding:6px 10px 2px;color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.04em"
+                for n in offer key n max 200
+                    MenuItem n
+                        on click: emit change(value=chain + [n])
+                if size(more) > 0
+                    El "hero_router aliases and models" tag="div" style="padding:8px 10px 2px;color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.04em"
+                for n in more key n max 300
+                    MenuItem n
+                        on click: emit change(value=chain + [n])
+                El "Another name" tag="div" style="padding:8px 10px 4px;color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.04em"
+                El style="padding:0 8px 8px"
+                    TextInput value<=>other placeholder="name, then Enter" width="100%"
+                        on enter
+                            if other.trim() != "" and not (other.trim() in chain): emit change(value=chain + [other.trim()])
+                            set other = ""
+                            close
+
+# A small square button with a glyph, as the web's `flow-iconbtn`.
+component GlyphButton(glyph: string, title: string = "")
+    event click()
+    El glyph tag="button" title=title style="width:26px;height:26px;border:1px solid var(--line2);border-radius:6px;background:var(--raised);color:var(--mut);cursor:pointer;font-size:12px;display:inline-flex;align-items:center;justify-content:center;padding:0"
+        on click: emit click()
+
+# The upper-case column heading of the steps grid.
+component GridHead(text: string)
+    El text.upperAscii() tag="span" style="color:var(--faint);font-size:10.5px;font-weight:500;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;min-width:0"

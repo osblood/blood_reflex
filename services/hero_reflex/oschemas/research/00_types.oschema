@@ -1,0 +1,6 @@
+# hero_reflex.research — type references
+
+TypeRef = {
+  type_id:  str   # "bool" | "int" | "number" | "string" | "<service>/<domain>/<Name>" | "<owner>#<path>"
+  nullable: bool  # JSON null permitted
+}

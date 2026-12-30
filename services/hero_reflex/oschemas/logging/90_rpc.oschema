@@ -1,0 +1,29 @@
+# hero_logger.logging — custom RPCs
+
+service Logging {
+  version:     "0.2.0"
+  description: "Ingest, search, stream and retain structured log entries and named state dictionaries."
+
+  # ── ingest ─────────────────────────────────────────────────────────────────
+  log_insert(entry: LogEntryIn)           -> u64              # returns seq
+  log_insert_batch(entries: [LogEntryIn]) -> LogInsertResult  # max 10000
+
+  # ── query & follow ─────────────────────────────────────────────────────────
+  log_find(query: LogQuery)               -> LogPage @readonly
+  log_count(query: LogQuery)              -> u64 @readonly    # SLOW without src/level_min
+  log_get(seq: u64)                       -> LogEntry @readonly
+  log_sources(prefix: str)                -> [SourceInfo] @readonly  # ""=all
+
+  log_follow(args: LogFollowArgs) @sse(emits = ["log.batch", "log.lagged", "log.done"], filter = "src", done = "log.done")
+
+  # ── named dicts ────────────────────────────────────────────────────────────
+  dict_names(args: DictNamesArgs)         -> [DictName] @readonly
+  dict_latest(args: DictLatestArgs)       -> [NamedDict] @readonly
+  dict_history(args: DictHistoryArgs)     -> DictPage @readonly
+
+  # ── partitions & health ────────────────────────────────────────────────────
+  day_list()                              -> [DayInfo] @readonly
+  day_drop(date: str)                     -> DayDropResult    # admin; refuses today
+  log_cleanup(args: LogCleanupArgs)       -> LogCleanupResult # admin; cleans SQLite days + filesystem fallback logs
+  stats()                                 -> IngestStats @readonly
+}

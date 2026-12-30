@@ -1,0 +1,169 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "ai_profile"
+summary = "AI run profiles for hero_reflex's pipeline: per-step models, passes, repair rounds, sampling, thinking and verify checks, on top of hero_router's models."
+source_hash = "sha256:5625e7a58c2addfcdb495e8c2cf8ff4add498444961300ab7be5dc4001d243e9"
+
+purposes = [
+  "list all ai profiles available",
+  "activate the production profile",
+  "update the draft step model in my profile",
+  "create a new profile named 'fast'",
+  "which profile is currently active",
+  "set the verify step to fail immediately in my profile",
+  "is there a way to reset a profile to factory defaults",
+  "the verify step in my ai profile is not using the updated temperature i set",
+  "the profile i saved does not seem to take effect",
+  "i see an error when i try to apply my profile changes",
+  "assign a cheaper model to the fix step in my profile",
+  "need a profile with low temperature for testing",
+  "where do i set up the ai models for each task",
+  "adjust the thinking level for the verify step in my profile",
+  "bump the verify passes to 3 in the staging profile",
+  "make the intent step use openai in my profile",
+  "increase the token limit for the draft step in my profile",
+  "rename profile 'staging' to 'staging-v2'",
+  "load the new profile configuration from the CI artifact",
+  "verify the active profile matches the environment variable",
+]
+
+[[method]]
+name    = "ai_profile_list"
+summary = ""
+purposes = [
+  "show me all the ai profile names",
+  "give me the full list of ai profiles",
+  "display the ai profile names currently available",
+  "browse all ai profiles",
+  "list all standard ai profiles",
+]
+
+[[method]]
+name    = "ai_profile_get"
+summary = '""=active'
+purposes = [
+  "display the full configuration of the active ai profile",
+  "retrieve the settings for the 'fast' ai profile",
+  "look up the configuration of the 'custom' ai profile",
+  "get the complete setup of the staging ai profile",
+  "fetch the production ai profile",
+]
+
+[[method]]
+name    = "ai_profile_set"
+summary = "Validates models"
+purposes = [
+  "store a brand new ai profile with custom parameters",
+  "create a new ai profile with custom model routing",
+]
+
+[[method]]
+name    = "ai_profile_rename"
+summary = ""
+purposes = [
+  "rename the 'dev' profile to 'dev2'",
+  "how do i rename a profile",
+  "fix the typo in the ai profile name 'produktion' to 'production'",
+  "i need to change the label of the ai profile from 'old' to 'new'",
+  "change the name of the test profile to testing-v2",
+]
+
+[[method]]
+name    = "ai_profile_delete"
+summary = "Refuses active"
+purposes = [
+  "discard the 'draft' ai profile that was created by mistake",
+  "the 'staging' ai profile is obsolete, please delete it",
+  "purge the ai profiles that are not assigned to any environment",
+  "delete the 'development' ai profile from the system",
+]
+
+[[method]]
+name    = "ai_profile_toml_get"
+summary = ""
+purposes = [
+  "get the toml content of the current active profile",
+  "show the toml for the 'production' profile",
+  "my edited toml file for the profile is not being picked up",
+  "show me the raw toml for the profile i just created",
+  "fetch the toml of the 'staging' ai profile",
+]
+
+[[method]]
+name    = "ai_profile_toml_set"
+summary = "Validates models"
+purposes = [
+  "apply a new toml config to my profile",
+  "can i set a profile from a toml string",
+  "validate the toml i wrote for the 'dev' ai profile before saving",
+  "replace the profile configuration with my own toml",
+  "set the 'production' profile using this toml content",
+]
+
+[[method]]
+name    = "ai_profile_default_toml"
+summary = '""=not premade'
+purposes = [
+  "show the default toml for the 'fast' profile",
+  "need the original toml of the 'balanced' profile",
+  "i need the original toml of a premade profile",
+  "retrieve the factory toml for the 'fast' profile",
+  "retrieve the factory default toml for the 'balanced' ai profile",
+]
+
+[[method]]
+name    = "ai_profile_step"
+summary = ""
+purposes = [
+  "resolve the parameters for the verify step in my profile",
+  "which model does the draft step actually use in my profile",
+  "the fix step model in my profile differs from my configuration",
+  "show the resolved settings for the verify stage in my ai profile",
+  "output the effective parameters for the intent stage in my ai profile",
+]
+
+[[method]]
+name    = "ai_profile_steps"
+summary = '""=active'
+purposes = [
+  "list all resolved steps for the active profile",
+  "explain how the pipeline steps are resolved in my profile",
+  "i see a difference between my ai profile config and the resolved pipeline",
+  "print all the step settings in my profile",
+  "output the resolved pipeline for the production profile",
+]
+
+[[method]]
+name    = "ai_profile_active_get"
+summary = ""
+purposes = [
+  "tell me the currently active profile",
+  "which profile is active right now",
+  "show me the active ai profile name",
+  "give the name of the active ai profile",
+  "what is the name of the currently active ai profile",
+]
+
+[[method]]
+name    = "ai_profile_active_set"
+summary = ""
+purposes = [
+  "switch the active profile to 'staging'",
+  "can i change the active profile",
+  "the wrong profile is active",
+  "set the active ai profile to production",
+  "switch the active ai profile to 'default'",
+]
+
+[[method]]
+name    = "ai_profile_seed"
+summary = "Replace=overwrite modified"
+purposes = [
+  "overwrite all modified profiles with their original versions",
+  "initialize the system with the default ai profiles",
+  "restore the premade ai profiles that came with the system",
+  "recreate the original ai profiles from scratch",
+  "seed the profiles without overwriting modified ones",
+]

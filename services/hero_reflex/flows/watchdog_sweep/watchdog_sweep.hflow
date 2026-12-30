@@ -1,0 +1,55 @@
+# Periodic watchdog liveness sweep run every 30-60 s. Evaluates all enabled
+# Watchdogs (heartbeat, log_activity, event_absence, metric_threshold), starts
+# escalations for newly missed watchdogs, and logs a sweep summary.
+flow watchdog_sweep "Check due watchdogs and escalate missed liveness checks"
+folder hero_logger
+on_failure continue
+
+# Evaluate all enabled watchdogs that are past their interval + grace window.
+transitions = hero_logger.eventmgt.watchdog_check_due()
+
+# Select watchdogs that just transitioned into the missed state with an Event.
+newly_missed = transitions.filter(t, t.current_state == 'missed' && t.previous_state != 'missed' && has(t.event_sid))
+
+# For each newly missed watchdog, start its policy directly or evaluate triggers.
+handled = each newly_missed -> escalate_watchdog_miss(transition=item)
+    parallel 4
+    max 50
+    mode collect
+
+# Record a lightweight diagnostic log entry when any watchdog changed state.
+logged = hero_logger.logging.log_insert(entry={src='hero_logger.watchdog.sweep', level='info', message='Watchdog sweep processed ' + string(size(transitions)) + ' transitions (' + string(size(newly_missed)) + ' newly missed).', dict_name='hero_logger.watchdog_sweep', dict={'transitions': string(size(transitions)), 'newly_missed': string(size(newly_missed))}})
+    after handled
+
+output total_transitions = size(transitions)
+output newly_missed_count = size(newly_missed)
+output handled
+
+# Handle one newly missed Watchdog: start its explicit policy or run triggers.
+flow escalate_watchdog_miss "Start escalation or evaluate triggers for a missed watchdog"
+input transition: hero_logger/eventmgt/WatchdogTransition
+
+ev_sid = validate transition.event_sid as string
+
+route = branch
+    direct_policy: has(transition.escalation_policy_sid)
+    via_triggers: else
+
+# Start the Watchdog's explicit escalation policy and dispatch step 1.
+direct_run = hero_logger.escalation.escalation_start(req={event_sid=ev_sid, policy_sid=transition.escalation_policy_sid})
+    when route.direct_policy
+direct_sid = validate direct_run.sid as string
+    when route.direct_policy
+direct_dispatch = escalation_dispatch(run_sid=direct_sid)
+    when route.direct_policy
+
+# Otherwise let event_trigger_evaluate match Triggers by source/severity/skills.
+trigger_res = event_trigger_evaluate(event_sid=ev_sid)
+    when route.via_triggers
+
+mode = join route
+    direct_policy: 'policy'
+    via_triggers: 'triggers'
+
+output event_sid = ev_sid
+output mode

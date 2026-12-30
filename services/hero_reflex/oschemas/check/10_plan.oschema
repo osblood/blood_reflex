@@ -1,0 +1,58 @@
+# hero_reflex.check — compiled immutable Plan entity
+
+EdgeKind = "data" | "error" | "order" | "gate" | "join"
+
+PlanEdge = {
+  from:     str       # ""=flow inputs
+  to:       str       # ""=flow outputs
+  kind:     EdgeKind
+  location: str       # document path
+}
+
+PinnedMethod = {
+  method_id:   str  # "<service>/<domain>/<method>"
+  node:        str  # "local" or remote name
+  schema_hash: str
+}
+
+PlanNode = {
+  step_id:      str
+  kind:         define:StepKind
+  method_id:    str              # when kind="call"; "" otherwise
+  label:        str
+  depends_on:   [str]            # all predecessors
+  level:        u32              # topological depth (0=root)
+  ok_type:      TypeRef
+  err_type?:    TypeRef          # ?=unhandled (propagates)
+  max_attempts: u32
+  timeout_ms:   u64              # ms
+  mutating:     bool
+  gated:        bool             # has `when` gates
+}
+
+InferredType = {
+  location: str
+  type_ref: TypeRef
+  rendered: str      # e.g. "[hero_proc/jobs/Job]"
+}
+
+# Plan [rootobject]
+Plan = {
+  flow_sid:         str @index
+  flow_name:        str @index
+  flow_revision:    u32
+  plan_hash:        str @index      # content hash of `document`
+  catalog_hash:     str
+  compiler_version: str
+  cel_version:      str
+  dsl_version:      str
+  pinned:           [PinnedMethod]
+  body_plans:       [str]           # Plan sids of foreach bodies
+  capabilities:     [str]           # required claims
+  nodes:            [PlanNode]
+  edges:            [PlanEdge]
+  inputs:           [InferredType]  # location="/inputs/<name>"
+  outputs:          [InferredType]
+  warnings:         [Diagnostic]
+  document:         str             # canonical OTOML executor input
+}

@@ -1,0 +1,42 @@
+# hero_reflex.cache — RPC input and result types
+
+CacheLookupArgs = {
+  persona:   str
+  request:   str
+  question?: str
+  ns:        str  # ""=default
+  profile:   str  # ""=active
+}
+
+CacheRetireArgs = {
+  sid:    str  # CacheEntry sid
+  reason: str
+}
+
+CacheCandidate = {
+  entry_sid: str
+  canonical: str
+  dense:     f32   # cosine similarity (hero_db HNSW)
+  fits:      bool  # signature accepts typed slots
+}
+
+CacheLookup = {
+  hit:        compose:CacheHit
+  masked:     str               # literals as {type}
+  candidates: [CacheCandidate]  # Tier 3 vector hits, best first
+  cost_usd:   f64
+  elapsed_ms: u32               # ms
+  calls:      [compose:ModelCall]
+}
+
+CacheStats = {
+  ns:        str
+  entries:   u32
+  active:    u32
+  suspect:   u32
+  stale:     u32
+  retired:   u32
+  hits:      u32
+  examples:  u32
+  saved_usd: f64
+}

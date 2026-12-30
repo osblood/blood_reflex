@@ -1,0 +1,220 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_reflex"
+domain  = "skills"
+summary = "List, read, match, and load embedded or disk skills that give the Coordinator domain context, service-selection rules, and tips."
+source_hash = "sha256:17aeab197c92d5633fcafa169d095edb1bce116ea73f859f010b03d00d18c0cf"
+
+purposes = [
+  "show me all skills available",
+  "find a skill that matches this problem",
+  "load skills from the /opt/skills directory",
+  "reload all skills from disk",
+  "how do I list embedded skills?",
+  "restore the skill records from the tech stack backup",
+  "load the kubernetes skill corpus from the infrastructure folder",
+  "the skill records are missing our service rules",
+  "skills seem outdated, they reference old endpoints",
+  "why are the skill records missing database instructions?",
+  "seed the skills with our internal tool documentation",
+  "which skills are currently active?",
+  "seed the azure deployment skills from the cloud folder",
+  "import monitoring skills from the ops folder",
+  "pull skill files from my home directory",
+  "install restart-related skills from the admin folder",
+  "backup all skill records to a folder on the server",
+  "populate the skill records from the corpus folder",
+  "apply the skills corpus to production",
+  "preview the changes from the new skill corpus before applying",
+]
+
+[[method]]
+name    = "skill_record_get"
+summary = "Load a single `SkillRecord` by SmartID"
+purposes = [
+  "fetch the skill record for the deployment skill",
+  "what is the body of skill record 'def456'?",
+  "display the skill record for the database migration setup",
+  "load the skill record for the kubernetes setup with all attributes",
+  "show me the skill record whose id is ghi789",
+]
+
+[[method]]
+name    = "skill_record_set"
+summary = "Create or update a `SkillRecord` (upsert)"
+purposes = [
+  "create a new skill for ansible automation",
+  "modify the body of the skill record for the ansible role",
+  "create a skill record for my custom automation with the body text",
+]
+
+[[method]]
+name    = "skill_record_delete"
+summary = "Delete a `SkillRecord` by SmartID"
+purposes = [
+  "remove the skill record for the outdated monitoring skill",
+  "can I remove a skill that I loaded manually?",
+  "I need to delete the stale skill record that no longer applies",
+  "delete the skill record for the legacy database configuration",
+  "purge the skill record with identifier abc123 from the system",
+]
+
+[[method]]
+name    = "skill_record_list"
+summary = "Return an **array of strings, each a `SkillRecord` SmartID (sid)**"
+purposes = [
+  "list all skill record identifiers",
+  "give me all the skill record sids",
+  "the skill record list only shows one entry, but I created three",
+  "retrieve all skill record identifiers",
+  "show me every skill record sid",
+]
+
+[[method]]
+name    = "skill_record_list_full"
+summary = "Return every `SkillRecord` **fully hydrated** (the whole object each)"
+purposes = [
+  "export every skill record with complete details",
+  "fetch all skill records at once with all their attributes",
+  "I see that the full skill dump lacks body content",
+  "retrieve the full collection of skills",
+  "list full skills",
+]
+
+[[method]]
+name    = "skill_record_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "verify if a skill record for kubernetes basics is present",
+  "is there a skill record with id 'xyz789'?",
+  "quickly check if the skill record for database migration exists before updating",
+  "does a skill record for the new deployment exist?",
+  "confirm whether skill record def456 is stored",
+]
+
+[[method]]
+name    = "skill_record_find"
+summary = "Filter `SkillRecord` rows by field value"
+purposes = [
+  "find skills with category 'database'",
+  "how do I search skills by name?",
+  "look up the skill record with the name 'deploy-script'",
+  "get all skill records tagged as security",
+  "list skills with name prefix 'deploy'",
+]
+
+[[method]]
+name    = "skill_record_page"
+summary = "One WINDOW of `SkillRecord` SmartIDs"
+purposes = [
+  "show me the second page of skill record identifiers",
+  "I need to browse skill records in chunks of 50",
+  "paginate the skill records because loading all is slow",
+  "fetch skill records in pages of 50 identifiers",
+  "load skill record IDs in batches of 25",
+]
+
+[[method]]
+name    = "skill_record_page_full"
+summary = "One WINDOW of `SkillRecord` rows, hydrated"
+purposes = [
+  "can I get a page of skills with all fields?",
+  "get skill records in smaller pages with all fields",
+  "fetch the first 10 skill records with all attributes",
+  "browse skills with full data, starting from the beginning",
+]
+
+[[method]]
+name    = "skill_list"
+summary = ""
+purposes = [
+  "retrieve all skills tagged as devops",
+  "the skill summaries are not showing any loaded skills",
+  "I want all skill summaries with names and purposes",
+  "get skill summaries for the automation category",
+]
+
+[[method]]
+name    = "skill_get"
+summary = ""
+purposes = [
+  "get the complete skill document for database setup",
+  "show the skill document for the hero router setup",
+  "the skill description doesn't have the includes expanded",
+  "expand the skill document for the deployment guide with all includes",
+  "fetch the skill for deploy guide with its included sub-skills",
+]
+
+[[method]]
+name    = "skill_match"
+summary = ""
+purposes = [
+  "find the best skill for 'deploy a microservice'",
+  "find skills that explain how to configure a postgres replica",
+  "match skills for handling incident response on a kubernetes cluster",
+  "get skills that can help with container orchestration",
+  "search for skills related to scaling down deployments, return top 3",
+]
+
+[[method]]
+name    = "skill_load_dir"
+summary = ""
+purposes = [
+  "load skill files from the user's custom skills folder",
+  "how many skills were loaded from that directory?",
+  "the skills I loaded from the new directory are not visible",
+  "read skill files from the shared network location",
+  "import the skills from the configuration folder replacing existing ones",
+]
+
+[[method]]
+name    = "skill_reload"
+summary = ""
+purposes = [
+  "reload all skills from disk and embedded",
+  "what happens when I reload skills?",
+  "reloading the skills should pick up the file changes, but it didn't",
+  "refresh the skill list from source files",
+  "update the skill cache by reading source files again",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "write all skill records to /backup/skills as files",
+  "how do I dump the skills to disk?",
+  "the skill records are missing from the backup folder",
+  "dump all skill records to a portable format",
+  "save all skill records to a backup directory",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "restore the skill database from the backup folder",
+  "after restoring the skills backup, some records are missing",
+  "replace the current skill set with the one from the backup folder",
+  "fill the skill database from the restore directory",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "sync the skills directory with the database",
+  "sync only the modified skills from the folder",
+  "load skills from a directory into the system",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "estimate what the skill sync will do without committing",
+  "dry run the skill sync to see what changes",
+  "check which skills would change without touching anything",
+  "show me which skills would be removed by applying the /tmp/corpus",
+]

@@ -1,0 +1,42 @@
+# hero_reflex.define — Step and expression scope types
+
+RetryPolicy = {
+  max_attempts: u32   # min 1 (incl. first)
+  delay_ms:     u64   # ms
+  backoff:      bool  # 2x per attempt
+  max_delay_ms: u64   # ms; 0=uncapped
+}
+
+Arm = {
+  name: str  # "<branch>.<arm>" in Step.when
+  expr: str  # branch: bool cond (""=else, last); join: value
+}
+
+# Flat across all StepKind variants; unused keys stay empty.
+Step = {
+  id:          str          # [a-z][a-z0-9_]*; not in/err/item/index
+  kind:        StepKind
+  label:       str          # ""=id
+  description: str
+  call:        str          # call: "<service>/<domain>/<method>"
+  node:        str          # call/flow/foreach/loop placement; ""=inherit
+  args:        {str: str}   # param/body-input -> CEL expr
+  key:         str          # call: idempotency key expr; ""=none
+  expect:      str          # call: post-check CEL over step id; ""=any valid
+  expr:        str          # transform/validate/foreach CEL expr
+  type:        str          # transform/join (""=infer) | validate target
+  arms:        [Arm]        # branch/join
+  branch:      str          # join: branch step id
+  body:        str          # foreach/flow/loop: Flow name
+  max_items:   u32          # foreach cap (0=system); loop max_iters (required)
+  concurrency: u32          # foreach: 0=max_parallel, 1=seq
+  mode?:       ForeachMode  # foreach; ?=fail_fast
+  until:       str          # loop: stop cond over item/index (0-based)
+  delay_ms:    u64          # loop: ms between iters; 0=none
+  after:       [str]        # ordering-only step ids
+  when:        [str]        # "<branch>.<arm>" gates; []=ungated
+  guard:       str          # bool CEL; false=skip step+dependents; ""=always
+  timeout_ms:  u64          # ms; 0=method/system default
+  retry?:      RetryPolicy  # ?=default (3x backoff if retry-safe, else 1)
+  phase?:      StepPhase    # ?=main
+}

@@ -1,0 +1,40 @@
+# Daily log retention housekeeping. Lists retained UTC day partitions, drops
+# sealed days beyond the configured retention count (oldest first), and records
+# a notice event plus a named summary dict.
+flow log_retention_sweep "Drop sealed log day partitions past retention"
+folder hero_logger
+on_failure continue
+
+# Number of most recent UTC day partitions to keep (default 30).
+input retain_days: i32 = 30
+
+# List all day partitions, newest first.
+days = hero_logger.logging.day_list()
+
+# Keep only sealed days beyond the newest retain_days entries.
+sealed_old = days.filter(d, d.sealed)
+to_drop = size(sealed_old) > retain_days ? sealed_old.slice(retain_days, size(sealed_old)) : []
+
+# Drop each expired day partition (O(1) file unlink per shard).
+dropped = each to_drop -> drop_one_day(date=item.date)
+    parallel 2
+    max 100
+    mode collect
+
+# Log a summary entry with the hero_logger.retention named dict.
+summary_log = hero_logger.logging.log_insert(entry={src='hero_logger.retention', level='notice', message='Retention sweep dropped ' + string(size(to_drop)) + ' sealed day partitions.', dict_name='hero_logger.retention', dict={'retain_days': string(retain_days), 'total_days': string(size(days)), 'dropped_days': string(size(to_drop))}})
+    after dropped
+
+output total_days = size(days)
+output dropped_count = size(to_drop)
+output dropped
+
+# Drop one sealed UTC day partition.
+flow drop_one_day "Drop one sealed day partition"
+input date: string
+
+res = hero_logger.logging.day_drop(date=date)
+
+output date = res.date
+output bytes = res.bytes
+output files = res.files

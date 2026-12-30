@@ -1,0 +1,87 @@
+# hero_reflex.intent_gen — RPC input and result types
+
+IntentScope = {
+  repos:  [str]  # repo names or checkout paths
+  all:    bool   # every oschema under $PATH_CODE + libs
+  domain: str    # ""=all (module file untouched when set)
+}
+
+IntentGenerateArgs = {
+  scope:          IntentScope
+  force:          bool
+  reset:          bool         # regenerate from scratch + refine against fleet
+  refine:         bool         # re-check disk phrases and repair failures
+  no_embed:       bool         # skip embedding gates
+  concurrency:    u32          # 0=20
+  domain_timeout: u32          # s per domain; 0=300
+  model:          str          # profile step / alias / model id; ""=intent_gen step
+  escalate_model: str          # ""=escalate_last step
+}
+
+IntentFileState = "fresh" | "changed" | "missing" | "incomplete"
+
+IntentStatusRow = {
+  repo:         str
+  module:       str              # router service name
+  root:         str              # rel: repo root
+  domain:       str              # ""=module file
+  state:        IntentFileState
+  methods:      u32              # domains count for module row
+  stored_hash:  str              # ""=no file
+  current_hash: str
+}
+
+IntentStatus = {
+  rows:       [IntentStatusRow]
+  issues:     [str]
+  fresh:      u32
+  changed:    u32
+  missing:    u32
+  incomplete: u32
+  text:       str                # plain-text table
+}
+
+IntentPlanResult = {
+  domains: [str]  # "<module>/<domain>"
+  modules: [str]
+  replace: u32    # files replaced on reset
+  text:    str
+}
+
+IntentCheckResult = {
+  ok:       bool
+  errors:   u32
+  warnings: u32
+  text:     str
+}
+
+IntentLogArgs = {
+  run_sid: str
+  after:   u32  # 0=start
+  limit:   u32  # 0=500
+}
+
+IntentLogPage = {
+  lines: [str]
+  next:  u32    # cursor for `after`
+  done:  bool
+}
+
+IntentProgress = {
+  run:  IntentRun
+  tail: [str]      # max 40 lines
+  done: bool
+}
+
+IntentQualityArgs = {
+  modules: [str]  # []=all
+  worst:   u32    # misfires count; 0=20
+}
+
+IntentIndexResult = {
+  scopes:   u32
+  current:  u32
+  rebuilt:  u32
+  removed:  u32
+  embedded: u32
+}

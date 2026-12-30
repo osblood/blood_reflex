@@ -1,0 +1,31 @@
+# hero_logger.eventmgt — custom RPCs
+
+service Eventmgt {
+  version:     "0.2.0"
+  description: "Event management: raise, fold, silence, triage, trigger automation and watchdog liveness monitoring."
+
+  # ── event lifecycle ────────────────────────────────────────────────────────
+  event_raise(event: EventRaise)             -> EventRaiseResult
+  event_ack(args: EventAckArgs)              -> Event
+  event_resolve(args: EventResolveArgs)      -> Event
+  event_suppress(args: EventSuppressArgs)    -> Event
+  event_reopen(args: EventReopenArgs)        -> Event
+  event_note(args: EventNoteArgs)            -> Event
+
+  # ── event queries & follow ─────────────────────────────────────────────────
+  event_search(query: EventQuery)            -> [Event] @readonly
+  event_occurrences(query: OccurrenceQuery)  -> OccurrencePage @readonly
+  event_summary(args: EventSummaryArgs)      -> [EventCount] @readonly
+
+  event_follow(args: EventFollowArgs) @sse(emits = ["event.raised", "event.changed", "event.watchdog", "event.lagged", "event.done"], filter = "src", done = "event.done")
+
+  # ── triggers ───────────────────────────────────────────────────────────────
+  trigger_evaluate(event_sid: str)           -> TriggerEvalResult
+  trigger_test(event_sid: str)               -> TriggerEvalResult @readonly  # dry-run
+
+  # ── watchdogs ──────────────────────────────────────────────────────────────
+  watchdog_ping(args: WatchdogPingArgs)      -> WatchdogPingResult
+  watchdog_pause(watchdog_sid: str)          -> Watchdog
+  watchdog_resume(watchdog_sid: str)         -> Watchdog
+  watchdog_check_due()                       -> [WatchdogTransition]
+}

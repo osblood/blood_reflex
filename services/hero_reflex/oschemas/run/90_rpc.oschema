@@ -1,0 +1,25 @@
+# hero_reflex.run — custom RPCs (Run/StepRun CRUD read-only)
+
+service RunService {
+  version:     "0.1.0"
+  description: "Execute compiled plans, inspect state, read events, payloads and logs, and show an output as a page."
+
+  run_start(req: RunStartArgs)         -> Run
+  run_flow(req: RunFlowArgs)           -> RunFlowResult         # check + start
+  run_cancel(run_sid: str)             -> Run
+  run_kill(run_sid: str)               -> Run                   # hard stop, no cleanup
+  run_rerun(run_sid: str)              -> Run
+  run_remove(run_sid: str)             -> bool                  # finished only; trusted or flow.admin
+  run_query(req: RunQuery)             -> [Run] @readonly  # newest first
+  run_inspect(run_sid: str)            -> RunInspect @readonly
+  run_step(req: StepDetailArgs)        -> StepRun @readonly
+  run_events(req: EventsQuery)         -> EventPage @readonly
+  run_payload(req: PayloadArgs)        -> PayloadChunk @readonly
+  run_log(req: RunLogArgs)             -> [RunLogLine] @readonly
+  run_report(run_sid: str)             -> RunReport @readonly  # markdown summary
+  run_wait(req: RunWaitArgs)           -> Run @readonly  # long-poll: returns once the run ends or timeout_ms passes
+  run_visualize(req: VisualizeArgs)    -> compose:Visualization # render run output as HTML/md
+  run_overview(req: RunOverviewArgs)   -> [RunOverview] @readonly  # newest first
+
+  run_follow(run_sid: str) @sse(emits = ["run.event", "run.done"], filter = "run_sid", done = "run.done")
+}

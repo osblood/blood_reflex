@@ -1,0 +1,218 @@
+# Map: the whole catalog of this machine as one graph (hero_reflex_ui
+# views/map.rs, map3d.rs). Services are hubs, one colour each; opening a
+# service (double-click) shows its domains around it, opening a domain its
+# actions. Method links bundle up through closed cards: "×23" between two
+# services is 23 method links of that kind. The bar hides link kinds, sets
+# the minimum probability and finds a card (Enter jumps). Sync brings the
+# links up to date with hero_router; Find links asks the active AI profile's
+# links step for call-order links of new or changed domains.
+view map "Map"
+
+import "widgets/shell"
+import "widgets/catalog_parts"
+
+use hero_reflex.research
+
+state dim3: bool = true
+state hidden: [string] = []
+state min_p: number = 0.5
+state find: string = ""
+state selected: string = ""
+state opened: [string] = []
+state busy: [string] = []
+state doms: [{id: string, label: string, svc: string, children: int}] = []
+state acts: [{id: string, label: string, dom: string, svc: string}] = []
+state stop: bool = false
+state fl_scanned: int = 0
+state fl_proposed: int = 0
+state fl_kept: int = 0
+state fl_left: int = 0
+state fl_cost: double = 0.0
+
+query services_q = hero_reflex.research.catalog_tree(path="local")
+query graph_q = hero_reflex.research.knowledge_graph(req={method_ids=[], kinds=[], min_probability=0.01, depth=1})
+
+fn sep(n: int) -> string = n >= 1000 ? string(n / 1000) + " " + string(1000 + n % 1000).substring(1) : string(n)
+fn svc_of(m: string) -> string = m.split("/").first().orValue(m)
+fn dom_of(m: string) -> string = m.split("/").slice(0, 2).join("/")
+# The card a method link ends on: the deepest one that is shown.
+fn card(m: string, op: [string]) -> string = ("dom/" + dom_of(m)) in op ? "act/" + m : (("svc/" + svc_of(m)) in op ? "dom/" + dom_of(m) : "svc/" + svc_of(m))
+# The legend colour of a link kind (Graph3D's own: feeds blue, precedes green, …).
+fn kind_dot(k: string) -> string = k == "feeds" ? "var(--doc)" : k == "precedes" ? "var(--ok)" : k == "requires" ? "var(--dir)" : k == "undoes" ? "var(--danger)" : k == "alternative" ? "var(--iris-solid)" : k == "affects" ? "var(--pdf)" : "var(--faint)"
+fn money(x: double) -> string = "$" + string(math.round(x * 1000.0) / 1000.0)
+
+# The graph fills the window down to the legend line, as on the web.
+let graph_h = math.greatest(420, ui.height - 262)
+let kinds = ["feeds", "precedes", "requires", "undoes", "variant_of", "alternative", "affects"]
+let no_str = hidden.filter(h, false)
+
+let services = services_q.?value.orValue([])
+let n_domains = math.sum(services.map(s, s.children))
+let raw = graph_q.?value.orValue([])
+let shown_raw = raw.filter(e, !(string(e.kind) in hidden) && e.probability >= min_p)
+let ends = shown_raw.map(e, {f=card(e.from, opened), t=card(e.to, opened), k=string(e.kind)})
+let bundled = ends.filter(x, x.f != x.t).countBy(x, x.f + "|" + x.t + "|" + x.k)
+let inside = ends.filter(x, x.f == x.t).countBy(x, x.f).transformMapEntry(i, x, {x.key: x.n})
+
+let svc_nodes = services.map(s, {id="svc/" + s.name, label=s.name, sub=string(s.children) + " domains", kind="hub", group=s.name, weight=s.children, parent=""})
+let dom_nodes = doms.filter(d, ("svc/" + d.svc) in opened).map(d, {id=d.id, label=d.label, sub=string(d.children) + " actions", kind="group", group=d.svc, weight=d.children, parent="svc/" + d.svc})
+let act_nodes = acts.filter(a, ("dom/" + a.dom) in opened && ("svc/" + a.svc) in opened).map(a, {id=a.id, label=a.label, sub="", kind="leaf", group=a.svc, weight=0, parent="dom/" + a.dom})
+let nodes = svc_nodes + dom_nodes + act_nodes
+let links = bundled.map(b, {from=b.key.split("|").first().orValue(""), to=b.key.split("|").slice(1, 2).join(""), kind=b.key.split("|").last().orValue(""), weight=b.n, dim=(selected != "" && !b.key.startsWith(selected + "|") && !b.key.contains("|" + selected + "|"))})
+let flat = links.map(l, {from=l.from, to=l.to, label=l.kind + (l.weight > 1 ? " ×" + string(l.weight) : "")})
+
+# The picked card, for the side panel.
+let sel_kind = selected.split("/").first().orValue("")
+let sel_key = selected.substring(math.least(size(selected), size(sel_kind) + 1))
+let sel_svc = services.filter(s, "svc/" + s.name == selected)
+let sel_dom = doms.filter(d, d.id == selected)
+let sel_svc_actions = math.sum(doms.filter(d, d.svc == sel_key).map(d, d.children))
+let sel_title = sel_kind == "act" ? sel_key.split("/").last().orValue(sel_key) : (sel_kind == "dom" ? sel_dom.map(d, d.label).first().orValue(sel_key) : sel_key)
+
+action load_domains(svc: string) = call hero_reflex.research.catalog_tree(path="local/" + svc)
+    on ok
+        set doms = doms.filter(d, d.svc != svc) + result.map(d, {id="dom/" + svc + "/" + d.name, label=d.name, svc=svc, children=d.children})
+        set busy = busy.filter(b, b != "svc/" + svc)
+        set opened = opened + ["svc/" + svc]
+    on err
+        set busy = busy.filter(b, b != "svc/" + svc)
+        toast danger err.message
+
+action load_actions(key: string) = call hero_reflex.research.catalog_tree(path="local/" + key)
+    on ok
+        set acts = acts.filter(a, a.dom != key) + result.map(a, {id="act/" + a.method_id, label=a.name, dom=key, svc=svc_of(key)})
+        set busy = busy.filter(b, b != "dom/" + key)
+        set opened = opened + ["dom/" + key]
+    on err
+        set busy = busy.filter(b, b != "dom/" + key)
+        toast danger err.message
+
+action sync = call hero_reflex.research.knowledge_sync()
+    on ok
+        toast success ("Sync: " + sep(result.services) + " services · " + sep(result.methods) + " methods · " + sep(result.edges) + " links (" + sep(result.built) + " built, " + sep(result.kept_llm) + " model links kept, " + sep(result.dropped) + " dropped) · " + sep(result.stale) + " domains new or changed" + (size(result.errors) > 0 ? " — " + string(size(result.errors)) + " not readable" : ""))
+        reload services_q
+        reload graph_q
+    on err: toast danger err.message
+
+action find_links = call hero_reflex.research.knowledge_links(req={scope="", max_batches=8, min_confidence=0.5})
+    on ok
+        set fl_scanned = fl_scanned + result.scanned
+        set fl_proposed = fl_proposed + result.proposed
+        set fl_kept = fl_kept + result.kept
+        set fl_left = result.remaining
+        set fl_cost = fl_cost + result.cost_usd
+        if result.scanned > 0 && result.remaining > 0 && not stop
+            find_links()
+        else
+            toast success ("Find links: scanned " + sep(fl_scanned) + " domain(s) · proposed " + sep(fl_proposed) + " · kept " + sep(fl_kept) + " · " + money(fl_cost) + (stop ? " · stopped" : "") + (result.note != "" ? " — " + result.note : ""))
+            reload graph_q
+    on err: toast danger err.message
+
+ReflexShell page="map"
+    Column gap=2
+        Row gap=1.5 align=center wrap=true
+            for k in kinds key k
+                El tag="button" class=(k in hidden ? "chip" : "chip on") title=((k in hidden ? "show " : "hide ") + k + " links") style=("padding:0 12px;font-size:13px;display:inline-flex;align-items:center;gap:6px" + (k in hidden ? ";opacity:.45" : ";background:var(--raised2);border-color:var(--line2);color:var(--text)"))
+                    on click
+                        if k in hidden
+                            set hidden = hidden.filter(h, h != k)
+                        else
+                            set hidden = hidden + [k]
+                    El tag="span" style=("width:8px;height:8px;border-radius:99px;background:" + kind_dot(k))
+                    El k tag="span"
+            Text "≥" tone=mut
+            RangeInput value<=>min_p min=0.0 max=1.0 step=0.05 suffix="%" width="120px" label="Least probability"
+            Segmented options=["2d", "3d"] labels=["2D", "3D"] value=(dim3 ? "3d" : "2d")
+                on change: set dim3 = value == "3d"
+        TextInput value<=>find placeholder="find a card… (Enter jumps)" grow=true keep=true
+            on enter
+                if find.trim() == ""
+                    set selected = ""
+                elif size(nodes.filter(n, n.label.lowerAscii().contains(find.trim().lowerAscii()))) > 0
+                    set selected = nodes.filter(n, n.label.lowerAscii().contains(find.trim().lowerAscii())).map(n, n.id).first().orValue("")
+                else
+                    toast warning ("nothing on the map matches '" + find.trim() + "'")
+        Row gap=2 align=center wrap=true
+            Text (sep(size(services)) + " services · " + sep(n_domains) + " domains · " + sep(size(shown_raw)) + " links") size=12 tone=mut
+            if graph_q.loading and size(raw) == 0
+                Text "loading the links…" size=12 tone=faint
+            Spacer
+            Button "Sync" size=sm busylabel="Syncing…"
+                on click: sync()
+            Button "Find links" size=sm busylabel="Finding links…"
+                on click
+                    set stop = false
+                    set fl_scanned = 0
+                    set fl_proposed = 0
+                    set fl_kept = 0
+                    set fl_cost = 0.0
+                    find_links()
+            if find_links.running
+                Text ("scanned " + sep(fl_scanned) + " · left " + sep(fl_left) + " · proposed " + sep(fl_proposed) + " · kept " + sep(fl_kept) + " · " + money(fl_cost)) size=12 tone=mut
+                Button "Stop" size=sm tone=warning
+                    on click: set stop = true
+        LoadError of=services_q title="Could not load the services" method="hero_reflex.research.catalog_tree" retry=true
+            on retry: reload services_q
+        Row gap=3 align=start
+            Column grow=1 gap=2
+                if services_q.loading and size(services) == 0
+                    Spinner label="Loading the catalog…"
+                elif dim3
+                    Graph3D nodes links=links selected<=>selected height=graph_h theme="auto" labels="auto"
+                        on open
+                            if key.startsWith("svc/") && key in opened
+                                set opened = opened.filter(o, o != key && !o.startsWith("dom/" + key.substring(4) + "/"))
+                            elif key.startsWith("svc/") && size(doms.filter(d, d.svc == key.substring(4))) > 0
+                                set opened = opened + [key]
+                            elif key.startsWith("svc/") && !(key in busy)
+                                set busy = busy + [key]
+                                load_domains(svc=key.substring(4))
+                            elif key.startsWith("dom/") && key in opened
+                                set opened = opened.filter(o, o != key)
+                            elif key.startsWith("dom/") && size(acts.filter(a, a.dom == key.substring(4))) > 0
+                                set opened = opened + [key]
+                            elif key.startsWith("dom/") && !(key in busy)
+                                set busy = busy + [key]
+                                load_actions(key=key.substring(4))
+                else
+                    DagGraph nodes edges=flat selected<=>selected layout="radial" height=graph_h
+                        on open
+                            if key.startsWith("svc/") && key in opened
+                                set opened = opened.filter(o, o != key && !o.startsWith("dom/" + key.substring(4) + "/"))
+                            elif key.startsWith("svc/") && size(doms.filter(d, d.svc == key.substring(4))) > 0
+                                set opened = opened + [key]
+                            elif key.startsWith("svc/") && !(key in busy)
+                                set busy = busy + [key]
+                                load_domains(svc=key.substring(4))
+                            elif key.startsWith("dom/") && key in opened
+                                set opened = opened.filter(o, o != key)
+                            elif key.startsWith("dom/") && size(acts.filter(a, a.dom == key.substring(4))) > 0
+                                set opened = opened + [key]
+                            elif key.startsWith("dom/") && !(key in busy)
+                                set busy = busy + [key]
+                                load_actions(key=key.substring(4))
+                        empty
+                            EmptyState "No services on the map."
+                Row gap=3 align=center wrap=true
+                    for k in kinds key k
+                        Row gap=1 align=center
+                            El tag="span" style=("width:8px;height:8px;border-radius:99px;background:" + kind_dot(k))
+                            Text k size=12 tone=mut
+                    Text "double-click a card to open or close it" size=12 tone=faint
+            if selected != ""
+                Box surface="card" padding=4 width="400px"
+                    Column gap=2.5
+                        Row gap=2 align=center
+                            Text sel_title weight=bold
+                            Spacer
+                            Button "Close" size=sm
+                                on click: set selected = ""
+                        Row
+                            Button "Open in Catalog" size=sm icon="external"
+                                on click: go catalog(focus=sel_key)
+                        if sel_kind == "act"
+                            ActionDetail sel_key
+                        elif sel_kind == "svc"
+                            KeyValue items=[["purpose", sel_svc.map(s, s.summary).first().orValue("")], ["domains", sep(sel_svc.map(s, s.children).first().orValue(0))], ["actions", size(doms.filter(d, d.svc == sel_key)) > 0 ? sep(sel_svc_actions) : "open it to count"], ["links inside", sep(inside[?selected].orValue(0))]]
+                        elif sel_kind == "dom"
+                            KeyValue items=[["domain", sel_key], ["actions", sep(sel_dom.map(d, d.children).first().orValue(0))], ["links inside", sep(inside[?selected].orValue(0))]]
