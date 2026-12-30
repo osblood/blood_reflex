@@ -53,6 +53,7 @@ pub shareable service Log {
     /// A connection of the socket for lines came or left, and one of them started or stopped to follow.
     fn connections(more: bool)
     fn subscribers(more: bool)
+    fn files() -> Files
     /// Writes what waits, and sends older lines to who asked for them.
     fn tick()
 }
@@ -132,6 +133,7 @@ pub layer Log.On(files: Files, start: Start, memory: u64): Log needs { std.sys.F
     fn tell(src: Option<str>, name: str, json: str) { publish(state.with { mut s => s.followers.of_event(src, name, json) }) }
     fn connections(more: bool) { state.with { mut s => step(mut s.counters.stats.connections, more) } }
     fn subscribers(more: bool) { state.with { mut s => step(mut s.counters.stats.subscribers, more) } }
+    fn files() -> Files { files.clone() }
     fn tick() {
         let now = std.sys.Clock.now()
         publish(state.with { mut s => s.followers.replays(s.ring, now) })
@@ -162,13 +164,34 @@ priv fn put_control_row<T: store.Obin>(files: Files, table: str, key: str, x: T)
 }
 
 /// The task that writes, until it is cancelled; then it writes the last lines.
-pub fn keep_writing() needs { Log, std.tasks.Tasks } {
+pub fn keep_writing() needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let until = std.tasks.scope_token()
-        while !until.wait_timeout(EVERY_NS) { Log.tick() }
+        while !until.is_cancelled() { hold_control(Log.files(), until) }
     }
     Log.tick()
 }
+
+/// So long the files are held open at most: then it can be another day.
+priv const HOLD_NS: u64 = 60000000000
+
+/// Who writes opens a file and closes it again, and the last one that closes it brings all of it to the disk. While these
+/// two hold it open that is not done for each few lines, but now and then.
+priv fn hold_control(files: Files, until: std.tasks.CancelToken) needs { Log, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let end = std.sys.Clock.now() + HOLD_NS
+    let r: Result<(), sql.Error> = try { provide { sql.sqlite.Open(files.control, trusted: true) } { hold_day(files, until, end) } }
+    if r is .Err(_) { write_until(until, end) }
+}
+
+priv fn hold_day(files: Files, until: std.tasks.CancelToken, end: u64) needs { Log, sql.Db, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let file = day_file(files.days, date_of(now_secs(), now_secs()))
+    // It is there from the first line of the day on.
+    while !is_file(file) { if until.wait_timeout(EVERY_NS) || std.sys.Clock.now() > end { return }; Log.tick() }
+    let r: Result<(), sql.Error> = try { provide { sql.sqlite.Open(file, trusted: true) } { write_until(until, end) } }
+    if r is .Err(_) { write_until(until, end) }
+}
+
+priv fn write_until(until: std.tasks.CancelToken, end: u64) needs { Log, std.sys.Clock, std.tasks.Tasks } { while std.sys.Clock.now() < end && !until.wait_timeout(EVERY_NS) { Log.tick() } }
 
 /// Removes the days that are too old. `.None` keeps all: see `keep_days_of`.
 pub fn sweep(keep_days: Option<u64>) needs { Log } fails { rpcbin.Fault } {

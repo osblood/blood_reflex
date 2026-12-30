@@ -90,11 +90,14 @@ pub fn wait_until(run_sid: str, until: u64) -> Run needs { sql.Db, store.Place, 
     let run = load_run(run_sid)?
     let read_at = std.sys.Clock.now()
     let pause = LOOK_MS
+    let was_active = true
     while !is_ended(run.status) && std.sys.Clock.now() < until {
         std.sys.Clock.sleep(std.time.millis(pause))
         pause = std.num.min(pause + 1, 25)
         // Its row is only read when it is over, or now and then for one that does not go on here.
-        if !reflex.Memory.is_active(run_sid) && (read_at < std.sys.Clock.now() - 1000000000 || pause < 25) { run = load_run(run_sid)?; read_at = std.sys.Clock.now() }
+        let active = reflex.Memory.is_active(run_sid)
+        if !active && (was_active || read_at < std.sys.Clock.now() - 1000000000 || pause < 25) { run = load_run(run_sid)?; read_at = std.sys.Clock.now() }
+        was_active = active
     }
     if is_ended(run.status) { run } else { load_run(run_sid)? }
 }

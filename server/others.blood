@@ -44,4 +44,15 @@ pub fn write_file(path: str, text: str) needs { std.sys.Fs } fails { FileTrouble
     std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail FileTrouble { text: "$kind" } }
 }
 
+/// Writes a file that is not there yet, and does not wait for the disk: each wait is some 20 ms. After a power cut it can be
+/// empty. For what is no loss then.
+pub fn write_quickly(path: str, text: str) needs { std.sys.Fs } fails { FileTrouble } {
+    try {
+        std.sys.Fs.remove(path) ?? ()
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    } catch { std.sys.IoError { kind, .. } => fail FileTrouble { text: "$kind" } }
+}
+
 pub fn has_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
