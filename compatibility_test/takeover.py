@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Before this service takes the place of hero_reflex: a copy of all the files of the running one (rows, log, key), laid out as
-~/hero/var, this service on it, and the same questions to both. Then a plan that Rust made and signed is run here, and
-what was written is there after a crash. The Rust service is only read, but for one flow test_blood_takeover, which is deleted again.
+"""Before this service takes the place of a Rust hero_reflex: Rust on a copy of all files of this Hero (rows, log, key), this service on
+a copy of those, laid out as ~/hero/var, and the same questions to both. Then a plan that Rust made and signed is run here, and
+what was written is there after a crash. The running service is only read.
 """
 import contextlib, json, shutil, sqlite3, sys, time
 import runs, service
 from service import RUST, call, running
 
-var = service.home / "hero/var"
 copy = service.data / "takeover"
 bad = []
 
@@ -18,19 +17,8 @@ def same(what, a, b):
         bad.append(what)
 
 
-def copy_all():
-    shutil.rmtree(copy, ignore_errors=True)
-    for f in ["osis/hero_reflex.sqlite", "osis/hero_logger.sqlite", *[f"hero_logger/days/{p.name}" for p in (var / "hero_logger/days").glob("*.sqlite")]]:
-        (copy / f).parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.closing(sqlite3.connect(f"file:{var / f}?mode=ro", uri=True)) as a, contextlib.closing(sqlite3.connect(copy / f)) as b:
-            a.backup(b)
-    shutil.copytree(var / RUST, copy / RUST, ignore=shutil.ignore_patterns("*.sock"))
-
-
 def main():
-    waits = [call(RUST, "schedule", "schedule_list_full", {}), call(RUST, "run", "run_query", {"req": {"flow_name": "", "status": ["queued", "running", "cancelling"], "since": 0, "limit": 50, "offset": 0}})]
-    if waits != [[], []]:
-        sys.exit("not now: the running service has schedules or runs that go on, and a copy of it would do them too")
+    service.real_files = True
     text = 'flow test_blood_takeover "Test of the takeover"\n\ninput n: int = 20\n\na = n * 2\noutput a\n'
     flow = call(RUST, "define", "flow_import", {"req": {"format": "hflow", "content": text, "overwrite": True, "note": ""}})["flow_sid"]
     real = service.start
@@ -43,7 +31,7 @@ def main():
         plan = call(RUST, "run", "run_flow", {"req": {"flow_sid": flow, "inputs": "{}", "label": ""}})
         old = call(RUST, "run", "run_wait", {"req": {"run_sid": plan["run_sid"], "timeout_ms": 20000}})
         time.sleep(2)  # its log lines
-        copy_all()
+        service.copy_files(service.rust_files, copy)
         until = call(RUST, "logging", "log_find", {"query": {"src": "", "limit": 1}})["entries"][0]["seq"]
         service.start = start
         with running() as blood:
@@ -55,7 +43,7 @@ def main():
             both("limits", "system", "limits_get", {})
             both("AI profile", "ai_profile", "ai_profile_active_get", {})
             both("event rules", "eventmgt", "trigger_list_full", {})
-            for q in [{"src": RUST, "limit": 50}, {"src": "", "level_min": "warn", "limit": 50}, {"src": "", "contains": "error", "limit": 20}]:
+            for q in [{"src": "reflex", "limit": 50}, {"src": "", "level_min": "warn", "limit": 50}, {"src": "", "contains": "error", "limit": 20}]:
                 a, b = (call(s, "logging", "log_find", {"query": {**q, "before_seq": until}}) for s in (RUST, blood))
                 keep = lambda x: x.get("entries", [x])
                 same(f"log lines {q}", keep(a), keep(b))

@@ -6,7 +6,7 @@
 Nothing is stored in the Rust service. The flow and its run are in a new database of test_blood_reflex, which goes again.
 """
 import json, subprocess, sys, time
-from service import NAME, RUST, call, caller, running
+from service import RUST, call, caller, plain, running, rust
 
 GOOD = "flow main\nnode local\ninput n: int\n\nlist = [1, 2, in.n]\noutput numbers = list\noutput count = size(list)\n"
 # A field that may be absent is used without a guard: the checker spells the repair out.
@@ -15,8 +15,10 @@ BAD = "flow main\nnode local\n\njobs = hero_proc.jobs.job_lst()\noutput n = size
 
 
 def slow(service, domain, method, params):
+    if service == RUST:
+        rust()
     r = subprocess.run([caller, "call", service, domain, method, json.dumps(params)], capture_output=True, text=True, timeout=600)
-    return json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr.strip().replace(NAME, RUST)}
+    return json.loads(r.stdout) if r.returncode == 0 else {"error": plain(r.stderr.strip())}
 
 
 def fix(content, fmt="hflow", note=""):

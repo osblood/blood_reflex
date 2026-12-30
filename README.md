@@ -23,7 +23,7 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
     make build                          # target/hreflex
     make check
     blood test server/schedule_tests.blood
-    compatibility_test/compare.py       # the same calls to the running hero_reflex and to this one
+    compatibility_test/compare.py       # the same calls to the Rust service and to this one
     compatibility_test/flows.py         # every stored flow, its text compared byte for byte
     compatibility_test/checks.py --broken   # every stored flow checked by both, also with a mistake put in
     compatibility_test/changes.py       # the same changes of test flows in both; it deletes them again
@@ -35,13 +35,18 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
     compatibility_test/resets.py        # takes everything away from the one under test
     compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash
     compatibility_test/plans.py         # the plans that Rust stored, against those made here
+    compatibility_test/speed.py         # which is faster, in a bit over a minute; --save keeps the numbers
 
-The comparisons need a running hero_reflex and hero_router, and `../blood_router/target/hrouter`. They start this service as `test_blood_reflex` with a new database and remove that again.
+The comparisons need a running hero_router, `../blood_router/target/hrouter` and `bwrap`. They start both services themselves, each with files of its own, and remove those again: this one as `test_blood_reflex`, the Rust one as `test_hero_reflex_rust` (see `compatibility_test/service.py`). The hero_reflex of this Hero is only read, for its flows and runs. The Rust program is `~/hero/var/hero_reflex_rust/hero_reflex_release`, or the one in `HERO_REFLEX_RUST`. To make it again, in `../hero_reflex`:
+
+    lab build . --release --no-farm --package hero_reflex_server
+    cp "$(lab builder target-dir)/release/hero_reflex" ~/hero/var/hero_reflex_rust/hero_reflex_release
 
 ## Fast enough?
 
 Side by side with two release builds of the Rust service:
 
+- [docs/speed.md](docs/speed.md), by `compatibility_test/speed.py` (a bit over a minute): the small one, to repeat after a change. Compare how many times faster Blood is; the numbers themselves go with the work on the machine.
 - [docs/performance.md](docs/performance.md), by `integration_tests/e2e/performance/report.py` (some 15 minutes): the same speed for a ping, 1.3 to 10 times as many runs per second, and a third of the memory of the glibc build after the load, but more than the musl build.
 - [docs/stability.md](docs/stability.md), by `integration_tests/e2e/stability/report.py` (some 30 minutes): a long mixed load, `kill -9` under load, too many callers. No wrong answer and no lost flow. The low number for 128 pings at once there did not come back when both were measured in turns on the same machine: then they were equal.
 

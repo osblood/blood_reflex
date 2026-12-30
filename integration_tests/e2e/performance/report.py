@@ -3,12 +3,12 @@
 runs that are there already."""
 import datetime, json, os, re, statistics as st, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(f"{HERE}/../../..")
-SOCKET = os.path.expanduser("~/hero/var/sockets/local/hero_reflex/rpc.sock")
+SOCKET = os.path.expanduser("~/hero/var/sockets/local/hero_router/rpc.sock")
 WHO = ["musl", "glibc", "blood"]; TITLE = {"musl": "Rust, published", "glibc": "Rust, glibc", "blood": "Blood"}
 CASES = {"ping": "ping", "flow_get": "read a flow of 60 steps", "list": "list 100 of the flows", "events": "events of a run of 50 rounds", "check": "check a flow of 60 steps", "import": "import a small flow",
          "log_insert": "write a log line", "log_find": "find 50 log lines", "run_math": "run: four sums", "run_calls": "run: 20 calls in a row", "run_each": "run: 50 rounds, 8 at a time"}
 def rpc(domain, method, params):
-    out = subprocess.run(["curl", "-sS", "-m", "20", "--unix-socket", SOCKET, f"http://x/api/{domain}/rpc", "--data-binary", "@-"],
+    out = subprocess.run(["curl", "-sS", "-m", "20", "--unix-socket", SOCKET, f"http://x/local/hero_reflex/api/{domain}/rpc", "--data-binary", "@-"],
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), capture_output=True, text=True).stdout
     d = json.loads(out)
     if "error" in d: sys.exit(f"{method}: {d['error']}")

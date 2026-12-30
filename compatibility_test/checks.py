@@ -7,7 +7,10 @@ It stores nothing in the Rust service (`store: false`). The flows are put in a n
 """
 import collections, concurrent.futures, json, re, sys
 from fix_texts import DOCS
+import service
 from service import RUST, call, running
+
+service.real_files = True  # the flows of this Hero, in a copy of its files
 
 PARTS = ["valid", "diagnostics", "nodes", "edges", "types", "inputs", "outputs"]
 

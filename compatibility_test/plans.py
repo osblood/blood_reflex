@@ -8,7 +8,10 @@ only read. Two kinds are counted apart: a plan of before a change of the contrac
 hashes differ, and a flow that cannot be planned any more, for which Rust now says the same (its test nodes are gone).
 """
 import concurrent.futures, difflib, json, re, sys
+import service
 from service import RUST, call, running
+
+service.real_files = True  # the flows of this Hero, in a copy of its files
 
 
 def unsigned(document):

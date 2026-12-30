@@ -6,7 +6,10 @@
 It only reads from the Rust service. What it puts in is in a new database of test_blood_reflex, which goes again.
 """
 import concurrent.futures, difflib, json, sys
+import service
 from service import RUST, call, running
+
+service.real_files = True  # the flows of this Hero, in a copy of its files
 
 
 def steady(f, text):

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""The lists of flows and runs over real data: a copy of the database of the running hero_reflex, and the same questions to both.
-The Rust service is only read. What began or ended there after the copy is left out."""
+"""The lists of flows and runs over real data: both services on a copy of the files of this Hero, and the same questions to both."""
 import contextlib, json, os, sqlite3, sys, time
 import service
 from service import RUST, call, running
 
-source = service.home / "hero/var/osis/hero_reflex.sqlite"
 Q = lambda **p: ("run", "run_query", {"req": {"flow_name": "", "status": [], "since": 0, "limit": 50, "offset": 0, **p}})
 O = lambda **p: ("define", "flow_overview", {"req": {"query": "", **p}})
 V = lambda **p: ("run", "run_overview", {"req": {"flow_name": "", "since": 0, "until": 0, **p}})
@@ -16,14 +14,12 @@ def sid(x):
 
 
 def main():
-    # The copy would do what waits in it, a second time.
-    waits = call(RUST, "schedule", "schedule_list_full", {}), call(RUST, "eventmgt", "trigger_list_full", {}), call(RUST, *Q(status=["queued", "running", "cancelling"]))
-    if waits != ([], [], []):
-        sys.exit("not now: the running service has schedules, triggers or runs that go on, and a copy of it would do them too")
+    service.real_files = True
+    service.rust()
     real = service.start
 
-    def start():  # on the copy
-        with contextlib.closing(sqlite3.connect(f"file:{source}?mode=ro", uri=True)) as a, contextlib.closing(sqlite3.connect(service.base)) as b:
+    def start():  # on a copy of what Rust has
+        with contextlib.closing(sqlite3.connect(f"file:{service.rust_files / 'osis/hero_reflex.sqlite'}?mode=ro", uri=True)) as a, contextlib.closing(sqlite3.connect(service.base)) as b:
             a.backup(b)
         real()
 

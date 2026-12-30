@@ -3,7 +3,7 @@
 live streams of every method, also of those that are made from the schema (`flow_page`, `export`, `apply`). Then each method that
 only reads is called, to see that none is without its work. (The ids cannot be compared: the name of the service is in them.)"""
 import concurrent.futures, json, pathlib, subprocess, sys, time
-from service import NAME, RUST, call, caller, running
+from service import RUST, call, caller, plain, running, rust as start_rust
 
 router = pathlib.Path.home() / "hero/var/sockets/local/hero_router/rpc.sock"
 
@@ -12,7 +12,7 @@ def document(service, domain):
     for _ in range(40):  # the router looks for new services now and then
         r = subprocess.run(["curl", "-s", "--max-time", "20", "--unix-socket", router, f"http://x/local/{service}/api/{domain}/openrpc.json"], capture_output=True, text=True)
         if r.stdout.startswith("{"):
-            return json.loads(r.stdout.replace(NAME, RUST))
+            return json.loads(plain(r.stdout))
         time.sleep(0.5)
     sys.exit(f"no document of {service} {domain}: {r.stdout[:300]}")
 
@@ -26,6 +26,7 @@ READS = ("_get", "_list", "_list_full", "_exists", "_find", "_page", "_page_full
 
 
 def main():
+    start_rust()
     with running() as blood:
         rust = methods(RUST)
         for _ in range(60):  # the router looks for new services now and then

@@ -2,12 +2,12 @@
 """Runs the scenario `stability` and writes docs/stability.md from what its flows gave. report.py [RUN_ID ...] reads runs that are there already."""
 import datetime, json, os, re, statistics as st, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(f"{HERE}/../../..")
-SOCKET = os.path.expanduser("~/hero/var/sockets/local/hero_reflex/rpc.sock")
+SOCKET = os.path.expanduser("~/hero/var/sockets/local/hero_router/rpc.sock")
 WHO = ["musl", "glibc", "blood"]; TITLE = {"musl": "Rust, published", "glibc": "Rust, glibc", "blood": "Blood"}
 
 
 def rpc(domain, method, params):
-    out = subprocess.run(["curl", "-sS", "-m", "20", "--unix-socket", SOCKET, f"http://x/api/{domain}/rpc", "--data-binary", "@-"],
+    out = subprocess.run(["curl", "-sS", "-m", "20", "--unix-socket", SOCKET, f"http://x/local/hero_reflex/api/{domain}/rpc", "--data-binary", "@-"],
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), capture_output=True, text=True).stdout
     d = json.loads(out)
     if "error" in d:

@@ -6,7 +6,10 @@
 Nothing is stored in the Rust service. The flows are put in a new database of test_blood_reflex, which goes again.
 """
 import collections, concurrent.futures, json, random, sys
+import service
 from service import RUST, call, running
+
+service.real_files = True  # the flows of this Hero, in a copy of its files
 
 # Texts that no stored flow has: half-written calls, the names of nodes, fields, loops.
 LINES = ["x = ", "x = hero_", "x = hero_proc.", "x = hero_proc.jobs.", "x = hero_proc.jobs.job_", "x = hero_proc.jobs.job_get(", "x = hero_proc.nothing.",

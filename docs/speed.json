@@ -1,0 +1,77 @@
+{
+ "date": "2026-12-30",
+ "rust": "2df926bc87",
+ "blood": "1fafcbf9db",
+ "cases": {
+  "ping 1": {
+   "rust": 2648.5,
+   "blood": 2219.0,
+   "rust_cpu_ms": 0.042,
+   "blood_cpu_ms": 0.063
+  },
+  "ping 32": {
+   "rust": 5987.0,
+   "blood": 5953.0,
+   "rust_cpu_ms": 0.033,
+   "blood_cpu_ms": 0.047
+  },
+  "flow_get 8": {
+   "rust": 1650.0,
+   "blood": 1825.5,
+   "rust_cpu_ms": 0.901,
+   "blood_cpu_ms": 0.142
+  },
+  "list 8": {
+   "rust": 771.5,
+   "blood": 1648.5,
+   "rust_cpu_ms": 4.39,
+   "blood_cpu_ms": 0.87
+  },
+  "check 8": {
+   "rust": 146.0,
+   "blood": 341.0,
+   "rust_cpu_ms": 26.05,
+   "blood_cpu_ms": 8.573
+  },
+  "import 8": {
+   "rust": 726.0,
+   "blood": 2240.5,
+   "rust_cpu_ms": 5.147,
+   "blood_cpu_ms": 1.315
+  },
+  "log_insert 8": {
+   "rust": 5381.0,
+   "blood": 5698.0,
+   "rust_cpu_ms": 0.056,
+   "blood_cpu_ms": 0.064
+  },
+  "log_find 8": {
+   "rust": 140.0,
+   "blood": 551.5,
+   "rust_cpu_ms": 10.299,
+   "blood_cpu_ms": 1.95
+  },
+  "run_math 8": {
+   "rust": 105.0,
+   "blood": 194.0,
+   "rust_cpu_ms": 18.843,
+   "blood_cpu_ms": 13.483
+  },
+  "run_calls 8": {
+   "rust": 32.5,
+   "blood": 78.5,
+   "rust_cpu_ms": 60.751,
+   "blood_cpu_ms": 27.415
+  },
+  "run_each 2": {
+   "rust": 6.0,
+   "blood": 18.0,
+   "rust_cpu_ms": 279.583,
+   "blood_cpu_ms": 73.939
+  }
+ },
+ "memory_mb": {
+  "rust": 271.5,
+  "blood": 115.6
+ }
+}
