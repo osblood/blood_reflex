@@ -49,7 +49,7 @@ STEPS = [
     d("flow_remove", flow_sid="@leaf"), d("flow_delete", sid="@leaf"), d("flow_remove", flow_sid="hero_reflex/flows/nothing"),
     ("check", "check_document", {"req": {"format": "hflow", "content": TOP.replace("more = got.n + 1", "more = got.n + 2"), "save": True}}), look("top"), revs("top"),
     ("check", "check_document", {"req": {"format": "hflow", "content": TOP.replace("got.n + 1", "'a' + 1"), "save": True}}), look("top"),
-    d("flow_overview", req={"query": P + "top", "outline": False}), d("flow_overview", req={"query": "runs middle", "folder": "", "outline": True}),
+    d("flow_overview", req={"query": P + "top", "outline": False}), d("flow_overview", req={"query": "runs middle chg", "folder": "", "outline": True}),
     d("flow_remove", flow_sid="@copy"), look("copy"), d("flow_remove", flow_sid="@top"), d("flow_remove", flow_sid="@mid"), d("flow_remove", flow_sid="@leaf"),
 ]
 SKIP = {"created_at", "updated_at", "duration_us", "saved_at", "catalog_hash"}

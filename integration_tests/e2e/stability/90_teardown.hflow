@@ -1,0 +1,8 @@
+# Take the boxes and their network away. The image stays.
+flow blood_reflex_stable_teardown "Take the boxes away"
+input musl: string
+input glibc: string
+input blood: string
+input network: string
+gone = blood_reflex_e2e_down(boxes=[musl, glibc, blood], network=network)
+output removed = gone.removed

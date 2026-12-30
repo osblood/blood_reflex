@@ -1,0 +1,11 @@
+# What each keeps, half a minute later.
+flow blood_reflex_stable_rest "After it all"
+input musl: string
+input glibc: string
+input blood: string
+m = blood_reflex_e2e_sh(box=musl, script='measure.sh rest musl 30')
+g = blood_reflex_e2e_sh(box=glibc, script='measure.sh rest glibc 30')
+    after m
+b = blood_reflex_e2e_sh(box=blood, script='measure.sh rest blood 30')
+    after g
+output lines = m.stdout + '\n' + g.stdout + '\n' + b.stdout

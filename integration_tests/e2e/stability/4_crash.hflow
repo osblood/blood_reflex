@@ -1,0 +1,12 @@
+# kill -9 while flows are written and runs go on, then start again: every flow that was answered has to be there, and no run may hang.
+flow blood_reflex_stable_crash "Killed in the middle of work"
+input musl: string
+input glibc: string
+input blood: string
+input times: string
+m = blood_reflex_e2e_sh(box=musl, script='stability.sh crash musl ' + times)
+g = blood_reflex_e2e_sh(box=glibc, script='stability.sh crash glibc ' + times)
+    after m
+b = blood_reflex_e2e_sh(box=blood, script='stability.sh crash blood ' + times)
+    after g
+output lines = m.stdout + '\n' + g.stdout + '\n' + b.stdout

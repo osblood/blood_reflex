@@ -1,0 +1,18 @@
+# All kinds of work at once, on all three at the same time, so what else the machine does hits all alike. After every round: wrong
+# answers, memory, open files, disk. A flow may take ten minutes, so the long load is two of them.
+flow blood_reflex_stable_soak "The long load, part 1 and 2"
+input musl: string
+input glibc: string
+input blood: string
+input rounds: string
+input seconds: string
+m1 = blood_reflex_e2e_sh(box=musl, script='stability.sh soak musl 1 ' + rounds + ' ' + seconds)
+g1 = blood_reflex_e2e_sh(box=glibc, script='stability.sh soak glibc 1 ' + rounds + ' ' + seconds)
+b1 = blood_reflex_e2e_sh(box=blood, script='stability.sh soak blood 1 ' + rounds + ' ' + seconds)
+m2 = blood_reflex_e2e_sh(box=musl, script='stability.sh soak musl 2 ' + rounds + ' ' + seconds)
+    after m1, g1, b1
+g2 = blood_reflex_e2e_sh(box=glibc, script='stability.sh soak glibc 2 ' + rounds + ' ' + seconds)
+    after m1, g1, b1
+b2 = blood_reflex_e2e_sh(box=blood, script='stability.sh soak blood 2 ' + rounds + ' ' + seconds)
+    after m1, g1, b1
+output lines = m1.stdout + '\n' + g1.stdout + '\n' + b1.stdout + '\n' + m2.stdout + '\n' + g2.stdout + '\n' + b2.stdout

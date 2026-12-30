@@ -1,0 +1,38 @@
+# Three boxes that differ in hero_reflex only. All have the hero_proc and the hero_router of this machine.
+flow blood_reflex_stable_boxes "Three boxes: one with each hero_reflex"
+input image: string
+input tag: string
+input network: string
+input musl: string
+input glibc: string
+input blood: string
+input repo: string
+input bin: string
+input rust_musl: string
+input rust_glibc: string
+input flows: string
+
+old = blood_reflex_e2e_down(boxes=[musl, glibc, blood], network=network)
+net = hero_system_sal.container.network_create(req={name=network, internal=true, labels={'test': 'blood_reflex'}})
+    label "A network without a way out"
+    after old
+    no retry
+
+common = ['hero_proc=' + bin + '/hero_proc', 'hero_router=' + bin + '/hero_router', 'load=' + repo + '/target/load', 'measure.sh=' + repo + '/integration_tests/e2e/performance/measure.sh', 'stability.sh=' + repo + '/integration_tests/e2e/stability/stability.sh']
+
+m = blood_reflex_e2e_box(box=musl, image=image + ':' + tag, network=network, processors='4,12', programs=common + ['hero_reflex=' + rust_musl])
+    after net
+g = blood_reflex_e2e_box(box=glibc, image=image + ':' + tag, network=network, processors='4,12', programs=common + ['hero_reflex=' + rust_glibc])
+    after net
+b = blood_reflex_e2e_box(box=blood, image=image + ':' + tag, network=network, processors='4,12', programs=common + ['hreflex=' + repo + '/target/hreflex'])
+    after net
+
+# One after the other: a start is measured.
+m_up = blood_reflex_e2e_sh(box=musl, script='measure.sh start musl "hero_reflex --server"; measure.sh prepare musl ' + flows)
+    after m, g, b
+g_up = blood_reflex_e2e_sh(box=glibc, script='measure.sh start glibc "hero_reflex --server"; measure.sh prepare glibc ' + flows)
+    after m_up
+b_up = blood_reflex_e2e_sh(box=blood, script='measure.sh start blood "hreflex --server hero_reflex /home/hero/reflex/reflex.sqlite"; measure.sh prepare blood ' + flows)
+    after g_up
+
+output lines = m_up.stdout + '\n' + g_up.stdout + '\n' + b_up.stdout

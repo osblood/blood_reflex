@@ -13,7 +13,26 @@ ticks() { sed 's/.*) //' "/proc/$1/stat" | awk '{print $12 + $13}'; }
 now() { date +%s%N; }
 # own: what only this process has and no file can give back, also when swapped out. total: RSS. peak: the highest total.
 mem() { awk '/^Rss:/ {r=$2} /^Private_Dirty:/ {o=$2} /^Swap:/ {o+=$2} /^VmHWM:/ {p=$2} /^Threads:/ {t=$2} END {if (r>p) p=r; printf "{\"own_mb\":%.1f,\"total_mb\":%.1f,\"peak_mb\":%.1f,\"threads\":%d}", o/1024, r/1024, p/1024, t}' "/proc/$1/smaps_rollup" "/proc/$1/status"; }
-disk() { du -cs --apparent-size "$HOME/hero/var/osis" "$HOME/hero/var/hero_reflex" "$HOME/reflex" 2>/dev/null | awk '/total/ {printf "%.1f", $1 / 1024}'; }
+disk() { { du -cs --apparent-size "$HOME/hero/var/osis" "$HOME/hero/var/hero_reflex" "$HOME/reflex" 2>/dev/null | awk '/total/ {printf "%.1f", $1 / 1024}'; } || true; }
+# What a case asks: sets d(omain), m(ethod), p(arams), and for `load` WANT, THEN_PATH and THEN_BODY.
+pick() {
+  local what=$1; unset WANT THEN_PATH THEN_BODY; m= d= p='{}'
+  starts() { d=run m=run_flow p=$(jq -nc --arg f "$(cat "$HOME/$1.sid")" '{req:{flow_sid:$f}}'); export THEN_PATH=/local/hero_reflex/api/run/rpc THEN_BODY='{"jsonrpc":"2.0","id":2,"method":"run_wait","params":{"req":{"run_sid":"@","timeout_ms":20000}}}' WANT='"status":"succeeded"'; }
+  case $what in
+  ping) d=system m=system_ping ;;
+  flow_get) d=define m=flow_get p=$(jq -nc --arg s "$(cat "$HOME/big.sid")" '{sid:$s}') ;;
+  list) d=define m=flow_overview p='{"req":{"query":"test_perf_many","limit":100}}' ;;
+  check) d=check m=check_document p=$(jq -c '{req:{format:"hflow",content:.req.content,save:false}}' "$HOME/big.import") WANT='"valid":true' ;;
+  import) d=define m=flow_import p=$(cat "$HOME/math.import") WANT='"flow_sid"' ;;
+  events) d=run m=run_events p=$(jq -nc --arg r "$(cat "$HOME/run.sid")" '{req:{run_sid:$r,limit:2000}}') ;;
+  log_insert) d=logging m=log_insert p='{"entry":{"src":"test.perf","level":"info","message":"a line of the performance test"}}' ;;
+  log_find) d=logging m=log_find p='{"query":{"src":"test.perf","limit":50}}' ;;
+  run_*) starts "${what#run_}" ;;
+  esac
+  [ -z "${WANT:-}" ] || export WANT
+}
+# stability.sh reads this file for what stands above.
+[ -z "${ONLY_NAMES:-}" ] || return 0
 case $1 in
 start)
   for _ in $(seq 100); do hero_proc system ping >/dev/null 2>&1 && break; sleep 0.1; done
@@ -41,20 +60,7 @@ prepare)
   got=$(call run run_wait "$(jq -nc --arg r "$R" '{req:{run_sid:$r,timeout_ms:20000}}')" | jq -r .result.status); [ "$got" = succeeded ] || { echo "the run ended $got" >&2; exit 1; }
   mem "$(pid)" | jq -c --arg w "$2" --argjson n "$3" --argjson d "$(disk)" '{step:"prepared", who:$w, flows:$n, disk_mb:$d} + .' ;;
 run)
-  who=$2 what=$3 conns=$4 secs=$5; unset WANT THEN_PATH THEN_BODY; m= d= p='{}'
-  starts() { d=run m=run_flow p=$(jq -nc --arg f "$(cat "$HOME/$1.sid")" '{req:{flow_sid:$f}}'); export THEN_PATH=/local/hero_reflex/api/run/rpc THEN_BODY='{"jsonrpc":"2.0","id":2,"method":"run_wait","params":{"req":{"run_sid":"@","timeout_ms":20000}}}' WANT='"status":"succeeded"'; }
-  case $what in
-  ping) d=system m=system_ping ;;
-  flow_get) d=define m=flow_get p=$(jq -nc --arg s "$(cat "$HOME/big.sid")" '{sid:$s}') ;;
-  list) d=define m=flow_overview p='{"req":{"query":"test_perf_many","limit":100}}' ;;
-  check) d=check m=check_document p=$(jq -c '{req:{format:"hflow",content:.req.content,save:false}}' "$HOME/big.import") WANT='"valid":true' ;;
-  import) d=define m=flow_import p=$(cat "$HOME/math.import") WANT='"flow_sid"' ;;
-  events) d=run m=run_events p=$(jq -nc --arg r "$(cat "$HOME/run.sid")" '{req:{run_sid:$r,limit:2000}}') ;;
-  log_insert) d=logging m=log_insert p='{"entry":{"src":"test.perf","level":"info","message":"a line of the performance test"}}' ;;
-  log_find) d=logging m=log_find p='{"query":{"src":"test.perf","limit":50}}' ;;
-  run_*) starts "${what#run_}" ;;
-  esac
-  [ -z "${WANT:-}" ] || export WANT
+  who=$2 what=$3 conns=$4 secs=$5; pick "$what"
   P=$(pid) H=$(pgrep -o -f '^hero_proc --server') R=$(pgrep -o -x hero_router)
   a=$(ticks "$P") h=$(ticks "$H") r=$(ticks "$R")
   out=$(taskset -c 6,14 load "$S" "/local/hero_reflex/api/$d/rpc" "$(jq -nc --arg m "$m" --argjson p "$p" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')" "$conns" "$secs") || { echo "$what: $out" >&2; exit 1; }

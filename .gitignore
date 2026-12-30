@@ -59,7 +59,7 @@ Thumbs.db
 *.orig
 *.rej
 
-# The libraries: `make libs` brings them from ../blood_lib. lib.rev says which commit.
+# The libraries: `make libs` brings them from ../blood_lib.
 /lib/*
 # Our own libraries: lib.own names them, and they are in Git here.
 !/lib/flow_types/

@@ -1,0 +1,11 @@
+# Up to 512 callers, a run of a thousand rounds, a text of 1 MB, and requests that are no requests: it has to stay up and answer.
+flow blood_reflex_stable_flood "Too many callers and broken requests"
+input musl: string
+input glibc: string
+input blood: string
+m = blood_reflex_e2e_sh(box=musl, script='stability.sh flood musl 5')
+g = blood_reflex_e2e_sh(box=glibc, script='stability.sh flood glibc 5')
+    after m
+b = blood_reflex_e2e_sh(box=blood, script='stability.sh flood blood 5')
+    after g
+output lines = m.stdout + '\n' + g.stdout + '\n' + b.stdout
