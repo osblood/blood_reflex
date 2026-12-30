@@ -1,0 +1,146 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.router_itenv
+
+/// Identity and runtime metadata of the running router process
+@derive(rpcbin.Wire, std.Json)
+pub struct RouterInfo {
+    /// semantic version of the router
+    pub version: str = "",
+    /// build commit sha; ""=unknown
+    pub commit: str = "",
+    /// build number; 0=unknown
+    pub build_nr: u64 = 0,
+    /// OS process id
+    pub pid: u32 = 0,
+    /// process start time
+    pub started_at: rpcbin.Time,
+    /// path of the running binary
+    pub exe: str = "",
+    /// OS user running the router
+    pub user: str = "",
+    /// operating system, e.g. "linux" or "macos"
+    pub os: str = "",
+    /// CPU architecture, e.g. "x86_64" or "aarch64"
+    pub arch: str = "",
+    /// true on Linux when build-farm self-upgrade is supported
+    pub can_self_upgrade: bool = false,
+    /// SQLite store path
+    pub db_path: str,
+    /// SQLite store size in bytes (including WAL)
+    pub db_bytes: u64 = 0,
+    /// the version of the carry-over this router's store was carried over by; ?=never carried over
+    pub carry_version: std.Option<u32> = .None,
+    /// bound TCP addresses
+    pub tcp_listeners: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Secret {
+    /// unique UPPERCASE_SNAKE_CASE
+    pub key: str,
+    /// encrypted at rest under the box key
+    pub value: str = "",
+    /// ""=none
+    pub description: str = "",
+    pub tags: std.Vec<str> = [],
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// fields ANDed; ?=unconstrained
+@derive(rpcbin.Wire, std.Json)
+pub struct SecretFilter {
+    /// * wildcard allowed
+    pub key: std.Option<str> = .None,
+    /// all required
+    pub tags: std.Option<std.Vec<str>> = .None,
+}
+
+/// introducer=router key (""=this Hero on write); branch ""=trunk
+@derive(rpcbin.Wire, std.Json)
+pub struct FoundryRepo {
+    pub introducer: str = "",
+    pub name: str = "",
+    pub branch: str = "",
+}
+
+/// branch ""=default branch
+@derive(rpcbin.Wire, std.Json)
+pub struct GitRepo {
+    pub url: str,
+    pub branch: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Vault {
+    /// 0=system
+    pub vid: u16 = 0,
+    /// [a-z0-9_], unique
+    pub name: str = "",
+    pub label: str = "",
+    pub about: str = "",
+    pub state: VaultState,
+    pub repos: std.Vec<VaultRepo> = [],
+    pub origin: VaultOrigin,
+    /// followed: owner's router key
+    pub owner: std.Option<str> = .None,
+    /// followed: the vault's name on the owner's Hero
+    pub owner_name: std.Option<str> = .None,
+    /// bumps on every change
+    pub version: u32 = 0,
+    pub created_at: rpcbin.Time,
+    pub updated_at: rpcbin.Time,
+}
+
+/// withdrawn=followed, owner stopped sharing
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum VaultOrigin {
+    Own,
+    Followed,
+    Withdrawn,
+}
+
+/// exactly one of git / foundry; patterns = regex on whole addresses (osis:<category>/<instance>, collection:<type>/<name>), anchored; "*"=everything
+@derive(rpcbin.Wire, std.Json)
+pub struct VaultRepo {
+    pub git: std.Option<GitRepo> = .None,
+    pub foundry: std.Option<FoundryRepo> = .None,
+    pub include: std.Vec<str> = [],
+    pub exclude: std.Vec<str> = [],
+}
+
+/// hero_router.vault — the vault registry: named sets of Git and Foundry repositories
+/// Book: docs/hero_router_specs/03_vaults. vid 0 = "system" (This Hero), always present.
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum VaultState {
+    Active,
+    Archived,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "secrets")
+pub shareable service SecretsCalls {
+    fn secret_query(filter: SecretFilter) -> std.Vec<Secret> fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "vault")
+pub shareable service VaultCalls {
+    @rpcbin.Op(errors: "error -32007 #0{\"error\"?:#1{\"message\":str,},}\nerror -32006 #0{\"error\"?:#1{\"message\":str,},}\nerror -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn vault_get(key: str) -> Vault fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "router")
+pub shareable service RouterCalls {
+    fn router_info() -> RouterInfo fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 3] = [("secrets", "secret_query", "733d87d40b4d4425"), ("vault", "vault_get", "748fdafdef1f9238"), ("router", "router_info", "2dd1f742b93679df")]

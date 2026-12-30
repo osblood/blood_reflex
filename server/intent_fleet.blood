@@ -1,0 +1,172 @@
+/// A whole run over many services: what is planned, all domains at the same time, each module after its domains.
+namespace reflex.intents
+
+/// Each domain waits for a model on a thread of its own, and there are not many.
+priv const MOST_AT_ONCE: u64 = 32
+
+/// What came of one service.
+pub struct Outcome { pub made: Vec<Made> = [], pub missed: Vec<Missed> = [] }
+
+/// `written`: everything was.
+pub struct RunResult { pub written: bool = true, pub nothing_to_do: bool = false, pub total: Stats = Stats {} }
+
+/// One thing to do: a domain, or a module that has no domain to wait for.
+priv struct Todo { root: u64, domain: Option<u64> }
+
+/// The services while they are worked on: how many domains are left of each, and what came of them.
+priv struct Going { left: Vec<u64>, out: Vec<Outcome> }
+
+pub fn Outcome.total(o: Outcome) -> Stats {
+    let t = Stats {}
+    for m in o.made { t.add(m.stats) }
+    for m in o.missed { t.add(m.stats) }
+    t
+}
+
+pub fn outcome_text(o: Outcome) -> str {
+    let out = ""
+    for m in o.made {
+        let s = m.stats
+        out.push("  wrote  ${pad(m.label, 24)} ${s.sentences} phrases, ${s.self_rank()}, ${s.calls} call(s), ${s.repairs} repair(s), ${s.escalations} escalation(s), ${s.reverted} reverted, ${s.input_tokens} in / ${s.output_tokens} out tokens, ${money(s.cost_usd)}\n")
+        for n in s.notes { out.push("         - $n\n") }
+        out.push("         ${m.path}\n")
+    }
+    for m in o.missed {
+        out.push("  FAILED ${pad(m.label, 24)} not written: ${m.why}\n")
+        for n in m.stats.notes { out.push("         - $n\n") }
+    }
+    let t = o.total()
+    out.push("  total: ${o.made.len()} file(s) written, ${o.missed.len()} failed, ${t.self_rank()}, ${t.calls} call(s), ${t.escalations} escalation(s), ${money(t.cost_usd)}\n")
+    out
+}
+
+/// The sentences of each domain as they are now.
+priv fn domain_refs(w: Walked, o: Outcome) -> Vec<Ref> {
+    let out: Vec<Ref> = []
+    for d in w.domains {
+        let found: Option<Vec<str>> = if d.intent is .Some(x) { .Some(x.purposes.clone()) } else { .None }
+        for m in o.made { if m.intent.domain == d.name { found = .Some(m.intent.purposes.clone()) } }
+        if found is .Some(p) { out.push(Ref { group: d.name.clone(), texts: p.clone() }) }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.group, b.group) }
+    out
+}
+
+/// Does one thing. The last domain of a service goes on with its module.
+priv fn do_one(t: Todo, walks: Vec<Walked>, plans: Vec<Plan>, all: Whole, going: std.sync.Mutex<Going>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Writer, Shelf, Report } {
+    let w = walks[t.root]
+    if t.domain is .Some(k) {
+        let got: Result<Made, Missed> = try make_domain(w, w.domains[k], all)
+        if got is .Err(m) {
+            let c = Report.step(.Done)
+            let _ = Report.step(.Failed)
+            Report.say("  [${c.done}/${c.planned}] FAILED ${m.label}: ${m.why}")
+        }
+        let left = going.with { mut g =>
+            match got { .Ok(m) => g.out[t.root].made.push(m.clone()), .Err(m) => g.out[t.root].missed.push(m.clone()) }
+            g.left[t.root] -= 1
+            g.left[t.root]
+        }
+        if left > 0 || !plans[t.root].module { return }
+    }
+    let so_far = going.with { mut g => g.out[t.root].clone() }
+    let got: Result<Made, Missed> = try make_module(w, domain_refs(w, so_far), all)
+    if got is .Err(m) {
+        let _ = Report.step(.Failed)
+        Report.say("  FAILED ${m.label}: ${m.why}")
+    }
+    going.with { mut g => match got { .Ok(m) => g.out[t.root].made.push(m.clone()), .Err(m) => g.out[t.root].missed.push(m.clone()) } }
+}
+
+/// Puts on the shelf what the store has of the vectors that this pass needs: the tasks have no store.
+priv fn seed_all(walks: Vec<Walked>, plans: Vec<Plan>) needs { Records, Shelf, Report } {
+    let names: Vec<str> = []
+    for i in 0..walks.len() {
+        if plans[i].module && !names.contains("modules") { names.push("modules") }
+        for d in plans[i].domains {
+            let of = domains_scope(walks[i].module)
+            if !names.contains(of) { names.push(of) }
+            names.push(methods_scope(walks[i].module, d))
+        }
+    }
+    seed(names)
+}
+
+/// One pass over the plans, with everything written. `skip`: see [[Whole]].
+priv fn run_pass(walks: Vec<Walked>, plans: Vec<Plan>, o: Options, skip: Set<str>) -> (bool, Stats) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk, Records, Writer, Shelf, Report } {
+    if o.embed {
+        let modules = scan_fleet(all_repos()).modules
+        Shelf.set_modules(modules)
+        Report.say("self-rank per scope with embed: methods within their domain, domains within their module, modules among ${modules.len()} module(s)")
+        seed_all(walks, plans)
+    }
+    let todo: Vec<Todo> = []
+    let going = Going { left: [], out: [] }
+    let (planned, roots): (u64, u64) = (0, 0)
+    for i in 0..walks.len() {
+        going.left.push(plans[i].domains.len())
+        going.out.push(Outcome {})
+        planned += plans[i].domains.len()
+        if plans[i].domains.len() > 0 || plans[i].module { roots += 1 }
+        for k in 0..walks[i].domains.len() { if plans[i].domains.contains(walks[i].domains[k].name) { todo.push(Todo { root: i, domain: .Some(k) }) } }
+        if plans[i].domains.is_empty() && plans[i].module { todo.push(Todo { root: i, domain: .None }) }
+    }
+    let pass = if o.refine { "refine" } else { "generate" }
+    let _ = Report.step(.Pass { name: pass.clone(), planned })
+    Report.say("$planned domain(s) to $pass in $roots schema root(s)")
+    let all = Whole { o: o.clone(), skip: skip.clone(), others: fleet_modules() }
+    let held = std.sync.Mutex.new(going)
+    let _: Vec<bool> = std.tasks.for_n_bounded(todo.len(), std.num.clamp(o.concurrency.to_u64(), 1, MOST_AT_ONCE)) { i => do_one(todo[i], walks, plans, all, held); true }
+    let done = std.sync.Mutex.into_inner(move held)
+    let (written, total) = (true, Stats {})
+    for i in 0..walks.len() {
+        if plans[i].domains.is_empty() && !plans[i].module { continue }
+        let x = done.out[i].clone()
+        // By name, and the module last.
+        x.made.sort_by() { a, b => if (a.intent.level == "module") != (b.intent.level == "module") { if a.intent.level == "module" { .Greater } else { .Less } } else { std.text.cmp(a.label, b.label) } }
+        Report.say(outcome_text(x))
+        total.add(x.total())
+        if x.missed.len() > 0 { written = false }
+    }
+    Report.say("pass total: ${total.self_rank()}, ${total.calls} call(s), ${total.escalations} escalation(s), ${total.reverted} reverted, ${money(total.cost_usd)}")
+    (written, total)
+}
+
+/// Plans, makes and writes. With `reset` everything is made again, and then compared with all that is new: the first
+/// domains had almost nothing to be compared with. The old files stay until there is a new one.
+pub fn run_all(s: reflex.intent_gen.IntentScope, asked: Options) -> RunResult needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk, Records, Writer, Shelf, Report } fails { Trouble } {
+    let o = asked.clone()
+    if o.reset { o.force = true; o.refine = false }
+    let walks = walk_scope(s)?
+    let plans: Vec<Plan> = [plan(w, o) for w in walks]
+    let (some, skip): (bool, Set<str>) = (false, Set.new())
+    for i in 0..walks.len() {
+        Report.say(plan_text(walks[i], plans[i]))
+        if plans[i].domains.len() > 0 || plans[i].module { some = true }
+        if o.reset { for d in plans[i].domains { let _ = skip.insert("${walks[i].module}/$d") } }
+    }
+    if !some {
+        Report.say(ALL_FRESH)
+        return RunResult { nothing_to_do: true }
+    }
+    let (written, total) = run_pass(walks, plans, o, skip)
+    if !Report.going() { return RunResult { written: false, total } }
+    if !o.reset || !o.embed {
+        if o.embed { finish_records() }
+        return RunResult { written, total }
+    }
+    let again = o.clone()
+    again.force = false
+    again.reset = false
+    again.refine = true
+    let fresh = walk_scope(s)?
+    Report.say("")
+    Report.say("refine pass: every domain against the complete fleet")
+    let (also, more) = run_pass(fresh, [plan(w, again) for w in fresh], again, Set.new())
+    if !Report.going() { return RunResult { written: false, total } }
+    finish_records()
+    Report.say("")
+    Report.say("reset done — self-rank: first answers ${rank_text(total.rank_ok_first, total.rank_checked_first)}, after generation ${rank_text(total.rank_ok, total.rank_checked)}, after refine ${rank_text(more.rank_ok, more.rank_checked)}")
+    total.add(more)
+    RunResult { written: written && also, total }
+}

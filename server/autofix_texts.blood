@@ -38,7 +38,7 @@ priv fn finding(text: str, places: Option<flow_lang.SourceMap>, d: Diagnostic) -
     let s = "- $line${store.word(d.code)} ${d.location}: ${d.message}"
     if !d.expected.is_empty() || !d.actual.is_empty() { s.push(" (expected ${d.expected}, got ${d.actual})") }
     if !d.suggestion.is_empty() { s.push("\n  hint: ${d.suggestion}") }
-    for f in d.fixes { s.push("\n  patch: ${store.word(f.op)} ${f.path} = ${f.value} (${f.title})") }
+    for f in d.fixes { s.push("\n  patch: ${match f.op { .Add => "Add", .Remove => "Remove", .Replace => "Replace" }} ${f.path} = ${f.value} (${f.title})") }
     s
 }
 

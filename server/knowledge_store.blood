@@ -1,0 +1,111 @@
+/// The knowledge as it is kept: one JSON file, the same as the Rust service has.
+namespace reflex.knowledge
+
+pub struct Known {
+    pub edges: Edges,
+    /// By `<service>/<domain>`: how it was when a model looked at it last.
+    pub scans: Map<str, str>,
+    /// When it was last held against what runs here. 0: never.
+    pub synced_at: i64 = 0,
+}
+
+pub fn nothing_known() -> Known { Known { edges: Edges { all: Map.new() }, scans: Map.new() } }
+
+pub fn knowledge_path() -> str needs { reflex.Folders } { "${reflex.Folders.data()}/knowledge.json" }
+
+pub fn encode_known(k: Known) -> str {
+    let out = "{\"edges\":{"
+    let first = true
+    for key in reflex.catalog.sorted(k.edges.all) {
+        let .Some(e) = k.edges.all.get_view_str(key) else { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push("${std.json.encode(key)}:${std.json.encode(e.to_owned())}")
+    }
+    out.push("},\"link_scans\":{")
+    first = true
+    for key in reflex.catalog.sorted(k.scans) {
+        if !first { out.push(",") }
+        first = false
+        out.push("${std.json.encode(key)}:${std.json.encode(k.scans.lookup(key) ?? "")}")
+    }
+    out.push("},\"synced_at\":${k.synced_at}}")
+    out
+}
+
+/// Nothing when it is not such a file.
+pub fn decode_known(text: str) -> Option<Known> {
+    let out = nothing_known()
+    let v: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Object { keys, values } = v? else { return .None }
+    for i in 0..keys.len() {
+        match keys[i] {
+            "edges" => {
+                let .Object { keys: ids, values: rows } = values[i].clone() else { return .None }
+                for n in 0..ids.len() {
+                    let e: Option<reflex.research.KnowledgeEdge> = try std.json.decode<reflex.research.KnowledgeEdge>(rows[n].encode())
+                    out.edges.all.insert(ids[n].clone(), e?)
+                }
+            }
+            "link_scans" => {
+                let .Object { keys: ids, values: rows } = values[i].clone() else { return .None }
+                for n in 0..ids.len() { out.scans.insert(ids[n].clone(), rows[n].as_str()?) }
+            }
+            "synced_at" => { out.synced_at = values[i].as_i64()? }
+            _ => (),
+        }
+    }
+    .Some(out)
+}
+
+/// Written beside and renamed.
+pub fn save_known(k: Known) needs { std.sys.Fs, std.sys.Stdio, reflex.Folders } {
+    let path = knowledge_path()
+    try {
+        std.sys.Fs.write("$path.tmp", std.bytes.of_str(encode_known(k)))?
+        std.sys.Fs.rename("$path.tmp", path)?
+    } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("${reflex.NAME}: could not write $path") }
+}
+
+pub fn load_known() -> Known needs { std.sys.Fs, std.sys.Stdio, reflex.Folders } {
+    let text: Option<str> = try reflex.read_file(knowledge_path())
+    let .Some(t) = text else { return first_known() }
+    match decode_known(t) {
+        .Some(k) => k,
+        .None => { std.sys.Stdio.eprintln("${reflex.NAME}: knowledge.json unreadable; starting from the base"); first_known() }
+    }
+}
+
+/// The edges that an older catalog left as rows of files. One that cannot be read is skipped.
+priv fn first_known() -> Known needs { std.sys.Fs, std.sys.Stdio, reflex.Folders } {
+    let folder = "${reflex.Folders.shared()}/osis/hero_reflex/knowledge_edge"
+    let k = nothing_known()
+    for f in std.sys.Fs.list(folder) ?? [] {
+        let text: Option<str> = try reflex.read_file("$folder/${f.name}")
+        if text is .Some(t) && row_edge(t) is .Some(e) { k.edges.all.insert(e.key.clone(), e) }
+    }
+    if k.edges.all.len() > 0 {
+        std.sys.Stdio.eprintln("${reflex.NAME}: knowledge graph seeded with ${k.edges.all.len()} edges from $folder")
+        save_known(k)
+    }
+    k
+}
+
+/// `O:`, and then a line `key = value` for each field. Each value is JSON too.
+pub fn row_edge(text: str) -> Option<reflex.research.KnowledgeEdge> {
+    let fields: Vec<(str, std.json.Value)> = []
+    for l in text.lines() {
+        let cut: Option<u64> = try l.find(" = ")
+        let .Some(i) = cut else { continue }
+        let v: Option<std.json.Value> = try std.json.Value.parse(std.text.trim(l[i + 3..]))
+        if v is .Some(x) { fields.push((std.text.trim(l[0..i]), x)) }
+    }
+    let keyed = false
+    let o = std.json.object()
+    for (k, v) in fields { if k == "key" { keyed = true }; o.push(k, v.clone()) }
+    if !keyed { o.push("key", .Str { value: "" }) }
+    let e: Option<reflex.research.KnowledgeEdge> = try std.json.decode<reflex.research.KnowledgeEdge>(o.finish().encode())
+    let out = e?
+    if out.key.is_empty() { out.key = edge_key(out.r#from, out.kind, out.to) }
+    .Some(out)
+}

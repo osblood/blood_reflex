@@ -1,0 +1,52 @@
+/// What a schema says in short, and a new file made of that, of the new sentences, and of what a person wrote in the old one.
+namespace reflex.intents
+
+/// The first clause of what is said of a method, with a capital.
+pub fn method_summary(c: reflex.oschema.Call) -> str {
+    let s = first_sentence(c.about.split(";")[0].split(" — ")[0], 100)
+    if s.is_empty() { return s }
+    let first = s.chars()
+    let size: u64 = 0
+    for ch in first { size = std.text.from_scalar(ch).len(); break }
+    "${std.text.upper(s[..size])}${s[size..]}"
+}
+
+pub fn module_summary(about: str) -> str { first_sentence(about, 200) }
+
+/// All that is asked for a domain, or for `targets` of it.
+pub fn domain_prompt(module: str, module_summary: str, domain: str, summary: str, siblings: Vec<Named>, files: Vec<PromptFile>, imports: Vec<PromptFile>, methods: Vec<reflex.oschema.Call>, targets: Vec<reflex.oschema.Call>, write_domain: bool) -> DomainPrompt {
+    let names: Vec<str> = [m.name.clone() for m in methods]
+    let groups = method_groups(names)
+    DomainPrompt {
+        module: module.clone(), module_summary: module_summary.clone(), domain: domain.clone(), domain_summary: summary.clone(), subject_examples: Subject.of(domain, names).examples(),
+        siblings: siblings.clone(), files: files.clone(), imports: imports.clone(), methods: methods.clone(), targets: targets.clone(),
+        batched: targets.len() < methods.len(), write_domain, min_groups: std.num.min(groups.len(), 6u64), group_names: std.text.join(groups, ", "),
+    }
+}
+
+/// `summary`: what the schema says of the domain.
+pub fn merge_domain(module: str, domain: str, summary: str, calls: Vec<reflex.oschema.Call>, old: Option<Intent>, purposes: Vec<str>, methods: Map<str, Vec<str>>, hash: str) -> Intent {
+    let out = Intent { format: FORMAT.clone(), level: "domain", module: module.clone(), domain: domain.clone(), summary: one_line(summary), source_hash: hash.clone(), purposes: purposes.clone() }
+    if old is .Some(o) { out.not_for = o.not_for.clone(); out.keywords = o.keywords.clone() }
+    for c in calls {
+        let m = MethodIntent { name: c.name.clone(), summary: method_summary(c), purposes: methods.lookup(c.name) ?? [] }
+        if old is .Some(o) { for x in o.methods { if x.name == c.name { m.not_for = x.not_for.clone(); break } } }
+        out.methods.push(m)
+    }
+    out
+}
+
+pub fn merge_module(module: str, about: str, old: Option<Intent>, purposes: Vec<str>, hash: str) -> Intent {
+    let summary = module_summary(about)
+    let full = one_line(about)
+    let bare = full.clone()
+    while bare.ends_with(".") { bare = bare[..bare.len() - 1].clone() }
+    let out = Intent { format: FORMAT.clone(), level: "module", module: module.clone(), summary, source_hash: hash.clone(), purposes: purposes.clone() }
+    if bare != out.summary { out.description = full }
+    if old is .Some(o) {
+        out.not_for = o.not_for.clone()
+        out.keywords = o.keywords.clone()
+        if !std.text.trim(o.description).is_empty() { out.description = std.text.trim(o.description) }
+    }
+    out
+}

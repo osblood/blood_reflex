@@ -1,0 +1,122 @@
+/// The vectors of sentences: 4 bits for each number, one file for each model, found by a hash of the sentence. The files
+/// can be thrown away: they are made again.
+namespace reflex.domains
+
+priv const MAGIC: str = "HRDOMV1\n"
+
+/// `dim` numbers in a vector, 0 when there is none yet. A row takes half as many bytes, the low four bits first.
+@derive(std.Eq)
+pub struct Vectors { pub dim: u64 = 0, pub keys: Vec<u64> = [], pub data: Vec<u8> = [] }
+
+/// The first 8 bytes of its hash, the lowest first.
+pub fn text_key(t: str) -> u64 {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(t))
+    let sum = h.finish()
+    let n: u64 = 0
+    for i in 0..8 { n = (n << 8) | sum[7 - i].to_u64() }
+    n
+}
+
+priv fn number_at(b: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8 { n = (n << 8) | b[at + 7 - i].to_u64() }
+    n
+}
+
+pub fn Vectors.encode(v: Vectors) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(24 + v.keys.len() * 8 + v.data.len())
+    out.push_str(MAGIC)
+    out.push_u64_le(v.dim)
+    out.push_u64_le(v.keys.len())
+    for k in v.keys { out.push_u64_le(k) }
+    out.push_bytes(v.data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Nothing for what is not exactly such a file.
+pub fn decode_vectors(b: Vec<u8>) -> Option<Vectors> {
+    if b.len() < 24 { return .None }
+    for i in 0..8 { if b[i] != MAGIC.byte(i) { return .None } }
+    let dim = number_at(b, 8)
+    let n = number_at(b, 16)
+    // Neither can be larger than the file, so nothing below overflows.
+    if n > b.len() / 8 || dim / 2 > b.len() { return .None }
+    let keys_end = 24 + n * 8
+    if b.len() != keys_end + n * (dim / 2) { return .None }
+    let keys: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n { keys.push(number_at(b, 24 + i * 8)) }
+    .Some(Vectors { dim, keys, data: b[keys_end..].to_vec() })
+}
+
+priv fn vectors_path(quality: u8) -> str needs { reflex.Folders } { "${reflex.Folders.data()}/domains/q$quality.vec" }
+
+pub fn load_vectors(quality: u8) -> Vectors needs { std.sys.Fs, reflex.Folders } {
+    let b: Option<Vec<u8>> = try std.sys.Fs.read(vectors_path(quality))
+    if b is .Some(x) && decode_vectors(x) is .Some(v) { return v }
+    Vectors {}
+}
+
+/// Written beside and renamed, so nobody reads half a file. Gives what went wrong.
+pub fn Vectors.save(v: Vectors, quality: u8) -> Option<str> needs { std.sys.Fs, reflex.Folders } {
+    let path = vectors_path(quality)
+    try {
+        std.sys.Fs.make_dir_all("${reflex.Folders.data()}/domains")?
+        std.sys.Fs.write("$path.new", v.encode())?
+        std.sys.Fs.rename("$path.new", path)?
+        Option.None
+    } catch { std.sys.IoError { kind, .. } => Option.Some("$path: $kind") }
+}
+
+/// Only the rows of `wanted`, in their order.
+pub fn Vectors.keep(mut v: Vectors, wanted: Set<u64>) {
+    let w = v.dim / 2
+    let keys: Vec<u64> = []
+    let data = std.bytes.Bytes.with_capacity(v.data.len())
+    for i in 0..v.keys.len() {
+        if !wanted.contains(v.keys[i]) { continue }
+        keys.push(v.keys[i])
+        data.push_bytes(v.data[i * w..(i + 1) * w])
+    }
+    v.keys = keys
+    v.data = std.bytes.Bytes.into_vec(move data)
+}
+
+/// Bytes as numbers with a sign.
+pub fn signed(b: Vec<u8>) -> Vec<i32> { [x.to_i8().to_i32() for x in b] }
+
+/// One row times the request, and the row times itself. It runs a hundred million times for a question.
+@overflow(wrap)
+priv fn dot_and_norm(row: [u8], low: [i32], high: [i32]) -> (i32, i32) {
+    let n = row.len
+    let dot: i32 = 0
+    let norm: i32 = 0
+    if low.len < n || high.len < n { return (0, 0) }
+    for k in 0..n {
+        let b = row[k].to_i32()
+        // Four bits with a sign.
+        let lo = ((b & 15) ^ 8) - 8
+        let hi = ((b >> 4) ^ 8) - 8
+        dot += lo * low[k] + hi * high[k]
+        norm += lo * lo + hi * hi
+    }
+    (dot, norm)
+}
+
+/// How near `q` is to each row: 1 for the same direction.
+pub fn Vectors.cosines(v: Vectors, q: Vec<i32>) -> Vec<f32> {
+    let w = v.dim / 2
+    let low: Vec<i32> = []
+    let high: Vec<i32> = []
+    for i in 0..q.len() / 2 { low.push(q[i * 2]); high.push(q[i * 2 + 1]) }
+    let sum: i32 = 0
+    for x in q { sum += x * x }
+    let q_norm = sum.to_f32()
+    let out: Vec<f32> = Vec.with_capacity<f32>(v.keys.len())
+    for i in 0..v.keys.len() {
+        let (dot, norm) = dot_and_norm(v.data[i * w..(i + 1) * w], low, high)
+        let n = norm.to_f32() * q_norm
+        out.push(if n > 0.0 { dot.to_f32() / std.f32.sqrt(n) } else { 0.0 })
+    }
+    out
+}

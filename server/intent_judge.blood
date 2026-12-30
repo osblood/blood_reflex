@@ -1,0 +1,176 @@
+/// The sentences of a domain or a module while they are made, and all checks on them together.
+namespace reflex.intents
+
+/// The sentences of one thing: the domain, one method, or the module.
+pub struct Work {
+    /// `domain`, `module`, or the name of the method.
+    pub key: str,
+    /// The name of the method; "" for the others.
+    pub wire: str = "",
+    pub target: u64,
+    /// Always `target` long. "" is one that is missing.
+    pub texts: Vec<str>,
+    /// Those that find another method first, also after the last round.
+    pub misses: Vec<u64> = [],
+    /// Plain sentences to fill a list up to what it must have: a file that is not written is tried again by every run.
+    pub fallback: Vec<str> = [],
+}
+
+pub fn Work.of(key: str, wire: str, texts: Vec<str>, fallback: Vec<str>) -> Work {
+    let target = if wire.is_empty() { WIDE.target } else { METHOD.target }
+    let all: Vec<str> = [if i < texts.len() { texts[i].clone() } else { "" } for i in 0..target]
+    Work { key: key.clone(), wire: wire.clone(), target, texts: all, fallback: fallback.clone() }
+}
+
+/// The final list, with what was done in `notes`.
+pub fn Work.finish(w: Work, mut notes: Vec<str>) -> Vec<str> {
+    let least = if w.wire.is_empty() { WIDE.least } else { METHOD.least }
+    let good: Vec<u64> = []
+    let bad: Vec<str> = []
+    for i in 0..w.texts.len() { if !is_hopeless(w.texts[i], w.wire) { good.push(i) } else if !std.text.trim(w.texts[i]).is_empty() { bad.push(std.text.trim(w.texts[i])) } }
+    // One that finds another method first misleads: it goes, the last first, as long as enough stay.
+    let spare: Vec<str> = []
+    let k = good.len()
+    while k > 0 && good.len() > least {
+        k -= 1
+        if !w.misses.contains(good[k]) { continue }
+        spare.push(w.texts[good[k]].clone())
+        good = [good[n] for n in 0..good.len() if n != k]
+    }
+    if spare.len() > 0 { notes.push("${w.key}: dropped ${spare.len()} phrase(s) that still find another method first") }
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for i in good { if seen.insert(plain_words(w.texts[i])) { out.push(w.texts[i].clone()) } }
+    if bad.len() > 0 { notes.push("${w.key}: dropped ${bad.len()} phrase(s) that failed form after repair") }
+    let more = spare.clone()
+    more.append_cloned(bad)
+    more.append_cloned(w.fallback)
+    let topped: u64 = 0
+    for s in more {
+        if out.len() >= least { break }
+        let p = plain_words(s)
+        if !p.is_empty() && seen.insert(p) { out.push(s.clone()); topped += 1 }
+    }
+    if topped > 0 { notes.push("${w.key}: topped up with $topped fallback phrase(s) to reach the minimum of $least") }
+    if out.len() < w.target { notes.push("${w.key}: ${out.len()} of ${w.target} phrases") }
+    out
+}
+
+/// Plain sentences for a name, the best first: at least three.
+pub fn fallback_phrases(name: str, summaries: Vec<str>, places: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in summaries {
+        let t = std.text.trim(first_sentence(s, LONGEST))
+        while t.ends_with(".") { t = t[..t.len() - 1].clone() }
+        t = std.text.trim(t)
+        if count_chars(t) >= SHORTEST { out.push(t) }
+    }
+    let w = std.text.trim(std.text.replace(name, "_", " "))
+    for p in places { out.push("$w in ${std.text.trim(std.text.replace(p, "_", " "))}") }
+    out.push("help with $w")
+    out.push("use $w")
+    out.push(w)
+    out
+}
+
+/// A method among those of its domain: `at` is its place in the works.
+pub struct Place { pub at: u64, pub id: str, pub family: str, pub summary: str }
+
+/// How the works are checked. The first work is the wide one: the domain, or the module.
+pub struct Rules {
+    pub groups: Vec<str> = [],
+    pub least_groups: u64 = 0,
+    pub most_of_group: u64 = std.u64.MAX,
+    /// What each group says. Empty: the methods in the works.
+    pub refs: Vec<Ref> = [],
+    pub places: Vec<Place> = [],
+    /// The name of the wide one among its peers, and its summary.
+    pub id: str = "",
+    pub summary: str = "",
+    pub subject: Subject,
+    /// "": its name may stand in every sentence.
+    pub module: str = "",
+}
+
+pub fn refs_of(r: Rules, works: Vec<Work>) -> Vec<Ref> {
+    if !r.refs.is_empty() { return r.refs.clone() }
+    [Ref { group: method_group(w.wire), texts: [t.clone() for t in w.texts if !t.is_empty()] } for w in works if !w.wire.is_empty()]
+}
+
+priv fn places_in(texts: Vec<str>, v: Vectors) -> Vec<Option<u64>> { [v.find(t) for t in texts] }
+
+/// The group with the sentence that is closest.
+priv fn group_of(s: str, refs: Vec<Ref>, vs: Vectors, on: bool) -> str {
+    if std.text.trim(s).is_empty() { return "" }
+    if on && vs.find(s) is .Some(k) {
+        let best: f32 = -2.0
+        let name = ""
+        for r in refs { for t in r.texts { if vs.find(t) is .Some(w) { let c = cosine(vs.all[k], vs.all[w]); if c > best { best = c; name = r.group.clone() } } } }
+        return name
+    }
+    group_by_words(s, refs, 0.15)
+}
+
+/// All checks on all works, with for each work what goes back. `on`: there are vectors.
+pub fn evaluate(works: Vec<Work>, r: Rules, vs: Vectors, on: bool, hits: Map<str, Vec<Hit>>) -> Vec<Vec<Reject>> {
+    let ranks: Vec<Vec<Reject>> = [[] for _ in works]
+    if on {
+        let lists: Vec<Ranked> = [Ranked { id: p.id.clone(), family: p.family.clone(), summary: p.summary.clone(), texts: works[p.at].texts.clone(), at: places_in(works[p.at].texts, vs) } for p in r.places]
+        for (m, x) in retrieval_gate(lists, vs) { ranks[r.places[m].at].push(x.clone()) }
+        if !r.id.is_empty() {
+            let wide = Ranked { id: r.id.clone(), family: r.id.clone(), summary: r.summary.clone(), texts: works[0].texts.clone(), at: places_in(works[0].texts, vs), hits: [hits.lookup(t) ?? [] for t in works[0].texts] }
+            for (_, x) in retrieval_gate([wide], vs) { ranks[0].push(x.clone()) }
+        }
+    }
+    let refs = refs_of(r, works)
+    let out: Vec<Vec<Reject>> = []
+    for k in 0..works.len() {
+        let w = works[k]
+        // The order says which reason counts. To find another method first is worse than to be alike.
+        let lists: Vec<Vec<Reject>> = [form_gate(w.texts), duplicate_gate(w.texts), ranks[k].clone()]
+        if !w.wire.is_empty() { lists.push(echo_gate(w.texts, w.wire, w.target, r.subject)) }
+        // A sentence that finds its own method names its subject well enough.
+        let ranked = false
+        if on { for p in r.places { if p.at == k { ranked = true } } }
+        if !ranked { lists.push(subject_gate(w.texts, r.subject)) }
+        lists.push(module_name_gate(w.texts, r.module, w.target))
+        lists.push(contrast_gate(w.texts))
+        lists.push(openers_gate(w.texts, w.target))
+        lists.push(lexical_gate(w.texts, r.subject))
+        if on { lists.push(semantic_gate(w.texts, vs)) }
+        if k == 0 && !r.groups.is_empty() { lists.push(coverage_gate(w.texts, [group_of(t, refs, vs, on) for t in w.texts], r.groups, r.least_groups, r.most_of_group)) }
+        out.push(merge_rejects(lists))
+    }
+    out
+}
+
+/// So many sentences find their own method, of so many that were checked.
+pub fn rank_counts(works: Vec<Work>, r: Rules, rejects: Vec<Vec<Reject>>, vectors: bool) -> (u64, u64) {
+    if !vectors { return (0, 0) }
+    let (n, bad): (u64, u64) = (0, 0)
+    for p in r.places {
+        for t in works[p.at].texts { if !t.is_empty() { n += 1 } }
+        for x in rejects[p.at] { if gate_of(x.why) == "retrieval" { bad += 1 } }
+    }
+    (if n > bad { n - bad } else { 0u64 }, n)
+}
+
+pub fn percent(a: u64, b: u64) -> str { if b == 0 { "-" } else { "${std.text.fmt_f64_fixed_ties_even(100.0 * a.to_f64() / b.to_f64(), 0)}%" } }
+/// `312/350 (89%)`.
+pub fn rank_text(ok: u64, n: u64) -> str { if n == 0 { "-" } else { "$ok/$n (${percent(ok, n)})" } }
+
+/// `retrieval 12, subject 30`: which checks the rejects came from.
+pub fn breakdown(rejects: Vec<Vec<Reject>>) -> str {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for rs in rejects { for r in rs {
+        let g = gate_of(r.why)
+        let k = names.len()
+        for i in 0..names.len() { if names[i] == g { k = i } }
+        if k == names.len() { names.push(g); counts.push(0) }
+        counts[k] += 1
+    } }
+    let lines: Vec<str> = ["${names[i]} ${counts[i]}" for i in 0..names.len()]
+    lines.sort_by() { a, b => std.text.cmp(a, b) }
+    std.text.join(lines, ", ")
+}

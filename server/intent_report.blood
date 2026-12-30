@@ -1,0 +1,117 @@
+/// Where the news of a run goes: its lines to its log, its file and who follows it, and its counts to who asks.
+namespace reflex.intents
+
+pub struct Counts {
+    /// `plan`, `generate` or `refine`; "" when it is over.
+    pub pass: str = "",
+    /// Domains of this pass, and how many are ready.
+    pub planned: u32 = 0,
+    pub done: u32 = 0,
+    /// Of the whole run.
+    pub written: u32 = 0,
+    pub failed: u32 = 0,
+    pub calls: u32 = 0,
+    pub cost_usd: f64 = 0.0,
+}
+
+pub enum Step { Pass { name: str, planned: u64 }, Done, Written, Failed, Called { cost: f64 } }
+
+pub fn Counts.take(mut c: Counts, s: Step) {
+    match s {
+        .Pass { name, planned } => { c.pass = name.clone(); c.planned = planned.to_u32(); c.done = 0 },
+        .Done => c.done += 1,
+        .Written => c.written += 1,
+        .Failed => c.failed += 1,
+        .Called { cost } => { c.calls += 1; c.cost_usd += cost },
+    }
+}
+
+/// `limit` lines from the line `after` on.
+pub fn page_of(lines: Vec<str>, after: u64, limit: u64) -> Vec<str> {
+    let from = std.num.min(after, lines.len())
+    lines[from..from + std.num.min(limit, lines.len() - from)].to_vec()
+}
+
+pub shareable service Report {
+    /// One line, or several.
+    fn say(text: str)
+    fn step(s: Step) -> Counts
+    /// False when the run was told to stop: then nothing more is asked or written.
+    fn going() -> bool
+}
+
+/// Nobody hears it.
+pub layer Report.Quiet: Report {
+    fn say(_text: str) {}
+    fn step(_s: Step) -> Counts { Counts {} }
+    fn going() -> bool { true }
+}
+
+pub fn log_path(sid: str) -> str needs { reflex.Folders } { "${reflex.Folders.data()}/intent_gen/$sid.log" }
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Each line has the time since the start of the run: that is the first thing asked of a long one.
+pub layer Report.Of(sid: str, started: u64): Report needs { std.sys.Clock, std.sys.Fs, reflex.Folders, rpcbin.Live, Desk } {
+    fn say(text: str) {
+        let t = text.clone()
+        while t.ends_with("\n") { t = t[..t.len() - 1].clone() }
+        let secs = (std.sys.Clock.now() - started) / 1000000000
+        for l in t.split("\n") {
+            let line = "[${two(secs / 60)}:${two(secs % 60)}] $l"
+            let .Some(n) = Desk.run_line(sid, line) else { return }
+            add_line(log_path(sid), line)
+            rpcbin.Live.publish(sid, "intent.line", "{\"line\":${std.json.encode(line)},\"n\":$n}")
+        }
+    }
+    fn step(s: Step) -> Counts { Desk.run_step(sid, s) }
+    fn going() -> bool { Desk.run_goes(sid) }
+}
+
+/// A log that cannot be written is no reason to stop.
+priv fn add_line(path: str, line: str) needs { std.sys.Fs } { let _: Option<()> = try append(path, "$line\n") }
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+/// What one file cost.
+pub struct Stats {
+    pub calls: u64 = 0,
+    pub repairs: u64 = 0,
+    /// Repairs by the stronger model.
+    pub escalations: u64 = 0,
+    pub sentences: u64 = 0,
+    pub replaced: u64 = 0,
+    /// New ones that were worse, so that the old ones came back.
+    pub reverted: u64 = 0,
+    /// Sentences that were searched with, and how many found their own method. `_first`: before any repair.
+    pub rank_checked: u64 = 0,
+    pub rank_ok: u64 = 0,
+    pub rank_checked_first: u64 = 0,
+    pub rank_ok_first: u64 = 0,
+    pub input_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
+    pub cost_usd: f64 = 0.0,
+    pub embed_calls: u64 = 0,
+    /// What a reader should know.
+    pub notes: Vec<str> = [],
+}
+
+/// Adds the numbers, not the notes.
+pub fn Stats.add(mut s: Stats, o: Stats) {
+    s.calls += o.calls; s.repairs += o.repairs; s.escalations += o.escalations; s.sentences += o.sentences
+    s.replaced += o.replaced; s.reverted += o.reverted
+    s.rank_checked += o.rank_checked; s.rank_ok += o.rank_ok; s.rank_checked_first += o.rank_checked_first; s.rank_ok_first += o.rank_ok_first
+    s.input_tokens += o.input_tokens; s.output_tokens += o.output_tokens; s.cost_usd += o.cost_usd; s.embed_calls += o.embed_calls
+}
+
+pub fn Stats.self_rank(s: Stats) -> str {
+    if s.rank_checked == 0 { "self-rank not checked" }
+    else if s.rank_checked_first > 0 { "self-rank ${rank_text(s.rank_ok_first, s.rank_checked_first)} → ${rank_text(s.rank_ok, s.rank_checked)}" }
+    else { "self-rank ${rank_text(s.rank_ok, s.rank_checked)}" }
+}
+
+pub fn money(x: f64) -> str { "$$${std.text.fmt_f64_fixed_ties_even(x, 4)}" }

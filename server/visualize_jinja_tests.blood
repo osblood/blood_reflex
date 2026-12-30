@@ -1,0 +1,74 @@
+/// The engine against what minijinja 3.1.0 gives for the same templates.
+namespace reflex.jinja
+
+priv const DATA: str = "{\"big\":18446744073709551615,\"f\":14.25,\"g\":2.0,\"jobs\":[{\"name\":\"build\",\"size\":10,\"state\":\"ok\",\"tags\":[\"x\",\"y\"]},{\"name\":\"Deploy\",\"size\":2048.5,\"state\":\"bad\",\"tags\":[]},{\"name\":\"alpha\",\"size\":null,\"state\":\"ok\"}],\"m\":{\"a\":[1,2],\"b\":1,\"c\":{\"d\":\"x\"}},\"n\":3,\"no\":null,\"t\":\"Hello World\",\"xs\":[3,1,2],\"yes\":true}"
+
+/// What a template gives with that data. A `!` stands before an error.
+priv fn result(template: str) -> str {
+    let data: Option<std.json.Value> = try std.json.Value.parse(DATA)
+    try { parse(template)?.render(data ?? .Null, true)? } catch { Bad { kind, detail, line } => "!${(Bad { kind, detail, line }).text()}" }
+}
+
+test "values and sums are as in minijinja" {
+    assert result("{{ n }} {{ f }} {{ g }} {{ big }} {{ no }} {{ yes }} {{ xs }} {{ m }}") == "3 14.25 2.0 18446744073709551615 None True [3, 1, 2] {'a': [1, 2], 'b': 1, 'c': {'d': 'x'}}"
+    assert result("{{ 7 // 2 }} {{ -7 // 2 }} {{ -7 % 3 }} {{ 7 / 2 }} {{ 2 ** 3 ** 2 }} {{ -2 ** 2 }} {{ big + 1 }}") == "3 -4 2 3.5 64 4 18446744073709551616"
+    assert result("{{ 'a' ~ n ~ f }} {{ xs + [4] }} {{ 'ab' * 2 }} {{ 1 < 2 < 3 }} {{ 1 in xs }} {{ 'x' not in t }}") == "a314.25 [3, 1, 2, 4] abab True True True"
+    assert result("{{ xs[-1] }} {{ xs[1:] }} {{ t[::-1] }} {{ m.c.d }} {{ m['b'] }} {{ (1, 2) }} {{ [1.0, 'a', none] }}") == "2 [1, 2] dlroW olleH x 1 (1, 2) [1.0, 'a', None]"
+    assert result("{{ 'y' if yes else 'n' }}{{ 'x' if not yes }}") == "y"
+}
+
+test "blocks are as in minijinja" {
+    assert result("{% for j in jobs if j.state == 'ok' %}{{ loop.index }}/{{ loop.length }} {{ j.name }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}") == "1/2 build, 2/2 alpha"
+    assert result("{% set ns = namespace(s=0) %}{% for x in xs %}{% set ns.s = ns.s + x %}{% endfor %}{{ ns.s }}") == "6"
+    assert result("{% macro row(a, b='z') %}<{{ a }}|{{ b }}>{% endmacro %}{{ row(1) }}{{ row(b=3, a=4) }}") == "<1|z><4|3>"
+    assert result("{% macro box(t) %}[{{ t }}: {{ caller() }}]{% endmacro %}{% call box('T') %}in {{ n }}{% endcall %}") == "[T: in 3]"
+    assert result("a\n{% if yes %}\nb\n{% endif %}\nc\n") == "a\n\nb\n\nc"
+    assert result("  {%- if yes -%}  a  {%- endif -%}  b") == "ab"
+    assert result("{% raw %}{{ x }}{% endraw %}{# note #}{% filter upper %}a{{ n }}b{% endfilter %}") == "{{ x }}A3B"
+    assert result("{% for x in [[1, [2]], [3]] recursive %}[{% if x is sequence %}{{ loop(x) }}{% else %}{{ x }}@{{ loop.depth }}{% endif %}]{% endfor %}") == "[[1@2][[2@3]]][[3@2]]"
+    assert result("{% for x in xs %}{% if x == 1 %}{% continue %}{% endif %}{{ x }}{% endfor %}") == "32"
+    assert result("{% for g in jobs|groupby('state') %}{{ g.grouper }}:{{ g.list|length }} {% endfor %}") == "bad:1 ok:2 "
+}
+
+test "filters are as in minijinja" {
+    assert result("{{ jobs|map(attribute='name')|sort|join(', ') }} {{ jobs|selectattr('state', 'equalto', 'ok')|list|length }}") == "alpha, build, Deploy 2"
+    assert result("{{ jobs|sort(attribute='name', reverse=true)|map(attribute='name')|first }} {{ [1, 5, 3]|sum }} {{ xs|max }}") == "Deploy 9 3"
+    assert result("{{ f|round(1) }} {{ 2.5|round }} {{ '42'|int + 1 }} {{ '3.7'|float }} {{ -7|abs }}") == "14.2 2.0 43 3.7 7"
+    assert result("{{ nope|default('-') }} {{ ''|default('-', true) }} {{ t|lower|replace('l', 'L') }} {{ 'a b'|title }} {{ ' x '|trim }}") == "- - heLLo worLd A B x"
+    assert result("{{ m|tojson }}") == "{\"a\": [1, 2], \"b\": 1, \"c\": {\"d\": \"x\"}}"
+    assert result("{{ m|tojson(indent=2) }}") == "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1,\n  \"c\": {\n    \"d\": \"x\"\n  }\n}"
+    assert result("{{ '%s has %d (%.1f%%)'|format(t, n, f) }} {{ '%05.1f|%-5d|%+d'|format(f, n, n) }}") == "Hello World has 3 (14.2%) 014.2|3    |+3"
+    assert result("{{ xs|batch(2)|list }} {{ xs|slice(2)|list }} {{ [1, 1, 2]|unique|list }} {{ xs|reverse|list }}") == "[[3, 1], [2]] [[3, 1], [2]] [1, 2] [2, 1, 3]"
+    assert result("{% for k, v in m|dictsort %}{{ k }}={{ v }};{% endfor %}") == "a=[1, 2];b=1;c={'d': 'x'};"
+    assert result("{{ xs is defined }} {{ n is odd }} {{ n is divisibleby 3 }} {{ t is string }} {{ no is none }}") == "True True True True True"
+}
+
+test "errors are as in minijinja" {
+    assert result("{{ nope.x }}") == "!undefined value (in <string>:1)"
+    assert result("\n{{ n") == "!syntax error: unexpected end of input, expected end of variable block (in <string>:2)"
+    assert result("{% nope %}") == "!syntax error: unknown statement nope (in <string>:1)"
+    assert result("{{ n|nope }}") == "!unknown filter: filter nope is unknown (in <string>:1)"
+    assert result("{{ n is nope }}") == "!unknown test: test nope is unknown (in <string>:1)"
+    assert result("{{ t + 1 }}") == "!invalid operation: tried to use + operator on unsupported types string and number (in <string>:1)"
+    assert result("{{ 1 / 0 }}") == "!invalid operation: unable to calculate 1 / 0 (in <string>:1)"
+    assert result("{{ n() }}") == "!invalid operation: value of type number is not callable (in <string>:1)"
+    assert result("{% for x in n %}{% endfor %}") == "!invalid operation: number is not iterable (in <string>:1)"
+    assert result("{% if n %}a") == "!syntax error: unexpected end of input, expected end of block (in <string>:1)"
+    assert result("{{ 'abc }}") == "!syntax error: unexpected end of string (in <string>:1)"
+    assert result("{{ m.x() }}") == "!unknown method: map has no method named x (in <string>:1)"
+    assert result("{% include 'x' %}") == "!template not found: tried to include non-existing template 'x' (in <string>:1)"
+}
+
+test "the names that a template reads" {
+    let p = parse("{% set a = b %}{{ a }}{% for x in c if x %}{{ x.y }}{{ loop.index }}{% endfor %}{{ x }}{{ d|join(e) }}")?
+    assert std.text.join(p.reads(), ",") == "b,c,d,e,x"
+}
+
+test "a template without end stops, and does not take the stack" {
+    assert result("{% macro r() %}{{ r() }}{% endmacro %}{{ r() }}").contains("recursion limit exceeded")
+    assert result("{% for x in [1] recursive %}{{ loop([1]) }}{% endfor %}").contains("recursion limit exceeded")
+    assert result("{{ 1${std.text.repeat("+1", 20000)} }}").contains("recursion limits") && result("{{ ${std.text.repeat("not ", 20000)}1 }}").contains("recursion limits")
+    assert result("{% macro r() %}{{ r()${std.text.repeat("+1", 400)} }}{% endmacro %}{{ r() }}").contains("recursion limit exceeded")
+    assert result("{% set ns = namespace() %}{% set ns.a = ns %}{{ ns }}{{ ns == ns }}").ends_with("True")
+    assert result("{% for i in range(99999) %}{% for k in range(99999) %}{% endfor %}{% endfor %}").contains("ran out of fuel")
+}

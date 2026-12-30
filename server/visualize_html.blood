@@ -89,12 +89,16 @@ priv fn plain(s: str) -> str {
     out
 }
 
+/// A last block with its lines as they were written.
+priv enum Ending { None, Raw, Code }
+
 /// The HTML so far, and where in a paragraph we are.
 priv struct Sheet {
     priv out: str = "", priv notes: Notes,
     priv src: str = "", priv pos: u64 = 0, priv run: str = "",
     /// In a picture everything is its description.
     priv deep: u64 = 0, priv title: str = "",
+    priv last: Ending = .None,
 }
 
 priv fn Sheet.flush(mut w: Sheet) { let t = std.mem.take(mut w.run); if !t.is_empty() { body_text(t, mut w.notes, mut w.out) } }
@@ -182,6 +186,7 @@ priv fn Sheet.batch(mut w: Sheet, b: md.Batch, mut inlines: md.Inlines) {
     let task: md.TaskState = .None
     for i in 0..b.events.len {
         let mark = match task { .None => "", .Unchecked => "<input disabled=\"\" type=\"checkbox\"/>\n", .Checked => "<input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n" }
+        w.last = if b.events[i] is .Raw { .. } { .Raw } else if b.events[i] is .Code { .. } { .Code } else { .None }
         match b.events[i] {
             .Quote { count } => { for _ in 0..count { w.open("<blockquote>\n") } },
             .EndQuote { count } => { for _ in 0..count { w.out.push("</blockquote>\n") } },
@@ -214,7 +219,21 @@ priv fn Sheet.batch(mut w: Sheet, b: md.Batch, mut inlines: md.Inlines) {
     }
 }
 
-priv fn Sheet.part(mut w: Sheet, text: str) { md.parse_events(text, .Gfm, { batch, mut inlines => w.batch(batch, mut inlines) }) }
+priv fn Sheet.part(mut w: Sheet, text: str) {
+    w.last = .None
+    md.parse_events(text, .Gfm, { batch, mut inlines => w.batch(batch, mut inlines) })
+    // `md` ends every line. Markup or code that is last in a text without an end of line has none.
+    if text.ends_with("\n") { return () }
+    let end: str = match w.last { .Raw => "\n", .Code => if closes(text) { return () } else { "\n</code></pre>\n" }, .None => return () }
+    if w.out.ends_with(end) { w.out = "${w.out[..w.out.len() - end.len()]}${end[1..]}" }
+}
+
+/// Whether the last line ends a block of code.
+priv fn closes(text: str) -> bool {
+    let lines = text.split("\n")
+    let t = std.text.trim(lines[lines.len() - 1])
+    t.len() >= 3 && (t == std.text.repeat("`", t.len()) || t == std.text.repeat("~", t.len()))
+}
 
 /// The name in `[^name]: ` at the start of a line, and where its text begins.
 priv fn note_in(line: str) -> Option<(str, u64)> {

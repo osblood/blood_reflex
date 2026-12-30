@@ -1,0 +1,121 @@
+/// The checkouts on this Hero: what their `hero_repo.toml` says of the services in them.
+namespace reflex.intents
+
+pub struct RepoService {
+    pub name: str = "",
+    pub path: str = "",
+    pub about: str = "",
+    pub purposes: Vec<str> = [],
+    /// The name hero_router knows it by.
+    pub module: str = "",
+}
+
+pub struct Repo { pub name: str = "", pub dir: str = "", pub about: str = "", pub services: Vec<RepoService> = [] }
+
+priv fn said_at(t: toml.Value, key: str) -> str { if t.get(key) is .Some(v) && v is .Str { v: s } { s.clone() } else { "" } }
+
+/// `local/<service>/<role>.sock`: where a socket stands that a manifest names.
+priv fn socket_path(name: str, path: str, repo: str) -> str {
+    let p = std.text.trim(path)
+    if p.is_empty() {
+        let n = std.text.trim(name)
+        while n.starts_with("/") { n = n[1..].clone() }
+        while n.ends_with("/") { n = n[..n.len() - 1].clone() }
+        if n.is_empty() { return "" }
+        let file = if n.ends_with(".sock") { n.clone() } else { "$n.sock" }
+        p = if file.contains("/") || repo.is_empty() { file } else { "$repo/$file" }
+    }
+    if p.starts_with("local/") { p } else { "local/$p" }
+}
+
+/// The folder of the socket, with the role behind it when that is no `rpc`.
+priv fn service_id(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 2 { return "" }
+    let group = parts[parts.len() - 2].clone()
+    let file = parts[parts.len() - 1].clone()
+    let role = if file.ends_with(".sock") { file[..file.len() - 5].clone() } else { file }
+    if group.is_empty() { "" } else if role.is_empty() || role == "rpc" || role == "rpc_bin" || role == group { group } else { "${group}_$role" }
+}
+
+priv fn module_of(repo: str, service: toml.Value) -> str {
+    let sockets: Vec<(str, str)> = []
+    if service.get("sockets") is .Some(v) && v is .Array { items } { for x in items { sockets.push((said_at(x, "name"), said_at(x, "path"))) } }
+    let found: Option<(str, str)> = .None
+    for role in ["rpc", "rpc_bin"] { for (name, path) in sockets { if found is .None && name == role { found = .Some((name.clone(), path.clone())) } } }
+    for (name, path) in sockets { if found is .None && (!std.text.trim(name).is_empty() || !std.text.trim(path).is_empty()) { found = .Some((name.clone(), path.clone())) } }
+    let id = if found is .Some(s) { service_id(socket_path(s.0, s.1, repo)) } else { "" }
+    if id.is_empty() { repo.clone() } else { id }
+}
+
+priv const PURPOSES: Vec<str> = ["rpc", "adminui", "webui", "protocolserver", "cli", "static"]
+
+/// The manifest of the checkout `dir`.
+pub fn load_repo(dir: str) -> Repo needs { std.sys.Fs } fails { Trouble } {
+    let path = "$dir/hero_repo.toml"
+    let text = reflex.read_file(path) catch { reflex.FileTrouble { text } => fail wrong("cannot read $path: $text") }
+    let t = toml.parse(text) catch { toml.Error { line, col, msg, .. } => fail wrong("$path does not parse: TOML parse error at line $line, column $col: $msg") }
+    let out = Repo { name: text_at(t, "name", false) catch { Trouble { text } => fail wrong("$path does not parse: $text") }, dir: dir.clone(), about: said_at(t, "description") }
+    for s in tables_at(t, "services") catch { Trouble { text } => fail wrong("$path does not parse: $text") } {
+        let purposes = texts_at(s, "purpose") catch { Trouble { text } => fail wrong("$path does not parse: $text") }
+        for p in purposes { if !PURPOSES.contains(p) { fail wrong("$path does not parse: unknown variant `$p`") } }
+        out.services.push(RepoService { name: said_at(s, "name"), path: said_at(s, "path"), about: said_at(s, "description"), purposes, module: module_of(out.name, s) })
+    }
+    out
+}
+
+/// Every checkout in the folder of all code, by its name. One whose manifest cannot be read is left out.
+pub fn local_repos() -> Vec<Repo> needs { std.sys.Fs, Desk } {
+    let code = Desk.code()
+    let out: Vec<Repo> = []
+    for e in entries_in(code) {
+        let dir = "$code/${e.name}"
+        if !(e.kind is .Dir) || !is_file("$dir/hero_repo.toml") { continue }
+        let r: Option<Repo> = try load_repo(dir)
+        if r is .Some(x) { out.push(x.clone()) }
+    }
+    out.sort_by() { a, b => let by = std.text.cmp(a.name, b.name); if by == .Equal { std.text.cmp(a.dir, b.dir) } else { by } }
+    out
+}
+
+/// The folders of all checkouts, in order.
+pub fn all_repos() -> Vec<str> needs { std.sys.Fs, Desk } {
+    let out: Vec<str> = [r.dir.clone() for r in local_repos()]
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// The checkouts that are meant: each by its folder or one in it, or by its name.
+pub fn resolve_repos(asked: Vec<str>) -> Vec<str> needs { std.sys.Fs, Desk } fails { Trouble } {
+    let out: Vec<str> = []
+    let known: Option<Vec<Repo>> = .None
+    for a in asked {
+        let dir = ""
+        if is_folder(a) {
+            dir = a.clone()
+            while !dir.is_empty() && !is_file("$dir/hero_repo.toml") { dir = if dir == "/" { "" } else { std.path.parent(dir) ?? "" } }
+            if dir.is_empty() { fail wrong("$a: not inside a checkout with a hero_repo.toml") }
+        } else {
+            if known is .None { known = .Some(local_repos()) }
+            for r in known ?? [] { if dir.is_empty() && (r.name == a || r.dir.ends_with("/$a")) { dir = r.dir.clone() } }
+            if dir.is_empty() { fail wrong("no local checkout matches '$a'") }
+        }
+        if !out.contains(dir) { out.push(dir) }
+    }
+    out
+}
+
+/// The services with calls of all checkouts, each with what it says of itself.
+pub fn fleet_modules() -> Vec<Named> needs { std.sys.Fs, Desk } {
+    let out: Vec<Named> = []
+    for r in local_repos() {
+        for s in r.services {
+            if !s.purposes.contains("rpc") { continue }
+            let had = false
+            for x in out { if x.name == s.module { had = true } }
+            if !had { out.push(Named { name: s.module.clone(), summary: first_sentence(if s.about.is_empty() { r.about } else { s.about }, 160) }) }
+        }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.name, b.name) }
+    out
+}

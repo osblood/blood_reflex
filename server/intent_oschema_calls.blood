@@ -1,0 +1,178 @@
+/// From `blood_oschema/oschema_generator/parse.blood`, so that both read a schema the same way: change it there first.
+/// A `service`, and its methods.
+namespace reflex.oschema
+
+pub fn Parser.service(mut p: Parser, mut s: Schema, mut d: Domain) fails { Wrong } {
+    let _ = p.take_above()
+    p.step()
+    p.comments()
+    let of = p.name()?
+    let (version, about) = ("", "")
+    p.comments()
+    p.want("{")?
+    while true {
+        p.comments()
+        if p.is("}") { break }
+        let .Ident { text } = p.token().tok else { fail p.wrong("a method") }
+        let word = text.clone()
+        let back = p.at
+        if word == "version" || word == "description" || word == "auth" {
+            p.step()
+            p.comments()
+            if p.is(":") {
+                p.step()
+                p.comments()
+                let _ = p.take_above()
+                if word == "auth" {
+                    if p.name()? != "enforced" { fail p.wrong("`enforced`") }
+                    d.enforced = true
+                } else {
+                    let said = p.text()?
+                    if word == "version" { version = said } else { about = said }
+                }
+                let none: Vec<str> = []
+                p.behind_comment(mut none)
+                continue
+            }
+            p.at = back
+        }
+        let m = p.method(mut s, mut d)?
+        m.of = of.clone()
+        for x in d.methods { if x.name == m.name { fail Wrong { file: p.file.clone(), line: m.line, column: 1, what: "there are two methods `${m.name}`" } } }
+        d.methods.push(m)
+    }
+    p.want("}")?
+    if d.title.len() == 0 || std.text.cmp(of, d.title) == .Less { d.title = of; d.version = version; d.about = about }
+    let none: Vec<str> = []
+    p.behind_comment(mut none)
+}
+
+pub fn Parser.method(mut p: Parser, mut s: Schema, mut d: Domain) -> Method fails { Wrong } {
+    let doc = p.take_above()
+    let line = p.token().line
+    let m = Method { name: p.name()?, file: p.file.clone(), line }
+    p.comments()
+    p.want("(")?
+    p.comments()
+    while !p.is(")") {
+        let said = p.take_above()
+        let name = p.name()?
+        p.comments()
+        let optional = p.is("?")
+        if optional { p.step() }
+        p.comments()
+        p.want(":")?
+        p.comments()
+        let ty = p.type_expr(mut s, mut d)?
+        m.params.push(Param { name, ty, optional, doc: said })
+        p.comments()
+        if p.is(",") { p.step(); p.comments() } else if !p.is(")") { fail p.wrong("`,` or `)`") }
+    }
+    p.want(")")?
+    p.comments_below()
+    if p.is("->") {
+        p.step()
+        p.comments()
+        m.result = .Some(p.type_expr(mut s, mut d)?)
+        p.comments_below()
+    }
+    if p.token().tok is .Ident { text } && text == "error" {
+        p.step()
+        p.comments()
+        p.want(":")?
+        p.comments()
+        m.errors.push(p.one_type(mut s, mut d)?)
+        p.comments_below()
+        while p.is("|") {
+            p.step()
+            p.comments()
+            m.errors.push(p.one_type(mut s, mut d)?)
+            p.comments_below()
+        }
+    }
+    while p.is("@") {
+        p.step()
+        p.comments()
+        let at = p.wrong("")
+        let what = p.name()?
+        match what {
+            "readonly" => {
+                if m.readonly { fail Wrong { what: "a second `@readonly`", ..at } }
+                m.readonly = true
+            },
+            "deletes" => {
+                if m.deletes is .Some(_) || m.readonly { fail Wrong { what: "one `@deletes`, on a method that is not `@readonly`", ..at } }
+                let words = p.arguments()?
+                if words.len() != 2 || (words[1] != "trash" && words[1] != "forever") { fail Wrong { what: "`@deletes` has a type, and then `trash` or `forever`", ..at } }
+                m.deletes = .Some(Deletes { what: words[0].clone(), mode: words[1].clone() })
+            },
+            "auth" => {
+                if m.auth.len() > 0 { fail Wrong { what: "a second `@auth`", ..at } }
+                m.auth = p.rule()?
+            },
+            "sse" => {
+                if m.stream is .Some(_) { fail Wrong { what: "a second `@sse`", ..at } }
+                m.stream = .Some(p.stream(m.name)?)
+            },
+            _ => fail Wrong { what: "there is no `@$what` for a method", ..at },
+        }
+        p.comments_below()
+    }
+    p.behind_comment(mut doc)
+    m.doc = doc
+    m
+}
+
+/// `@auth(public)`, `@auth(trusted)` or `@auth("a.b", "c")`.
+pub fn Parser.rule(mut p: Parser) -> str fails { Wrong } {
+    p.want("(")?
+    p.comments()
+    if p.token().tok is .Ident { .. } {
+        let word = p.name()?
+        if word != "public" && word != "trusted" { fail p.wrong("`public`, `trusted` or a claim in quotes") }
+        p.want(")")?
+        return word
+    }
+    let rules: Vec<str> = [p.text()?]
+    p.comments()
+    while p.is(",") { p.step(); p.comments(); rules.push(p.text()?); p.comments() }
+    p.want(")")?
+    std.text.join(rules, ", ")
+}
+
+pub fn Parser.stream(mut p: Parser, method: str) -> Stream fails { Wrong } {
+    let out = Stream {}
+    if p.is("(") {
+        p.step()
+        p.comments()
+        while !p.is(")") {
+            let at = p.wrong("")
+            let key = p.name()?
+            p.comments()
+            p.want("=")?
+            p.comments()
+            match key {
+                "filter" => { out.filter = p.text()? },
+                "endpoint" => { out.endpoint = p.text()? },
+                "done" => { out.done = p.text()? },
+                "emits" => {
+                    p.want("[")?
+                    p.comments()
+                    while !p.is("]") {
+                        out.emits.push(p.text()?)
+                        p.comments()
+                        if p.is(",") { p.step(); p.comments() } else if !p.is("]") { fail p.wrong("`,` or `]`") }
+                    }
+                    p.want("]")?
+                },
+                _ => fail Wrong { what: "`@sse` has no `$key`", ..at },
+            }
+            p.comments()
+            if p.is(",") { p.step(); p.comments() } else if !p.is(")") { fail p.wrong("`,` or `)`") }
+        }
+        p.want(")")?
+    }
+    if out.emits.len() == 0 { out.emits = ["$method.data", "$method.done"] }
+    if out.done.len() == 0 { out.done = out.emits[out.emits.len() - 1].clone() }
+    out
+}

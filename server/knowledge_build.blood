@@ -1,0 +1,166 @@
+/// What the methods of this machine mean to each other: stop undoes start, a list has variants, a result is what another
+/// method takes. It only ranks and suggests; it never decides whether a flow is right.
+namespace reflex.knowledge
+
+/// What is done, and what takes it back.
+priv const UNDO: [(str, str); 5] = [("start", "stop"), ("create", "delete"), ("set", "delete"), ("enable", "disable"), ("import", "export")]
+
+/// The edges by their key.
+pub struct Edges { pub all: Map<str, reflex.research.KnowledgeEdge> }
+
+pub fn usable(m: reflex.research.CatalogMethod) -> bool { m.supported && !m.deprecated }
+
+/// `job_list` as `list` and `job`.
+pub fn capability(m: reflex.research.CatalogMethod) -> (str, str) {
+    let first: str = m.action.split("_")[0].clone()
+    let action: str = reflex.catalog.canonical_action(m.action) ?? first
+    (action, if m.subject.is_empty() { m.r#service.clone() } else { reflex.catalog.singular(m.subject) })
+}
+
+/// `variant_of`.
+pub fn kind_text(k: reflex.research.EdgeKind) -> str { let w = std.json.encode(k); w[1..w.len() - 1].clone() }
+
+pub fn edge_key(a: str, k: reflex.research.EdgeKind, b: str) -> str { "$a|${kind_text(k)}|$b" }
+
+priv fn derived(a: reflex.research.CatalogMethod, k: reflex.research.EdgeKind, b: reflex.research.CatalogMethod, statement: str, p: f32, proven: bool, hashes: Vec<str>) -> reflex.research.KnowledgeEdge {
+    reflex.research.KnowledgeEdge {
+        key: edge_key(a.method_id, k, b.method_id), r#from: a.method_id.clone(), to: b.method_id.clone(), kind: k, statement: statement.clone(),
+        evidence: [.Types], probability: p, type_proven: proven, schema_hashes: hashes.clone(),
+    }
+}
+
+pub fn pool_of(c: reflex.catalog.Catalog) -> Vec<reflex.research.CatalogMethod> {
+    let out: Vec<reflex.research.CatalogMethod> = []
+    for id in reflex.catalog.sorted(c.methods) { if c.methods.get_view_str(id) is .Some(m) && usable(m) { out.push(m.to_owned()) } }
+    out
+}
+
+/// Not a type that every service has.
+pub fn is_named(t: str) -> bool { !flow_types.is_builtin(t) && !t.contains("#") }
+
+/// The types of a result: itself, and what is in the list.
+pub fn result_types(g: flow_types.TypeGraph, m: reflex.research.CatalogMethod) -> (flow_types.TypeRef, flow_types.TypeRef) {
+    let res = reflex.catalog.from_wire(m.result)
+    (res.clone(), g.list_elem(res) ?? res)
+}
+
+/// Puts number `i` in the list at a key.
+pub fn file_under(mut m: Map<str, Vec<u64>>, key: str, i: u64) {
+    let l = m.remove(key) ?? []
+    l.push(i)
+    m.insert(key.clone(), l)
+}
+
+priv fn takes_result(g: flow_types.TypeGraph, a: reflex.research.CatalogMethod, b: reflex.research.CatalogMethod) -> bool {
+    let (res, elem) = result_types(g, a)
+    for p in b.params { let t = reflex.catalog.from_wire(p.type_ref); if flow_types.is_assignable(g, elem, t) || flow_types.is_assignable(g, res, t) { return true } }
+    false
+}
+
+/// Variants of a list, and pairs that undo each other, among the methods of one subject.
+priv fn within_subject(pool: Vec<reflex.research.CatalogMethod>, mut out: Vec<reflex.research.KnowledgeEdge>) {
+    let groups: Map<str, Vec<u64>> = Map.new()
+    for i in 0..pool.len() { file_under(mut groups, "${pool[i].domain_key}\n${pool[i].subject}", i) }
+    for k in reflex.catalog.sorted(groups) {
+        let ms = groups.lookup(k) ?? []
+        for i in ms { for j in ms {
+            let a = pool[i]
+            let b = pool[j]
+            if std.text.cmp(a.method_id, b.method_id) != .Less { continue }
+            let (x, _) = capability(a)
+            let (y, _) = capability(b)
+            let hashes: Vec<str> = [a.schema_hash.clone(), b.schema_hash.clone()]
+            if (x == "list" && (y == "list" || y == "find")) || (x == "find" && y == "list") {
+                out.push(derived(a, .VariantOf, b, "${a.rpc_name} and ${b.rpc_name} are variants of the same ${a.subject} lookup", 0.8, false, hashes))
+            }
+            for (does, undone) in UNDO {
+                if x == does && y == undone { out.push(derived(b, .Undoes, a, "${b.rpc_name} undoes ${a.rpc_name}", 0.7, false, hashes)) }
+                else if x == undone && y == does { out.push(derived(a, .Undoes, b, "${a.rpc_name} undoes ${b.rpc_name}", 0.7, false, hashes)) }
+            }
+        } }
+    }
+}
+
+/// A result, or what is in its list, that another method of the service must have.
+priv fn feeding(g: flow_types.TypeGraph, pool: Vec<reflex.research.CatalogMethod>, mut out: Vec<reflex.research.KnowledgeEdge>) {
+    let takers: Map<str, Vec<u64>> = Map.new()
+    for i in 0..pool.len() { for p in pool[i].params { if p.required && is_named(p.type_ref.type_id) { file_under(mut takers, p.type_ref.type_id, i) } } }
+    for a in pool {
+        let (res, elem) = result_types(g, a)
+        let types: Vec<str> = if res.id == elem.id { [res.id.clone()] } else { [res.id.clone(), elem.id.clone()] }
+        for t in types {
+            let n: u64 = 0
+            for i in takers.lookup(t) ?? [] {
+                let b = pool[i]
+                if b.method_id == a.method_id || b.r#service != a.r#service { continue }
+                n += 1
+                if n > 10 { break }
+                if takes_result(g, a, b) { out.push(derived(a, .Feeds, b, "${a.rpc_name} produces the ${flow_types.last_part(t)} that ${b.rpc_name} takes", 0.75, true, [a.schema_hash.clone(), b.schema_hash.clone()])) }
+            }
+        }
+    }
+}
+
+/// The same in another service.
+priv fn alternatives(pool: Vec<reflex.research.CatalogMethod>, mut out: Vec<reflex.research.KnowledgeEdge>) {
+    let same: Map<str, Vec<u64>> = Map.new()
+    for i in 0..pool.len() { let (a, e) = capability(pool[i]); file_under(mut same, "$a:$e", i) }
+    for k in reflex.catalog.sorted(same) {
+        let ms = same.lookup(k) ?? []
+        for i in 0..ms.len() { for j in i + 1..ms.len() {
+            if pool[ms[i]].r#service == pool[ms[j]].r#service { continue }
+            let a = pool[ms[i]]
+            let b = pool[ms[j]]
+            out.push(derived(a, .Alternative, b, "${a.method_id} and ${b.method_id} both provide $k", 0.6, false, [a.schema_hash.clone(), b.schema_hash.clone()]))
+        } }
+    }
+}
+
+/// All that follows from the contracts alone.
+pub fn build(c: reflex.catalog.Catalog) -> Vec<reflex.research.KnowledgeEdge> {
+    let pool = pool_of(c)
+    let out: Vec<reflex.research.KnowledgeEdge> = []
+    within_subject(pool, mut out)
+    feeding(c.graph, pool, mut out)
+    alternatives(pool, mut out)
+    out
+}
+
+/// The edges for `args`: all, or those around some methods, up to three steps away. The strongest first.
+pub fn query(edges: Edges, args: reflex.research.GraphArgs, visible: str -> bool) -> Vec<reflex.research.KnowledgeEdge> {
+    let least: f32 = if args.min_probability <= 0.0 { 0.5 } else { args.min_probability }
+    let good: Vec<reflex.research.KnowledgeEdge> = []
+    for k in reflex.catalog.sorted(edges.all) {
+        let .Some(e) = edges.all.get_view_str(k) else { continue }
+        if e.rejected || e.probability < least || (!args.kinds.is_empty() && !args.kinds.contains(e.kind)) { continue }
+        if visible(e.r#from) && visible(e.to) { good.push(e.to_owned()) }
+    }
+    let out = if args.method_ids.is_empty() { good } else { around(good, args.method_ids, std.num.clamp(args.depth, 1, 3)) }
+    // Its keys are in order already, and the order of equals stays.
+    out.sort_by() { a, b => if a.probability > b.probability { .Less } else if a.probability < b.probability { .Greater } else { std.text.cmp(a.key, b.key) } }
+    out
+}
+
+priv fn around(good: Vec<reflex.research.KnowledgeEdge>, ids: Vec<str>, depth: u32) -> Vec<reflex.research.KnowledgeEdge> {
+    let seen: Set<str> = Set.new()
+    let edge: Set<str> = Set.new()
+    for id in ids { seen.insert(id.clone()); edge.insert(id.clone()) }
+    let taken: Vec<bool> = [false for _ in 0..good.len()]
+    for _ in 0..depth {
+        let next: Set<str> = Set.new()
+        for i in 0..good.len() {
+            if !edge.contains(good[i].r#from) && !edge.contains(good[i].to) { continue }
+            taken[i] = true
+            for n in [good[i].r#from.clone(), good[i].to.clone()] { if seen.insert(n.clone()) { next.insert(n.clone()) } }
+        }
+        edge = next
+    }
+    [good[i].clone() for i in 0..good.len() if taken[i]]
+}
+
+/// Another one when a method of the domain changed: then the model has to look at it again.
+pub fn links_digest(c: reflex.catalog.Catalog, domain_key: str) -> str {
+    let all = ""
+    for id in reflex.catalog.sorted(c.methods) { if c.methods.get_view_str(id) is .Some(m) && m.domain_key == domain_key { all.push("$id:${m.schema_hash}\n") } }
+    reflex.compiler.content_hash(all)[0..16].clone()
+}

@@ -1,0 +1,76 @@
+/// Holds the knowledge against what runs on this machine now.
+namespace reflex.knowledge
+
+/// An edge of a model or a person, or one that was rejected, which stays so that it is not proposed again.
+pub fn curated(e: reflex.research.KnowledgeEdge) -> bool { e.rejected || e.evidence.contains(.Llm) || e.evidence.contains(.Operator) }
+
+priv fn is_here(c: reflex.catalog.Catalog, id: str) -> bool { match c.methods.get_view_str(id) { .Some(m) => usable(m), .None => false } }
+
+/// What stays of `k`, with the edges of `c`; and what changed.
+pub fn renew(mut k: Known, c: reflex.catalog.Catalog, now: i64) -> reflex.research.KnowledgeSyncReport {
+    let built = build(c)
+    let next: Map<str, reflex.research.KnowledgeEdge> = Map.new()
+    for (key, e) in k.edges.all.entries() { if curated(e) && is_here(c, e.r#from) && is_here(c, e.to) { next.insert(key.clone(), e.clone()) } }
+    let r = reflex.research.KnowledgeSyncReport { domains: c.domains.len().to_i64(), methods: c.methods.len().to_i64(), built: built.len().to_i64(), kept_llm: next.len().to_i64() }
+    for b in built {
+        let e = b.clone()
+        if k.edges.all.get_view_str(e.key) is .Some(old) { if curated(old) { continue }; e.uses = old.uses }
+        next.insert(e.key.clone(), e)
+    }
+    for key in k.edges.all.keys() { if !next.contains(key) { r.dropped += 1 } }
+    r.edges = next.len().to_i64()
+    k.edges = Edges { all: next }
+    let scans: Map<str, str> = Map.new()
+    for d in reflex.catalog.sorted(c.domains) {
+        let was = k.scans.lookup(d)
+        if was is .Some(x) { scans.insert(d.clone(), x.clone()) }
+        if (was ?? "") != links_digest(c, d) { r.stale += 1 }
+    }
+    k.scans = scans
+    k.synced_at = now
+    r
+}
+
+/// The knowledge after it was brought up to date, with the catalog that it was made from.
+pub struct Renewed { pub known: Known, pub catalog: reflex.catalog.Catalog, pub report: reflex.research.KnowledgeSyncReport }
+
+priv fn sync_now(overlays: Vec<reflex.research.PolicyOverlay>) -> Result<Renewed, str>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, reflex.Router, reflex.Folders }
+{
+    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router's local catalog is empty or unreachable: hero_router: $text") }
+    let (c, services) = provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { reflex.catalog.local_contracts(overlays) }
+    reflex.close_at(peer)
+    // It did not answer: the knowledge stays as it is.
+    if c.catalog.methods.len() == 0 { return .Err("hero_router's local catalog is empty or unreachable: ${std.text.join(c.errors, "; ")}") }
+    let known = load_known()
+    let report = renew(mut known, c.catalog, reflex.now())
+    report.services = services.to_i64()
+    report.errors = c.errors.clone()
+    save_known(known)
+    .Ok(Renewed { known, catalog: c.catalog, report })
+}
+
+/// One change at a time.
+priv fn take_turn() needs { std.tasks.Tasks, reflex.intents.Desk } { while !reflex.intents.Desk.begin_knowing() { if (try std.tasks.sleep(std.time.millis(50))) is .Err(_) { return } } }
+
+pub fn sync(overlays: Vec<reflex.research.PolicyOverlay>) -> Result<reflex.research.KnowledgeSyncReport, str>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk }
+{
+    take_turn()
+    let r = sync_now(overlays)
+    reflex.intents.Desk.end_knowing()
+    match r { .Ok(x) => .Ok(x.report), .Err(e) => .Err(e) }
+}
+
+/// The edges that `args` asks for, of what the caller may see. Knowledge that was never held against this machine is
+/// brought up to date first.
+pub fn graph(args: reflex.research.GraphArgs, who: reflex.catalog.Caller, overlays: Vec<reflex.research.PolicyOverlay>) -> Result<Vec<reflex.research.KnowledgeEdge>, str>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk }
+{
+    let k = load_known()
+    if k.synced_at == 0 {
+        if sync(overlays) is .Err(e) { return .Err(e) }
+        k = load_known()
+    }
+    .Ok(query(k.edges, args) { id => reflex.catalog.visible(who, overlays, id) })
+}

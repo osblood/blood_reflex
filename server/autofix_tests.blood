@@ -41,7 +41,7 @@ test "the last place before the error is the one that is meant" {
 test "an error is told with its line, hint and fix" {
     let r = reflex.define.read_script(.Hflow, "flow f\na = s.d.job_get()\n")?
     let d = problem(.UNKNOWNMETHOD, "a", "/steps/0/call", "no such method").types("x", "y").suggest("another").fix(.Replace, "/steps/0/call", "\"s/d/job_list\"", "Call it")
-    assert finding("flow f\na = s.d.job_get()\n", .Some(r.places), d) == "- line 2 UNKNOWN_METHOD /steps/0/call: no such method (expected x, got y)\n  hint: another\n  patch: replace /steps/0/call = \"s/d/job_list\" (Call it)"
+    assert finding("flow f\na = s.d.job_get()\n", .Some(r.places), d) == "- line 2 UNKNOWN_METHOD /steps/0/call: no such method (expected x, got y)\n  hint: another\n  patch: Replace /steps/0/call = \"s/d/job_list\" (Call it)"
     assert numbered("a\nb\n") == "  1| a\n  2| b\n"
 }
 

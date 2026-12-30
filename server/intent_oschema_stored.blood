@@ -1,0 +1,166 @@
+/// From `blood_oschema/oschema_generator/stored.blood`, so that both read a schema the same way: change it there first.
+/// A type marked `[rootobject]` is stored, and gets its methods by a rule: they are in no file.
+namespace reflex.oschema
+
+pub const BASE_FIELDS: Vec<str> = ["sid", "created_at", "updated_at"]
+
+/// How a field is filtered, or `.None` when it cannot be.
+priv fn filter_kind(s: Schema, d: Domain, ty: u64) -> Option<str> {
+    match s.nodes[ty] {
+        Ty.List { of } => filter_kind(s, d, of),
+        Ty.Prim { name } => match name {
+            "str" => Option.Some("text"),
+            "bool" => Option.Some("bool"),
+            "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => Option.Some("num"),
+            _ => Option.None,
+        },
+        Ty.Named { .. } => if s.words(s.behind(d, ty)) is .Some(_) { Option.Some("word") } else { Option.None },
+        _ => Option.None,
+    }
+}
+
+priv fn is_text(s: Schema, ty: u64) -> bool { s.nodes[ty] is Ty.Prim { name } && name == "str" }
+
+priv fn is_translated(s: Schema, d: Def, f: Field) -> bool {
+    let marked = f.translatable || (d.translatable && !f.source_lang && is_text(s, f.ty))
+    marked && match s.nodes[f.ty] {
+        Ty.Prim { .. } => is_text(s, f.ty),
+        Ty.List { of } => is_text(s, of),
+        Ty.Dict { of } => is_text(s, of),
+        _ => false,
+    }
+}
+
+priv struct Made { priv d: Domain }
+
+priv fn Made.def(mut m: Made, mut s: Schema, name: str, fields: Vec<Field>, about: str) {
+    let ty = s.node(.Object { fields: fields.clone() })
+    m.d.defs.push(Def { name: name.clone(), ty, doc: [about.clone()], made: true })
+}
+
+priv fn Made.method(mut m: Made, name: str, params: Vec<Param>, result: Option<u64>, about: str) {
+    m.d.methods.push(Method { name: name.clone(), params: params.clone(), result: result.clone(), doc: [about.clone()], made: true })
+}
+
+/// Adds the fields, types and methods of each stored type of `d`.
+pub fn add_stored(mut s: Schema, move d: Domain) -> Domain fails { Wrong } {
+    let roots: Vec<u64> = [i for i in 0..d.defs.len() if d.defs[i].root && d.defs[i].origin.len() == 0]
+    if roots.len() == 0 { return d }
+    roots.sort_by() { a, b => std.text.cmp(d.defs[a].name, d.defs[b].name) }
+    let m = Made { d }
+    let written = m.d.methods.len()
+    let text = s.node(.Prim { name: "str" })
+    let texts = s.node(.List { of: text })
+    let flag = s.node(.Prim { name: "bool" })
+    let count = s.node(.Prim { name: "u64" })
+    let signed = s.node(.Prim { name: "i64" })
+    for r in roots {
+        let def = m.d.defs[r].clone()
+        let name = def.name.clone()
+        let wire = snake(name)
+        let Ty.Object { fields } = s.nodes[def.ty].clone() else { continue }
+        for b in BASE_FIELDS {
+            for f in fields { if f.name == b { fail Wrong { file: def.file, line: def.line, column: 1, what: "`$name` is stored, and gets `$b` by itself: remove it" } } }
+        }
+        for f in fields {
+            if holds_bytes(s, m.d, f.ty, 0) { fail Wrong { file: def.file, line: def.line, column: 1, what: "`$name.${f.name}` holds raw bytes: a stored row cannot" } }
+        }
+        let filters: Vec<Field> = []
+        let translated = false
+        for f in fields {
+            if filter_kind(s, m.d, f.ty) is .Some(kind) { filters.push(Field { name: f.name.clone(), ty: s.node(.Filter { kind }), optional: true }) }
+            if is_translated(s, def, f) { translated = true }
+        }
+        let searched = false
+        for f in fields { if f.search { searched = true } }
+        let all = fields.clone()
+        all.push(Field { name: "sid", ty: text, optional: true, doc: ["Given by the server: empty makes a new row."] })
+        all.push(Field { name: "created_at", ty: text, optional: true, doc: ["Seconds since 1970. Set by the server."] })
+        all.push(Field { name: "updated_at", ty: text, optional: true, doc: ["Seconds since 1970. Set by the server."] })
+        if translated { all.push(Field { name: "translated_fields", ty: texts, optional: true, doc: ["The fields that came back translated."] }) }
+        s.nodes[def.ty] = Ty.Object { fields: all }
+
+        let whole = s.node(.Named { name: name.clone() })
+        let list = s.node(.List { of: whole })
+        let page_req = s.node(.Named { name: "${name}PageReq" })
+        let by_sid: Vec<Param> = [Param { name: "sid", ty: text }]
+        m.method("${wire}_get", by_sid, .Some(whole), "One `$name`.")
+        m.method("${wire}_set", [Param { name: "data", ty: whole }], .Some(text), "Makes a `$name`, or changes the one with this sid. Gives its sid.")
+        m.method("${wire}_delete", by_sid, .Some(flag), "False: it was not there.")
+        m.method("${wire}_list", [], .Some(texts), "The sid of each `$name`.")
+        m.method("${wire}_list_full", [], .Some(list), "Each `$name`, whole.")
+        m.method("${wire}_exists", by_sid, .Some(flag), "Whether this `$name` is there.")
+        let window: Vec<Field> = []
+        if filters.len() > 0 {
+            m.def(mut s, "${name}FindParams", filters, "Which `$name` rows. A field that is left out matches any value.")
+            let find = s.node(.Named { name: "${name}FindParams" })
+            m.method("${wire}_find", [Param { name: "params", ty: find, optional: true }], .Some(texts), "The sids that match, at most 10000.")
+            window.push(Field { name: "filter", ty: find, optional: true })
+        }
+        let narrowed = window.clone()
+        window.push(Field { name: "offset", ty: count, optional: true })
+        window.push(Field { name: "limit", ty: count, optional: true })
+        window.push(Field { name: "order", ty: s.node(.Named { name: "PageOrder" }), optional: true })
+        m.def(mut s, "${name}PageReq", window, "One window of `$name` rows.")
+        m.def(mut s, "${name}PageResult", [
+            Field { name: "items", ty: list },
+            Field { name: "total", ty: count, optional: true },
+            Field { name: "next_offset", ty: count, optional: true, doc: ["Absent at the end."] },
+        ], "One window of `$name` rows.")
+        let asked: Vec<Param> = [Param { name: "req", ty: page_req, optional: true }]
+        m.method("${wire}_page", asked, .Some(s.node(.Named { name: "SidPage" })), "One window of sids, at most 1000.")
+        m.method("${wire}_page_full", asked, .Some(s.node(.Named { name: "${name}PageResult" })), "One window of rows, at most 200.")
+        if searched {
+            let req = narrowed.clone()
+            req.push(Field { name: "query", ty: text, filled: true })
+            req.push(Field { name: "limit", ty: count, optional: true })
+            m.def(mut s, "${name}SearchReq", req, "Words to look for in `$name` rows.")
+            m.def(mut s, "${name}SearchResult", [
+                Field { name: "items", ty: list },
+                Field { name: "total", ty: count, optional: true },
+            ], "The best match first.")
+            let search = s.node(.Named { name: "${name}SearchReq" })
+            m.method("${wire}_search", [Param { name: "req", ty: search }], .Some(s.node(.Named { name: "${name}SearchResult" })), "Rows that hold every word.")
+        }
+    }
+    m.def(mut s, "SidPage", [
+        Field { name: "sids", ty: texts },
+        Field { name: "total", ty: count, optional: true },
+        Field { name: "next_offset", ty: count, optional: true, doc: ["Absent at the end."] },
+    ], "One window of sids.")
+    let up = s.node(.Word { text: "sid_asc" })
+    let down = s.node(.Word { text: "sid_desc" })
+    let order = s.node(.Union { of: [up, down] })
+    m.d.defs.push(Def { name: "PageOrder", ty: order, doc: ["The order a window is cut in."], made: true })
+    for verb in ["export", "seed", "apply", "plan"] {
+        let own = false
+        for i in 0..written { if m.d.methods[i].name == verb { own = true } }
+        if own { continue }
+        let about = match verb {
+            "export" => "Writes every row to `<dir>/<Type>/<sid>.otoml`.",
+            "seed" => "Reads the rows of `<dir>`, and sets each.",
+            "apply" => "Makes the store the same as `<dir>`, and changes only what differs.",
+            _ => "What `apply` would change. Nothing is written.",
+        }
+        m.method(verb, [Param { name: "dir", ty: text }], .Some(signed), about)
+    }
+    let Made { d: out } = move m
+    out
+}
+
+priv fn holds_bytes(s: Schema, d: Domain, ty: u64, depth: u64) -> bool {
+    if depth > 12 { return false }
+    match s.nodes[ty] {
+        Ty.Prim { name } => name == "obin",
+        Ty.Named { .. } => {
+            let at = s.behind(d, ty)
+            at != ty && holds_bytes(s, d, at, depth + 1)
+        },
+        Ty.Object { fields } => { for f in fields { if holds_bytes(s, d, f.ty, depth + 1) { return true } }; false },
+        Ty.List { of } => holds_bytes(s, d, of, depth + 1),
+        Ty.Dict { of } => holds_bytes(s, d, of, depth + 1),
+        Ty.Tuple { of } => { for x in of { if holds_bytes(s, d, x, depth + 1) { return true } }; false },
+        Ty.Union { of } => { for x in of { if holds_bytes(s, d, x, depth + 1) { return true } }; false },
+        _ => false,
+    }
+}

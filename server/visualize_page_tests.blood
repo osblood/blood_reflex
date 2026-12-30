@@ -93,3 +93,8 @@ test "a page with a fence of its own stays whole" {
         assert md.starts_with("# Jobs") && md.contains("2 jobs.") && md.contains("deploy")
     }
 }
+
+test "the end of a text without an end of line" {
+    assert to_html("a\n\n</br>") == "<p>a</p>\n&lt;/br&gt;" && to_html("a\n\n</br>\n") == "<p>a</p>\n&lt;/br&gt;\n"
+    assert to_html("```\na\n```") == "<pre><code>a\n</code></pre>\n" && to_html("```\na") == "<pre><code>a</code></pre>\n" && to_html("    a") == "<pre><code>a</code></pre>\n"
+}

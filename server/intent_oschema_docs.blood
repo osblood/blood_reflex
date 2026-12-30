@@ -1,0 +1,150 @@
+/// The methods of a domain as a person reads them: what each takes, gives and is for. The texts are those of the OpenRPC
+/// document that hero_router has of a service (`blood_oschema/oschema_generator/openrpc.blood`).
+namespace reflex.oschema
+
+/// A method in short. `params`: `name?: type, ..`.
+pub struct Call { pub name: str, pub params: str = "", pub result: str = "null", pub about: str = "" }
+
+/// The type in one word or a few: `str`, `[Job]`, `u32` is `int`.
+priv fn label(s: Schema, ty: u64) -> str {
+    match s.nodes[ty] {
+        Ty.Prim { name } => match name {
+            "bool" => "bool",
+            "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "otime" => "int",
+            "f32" | "f64" => "float",
+            "str" | "sid" | "olocation" => "str",
+            "obin" => "[int]",
+            "ocur" => "[any]",
+            "oaddress" => "object",
+            _ => "any",
+        },
+        Ty.Named { name } => name.clone(),
+        Ty.List { of } => "[${label(s, of)}]",
+        Ty.Dict { .. } | Ty.Object { .. } => "object",
+        Ty.Tuple { .. } => "[any]",
+        Ty.Word { .. } | Ty.Number { .. } | Ty.Filter { .. } => "any",
+        Ty.Union { of } => {
+            let (words, numbers): (u64, u64) = (0, 0)
+            for x in of {
+                if s.nodes[x] is Ty.Word { .. } { words += 1 }
+                if s.nodes[x] is Ty.Number { .. } { numbers += 1 }
+            }
+            if words == of.len() { "str" } else if numbers == of.len() { "int" } else { std.text.join([label(s, x) for x in of], "|") }
+        },
+    }
+}
+
+priv fn own_call(s: Schema, m: Method) -> Call {
+    let params: Vec<str> = ["${p.name}${if p.optional { "?" } else { "" }}: ${label(s, p.ty)}" for p in m.params]
+    Call { name: m.name.clone(), params: std.text.join(params, ", "), result: if m.result is .Some(ty) { label(s, ty) } else { "null" }, about: said(m.doc) }
+}
+
+/// All methods in the order of the document: of each stored type, those that are written, and those for a folder.
+pub fn calls_of(s: Schema, d: Domain) -> Vec<Call> {
+    let out: Vec<Call> = []
+    let stored: Vec<Def> = [def.clone() for def in d.defs if def.root && def.origin.len() == 0]
+    stored.sort_by() { a, b => std.text.cmp(a.name, b.name) }
+    for def in stored {
+        for what in ["get", "set", "delete", "list", "list_full", "exists", "find", "page", "page_full", "search"] {
+            let name = "${snake(def.name)}_$what"
+            let there = false
+            for m in d.methods { if m.made && m.name == name { there = true } }
+            if there { out.push(stored_call(s, d, def, what)) }
+        }
+    }
+    let blocks: Vec<str> = []
+    for m in d.methods { if !m.made && !blocks.contains(m.of) { blocks.push(m.of.clone()) } }
+    blocks.sort_by() { a, b => std.text.cmp(a, b) }
+    for of in blocks { for m in d.methods { if !m.made && m.of == of { out.push(own_call(s, m)) } } }
+    for verb in ["export", "seed", "apply", "plan"] {
+        for m in d.methods { if m.made && m.name == verb { out.push(folder_call(verb)) } }
+    }
+    out
+}
+
+/// What the `service` of a domain says of itself; "" when it says nothing.
+pub fn about_of(d: Domain) -> str { if d.title.is_empty() { "" } else { d.about.clone() } }
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// Behind `[word]` or `[word:word]` at `i`; 0 when there is none.
+priv fn marker_end(s: str, i: u64) -> u64 {
+    let at = i + 1
+    while at < s.len() && blank(s.byte(at)) { at += 1 }
+    at = ident_end(s, at)
+    if at > 0 && at < s.len() && s.byte(at) == ':' { at = ident_end(s, at + 1) }
+    if at == 0 { return 0 }
+    while at < s.len() && blank(s.byte(at)) { at += 1 }
+    if at < s.len() && s.byte(at) == ']' { at + 1 } else { 0 }
+}
+
+priv fn ident_end(s: str, i: u64) -> u64 {
+    if i >= s.len() || !letter(s.byte(i)) { return 0 }
+    let at = i + 1
+    while at < s.len() && (letter(s.byte(at)) || digit(s.byte(at)) || s.byte(at) == '-') { at += 1 }
+    at
+}
+
+priv fn quote_end(s: str, i: u64) -> u64 {
+    let at = i + 1
+    while at < s.len() {
+        if s.byte(at) == '\\' && at + 1 < s.len() { at += 2; continue }
+        if s.byte(at) == '"' { return at + 1 }
+        at += 1
+    }
+    at
+}
+
+pub fn pieces(s: str) -> Vec<str> { [w.clone() for w in std.text.replace(std.text.replace(s, "\t", " "), "\n", " ").split(" ") if w.len() > 0] }
+
+/// The line without its markers, and how many there were.
+priv fn no_markers(s: str) -> (str, u64) {
+    let out = ""
+    let count: u64 = 0
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '"' { i = quote_end(s, i); continue }
+        let end = if s.byte(i) == '[' { marker_end(s, i) } else { 0u64 }
+        if end == 0 { i += 1; continue }
+        out.push(s[from..i])
+        count += 1
+        i = end
+        from = end
+    }
+    out.push(s[from..s.len()])
+    (std.text.join(pieces(out), " "), count)
+}
+
+priv fn drawn(word: str) -> bool {
+    for c in word.chars() {
+        let known = c == 0x2500 || c == 0x2501 || c == 0x2550 || c == 0x2d || c == 0x3d || c == 0x5f || c == 0x7e || c == 0x2a || c == 0x23
+        if !known { return false }
+    }
+    true
+}
+
+/// `── jobs ─────`: a line that parts, and says nothing.
+priv fn is_rule(s: str) -> bool {
+    let words = pieces(s)
+    if words.len() == 0 || !drawn(words[0]) || !drawn(words[words.len() - 1]) { return false }
+    for w in words {
+        let n: u64 = 0
+        for _ in w.chars() { n += 1 }
+        if n >= 3 && drawn(w) { return true }
+    }
+    false
+}
+
+pub fn said(doc: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for line in doc {
+        let (text, markers) = no_markers(line)
+        if (markers > 0 && pieces(text).len() <= 1) || is_rule(line) || text.len() == 0 { continue }
+        out.push(text)
+    }
+    std.text.join(out, " ")
+}
+
+/// What a method does, on one line; its name when nothing is said.
+pub fn Call.line(c: Call) -> str { let s = std.text.join(pieces(std.text.replace(c.about, "\r", " ")), " "); if s.is_empty() { c.name.clone() } else { s } }

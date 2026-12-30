@@ -81,7 +81,7 @@ priv fn describe(req: DescribeArgs) -> MethodContracts needs { reflex.router_cat
 /// A session at hero_router.
 priv fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } { reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail away(text) } }
 
-pub layer ResearchApi.Live: ResearchApi needs { sql.Db, store.Place, std.sys.Net, reflex.Router, rpcbin.Caller } {
+pub layer ResearchApi.Live: ResearchApi needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.intents.Desk, rpcbin.Caller } {
     fn catalog_tree(path: str) -> std.Vec<TreeEntry> fails { rpcbin.Fault } {
         let peer = router_at()?
         let out: Result<Vec<TreeEntry>, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { tree_of(path)? } }
@@ -100,10 +100,21 @@ pub layer ResearchApi.Live: ResearchApi needs { sql.Db, store.Place, std.sys.Net
         reflex.close_at(peer)
         out?
     }
-    fn domain_candidates(query: DomainQuery) -> DomainCandidates fails { rpcbin.Fault } { rpcbin.not_made("domain_candidates")? }
-    fn domain_index_status() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_status")? }
-    fn domain_index_sync() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_sync")? }
-    fn knowledge_graph(req: GraphArgs) -> std.Vec<KnowledgeEdge> fails { rpcbin.Fault } { rpcbin.not_made("knowledge_graph")? }
-    fn knowledge_sync() -> KnowledgeSyncReport fails { rpcbin.Fault } { rpcbin.not_made("knowledge_sync")? }
-    fn knowledge_links(req: LinkArgs) -> LinkReport fails { rpcbin.Fault } { rpcbin.not_made("knowledge_links")? }
+    fn domain_candidates(query: DomainQuery) -> DomainCandidates fails { rpcbin.Fault } {
+        let text = std.text.trim(query.text)
+        if text.is_empty() { fail store.refused("query.text is empty") }
+        let overlays = store.all<PolicyOverlay>()?
+        provide { reflex.domains.Embedder.Live } { reflex.domains.candidates(text, query.limit, reflex.catalog.caller(), overlays) }
+    }
+    fn domain_index_status() -> DomainIndexStatus fails { rpcbin.Fault } { reflex.domains.status(false) }
+    fn domain_index_sync() -> DomainIndexStatus fails { rpcbin.Fault } { reflex.domains.status(true) }
+    fn knowledge_graph(req: GraphArgs) -> std.Vec<KnowledgeEdge> fails { rpcbin.Fault } {
+        let overlays = store.all<PolicyOverlay>()?
+        match reflex.knowledge.graph(req, reflex.catalog.caller(), overlays) { .Ok(all) => all, .Err(e) => fail away(e) }
+    }
+    fn knowledge_sync() -> KnowledgeSyncReport fails { rpcbin.Fault } { match reflex.knowledge.sync(store.all<PolicyOverlay>()?) { .Ok(r) => r, .Err(e) => fail away(e) } }
+    fn knowledge_links(req: LinkArgs) -> LinkReport fails { rpcbin.Fault } {
+        let overlays = store.all<PolicyOverlay>()?
+        provide { reflex.intents.Writer.Live } { reflex.knowledge.links(req, overlays) }
+    }
 }

@@ -1,0 +1,225 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.intent_models
+
+/// One try on one route of a failover chain
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCallAttempt {
+    pub model: str = "",
+    /// ""=unpinned
+    pub provider: str = "",
+    /// ""=ok
+    pub error: str = "",
+    /// ms; 0=none
+    pub ttft_ms: u32 = 0,
+    /// ms
+    pub total_ms: u32 = 0,
+}
+
+/// Content never stored; newest 5000 records kept.
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCallRecord {
+    /// "<kind>_<hex>" if generated; SSE filter key
+    pub call_id: str,
+    pub kind: AiModelType,
+    /// requested alias or model
+    pub name: str = "",
+    /// answering model; ""=none
+    pub model: str = "",
+    /// pinned provider; ""=unpinned
+    pub provider: str = "",
+    /// API-reported provider; ""=unreported
+    pub upstream: str = "",
+    /// provider-native id
+    pub model_id: str,
+    pub status: AiCallStatus,
+    pub started_at: rpcbin.Time,
+    /// tokens
+    pub input_tokens: u32 = 0,
+    /// tokens
+    pub output_tokens: u32 = 0,
+    /// tokens served from prompt cache
+    pub cached_tokens: u32 = 0,
+    /// ms answering attempt
+    pub ttft_ms: u32 = 0,
+    /// ms answering attempt
+    pub total_ms: u32 = 0,
+    /// tok/s; 0 if <1000 input_tokens
+    pub throughput_prompt: u32 = 0,
+    /// tok/s; 0 if <32 output_tokens
+    pub throughput_output: u32 = 0,
+    /// summed across attempts
+    pub cost_usd: f64 = 0.0,
+    /// 1e-9 USD exact integer
+    pub cost_nano_usd: u64 = 0,
+    /// false=estimated or unknown
+    pub cost_reported: bool = false,
+    /// ms stt/tts; 0=N/A
+    pub audio_ms: u32 = 0,
+    /// ""=untagged
+    pub context_name: str = "",
+    /// ""=untagged
+    pub context_path: str = "",
+    /// ""=none answered
+    pub finish_reason: str = "",
+    /// failover tries in order
+    pub attempts: std.Vec<AiCallAttempt> = [],
+    /// ""=ok; "ai_unavailable: … try again in N s"=retryable
+    pub error: str = "",
+    /// "local" | IP | "bus:<64-hex>"
+    pub caller: str = "",
+}
+
+/// running=in flight, ok=answered, failed=all attempts failed
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiCallStatus {
+    Running,
+    Ok,
+    Failed,
+}
+
+/// Chat request: alias/model, messages and sampling options
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatArgs {
+    /// AiAlias or AiModel name
+    pub name: str = "",
+    /// min 1
+    pub messages: std.Vec<AiChatMessage> = [],
+    /// 0=unlimited
+    pub max_tokens: u32 = 0,
+    /// 0=deterministic
+    pub temperature: f64 = 0.0,
+    /// JSON object mode (schema wins if set)
+    pub json: bool = false,
+    /// ""=auto; max 64 [A-Za-z0-9_-]; set before ai_chat_follow
+    pub call_id: str = "",
+    /// 0=model default
+    pub top_p: f64 = 0.0,
+    /// ""=default | "off" | "low" | "medium" | "high"
+    pub thinking: str = "",
+    /// JSON object merged into provider request; ""=none
+    pub body: str = "",
+    /// s per attempt; 0=600 (60s TTFT/inter-token stall failover)
+    pub timeout_s: u32 = 0,
+    /// JSON schema {"name":..., "schema":{...}}; ""=none
+    pub schema: str = "",
+    /// functions the model may call
+    pub tools: std.Vec<AiTool> = [],
+    /// "" | "auto" | "none" | "required" | <tool_name>
+    pub tool_choice: str = "",
+    /// max 16
+    pub stop: std.Option<std.Vec<str>> = .None,
+    /// ?/0=model default
+    pub top_k: std.Option<u32> = .None,
+    /// caller label; ?=untagged
+    pub context_name: std.Option<str> = .None,
+    /// ?=untagged
+    pub context_path: std.Option<str> = .None,
+}
+
+/// One message of a chat: role, text or multimodal parts, tool calls made, or a tool result
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatMessage {
+    /// "system" | "user" | "assistant" | "tool"
+    pub role: str = "",
+    /// "" allowed if assistant tool_calls set
+    pub content: str = "",
+    /// user only; []=content alone
+    pub parts: std.Vec<AiContentPart> = [],
+    /// assistant only
+    pub tool_calls: std.Vec<AiToolCall> = [],
+    /// required when role="tool"; "" otherwise
+    pub tool_call_id: str,
+}
+
+/// Chat answer with the call record
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatResult {
+    /// call record with tokens, cost and attempts
+    pub call: AiCallRecord,
+    /// "" if tool_calls only or failure
+    pub text: str = "",
+    /// calls the model wants executed
+    pub tool_calls: std.Vec<AiToolCall> = [],
+    /// ""=none
+    pub reasoning: str = "",
+    /// "stop" | "length" | "tool_calls" | "content_filter" | ""
+    pub finish_reason: str = "",
+    /// sources, if the provider reports them
+    pub citations: std.Vec<AiCitation> = [],
+}
+
+/// A source the answer cites
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCitation {
+    pub url: str,
+    /// ""=unreported
+    pub title: str = "",
+    /// ""=unreported
+    pub text: str = "",
+}
+
+/// One piece of multimodal user content
+@derive(rpcbin.Wire, std.Json)
+pub struct AiContentPart {
+    /// "text" | "image_url" | "image_base64" | "file_url" | "file_base64" | "video_url" | "video_base64"
+    pub kind: str = "",
+    /// kind=text
+    pub text: str = "",
+    /// *_url: http(s) or data: URL
+    pub url: str,
+    /// *_base64 required; file_url optional
+    pub mime_type: str = "",
+    /// *_base64 base64 content
+    pub data: str = "",
+    /// images: ""=default | "auto" | "low" | "high"
+    pub detail: str = "",
+    /// docs: ?=document.<ext>
+    pub filename: std.Option<str> = .None,
+}
+
+/// web=MCP <endpoint>/mcp (__hero_web_search/__hero_web_fetch)
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiModelType {
+    Completion,
+    Decision,
+    Embedding,
+    Rerank,
+    Stt,
+    Tts,
+    Image,
+    Video,
+    Realtime,
+    Web,
+}
+
+/// A function the model may call
+@derive(rpcbin.Wire, std.Json)
+pub struct AiTool {
+    /// [A-Za-z0-9_-], max 64, unique per call
+    pub name: str = "",
+    /// for model
+    pub description: str = "",
+    /// JSON schema object text; ""=no args
+    pub parameters: str = "",
+}
+
+/// A function call requested by the model
+@derive(rpcbin.Wire, std.Json)
+pub struct AiToolCall {
+    /// provider id; matched by tool_call_id
+    pub id: str,
+    pub name: str = "",
+    /// JSON object text
+    pub arguments: str = "",
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "aimodels")
+pub shareable service AimodelsCalls {
+    fn ai_chat(req: AiChatArgs) -> AiChatResult fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 1] = [("aimodels", "ai_chat", "ad8a36bd9411a467")]

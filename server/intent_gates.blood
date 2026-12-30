@@ -1,0 +1,169 @@
+/// The checks on a list of sentences before it is written. Each gives the sentences that go back, with why.
+namespace reflex.intents
+
+/// So many sentences of a list may use a word of the method's own name.
+pub fn most_own_words(target: u64) -> u64 { std.num.max(target * 3 / 5, 1u64) }
+/// And so many the name of the service.
+pub fn most_module_names(target: u64) -> u64 { std.num.max(target * 2 / 5, 1u64) }
+/// So many first words must differ: 16 of 20, and all of a short list.
+pub fn first_words_wanted(target: u64) -> u64 { if target >= WIDE.target { 16 * target / WIDE.target } else { target } }
+/// Two sentences with as many words in common are too close.
+pub const CLOSE_WORDS: f32 = 0.5
+
+pub fn form_gate(xs: Vec<str>) -> Vec<Reject> {
+    let out: Vec<Reject> = []
+    for i in 0..xs.len() {
+        let why = form(xs[i])
+        if !why.is_empty() { out.push(reject(i, why)) } else if !is_english(xs[i]) { out.push(reject(i, "not English")) }
+    }
+    out
+}
+
+pub fn duplicate_gate(xs: Vec<str>) -> Vec<Reject> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<Reject> = []
+    for i in 0..xs.len() {
+        if std.text.trim(xs[i]).is_empty() { continue }
+        let k = plain_words(xs[i])
+        if seen.lookup(k) is .Some(first) { out.push(reject_close(i, "duplicate of another phrase", xs[first])) } else { seen.insert(k, i) }
+    }
+    out
+}
+
+/// `restarts`, `restarted` and `restarting` are forms of `restart`.
+priv fn is_form_of(word: str, own: str) -> bool {
+    if !word.starts_with(own) { return false }
+    match word[own.len()..].clone() { "" | "s" | "es" | "d" | "ed" | "ing" | "er" | "ers" => true, _ => false }
+}
+
+pub fn own_words(wire: str) -> Vec<str> { [std.text.lower(w) for w in wire.split("_") if !w.is_empty()] }
+
+pub fn uses_own_word(s: str, own: Vec<str>) -> bool {
+    for w in words(s) { for o in own { if is_form_of(w, o) { return true } } }
+    false
+}
+
+/// `entries` to `entry`, `logs` to `log`.
+pub fn stem(word: str) -> str {
+    let w = std.text.lower(word)
+    if w.ends_with("ies") && w.len() >= 5 { return "${w[..w.len() - 3]}y" }
+    for s in ["sses", "shes", "ches", "xes", "uses"] { if w.ends_with(s) { return w[..w.len() - 2].clone() } }
+    if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") && !w.ends_with("us") { return w[..w.len() - 1].clone() }
+    w
+}
+
+/// The words that say what a sentence is about: the domain, and the things its methods act on.
+pub struct Subject { pub stems: Set<str>, pub shown: Vec<str> = [] }
+
+pub fn Subject.none() -> Subject { let s: Set<str> = Set.new(); Subject { stems: s } }
+
+pub fn Subject.of(domain: str, methods: Vec<str>) -> Subject {
+    let out = Subject.none()
+    for p in domain.split("_") { out.add(p) }
+    let known: Set<str> = Set.new()
+    for m in methods { let _ = known.insert(m.clone()) }
+    for m in methods {
+        out.add(m.split("_")[0])
+        if m.ends_with("_get") {
+            let thing = m[..m.len() - 4].clone()
+            if known.contains("${thing}_set") { for p in thing.split("_") { out.add(p) } }
+        }
+    }
+    out
+}
+
+pub fn Subject.add(mut s: Subject, word: str) {
+    let w = std.text.lower(std.text.trim(word))
+    if w.len() >= 2 && s.stems.insert(stem(w)) { s.shown.push(w) }
+}
+
+pub fn Subject.has(s: Subject, word: str) -> bool { s.stems.contains(stem(word)) }
+
+/// The same, also for a part of a name such as `job_log`.
+priv fn Subject.has_part(s: Subject, word: str) -> bool {
+    if s.has(word) { return true }
+    for p in word.split("_") { if p != "hero" && s.has(p) { return true } }
+    false
+}
+
+pub fn Subject.named_in(s: Subject, text: str) -> bool { for w in words(text) { if s.has_part(w) { return true } }; false }
+pub fn Subject.examples(s: Subject) -> str { std.text.join(s.shown[..std.num.min(8, s.shown.len())].to_vec(), ", ") }
+
+/// The name of the method never stands in a sentence, and its words only in some. A word for the subject is free.
+pub fn echo_gate(xs: Vec<str>, wire: str, target: u64, subject: Subject) -> Vec<Reject> {
+    let most = most_own_words(target)
+    let own: Vec<str> = [w.clone() for w in own_words(wire) if !subject.has(w)]
+    let name = std.text.lower(wire)
+    let out: Vec<Reject> = []
+    let used: u64 = 0
+    for i in 0..xs.len() {
+        if std.text.trim(xs[i]).is_empty() { continue }
+        if std.text.lower(xs[i]).contains(name) { out.push(reject(i, "repeats the method name \"$wire\"; say it the way a person would")); continue }
+        if own.is_empty() || !uses_own_word(xs[i], own) { continue }
+        used += 1
+        if used > most { out.push(reject(i, "more than $most phrase(s) use a word of the name (${std.text.join(own, ", ")}); use other words")) }
+    }
+    out
+}
+
+/// All sentences land in one pool for all services: without its subject one says nothing there.
+pub fn subject_gate(xs: Vec<str>, subject: Subject) -> Vec<Reject> {
+    [reject(i, "does not name what it is about; say the subject explicitly (e.g. ${subject.examples()})") for i in 0..xs.len() if !std.text.trim(xs[i]).is_empty() && !subject.named_in(xs[i])]
+}
+
+pub fn module_name_gate(xs: Vec<str>, module: str, target: u64) -> Vec<Reject> {
+    let out: Vec<Reject> = []
+    if module.is_empty() { return out }
+    let name = std.text.lower(module)
+    let most = most_module_names(target)
+    let seen: u64 = 0
+    for i in 0..xs.len() {
+        if !words(xs[i]).contains(name) { continue }
+        seen += 1
+        if seen > most { out.push(reject(i, "names the service $name; more than $most phrase(s) do. Name what it acts on, the way the person would, without the service name")) }
+    }
+    out
+}
+
+/// Nobody types what he does not want.
+pub fn contrast_gate(xs: Vec<str>) -> Vec<Reject> {
+    let out: Vec<Reject> = []
+    for i in 0..xs.len() {
+        let s = std.text.lower(xs[i])
+        if s.contains(", not ") || s.contains(" rather than ") || s.contains(", instead of ") { out.push(reject(i, "contrasts with another call (\", not …\"); say only what the person wants")) }
+    }
+    out
+}
+
+/// No two sentences are close in their words. The words for the subject do not count: all must have them.
+pub fn lexical_gate(xs: Vec<str>, subject: Subject) -> Vec<Reject> {
+    let sets: Vec<Set<str>> = []
+    for s in xs {
+        let kept: Set<str> = Set.new()
+        for w in content_words(s).items_view() { if !subject.has_part(w) { let _ = kept.insert(w.clone()) } }
+        sets.push(kept)
+    }
+    let out: Vec<Reject> = []
+    let gone: Set<u64> = Set.new()
+    for j in 0..xs.len() {
+        if std.text.trim(xs[j]).is_empty() { continue }
+        for i in 0..j {
+            if gone.contains(i) || std.text.trim(xs[i]).is_empty() { continue }
+            let near = jaccard(sets[i], sets[j])
+            if near < CLOSE_WORDS { continue }
+            out.push(reject_close(j, "uses mostly the same words as another phrase (${std.text.fmt_f32_fixed_ties_even(near, 2)})", xs[i]))
+            let _ = gone.insert(j)
+            break
+        }
+    }
+    out
+}
+
+/// One reason for each sentence: of the first list that has one.
+pub fn merge_rejects(lists: Vec<Vec<Reject>>) -> Vec<Reject> {
+    let seen: Set<u64> = Set.new()
+    let out: Vec<Reject> = []
+    for l in lists { for r in l { if seen.insert(r.at) { out.push(r.clone()) } } }
+    out.sort_by() { a, b => a.at.cmp(b.at) }
+    out
+}

@@ -1,0 +1,82 @@
+/// The methods that a stored type gets by itself, in the words of the OpenRPC document: see [[calls_of]].
+namespace reflex.oschema
+
+priv fn verb(name: str, about: str, params: str, result: str) -> Call { Call { name: name.clone(), params: params.clone(), result: result.clone(), about: about.clone() } }
+
+/// The fields of a stored type as they were written, without those the server adds.
+priv fn written(s: Schema, def: Def) -> Vec<Field> {
+    let Ty.Object { fields } = s.nodes[def.ty] else { return [] }
+    [f.clone() for f in fields if !BASE_FIELDS.contains(f.name) && f.name != "translated_fields"]
+}
+
+/// A row method, by its name behind the type.
+priv fn stored_call(s: Schema, d: Domain, def: Def, what: str) -> Call {
+    let ty = def.name.clone()
+    let wire = snake(ty)
+    let name = "${wire}_$what"
+    let sid = "sid: str"
+    let fields = written(s, def)
+    let filters = false
+    for f in fields { if filter_kind(s, d, f.ty) is .Some(_) { filters = true } }
+    let o = match what {
+        "get" => verb(name, "Load a single `$ty` by SmartID.", sid, ty),
+        "set" => verb(name, "Create or update a `$ty` (upsert) — the single write entry point; there is no separate `new`. Pass the whole `$ty` (same schema as `${wire}_get`). With an **empty/absent `sid`** the server **creates** the row and mints a fresh `sid`; with a **server-issued `sid`** it **updates** that row (and errors if no such row exists). `sid` is server-managed — never choose one yourself. `created_at` / `updated_at` are stamped by the server. Returns the row's SmartID.",
+            "data: $ty", "str"),
+        "delete" => verb(name, "Delete a `$ty` by SmartID.", sid, "bool"),
+        "list" => verb(name, "Return an **array of strings, each a `$ty` SmartID (sid)** — the lightest-weight call for index-style listings. Pass each sid through `${wire}_get` (or use `${wire}_list_full`) to materialise the object. This is a full enumeration with no bound; narrow large collections with `${wire}_find`.",
+            "", "[str]"),
+        "list_full" => verb(name, "Return every `$ty` **fully hydrated** (the whole object each) — one round trip for full table views. This is a full enumeration with no bound, and each item is the whole object rather than a bare sid, so over a large collection use `${wire}_find` + `${wire}_get`, or `${wire}_list`.",
+            "", "[$ty]"),
+        "exists" => verb(name, "Cheap existence check by SmartID — avoids loading the full `$ty`.", sid, "bool"),
+        "find" => find_method(name, wire, def, fields),
+        "search" => search_method(name, wire, ty, [f.name.clone() for f in fields if f.search]),
+        _ => page_doc(name, wire, ty, what == "page_full", filters),
+    }
+    let translated = [f.name.clone() for f in fields if is_translated(s, def, f)]
+    if translated.len() > 0 && (what == "get" || what == "list_full" || what == "page_full") {
+        o.about.push("\n\n**Language.** Send `Accept-Language: <code>` (e.g. `hi`) to read this `$ty` translated; without it you get the stored source text, exactly as before. Only ${std.text.join(["`$f`" for f in translated], ", ")} are translated — the rest of the object is unaffected. **A field with no translation yet falls back to its source text**, so this read never fails and never blanks a field: `object_translate` queues its work and returns before the translation exists, and a partly-translated corpus is normal. `translated_fields` on the result names the fields the language actually applied to, so a reader can be shown that the rest is the original.")
+    }
+    o
+}
+
+priv fn find_method(name: str, wire: str, def: Def, fields: Vec<Field>) -> Call {
+    let ty = def.name.clone()
+    let indexed = ["`${f.name}`" for f in fields if f.index]
+    let by = if indexed.len() == 0 {
+        "A scan-backed implementation (a hand-written service) matches every row against the filter. An OSIS service (hero_db + hero_indexer) answers a filter only from `@index` fields, and this type has none: there it refuses any filter with -32602 and answers only the empty one."
+    } else {
+        "Stored by OSIS (hero_db + hero_indexer): a filter on an `@index` field (${std.text.join(indexed, ", ")}) is answered by hero_indexer — a string `eq` matches the whole value, case-sensitive; `prefix` and `contains` ignore case — and a filter on any other field is refused with -32602 naming the field. An index that cannot be reached fails the call; it never answers empty. A `prefix` or `contains` term the index cannot run (long, in letters with several case forms) is refused with -32602, `data: {\"reason\": \"filter_too_complex\"}`."
+    }
+    verb(name, "Filter `$ty` rows by field value. Returns an **array of strings, each a matching `$ty` SmartID (sid)** — the same `[string]` sid shape as `${wire}_list` — so pass each through `${wire}_get` to materialise. Every field on `${ty}FindParams` is optional — omitting it matches any value. A key `${ty}FindParams` does not have, a malformed filter (an op the field does not have, a key the op does not take, a wrong-typed value, a fraction for a whole-number field or a negative for an unsigned one, an enum value the field cannot hold), a `prefix` or `contains` term over 256 characters and a `one_of` over 64 values are refused with -32602. $by Refuses with -32602 when more than 10000 rows match — narrow the filter; the search is bounded and there is no paging. The error carries `data: {\"reason\": \"too_many_matches\", \"max\": 10000}`. Exactly 10000 matches still return whole.",
+        "params?: ${ty}FindParams", "[str]")
+}
+
+priv fn search_method(name: str, wire: str, ty: str, words: Vec<str>) -> Call {
+    verb(name, "Search `$ty` rows by words. A row matches when its `@search` text (${std.text.join(["`$w`" for w in words], ", ")}) holds EVERY word of `query`; words are split on anything that is not a letter or a digit and compared without case. Rows come back RANKED, best first (BM25 on the SQLite mode and hero_indexer; the filesystem modes keep write order), hydrated, at most `limit` of them (default 20, at most 200; a larger one is refused with -32602, `data: {\"reason\": \"limit_too_large\", \"max\": 200}`). `total` is how many rows match in all. `filter` narrows by the same `${ty}FindParams` as `${wire}_find`, on `@index` fields only. An empty `query` is refused with -32602.",
+        "req: ${ty}SearchReq", "${ty}SearchResult")
+}
+
+priv fn page_doc(name: str, wire: str, ty: str, full: bool, filters: bool) -> Call {
+    let most = if full { "200" } else { "1000" }
+    let walk = " `limit` omitted means this verb's ceiling of $most; a larger one is REFUSED with -32602 and `data: {\"reason\": \"limit_too_large\", \"max\": $most}` rather than truncated, because a caller cannot tell a clipped page from a short one. Walk with `next_offset` until it is absent — never stop on a short page, which is legal at any offset: a sid the store no longer holds, or a row the service hides from you, is dropped AFTER the window is cut. `total` counts the rows matched before the window and may be withheld by a service that hides rows. Order is `sid_asc` — mint order — unless `order` says otherwise."
+    if filters { walk.push(" With `filter` it is `${wire}_find` windowed: the same `${ty}FindParams`, matched BEFORE the window is cut, and the same -32602 refusal past 10000 matched rows (`data: {\"reason\": \"too_many_matches\", \"max\": 10000}`). Without it, the whole collection.") }
+    let req = "req?: ${ty}PageReq"
+    if full {
+        verb(name, "One WINDOW of `$ty` rows, hydrated — the bounded read `${wire}_list_full` is not, and the filtered, hydrated read in one call.$walk Only the window is read from the store; the rows outside it are never loaded.",
+            req, "${ty}PageResult")
+    } else {
+        verb(name, "One WINDOW of `$ty` SmartIDs — the bounded read `${wire}_list` and `${wire}_find` are not.$walk Hydrate with `${wire}_get`, or call `${wire}_page_full` and skip the second round trip.",
+            req, "SidPage")
+    }
+}
+
+/// `export`, `seed`, `apply` and `plan`: all rows of a domain as a folder.
+priv fn folder_call(name: str) -> Call {
+    let about: str = match name {
+        "export" => "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file stem) — the exact corpus shape `seed` reads back. OSIS-backed services enumerate the whole store; a hand-written backend's generic fallback walks its own `_list`/`_get` methods and is bounded by their caps.",
+        "seed" => "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as `<type>_set`. Idempotent — sids come from the corpus and writes upsert, so re-seeding converges. A malformed record is logged and skipped rather than aborting the run.",
+        "apply" => "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`. Unlike `seed`, which writes every record every time, this diffs the source against what the previous apply recorded and touches only the difference: an unchanged record is not written, not re-indexed and not re-registered for translation. A record a previous apply wrote that the source no longer carries is REMOVED. A row nothing ever applied — one a person created through the app — is left alone, unless `<dir>/MANIFEST.toml` declares `kind = \"snapshot\"`, which means the source is the whole world for the types it carries and restoring it removes what it does not contain. Directories with no manifest are read as a partial corpus, which is the conservative reading.",
+        _ => "What `apply` WOULD do with the corpus at `<dir>`, without writing anything. Same diff, same rules, no side effects. Worth running before any apply whose source might remove something: the first time a removal takes out a record nobody expected, the record is gone.",
+    }
+    verb(name, about, "dir: str", "int")
+}

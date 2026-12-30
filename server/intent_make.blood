@@ -1,0 +1,203 @@
+/// Makes the file of a domain and that of a module: asks for the sentences, has them checked, and writes.
+namespace reflex.intents
+
+/// So many methods stand in one question. A larger domain is asked in parts, at the same time.
+priv const METHODS: u64 = 24
+
+/// What all files of a run have in common.
+pub struct Whole {
+    pub o: Options,
+    /// `module/domain` of what a reset replaces: old sentences that are not competed with.
+    pub skip: Set<str>,
+    /// All services, for the question for a module.
+    pub others: Vec<Named> = [],
+}
+
+pub struct Made { pub path: str, pub label: str, pub stats: Stats, pub intent: Intent }
+/// A file that was not written.
+pub struct Missed { pub label: str, pub why: str, pub stats: Stats }
+
+priv fn missed(label: str, why: str, st: Stats) -> Missed { Missed { label: label.clone(), why: why.clone(), stats: st.clone() } }
+
+/// When a domain that begins now may ask for no more repairs.
+priv fn time_until(o: Options) -> u64 needs { std.sys.Clock } { if o.domain_timeout == 0 { 0 } else { std.sys.Clock.now() + o.domain_timeout.to_u64() * 1000000000 } }
+
+priv fn files_of(dir: str, name: str) -> Vec<PromptFile> needs { std.sys.Fs } { [PromptFile { path: "$name/$f", content: std.sys.Fs.read_text("$dir/$f") ?? "" } for f in reflex.oschema.schema_files(dir)] }
+
+/// Each domain that types are taken from, with all its files in one.
+priv fn imports_of(root: str, s: reflex.oschema.Schema) -> Vec<PromptFile> needs { std.sys.Fs } {
+    [PromptFile { path: n.clone(), content: std.text.join([f.content.clone() for f in files_of("$root/$n", n)], "\n") } for n in reflex.oschema.others_of(s, s.domains[0])]
+}
+
+/// The other domains of the module, with the sentences they have now.
+priv fn sibling_peers(w: Walked, domain: str, skip: Set<str>) -> Vec<Peer> needs { std.sys.Fs } {
+    let out: Vec<Peer> = []
+    for name in names_in(w.root) {
+        let found: Option<Intent> = read_intent("${w.root}/$name/$FILE", false, name) catch { Issue { .. } => continue }
+        let .Some(x) = found else { continue }
+        let id = "${x.module}/${x.domain}"
+        if x.level != "domain" || x.module != w.module || x.domain == domain || x.purposes.is_empty() || skip.contains(id) { continue }
+        out.push(Peer { id: id.clone(), family: id, summary: x.summary.clone(), phrases: x.purposes.clone() })
+    }
+    out
+}
+
+priv fn module_peers(module: str) -> Vec<Peer> needs { Shelf } {
+    [Peer { id: m.module.clone(), family: m.module.clone(), summary: m.summary.clone(), phrases: m.purposes.clone() } for m in Shelf.modules() if m.module != module && !m.purposes.is_empty()]
+}
+
+pub fn domain_names(w: Walked) -> Vec<Named> { [Named { name: d.name.clone(), summary: one_line(d.about) } for d in w.domains] }
+
+/// The question for one part of a domain. The first part is also for the domain itself.
+priv fn ask_part(label: str, i: u64, p: DomainPrompt, o: Options) -> (Result<DomainAnswer, str>, Stats) needs { Writer, Report } {
+    let st = Stats {}
+    let names: Vec<str> = [c.name.clone() for c in p.targets]
+    let count = (if i == 0 { WIDE.target } else { 0u64 }) + names.len() * METHOD.target
+    let a = question(o.model, domain_text(p), 0.7, seed_for(label) + i, std.num.min(count * 40 + HEADROOM, 300000), domain_schema(names, i == 0))
+    let got = ask_well<DomainAnswer>(a, mut st, { t =>
+        let x = domain_answer(t, names, i == 0)?
+        if is_foreign_answer(x.all()) { return Option.Some(Read { value: x, score: 0, perfect: false }) }
+        let (score, perfect) = (x.score(), x.problems.is_empty())
+        Option.Some(Read { value: x, score, perfect })
+    })
+    (got, st)
+}
+
+/// The first sentences for a domain. A part that failed leaves its methods without any: the repair asks for those.
+priv fn first_answer(label: str, w: Walked, d: WalkedDomain, s: reflex.oschema.Schema, calls: Vec<reflex.oschema.Call>, files: Vec<PromptFile>, o: Options, mut st: Stats) -> Result<DomainAnswer, str> needs { std.sys.Fs, std.tasks.Tasks, Writer, Report } {
+    let siblings: Vec<Named> = [n.clone() for n in domain_names(w) if n.name != d.name]
+    let imports = imports_of(w.root, s)
+    let count = std.num.max((calls.len() + METHODS - 1) / METHODS, 1u64)
+    let parts: Vec<DomainPrompt> = [domain_prompt(w.module, module_summary(w.about), d.name, one_line(d.about), siblings, files, imports, calls, calls[i * METHODS..std.num.min((i + 1) * METHODS, calls.len())].to_vec(), i == 0) for i in 0..count]
+    Report.say("  $label: requesting ${calls.len()} method(s) + domain${if count > 1 { " in $count parts" } else { "" }}")
+    let got: Vec<(Result<DomainAnswer, str>, Stats)> = std.tasks.for_n_bounded(count, 4) { i => ask_part(label, i, parts[i], o) }
+    let out = DomainAnswer.none()
+    let errors: Vec<str> = []
+    for i in 0..got.len() {
+        st.add(got[i].1)
+        st.notes.append_cloned(got[i].1.notes)
+        match got[i].0 {
+            .Ok(a) => { if i == 0 { out.domain = a.domain.clone() }; for (m, l) in a.methods.entries() { out.methods.insert(m.clone(), l.clone()) } },
+            .Err(e) => errors.push("part ${i + 1}: $e"),
+        }
+    }
+    if errors.len() == count { return .Err(std.text.join(errors, "; ")) }
+    st.notes.append_cloned(errors)
+    .Ok(out)
+}
+
+/// The works of a domain: first the domain, then each method.
+priv fn works_of(w: Walked, d: WalkedDomain, calls: Vec<reflex.oschema.Call>, a: DomainAnswer) -> Vec<Work> {
+    let sums: Vec<str> = [one_line(d.about)]
+    for c in calls { sums.push(c.line()) }
+    let out: Vec<Work> = [Work.of("domain", "", a.domain, fallback_phrases(d.name, sums, [w.module.clone()]))]
+    for c in calls { out.push(Work.of(c.name, c.name, a.methods.lookup(c.name) ?? [], fallback_phrases(c.name, [c.line()], [d.name.clone(), w.module.clone()]))) }
+    out
+}
+
+priv fn rules_of(w: Walked, d: WalkedDomain, calls: Vec<reflex.oschema.Call>) -> Rules {
+    let names: Vec<str> = [c.name.clone() for c in calls]
+    let known: Set<str> = Set.new()
+    for n in names { let _ = known.insert(n.clone()) }
+    let groups = method_groups(names)
+    let id = "${w.module}/${d.name}"
+    let most = std.num.max(MOST_OF_GROUP, (WIDE.target + std.num.max(groups.len(), 1u64) - 1) / std.num.max(groups.len(), 1u64))
+    Rules {
+        groups, least_groups: std.num.min(groups.len(), 6u64), most_of_group: most,
+        places: [Place { at: i + 1, id: "$id/${calls[i].name}", family: "$id/${family_of(calls[i].name, known)}", summary: calls[i].line() } for i in 0..calls.len()],
+        id, summary: one_line(d.about), subject: Subject.of(d.name, names), module: w.module.clone(),
+    }
+}
+
+priv fn errors_in(xs: Vec<Issue>, with_place: bool) -> str { std.text.join([if with_place { "[${i.where}] ${i.text}" } else { i.text.clone() } for i in xs if i.error], "; ") }
+
+/// Writes the file, when the run still goes on.
+priv fn put_file(path: str, x: Intent, label: str, st: Stats) needs { std.sys.Fs, Report } fails { Missed } {
+    if !Report.going() { fail missed(label, "the run was stopped", st) }
+    reflex.write_file(path, render(x)) catch { reflex.FileTrouble { text } => fail missed(label, "cannot write $path: $text", st) }
+}
+
+pub fn make_domain(w: Walked, d: WalkedDomain, all: Whole) -> Made needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Writer, Shelf, Report } fails { Missed } {
+    let label = "${w.module}.${d.name}"
+    let until = time_until(all.o)
+    let st = Stats {}
+    let s = reflex.oschema.load(w.root, d.name) catch { reflex.oschema.Wrong { what, .. } => fail missed(label, "cannot load domain: $what", st) }
+    let calls = reflex.oschema.calls_of(s, s.domains[0])
+    let files = files_of(d.dir, d.name)
+    let answer = DomainAnswer.none()
+    if all.o.refine {
+        // What is on the disk is where it starts.
+        let .Some(old) = d.intent else { fail missed(label, "no intent file to refine", st) }
+        Report.say("  $label: refining ${calls.len()} method(s) + domain")
+        answer.domain = old.purposes.clone()
+        for m in old.methods { answer.methods.insert(m.name.clone(), m.purposes.clone()) }
+    } else {
+        match first_answer(label, w, d, s, calls, files, all.o, mut st) { .Ok(a) => answer = a.clone(), .Err(e) => fail missed(label, e, st) }
+    }
+    let works = works_of(w, d, calls, answer)
+    let peers: Vec<Peer> = if all.o.embed { sibling_peers(w, d.name, all.skip) } else { [] }
+    repair(label, mut works, rules_of(w, d, calls), files, [Named { name: c.name.clone(), summary: c.line() } for c in calls], move peers, all.o, until, mut st)
+    let notes: Vec<str> = []
+    let purposes = works[0].finish(mut notes)
+    let methods: Map<str, Vec<str>> = Map.new()
+    for i in 1..works.len() { methods.insert(works[i].key.clone(), works[i].finish(mut notes)) }
+    st.notes.append_cloned(notes)
+    let x = merge_domain(w.module, d.name, d.about, calls, d.intent, purposes, methods, d.hash)
+    let path = "${d.dir}/$FILE"
+    let bad = errors_in(validate_domain(x, d.name, w.module, d.methods, path), true)
+    if !bad.is_empty() { fail missed(label, "fails validation after escalation: $bad", st) }
+    st.sentences = x.purposes.len()
+    for m in x.methods { st.sentences += m.purposes.len() }
+    put_file(path, x, label, st)?
+    let c = Report.step(.Done)
+    let _ = Report.step(.Written)
+    Report.say("  [${c.done}/${c.planned}] $label: ${st.sentences} phrase(s), ${st.self_rank()}, ${st.calls} call(s), ${money(st.cost_usd)} — wrote $path")
+    Made { path, label, stats: st, intent: x }
+}
+
+/// `domains`: the sentences of each domain as they are after this run.
+pub fn make_module(w: Walked, domains: Vec<Ref>, all: Whole) -> Made needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Writer, Shelf, Report } fails { Missed } {
+    let label = w.module.clone()
+    let until = time_until(all.o)
+    let st = Stats {}
+    let names = domain_names(w)
+    let p = ModulePrompt { module: w.module.clone(), manifest_description: w.about.clone(), readme: std.sys.Fs.read_text("${w.dir}/README.md") ?? "", domains: names.clone(), other_modules: [n.clone() for n in all.others if n.name != w.module] }
+    Report.say("  $label: requesting module")
+    let a = question(all.o.model, module_text(p), 0.7, seed_for(label), 8192 + HEADROOM, MODULE_SCHEMA)
+    let got = ask_well<Vec<str>>(a, mut st, { t =>
+        let (l, problems) = module_answer(t)?
+        let n = if is_foreign_answer(l) { 0u64 } else { l.len() }
+        let perfect = problems.is_empty() && !is_foreign_answer(l)
+        Option.Some(Read { value: l, score: n, perfect })
+    })
+    let list: Vec<str> = match got { .Ok(l) => l.clone(), .Err(e) => fail missed(label, e, st) }
+    let summary = module_summary(w.about)
+    let sums: Vec<str> = [summary.clone()]
+    for n in names { sums.push(n.summary.clone()) }
+    let works: Vec<Work> = [Work.of("module", "", list, fallback_phrases(w.module, sums, []))]
+    // A sentence names the module, one of its domains, or a thing that its methods act on.
+    let methods: Vec<str> = []
+    for d in w.domains { methods.append_cloned(d.methods) }
+    let subject = Subject.of("", methods)
+    subject.add(w.module)
+    for part in w.module.split("_") { if part != "hero" { subject.add(part) } }
+    for n in names { subject.add(n.name) }
+    let r = Rules { groups: [n.name.clone() for n in names], least_groups: names.len(), refs: domains.clone(), id: w.module.clone(), summary, subject }
+    let overview = PromptFile { path: "${w.module} (module overview)", content: std.text.join(["- ${n.name}: ${n.summary}" for n in names], "\n") }
+    let peers: Vec<Peer> = if all.o.embed { module_peers(w.module) } else { [] }
+    repair(label, mut works, r, [overview], names, move peers, all.o, until, mut st)
+    let notes: Vec<str> = []
+    let purposes = works[0].finish(mut notes)
+    st.notes.append_cloned(notes)
+    let x = merge_module(w.module, w.about, w.intent, purposes, w.hash())
+    let path = "${w.root}/$FILE"
+    let bad = errors_in(validate_module(x, w.module, path), false)
+    if !bad.is_empty() { fail missed(label, "fails validation after escalation: $bad", st) }
+    st.sentences = x.purposes.len()
+    put_file(path, x, label, st)?
+    Report.say("  $label: module — wrote $path")
+    let _ = Report.step(.Written)
+    // The modules that come later are compared with these.
+    Shelf.put_module(x)
+    Made { path, label, stats: st, intent: x }
+}

@@ -1,0 +1,54 @@
+/// The records of vectors, as the tests of the Rust service have them.
+namespace reflex.intents
+
+priv fn small() -> Content {
+    let c = Content { name: "methods:m/d" }
+    for (i, f) in [("job_get", "job"), ("job_list", "job"), ("log_tail", "log")] { c.items.push((i.clone(), ScopeItem { summary: "$i summary", family: f.clone() })) }
+    for (i, p) in [("job_get", "a"), ("job_get", "b"), ("log_tail", "c"), ("log_tail", "d")] { c.rows.push(ScopeRow { item: i.clone(), phrase: p.clone() }) }
+    c
+}
+
+priv fn small_vectors() -> Vectors { vectors_of(["a", "b", "c", "d"], [unit([1.0, 0.0, 0.0]), unit([0.9, 0.1, 0.0]), unit([0.0, 1.0, 0.0]), unit([0.95, 0.0, 0.3])]) }
+
+test "a record comes back as it was" {
+    let .Some(r) = small().record(small_vectors()) else { assert false; return }
+    let back = store.row_of<ScopeRecord>(store.row_bytes(r))?
+    assert back.hash == small().hash()
+    let v = back.vectors()?
+    let want = small_vectors()
+    for i in 0..4 { assert cosine(v[i], want.all[i]) > 0.9999 }
+    assert back.family("job_get") == "job"
+    assert back.family("unknown") == "unknown"
+}
+
+test "the sentence that misleads is found" {
+    let .Some(r) = small().record(small_vectors()) else { assert false; return }
+    for x in r.self_rank()? {
+        if x.phrase == "d" { assert x.rank == 1; assert x.winner == "job_get" }
+        if x.phrase == "a" { assert x.rank == 0 }
+    }
+}
+
+test "the hash follows the content" {
+    let b = small()
+    assert b.hash() == small().hash()
+    b.rows[0].phrase = "changed"
+    assert b.hash() != small().hash()
+}
+
+test "a log in pages, and the counts of a run" {
+    let xs: Vec<str> = ["line $i" for i in 0..10]
+    assert page_of(xs, 8, 5) == ["line 8", "line 9"]
+    assert page_of(xs, 20, 5) == []
+    let c = Counts {}
+    c.take(.Pass { name: "generate", planned: 3 })
+    c.take(.Done)
+    for _ in 0..4 { c.take(.Called { cost: 0.0625 }) }
+    c.take(.Written)
+    c.take(.Failed)
+    assert "${c.planned} ${c.done} ${c.written} ${c.failed} ${c.calls}" == "3 1 1 1 4"
+    assert c.cost_usd == 0.25
+    c.take(.Pass { name: "refine", planned: 2 })
+    assert c.done == 0
+    assert c.written == 1
+}

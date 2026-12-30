@@ -1,0 +1,181 @@
+/// What `intent_status`, `intent_check` and `intent_plan` say of a walk, as text and as numbers. No model is asked.
+namespace reflex.intents
+
+pub fn pad(s: str, width: u64) -> str { let n = count_chars(s); if n >= width { s.clone() } else { "$s${std.text.repeat(" ", width - n)}" } }
+pub fn pad_left(s: str, width: u64) -> str { let n = count_chars(s); if n >= width { s.clone() } else { "${std.text.repeat(" ", width - n)}$s" } }
+
+priv fn short_hash(h: str) -> str {
+    let s = if h.starts_with("sha256:") { h[7..].clone() } else { h.clone() }
+    if s.is_empty() { "-" } else { "${s[0..std.num.min(10, s.len())]}…" }
+}
+
+priv fn stored_hash(x: Option<Intent>) -> str { if x is .Some(i) { i.source_hash.clone() } else { "" } }
+
+pub fn status_text(all: Vec<Walked>) -> str {
+    if all.is_empty() { return "no oschema roots found\n" }
+    let out = ""
+    for w in all {
+        out.push("${w.module}  (${w.repo}/${w.place()})\n")
+        for d in w.domains { out.push("  ${pad(d.name, 14)} ${pad(d.state, 11)} ${pad_left("${d.methods.len()}", 4)} methods  stored ${pad(short_hash(stored_hash(d.intent)), 13)} current ${short_hash(d.hash)}\n") }
+        out.push("  ${pad("(module)", 14)} ${pad(w.state(), 11)} ${pad_left("${w.domains.len()}", 4)} domains  stored ${pad(short_hash(stored_hash(w.intent)), 13)} current ${short_hash(w.hash())}\n")
+        for i in w.issues { out.push("  ! ${i.show()}\n") }
+    }
+    out
+}
+
+priv fn file_state(s: str) -> reflex.intent_gen.IntentFileState { match s { "fresh" => .Fresh, "changed" => .Changed, "missing" => .Missing, _ => .Incomplete } }
+
+pub fn status_of(all: Vec<Walked>) -> reflex.intent_gen.IntentStatus {
+    let out = reflex.intent_gen.IntentStatus { text: status_text(all) }
+    for w in all {
+        let root = w.place()
+        for d in w.domains {
+            match d.state { "fresh" => out.fresh += 1, "changed" => out.changed += 1, "missing" => out.missing += 1, _ => out.incomplete += 1 }
+            out.rows.push(reflex.intent_gen.IntentStatusRow {
+                repo: w.repo.clone(), module: w.module.clone(), root: root.clone(), domain: d.name.clone(), state: file_state(d.state),
+                methods: d.methods.len().to_u32(), stored_hash: stored_hash(d.intent), current_hash: d.hash.clone(),
+            })
+        }
+        out.rows.push(reflex.intent_gen.IntentStatusRow {
+            repo: w.repo.clone(), module: w.module.clone(), root, domain: "", state: file_state(w.state()),
+            methods: w.domains.len().to_u32(), stored_hash: stored_hash(w.intent), current_hash: w.hash(),
+        })
+        for i in w.issues { out.issues.push("${w.module}: ${i.show()}") }
+    }
+    out
+}
+
+/// All that a `not_for.see` may name: what was walked, and every service of every checkout.
+priv fn known_names(all: Vec<Walked>) -> Set<str> needs { std.sys.Fs, Desk } {
+    let out: Set<str> = Set.new()
+    for w in all {
+        let _ = out.insert(w.repo.clone())
+        let _ = out.insert(w.module.clone())
+        for d in w.domains {
+            let _ = out.insert("${w.module}.${d.name}")
+            for m in d.methods { let _ = out.insert("${w.module}.${d.name}.$m") }
+        }
+    }
+    for r in local_repos() {
+        let _ = out.insert(r.name.clone())
+        for s in r.services { let _ = out.insert(s.module.clone()) }
+    }
+    out
+}
+
+priv fn check_line(w: Walked, names: Set<str>, mut issues: Vec<Issue>) -> str {
+    for i in w.issues { issues.push(i.clone()) }
+    let has = "no"
+    if w.intent is .Some(x) {
+        let path = "${w.root}/$FILE"
+        for i in validate_module(x, w.module, path) { issues.push(i.clone()) }
+        for i in lint(x, path, names) { issues.push(i.clone()) }
+        has = if x.source_hash == w.hash() { "yes" } else { "stale" }
+        if has == "stale" { issues.push(issue(false, path, w.module, "stale: the domains or the manifest description changed since generation")) }
+    }
+    let (methods, with_method, with_domain, stale): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for d in w.domains {
+        methods += d.methods.len()
+        let .Some(x) = d.intent else { continue }
+        let path = "${d.dir}/$FILE"
+        for i in validate_domain(x, d.name, w.module, d.methods, path) { issues.push(i.clone()) }
+        for i in lint(x, path, names) { issues.push(i.clone()) }
+        with_domain += 1
+        with_method += x.methods.len()
+        if d.state != "fresh" { stale += 1 }
+        if d.state == "changed" { issues.push(issue(false, path, "${w.module}.${d.name}", "stale: the domain's .oschema files changed since generation")) }
+    }
+    "${pad(w.module, 20)} module $has  domains $with_domain/${w.domains.len()}  methods $with_method/$methods  stale $stale\n"
+}
+
+pub fn check_of(all: Vec<Walked>) -> reflex.intent_gen.IntentCheckResult needs { std.sys.Fs, Desk } {
+    let names = known_names(all)
+    let out = reflex.intent_gen.IntentCheckResult {}
+    for w in all {
+        let issues: Vec<Issue> = []
+        out.text.push(check_line(w, names, mut issues))
+        for i in issues {
+            if i.error { out.errors += 1 } else { out.warnings += 1 }
+            out.text.push("  ${i.show()}\n")
+        }
+    }
+    out.text.push("\n${out.errors} error(s), ${out.warnings} warning(s)\n")
+    out.ok = out.errors == 0
+    out
+}
+
+/// How a run works, with what the caller left open filled in.
+pub struct Options {
+    pub model: str = "intent_gen",
+    pub escalate: str = "escalate_last",
+    /// Also check with vectors.
+    pub embed: bool = true,
+    pub force: bool = false,
+    pub refine: bool = false,
+    pub reset: bool = false,
+    /// Seconds a domain may take for repairs.
+    pub domain_timeout: u32 = 300,
+    pub concurrency: u32 = 20,
+    /// One domain was asked for.
+    pub narrow: bool = false,
+}
+
+pub fn options(req: reflex.intent_gen.IntentGenerateArgs) -> Options {
+    let o = Options { embed: !req.no_embed, force: req.force, refine: req.refine, reset: req.reset, narrow: !req.r#scope.domain.is_empty() }
+    if !req.model.is_empty() { o.model = req.model.clone() }
+    if !req.escalate_model.is_empty() { o.escalate = req.escalate_model.clone() }
+    if req.domain_timeout > 0 { o.domain_timeout = req.domain_timeout }
+    if req.concurrency > 0 { o.concurrency = req.concurrency }
+    o
+}
+
+/// What a run makes again in one root.
+@derive(std.Eq)
+pub struct Plan { pub domains: Vec<str> = [], pub module: bool = false, pub why: str = "" }
+
+pub fn plan(w: Walked, o: Options) -> Plan {
+    if o.refine { return Plan { domains: [d.name.clone() for d in w.domains if d.intent.is_some()], module: false, why: "skipped: refine checks the method phrases" } }
+    let domains: Vec<str> = [d.name.clone() for d in w.domains if o.force || d.state != "fresh"]
+    let (module, why): (bool, str) =
+        if o.narrow { (false, "skipped: one domain was asked for") }
+        else if w.domains.is_empty() { (false, "no domains") }
+        else if o.force { (true, "forced") }
+        else if w.state() != "fresh" { (true, w.state()) }
+        else if !domains.is_empty() { (true, "a domain is regenerated") }
+        else { (false, "fresh") }
+    Plan { domains, module, why }
+}
+
+pub fn plan_text(w: Walked, p: Plan) -> str {
+    let out = "${w.module} (${w.repo})\n"
+    for d in w.domains { out.push("  ${pad(d.name, 14)} ${pad(d.state, 11)} ${if p.domains.contains(d.name) { "generate" } else { "keep" }}  (${d.methods.len()} methods)\n") }
+    out.push("  ${pad("(module)", 14)} ${pad(w.state(), 11)} ${if p.module { "generate" } else { "keep" }}  (${p.why})\n")
+    out
+}
+
+/// How many files a reset replaces.
+pub fn replaced_files(all: Vec<Walked>, narrow: bool) -> u32 needs { std.sys.Fs } {
+    let n: u32 = 0
+    for w in all {
+        for d in w.domains { if is_file("${d.dir}/$FILE") { n += 1 } }
+        if !narrow && is_file("${w.root}/$FILE") { n += 1 }
+    }
+    n
+}
+
+priv const ALL_FRESH: str = "everything is fresh — nothing to generate (force regenerates anyway)"
+
+pub fn plan_of(all: Vec<Walked>, asked: Options) -> reflex.intent_gen.IntentPlanResult needs { std.sys.Fs } {
+    let o = asked.clone()
+    if o.reset { o.force = true; o.refine = false }
+    let out = reflex.intent_gen.IntentPlanResult {}
+    for w in all {
+        let p = plan(w, o)
+        out.text.push(plan_text(w, p))
+        for d in p.domains { out.domains.push("${w.module}/$d") }
+        if p.module { out.modules.push(w.module.clone()) }
+    }
+    if o.reset { out.replace = replaced_files(all, o.narrow) }
+    if out.domains.is_empty() && out.modules.is_empty() { out.text.push("$ALL_FRESH\n") }
+    out
+}

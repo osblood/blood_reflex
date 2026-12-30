@@ -1,0 +1,142 @@
+/// From `blood_oschema/oschema_generator/parse.blood`, so that both read a schema the same way: change it there first.
+/// The fields of an object, with what is said behind each.
+namespace reflex.oschema
+
+/// `{str: u32}` is a map; anything else in braces is an object.
+pub fn Parser.braces(mut p: Parser, mut s: Schema, mut d: Domain) -> u64 fails { Wrong } {
+    p.want("{")?
+    p.comments()
+    if p.token().tok is .Ident { text } && is_prim(text) {
+        let (back, kept, imports) = (p.at, p.above.clone(), d.imports.len())
+        p.step()
+        p.comments()
+        if p.is(":") {
+            p.step()
+            p.comments()
+            let of = p.type_expr(mut s, mut d)?
+            p.comments()
+            if p.is("}") { p.step(); return s.node(.Dict { of }) }
+        }
+        // A field that has the name of a type.
+        d.imports.truncate(imports)
+        p.at = back
+        p.above = kept
+    }
+    let fields: Vec<Field> = []
+    while true {
+        p.comments()
+        if p.is("}") { break }
+        let f = p.field(mut s, mut d)?
+        for x in fields { if x.name == f.name { fail p.wrong("one field `${f.name}`") } }
+        fields.push(f)
+    }
+    p.want("}")?
+    s.node(.Object { fields })
+}
+
+pub fn Parser.field(mut p: Parser, mut s: Schema, mut d: Domain) -> Field fails { Wrong } {
+    let doc = p.take_above()
+    let name = p.name()?
+    let optional = p.is("?")
+    if optional { p.step() }
+    p.want(":")?
+    p.comments()
+    let ty = p.type_expr(mut s, mut d)?
+    let f = Field { name, ty, optional }
+    if p.is("=") {
+        p.step()
+        p.comments()
+        f.default = .Some(p.literal()?)
+    }
+    let is_text = s.nodes[ty] is Ty.Prim { name } && name == "str"
+    let is_texts = s.nodes[ty] is Ty.List { of } && s.nodes[of] is Ty.Prim { name } && name == "str"
+    while p.is("@") {
+        p.step()
+        let at = p.wrong("")
+        let what = p.name()?
+        let fits = match what {
+            "index" | "translatable" | "embeddable" | "unique" => true,
+            "search" | "ref" => is_text || is_texts,
+            "source_lang" | "runtime" | "nonblank" | "min_length" => is_text,
+            "min_items" => s.nodes[ty] is Ty.List { .. },
+            _ => fail Wrong { what: "there is no `@$what` for a field", ..at },
+        }
+        if !fits { fail Wrong { what: "`@$what` does not fit the type of `${f.name}`", ..at } }
+        match what {
+            "search" => { f.search = true },
+            "translatable" => { f.translatable = true },
+            "source_lang" => { f.source_lang = true },
+            "index" => { f.index = true },
+            "nonblank" => { f.filled = true; f.nonblank = true },
+            "min_length" | "min_items" => {
+                f.filled = true
+                p.want("(")?
+                let .Int { value } = p.token().tok else { fail p.wrong("a number") }
+                if value < 1 { fail p.wrong("1 or more") }
+                f.least = value.to_u64()
+                p.step()
+                p.want(")")?
+            },
+            "ref" => {
+                if !p.is("(") { fail p.wrong("`(` and the type it points at") }
+                let words = p.arguments()?
+                let points = Points { to: words[0].clone() }
+                for w in words[1..words.len()] {
+                    if w == "restrict" { points.restrict = true } else { points.domain = points.to.clone(); points.to = w.clone() }
+                }
+                f.points = .Some(points)
+            },
+            "unique" => {
+                let words: Vec<str> = if p.is("(") { p.arguments()? } else { [] }
+                f.unique = .Some(Unique { within: [w.clone() for w in words if w != "fold"], fold: words.contains("fold") })
+            },
+            _ => (),
+        }
+    }
+    // A comment behind it may go on below, in the same column.
+    let (column, line) = (p.token().column, p.last_line)
+    let had = doc.len()
+    p.behind_comment(mut doc)
+    if doc.len() > had {
+        while p.token().line == line + 1 && p.token().column == column {
+            let .Comment { text } = p.token().tok else { break }
+            doc.push(text.clone())
+            line += 1
+            p.step()
+        }
+    }
+    f.doc = doc
+    f
+}
+
+/// The names in `(a, b:c)`.
+pub fn Parser.arguments(mut p: Parser) -> Vec<str> fails { Wrong } {
+    let out: Vec<str> = []
+    p.want("(")?
+    p.comments()
+    out.push(p.name()?)
+    while !p.is(")") {
+        p.comments()
+        if p.is(",") || p.is(":") { p.step() } else { fail p.wrong("`,` or `)`") }
+        p.comments()
+        out.push(p.name()?)
+        p.comments()
+    }
+    p.want(")")?
+    out
+}
+
+pub fn Parser.literal(mut p: Parser) -> Lit fails { Wrong } {
+    let out: Lit = match p.token().tok {
+        .Text { text } => Lit.Text { text: text.clone() },
+        .Int { value } => Lit.Int { value },
+        .Float { text } => Lit.Float { text: text.clone() },
+        .Ident { text } => if text == "true" { Lit.Bool { value: true } } else if text == "false" { Lit.Bool { value: false } } else { fail p.wrong("a value") },
+        .Sign { text } => if text == "[" { Lit.Empty } else { fail p.wrong("a value") },
+        _ => fail p.wrong("a value"),
+    }
+    let list = p.is("[")
+    p.step()
+    if list { p.comments(); p.want("]")? }
+    out
+}

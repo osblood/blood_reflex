@@ -1,0 +1,198 @@
+/// The vectors of all sentences, by where hero_reflex searches: among the modules, among the domains of a module, and
+/// among the methods of a domain. A record of such a scope is made again when what the files say has changed.
+namespace reflex.intents
+
+/// As it stands in the store. The type of the contract, `IntentScopeRecord`, has the same fields.
+@derive(store.Obin)
+pub struct ScopeRow { pub item: str, pub phrase: str }
+@derive(store.Obin)
+pub struct ScopeItem { pub summary: str, pub family: str }
+
+@derive(store.Obin)
+pub struct ScopeRecord {
+    pub r#scope: str,
+    pub hash: str,
+    pub dim: u32,
+    pub rows: Vec<ScopeRow>,
+    pub items: Map<str, ScopeItem>,
+    /// For each row what a code of it stands for.
+    pub scales: Vec<f32>,
+    /// base64 of one signed byte for each number, row after row.
+    pub codes: str,
+}
+
+@derive(store.Obin)
+pub struct ScopeHashes { pub hashes: Map<str, str> }
+
+/// What a scope should hold.
+pub struct Content { pub name: str, pub rows: Vec<ScopeRow> = [], pub items: Vec<(str, ScopeItem)> = [] }
+
+pub fn Content.sort(mut c: Content) { c.items.sort_by() { a, b => std.text.cmp(a.0, b.0) } }
+
+pub fn Content.hash(c: Content) -> str {
+    let h = std.crypto.Sha256.new()
+    for (name, it) in c.items { h.update(std.bytes.of_str("$name\0${it.summary}\0${it.family}\0")) }
+    h.update([1u8])
+    for r in c.rows { h.update(std.bytes.of_str("${r.item}\0${r.phrase}\0")) }
+    hex_of(mut h)[0..32].clone()
+}
+
+/// The record, or nothing when a sentence has no vector.
+pub fn Content.record(c: Content, v: Vectors) -> Option<ScopeRecord> {
+    let size: u64 = 0
+    let codes: Vec<u8> = []
+    let scales: Vec<f32> = []
+    for r in c.rows {
+        let k = v.find(r.phrase)?
+        if size == 0 { size = v.all[k].len() }
+        if v.all[k].len() != size { return .None }
+        let top: f32 = 0.0
+        for x in v.all[k] { top = std.num.max(top, if x < 0.0 { 0.0 - x } else { x }) }
+        let scale = if top > 0.0 { top / 127.0 } else { 1.0 }
+        for x in v.all[k] {
+            let n = std.f64.round((x / scale).to_f64()).to_i64()
+            codes.push((if n < 0 { n + 256 } else { n }).to_u8())
+        }
+        scales.push(scale)
+    }
+    let items: Map<str, ScopeItem> = Map.new()
+    for (name, it) in c.items { items.insert(name.clone(), it.clone()) }
+    .Some(ScopeRecord { r#scope: c.name.clone(), hash: c.hash(), dim: size.to_u32(), rows: c.rows.clone(), items, scales, codes: std.enc.base64_str(codes, .Standard) })
+}
+
+/// The vectors of a record, one for each row, of length 1.
+pub fn ScopeRecord.vectors(r: ScopeRecord) -> Vec<Vec<f32>> fails { Trouble } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(r.codes), .Standard) catch { _ => fail wrong("${r.r#scope}: vector codes: invalid base64") }
+    let size = r.dim.to_u64()
+    if r.scales.len() != r.rows.len() || bytes.len() != r.rows.len() * size { fail wrong("${r.r#scope}: vector record sizes do not match its rows") }
+    let out: Vec<Vec<f32>> = []
+    for i in 0..r.rows.len() {
+        let row: Vec<f64> = []
+        for k in 0..size {
+            let b = bytes[i * size + k].to_i64()
+            row.push(((if b > 127 { b - 256 } else { b }).to_f32() * r.scales[i]).to_f64())
+        }
+        out.push(unit(row))
+    }
+    out
+}
+
+pub fn ScopeRecord.family(r: ScopeRecord, item: str) -> str { let f: str = match r.items.lookup(item) { .Some(i) => i.family.clone(), .None => "" }; if f.is_empty() { item.clone() } else { f } }
+
+/// A sentence that was searched with in its own scope. `rank`: so many families came before its own item; 0 is best.
+pub struct Searched { pub item: str, pub phrase: str, pub rank: u64, pub winner: str }
+
+pub fn ScopeRecord.self_rank(r: ScopeRecord) -> Vec<Searched> fails { Trouble } {
+    let all = r.vectors()?
+    // Items and families as numbers: there are many pairs.
+    let numbers: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let family: Vec<u64> = []
+    let item: Vec<u64> = []
+    for x in r.rows {
+        if numbers.lookup("i${x.item}") is .None {
+            let f = r.family(x.item)
+            let n = numbers.lookup("f$f") ?? names.len()
+            if n == names.len() { numbers.insert("f$f", n); names.push(f) }
+            numbers.insert("i${x.item}", family.len())
+            family.push(n)
+        }
+        item.push(numbers.lookup("i${x.item}") ?? 0)
+    }
+    let out: Vec<Searched> = []
+    for i in 0..all.len() {
+        let own: f32 = -1000.0
+        let best: Vec<(f32, u64)> = [(-1000.0, 0) for _ in 0..names.len()]
+        for j in 0..all.len() {
+            if j == i || (item[i] != item[j] && family[item[i]] == family[item[j]]) { continue }
+            let c = dot(all[i], all[j])
+            if item[i] == item[j] { own = std.num.max(own, c) } else if c > best[family[item[j]]].0 { best[family[item[j]]] = (c, j) }
+        }
+        if own == -1000.0 { continue }
+        let rank: u64 = 0
+        let first: Option<u64> = .None
+        for f in 0..best.len() {
+            if best[f].0 <= own + MARGIN { continue }
+            rank += 1
+            let better = match first { .None => true, .Some(k) => best[f].0 > best[k].0 || (best[f].0 == best[k].0 && std.text.cmp(names[f], names[k]) == .Less) }
+            if better { first = .Some(f) }
+        }
+        out.push(Searched { item: r.rows[i].item.clone(), phrase: r.rows[i].phrase.clone(), rank, winner: if first is .Some(f) { r.rows[best[f].1].item.clone() } else { "" } })
+    }
+    out
+}
+
+/// The cosine of two vectors of length 1.
+priv fn dot(a: [f32], b: [f32]) -> f32 { let s: f32 = 0.0; for i in 0..a.len() { s += a[i] * b[i] }; s }
+
+/// The intents of all checkouts: modules by name, domains by module and name.
+pub struct Fleet { pub modules: Vec<Intent> = [], pub domains: Vec<Intent> = [] }
+
+priv const NOT_INTENTS: Vec<str> = ["target", ".git", "node_modules", "tests", "examples", "fixtures"]
+
+priv fn intent_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    for e in found ?? [] {
+        if NOT_INTENTS.contains(e.name) { continue }
+        if e.kind is .Dir { intent_files("$dir/${e.name}", mut out) } else if e.name == FILE { out.push("$dir/${e.name}") }
+    }
+}
+
+/// Reads them all. Of two with one name the last counts.
+pub fn scan_fleet(dirs: Vec<str>) -> Fleet needs { std.sys.Fs } {
+    let modules: Map<str, Intent> = Map.new()
+    let domains: Map<str, Intent> = Map.new()
+    let files: Vec<str> = []
+    for d in dirs { intent_files(d, mut files) }
+    for f in files {
+        let text = std.sys.Fs.read_text(f) ?? ""
+        let m: Option<Intent> = try parse_module(text)
+        if m is .Some(x) && x.level == "module" { modules.insert(x.module.clone(), x.clone()); continue }
+        let d: Option<Intent> = try parse_domain(text)
+        if d is .Some(x) && x.level == "domain" { domains.insert("${x.module}\0${x.domain}", x.clone()) }
+    }
+    let out = Fleet {}
+    for (_, x) in modules.entries() { out.modules.push(x.clone()) }
+    for (_, x) in domains.entries() { out.domains.push(x.clone()) }
+    out.modules.sort_by() { a, b => std.text.cmp(a.module, b.module) }
+    out.domains.sort_by() { a, b => let by = std.text.cmp(a.module, b.module); if by == .Equal { std.text.cmp(a.domain, b.domain) } else { by } }
+    out
+}
+
+pub fn domains_scope(module: str) -> str { "domains:$module" }
+pub fn methods_scope(module: str, domain: str) -> str { "methods:$module/$domain" }
+/// Whether a scope is of the intents. The others in the store are not ours to remove.
+pub fn is_intent_scope(name: str) -> bool { name == "modules" || name.starts_with("domains:") || (name.starts_with("methods:") && name.contains("/")) }
+
+/// Each scope with what it should hold. One without sentences is none.
+pub fn Fleet.contents(f: Fleet) -> Vec<Content> {
+    let out: Vec<Content> = []
+    let all = Content { name: "modules" }
+    for m in f.modules { all.add(m.module, m.summary, "", m.purposes) }
+    out.push(all)
+    let i: u64 = 0
+    while i < f.domains.len() {
+        let module = f.domains[i].module.clone()
+        let of = Content { name: domains_scope(module) }
+        while i < f.domains.len() && f.domains[i].module == module {
+            let d = f.domains[i]
+            of.add(d.domain, d.summary, "", d.purposes)
+            let names: Set<str> = Set.new()
+            for m in d.methods { let _ = names.insert(m.name.clone()) }
+            let c = Content { name: methods_scope(module, d.domain) }
+            for m in d.methods { c.add(m.name, m.summary, family_of(m.name, names), m.purposes) }
+            out.push(c)
+            i += 1
+        }
+        out.push(of)
+    }
+    let full: Vec<Content> = [c.clone() for c in out if c.rows.len() > 0]
+    for k in 0..full.len() { full[k].sort() }
+    full
+}
+
+priv fn Content.add(mut c: Content, item: str, summary: str, family: str, phrases: Vec<str>) {
+    for k in 0..c.items.len() { if c.items[k].0 == item { c.items[k].1 = ScopeItem { summary: summary.clone(), family: family.clone() }; for p in phrases { c.rows.push(ScopeRow { item: item.clone(), phrase: p.clone() }) }; return } }
+    c.items.push((item.clone(), ScopeItem { summary: summary.clone(), family: family.clone() }))
+    for p in phrases { c.rows.push(ScopeRow { item: item.clone(), phrase: p.clone() }) }
+}

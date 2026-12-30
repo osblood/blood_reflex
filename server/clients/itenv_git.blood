@@ -1,0 +1,273 @@
+/// The calls to hero_system_sal that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.sal_git
+
+/// Revisions to test ancestry between
+@derive(rpcbin.Wire, std.Json)
+pub struct GitAncestorReq {
+    /// repository
+    pub at: GitAt,
+    /// candidate ancestor
+    pub ancestor: str = "",
+    /// candidate descendant
+    pub descendant: str = "",
+}
+
+/// Which repository: a path inside its work tree, or a bare repo; the base of every git request
+@derive(rpcbin.Wire, std.Json)
+pub struct GitAt {
+    /// abs path inside work tree, or bare repo
+    pub path: str,
+    /// abs git dir when path=work tree; ?=""=discover upward
+    pub git_dir: std.Option<str> = .None,
+}
+
+/// A local or remote-tracking branch with its tip commit, upstream and current-branch flag
+@derive(rpcbin.Wire, std.Json)
+pub struct GitBranch {
+    /// short name
+    pub name: str = "",
+    /// true=checked out
+    pub current: bool = false,
+    /// true=remote-tracking
+    pub remote: bool = false,
+    /// commit id
+    pub head: str = "",
+    /// tracked upstream
+    pub upstream: std.Option<str> = .None,
+}
+
+/// local, remote or all branches
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum GitBranchKind {
+    Local,
+    Remote,
+    All,
+}
+
+/// Branch listing filters
+@derive(rpcbin.Wire, std.Json)
+pub struct GitBranchListReq {
+    /// repository
+    pub at: GitAt,
+    /// ?="local"
+    pub kind: std.Option<GitBranchKind> = .None,
+    /// only branches containing this revision
+    pub contains: std.Option<str> = .None,
+    /// trailing "*" = prefix
+    pub exclude: std.Option<std.Vec<str>> = .None,
+}
+
+/// Download refs and objects from a remote
+@derive(rpcbin.Wire, std.Json)
+pub struct GitFetchReq {
+    /// repository
+    pub at: GitAt,
+    /// ?=wait <=30s
+    pub lease: std.Option<str> = .None,
+    /// name or URL; ?="origin" (ignored if all=true)
+    pub remote: std.Option<str> = .None,
+    /// ?=false
+    pub r#all: std.Option<bool> = .None,
+    /// ?=remote default
+    pub refspecs: std.Option<std.Vec<str>> = .None,
+    /// ?=false
+    pub prune: std.Option<bool> = .None,
+    /// ?=0=unlimited
+    pub depth: std.Option<u32> = .None,
+}
+
+/// Refs updated by a fetch
+@derive(rpcbin.Wire, std.Json)
+pub struct GitFetchResult {
+    /// "<old>..<new> <ref>" | "[new] ..." | "[deleted] ..."
+    pub updates: std.Vec<str> = [],
+    /// FETCH_HEAD oid
+    pub head: std.Option<str> = .None,
+}
+
+/// Where HEAD points
+@derive(rpcbin.Wire, std.Json)
+pub struct GitHead {
+    /// ?=unborn
+    pub commit: std.Option<str> = .None,
+    /// ?=unborn
+    pub short: std.Option<str> = .None,
+    /// ?=detached
+    pub branch: std.Option<str> = .None,
+    /// true=not on a branch
+    pub detached: bool = false,
+    /// tracked upstream, e.g. "origin/main"
+    pub upstream: std.Option<str> = .None,
+}
+
+/// normal=untracked dir collapsed | all=every file
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum GitListing {
+    No,
+    Normal,
+    All,
+}
+
+/// An optional string result; value absent means not found / not set
+@derive(rpcbin.Wire, std.Json)
+pub struct GitMaybe {
+    /// ?=absent
+    pub value: std.Option<str> = .None,
+}
+
+/// Facts about a repository found at a path
+@derive(rpcbin.Wire, std.Json)
+pub struct GitProbe {
+    /// work tree root (or git dir if bare)
+    pub root: str = "",
+    /// abs
+    pub git_dir: str = "",
+    /// main git dir (worktrees)
+    pub common_dir: str = "",
+    /// at.path rel to root; ""=root
+    pub prefix: str = "",
+    /// no work tree
+    pub bare: bool = false,
+    /// history is truncated
+    pub shallow: bool = false,
+    /// current HEAD
+    pub head: GitHead,
+    /// merge | rebase | cherry_pick | revert
+    pub state: std.Option<str> = .None,
+    /// true=index.lock exists, a git process is running or crashed
+    pub index_locked: bool = false,
+    /// url of remote "origin" without credentials
+    pub origin_url: std.Option<str> = .None,
+}
+
+/// A revision range
+@derive(rpcbin.Wire, std.Json)
+pub struct GitRangeReq {
+    /// repository
+    pub at: GitAt,
+    /// "a..b" | "a...b" | rev
+    pub range: str = "",
+}
+
+/// A resolved commit id
+@derive(rpcbin.Wire, std.Json)
+pub struct GitRev {
+    /// ?=unresolved
+    pub sha: std.Option<str> = .None,
+    /// abbreviated id
+    pub short: std.Option<str> = .None,
+}
+
+/// Repo and a revision (branch, tag, sha or revspec)
+@derive(rpcbin.Wire, std.Json)
+pub struct GitRevReq {
+    /// repository
+    pub at: GitAt,
+    pub rev: str = "",
+}
+
+/// Limits a request to part of the repo: subdirectory and exclude globs
+@derive(rpcbin.Wire, std.Json)
+pub struct GitScope {
+    /// dir rel to repo root; ?=""=whole repo
+    pub below: std.Option<str> = .None,
+    /// globs rel to repo root (*, ?, **)
+    pub exclude: std.Option<std.Vec<str>> = .None,
+}
+
+/// Branch, ahead/behind and changed paths of a work tree
+@derive(rpcbin.Wire, std.Json)
+pub struct GitStatus {
+    /// ?=detached
+    pub branch: std.Option<str> = .None,
+    /// ?=unborn
+    pub head: std.Option<str> = .None,
+    /// tracked upstream; ?=none
+    pub upstream: std.Option<str> = .None,
+    /// true=upstream branch was deleted on the remote
+    pub upstream_gone: bool = false,
+    /// commits not on upstream
+    pub ahead: u32 = 0,
+    /// commits missing from upstream
+    pub behind: u32 = 0,
+    /// true=no changes, none untracked
+    pub clean: bool = false,
+    /// changed paths
+    pub entries: std.Vec<GitStatusEntry> = [],
+    /// true=limit cut the list
+    pub truncated: bool = false,
+    /// hash of the work tree state; only when requested
+    pub fingerprint: std.Option<str> = .None,
+}
+
+/// One changed path in the status
+@derive(rpcbin.Wire, std.Json)
+pub struct GitStatusEntry {
+    /// rel to root
+    pub path: str,
+    /// rename source
+    pub orig_path: std.Option<str> = .None,
+    /// porcelain v1 XY
+    pub code: str = "",
+    /// added lines; only with line_counts
+    pub insertions: std.Option<u32> = .None,
+    /// removed lines; only with line_counts
+    pub deletions: std.Option<u32> = .None,
+}
+
+/// Status options: paths, untracked/ignored listing, renames, counts
+@derive(rpcbin.Wire, std.Json)
+pub struct GitStatusReq {
+    /// repository
+    pub at: GitAt,
+    /// rel to at.path; ?=all
+    pub paths: std.Option<std.Vec<str>> = .None,
+    pub r#scope: std.Option<GitScope> = .None,
+    /// ?="normal"
+    pub untracked: std.Option<GitListing> = .None,
+    /// ?="no"
+    pub ignored: std.Option<GitListing> = .None,
+    /// ?=true
+    pub renames: std.Option<bool> = .None,
+    /// tracked vs HEAD; ?=false
+    pub line_counts: std.Option<bool> = .None,
+    /// ?=false
+    pub fingerprint: std.Option<bool> = .None,
+    /// ?=0=all
+    pub limit: std.Option<u32> = .None,
+}
+
+/// Read or set a symbolic ref such as HEAD
+@derive(rpcbin.Wire, std.Json)
+pub struct GitSymbolicRefReq {
+    /// repository
+    pub at: GitAt,
+    /// ?=wait <=30s (writes only)
+    pub lease: std.Option<str> = .None,
+    /// e.g. "HEAD"
+    pub name: str = "",
+    /// set if given; ?=read
+    pub target: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "git")
+pub shareable service GitCalls {
+    @rpcbin.Op(reads: true)
+    fn rev_parse(input: GitRevReq) -> GitRev fails { rpcbin.Fault }
+    fn fetch(input: GitFetchReq) -> GitFetchResult fails { rpcbin.Fault }
+    fn symbolic_ref(input: GitSymbolicRefReq) -> GitMaybe fails { rpcbin.Fault }
+    fn branch_list(input: GitBranchListReq) -> std.Vec<GitBranch> fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn is_ancestor(input: GitAncestorReq) -> bool fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn repo_probe(input: GitAt) -> GitProbe fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn rev_count(input: GitRangeReq) -> u32 fails { rpcbin.Fault }
+    fn status(input: GitStatusReq) -> GitStatus fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_system_sal`: a test holds ours against it.
+pub const IDS: [(str, str, str); 8] = [("git", "rev_parse", "0db57a0efd6ed093"), ("git", "fetch", "4301f6f72cf02231"), ("git", "symbolic_ref", "12ad2621eed0e591"), ("git", "branch_list", "6d641d0fb2bb75ca"), ("git", "is_ancestor", "c3bdfebc731bf313"), ("git", "repo_probe", "88e5c665813b763f"), ("git", "rev_count", "04629cabe82487de"), ("git", "status", "87a374f7239255a6")]

@@ -1,0 +1,129 @@
+/// The words of a sentence, and what a single sentence must be: English, one line, and what a person says.
+namespace reflex.intents
+
+/// A sentence that goes back to be written again. The words of `why` stand in the question for a new one.
+pub struct Reject { pub at: u64, pub why: str, pub close: str = "" }
+
+pub fn reject(at: u64, why: str) -> Reject { Reject { at, why: why.clone() } }
+pub fn reject_close(at: u64, why: str, other: str) -> Reject { Reject { at, why: why.clone(), close: other.clone() } }
+
+priv fn trimmed(w: str, c: str) -> str {
+    let s = w.clone()
+    while s.starts_with(c) { s = s[c.len()..].clone() }
+    while s.ends_with(c) { s = s[..s.len() - c.len()].clone() }
+    s
+}
+
+/// Runs of letters, digits and `_`; with `'` inside it is one word.
+priv fn pieces_of(s: str, quote: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = ""
+    for c in s.chars() {
+        if is_letter_char(c) || c == '_' || (quote && c == '\'') { w.push(std.text.from_scalar(c)) } else if !w.is_empty() { out.push(w); w = "" }
+    }
+    if !w.is_empty() { out.push(w) }
+    out
+}
+
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in pieces_of(s, true) { let t = std.text.lower(trimmed(w, "'")); if !t.is_empty() { out.push(t) } }
+    out
+}
+
+priv const EMPTY_WORDS: str = " a an the and or but if of to in on at for from by with into onto about as is are was were be been am do does did i me my we our you your it its this that these those there here what which who how why when where can could should would will please pls so just all any some not no up out now need want get got let s t don't doesn't can't it's i'm i'd has have had "
+
+/// The words that carry the meaning.
+pub fn content_words(s: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for w in words(s) { if !EMPTY_WORDS.contains(" $w ") { let _ = out.insert(w.clone()) } }
+    out
+}
+
+/// How much two sets have in common, from 0 to 1.
+pub fn jaccard(a: Set<str>, b: Set<str>) -> f32 {
+    let both: u64 = 0
+    for w in a.items_view() { if b.contains(w) { both += 1 } }
+    let either = a.len() + b.len() - both
+    if either == 0 { 0.0 } else { both.to_f32() / either.to_f32() }
+}
+
+/// Signs that no English sentence has: Chinese, Russian, Greek and so on.
+priv fn is_foreign(c: u32) -> bool {
+    (c >= 0x370 && c <= 0x52F) || (c >= 0x590 && c <= 0x6FF) || (c >= 0x900 && c <= 0x97F) || (c >= 0xE00 && c <= 0xE7F) || (c >= 0x1100 && c <= 0x11FF)
+        || (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF)
+}
+
+/// Nine of ten letters are plain ones: a name with an accent is fine.
+pub fn is_english(s: str) -> bool {
+    let (letters, plain): (u64, u64) = (0, 0)
+    for c in s.chars() {
+        if is_foreign(c) { return false }
+        if is_letter_char(c) && !(c >= '0' && c <= '9') { letters += 1; if c < 128 { plain += 1 } }
+    }
+    letters == 0 || plain * 10 >= letters * 9
+}
+
+/// More than one of ten sentences is not English: then the whole answer is asked for again.
+pub fn is_foreign_answer(xs: Vec<str>) -> bool {
+    let (n, bad): (u64, u64) = (0, 0)
+    for s in xs { if !s.is_empty() { n += 1; if !is_english(s) { bad += 1 } } }
+    bad * 10 > n
+}
+
+/// `service_restart`; but `hero_db` a person does type.
+priv fn is_code_name(w: str) -> bool {
+    if !w.contains("_") || w.starts_with("hero_") { return false }
+    for p in w.split("_") {
+        if p.is_empty() { return false }
+        for i in 0..p.len() { let c = p.byte(i); if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false } }
+    }
+    true
+}
+
+priv const SOFTWARE_STARTS: Vec<str> = ["this method", "this endpoint", "this function", "this api", "this call", "to ", "allows ", "used to "]
+priv const SOFTWARE_WORDS: Vec<str> = ["allows the user", "allows you to", "is used to", "used to get"]
+
+/// What is wrong with the form of a sentence; "" when nothing is.
+pub fn form(s: str) -> str {
+    if std.text.trim(s).is_empty() { return "missing: the list was short, write a new phrase" }
+    if s.contains("\n") || s.contains("\r") { return "must be a single line" }
+    let n = count_chars(s)
+    if n < SHORTEST || n > LONGEST { return "is $n characters, must be $SHORTEST-$LONGEST" }
+    if std.text.trim_end(s).ends_with(".") { return "ends with a period" }
+    let small = std.text.lower(std.text.trim(s))
+    for x in SOFTWARE_STARTS { if small.starts_with(x) { return "describes the software (starts with \"${std.text.trim(x)}\"); write what the person says" } }
+    for x in SOFTWARE_WORDS { if small.contains(x) { return "describes the software (\"$x\"); write what the person says" } }
+    for w in pieces_of(s, false) { if is_code_name(w) { return "contains the API identifier \"$w\"" } }
+    ""
+}
+
+/// Such a sentence is never written: it is dropped when it cannot be made better.
+pub fn is_hopeless(s: str, wire: str) -> bool { !form(s).is_empty() || !is_english(s) || (!wire.is_empty() && std.text.lower(s).contains(std.text.lower(wire))) }
+
+/// Which check a reason came from.
+pub fn gate_of(r: str) -> str {
+    if r.starts_with("missing") { "missing" }
+    else if r.starts_with("does not name") { "subject" }
+    else if r.starts_with("a search for this phrase") { "retrieval" }
+    else if r.starts_with("names the service") { "provider" }
+    else if r.starts_with("means nearly the same") { "semantic" }
+    else if r.starts_with("uses mostly the same words") { "lexical" }
+    else if r.starts_with("starts with the same") || r.starts_with("too many phrases start") { "openers" }
+    else if r.starts_with("repeats the method name") || r.contains("use a word of the name") { "echo" }
+    else if r.starts_with("contrasts") { "contrast" }
+    else if r.starts_with("duplicate") { "duplicate" }
+    else if r.contains("already has enough") || r.starts_with("more than") { "coverage" }
+    else { "form" }
+}
+
+/// 3: it cannot be written. 2: it misleads a search. 1: the list is only less varied. 0 for "": nothing is wrong.
+pub fn severity(r: str) -> u64 {
+    if r.is_empty() { return 0 }
+    match gate_of(r) {
+        "missing" | "form" | "duplicate" => 3,
+        "echo" => if r.starts_with("repeats the method name") { 3 } else { 1 },
+        "retrieval" | "subject" => 2,
+        _ => 1,
+    }
+}

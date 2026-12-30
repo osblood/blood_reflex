@@ -1,0 +1,227 @@
+/// Asks a model which methods are called after each other. One question for each domain: from its own methods, to those
+/// that can come next.
+namespace reflex.knowledge
+
+/// So many methods to link from, and so many of each kind to link to.
+priv const CAP: u64 = 40
+/// Unlimited, the answer about a large domain was longer than a model may write.
+priv const PER_SOURCE: u64 = 5
+priv const KINDS: [str; 4] = ["precedes", "feeds", "requires", "affects"]
+
+/// What one question is about.
+pub struct Batch { pub domain: str, pub sources: Vec<str>, pub targets: Vec<str>, pub text: str }
+
+pub struct Link { pub r#from: str, pub to: str, pub kind: reflex.research.EdgeKind, pub why: str, pub sure: f64 }
+
+priv fn line_of(g: flow_types.TypeGraph, m: reflex.research.CatalogMethod) -> str {
+    let said: str = if m.summary.is_empty() || m.summary == m.rpc_name { let l = m.description.lines(); if l.is_empty() { "" } else { l[0].clone() } } else { m.summary.clone() }
+    "${m.method_id}: ${reflex.catalog.signature(g, m)} — $said\n"
+}
+
+/// The methods of other services that take what one of `sources` gives, or give what it takes.
+priv fn across(g: flow_types.TypeGraph, pool: Vec<reflex.research.CatalogMethod>, sources: Vec<u64>, home: str) -> Vec<str> {
+    let takers: Map<str, Vec<u64>> = Map.new()
+    let givers: Map<str, Vec<u64>> = Map.new()
+    for i in 0..pool.len() {
+        for p in pool[i].params { if p.required && is_named(p.type_ref.type_id) { file_under(mut takers, p.type_ref.type_id, i) } }
+        let (res, elem) = result_types(g, pool[i])
+        for t in [res.id.clone(), elem.id.clone()] { if is_named(t) { file_under(mut givers, t, i) } }
+    }
+    let near: Vec<u64> = []
+    for i in sources {
+        let (res, elem) = result_types(g, pool[i])
+        for t in [res.id.clone(), elem.id.clone()] { for x in takers.lookup(t) ?? [] { near.push(x) } }
+        for p in pool[i].params { if p.required { for x in givers.lookup(p.type_ref.type_id) ?? [] { near.push(x) } } }
+    }
+    near.sort()
+    let out: Vec<str> = []
+    for x in near { if pool[x].r#service != home && !out.contains(pool[x].method_id) { out.push(pool[x].method_id.clone()) } }
+    out
+}
+
+/// Nothing when the domain has no method to link.
+pub fn batch_of(c: reflex.catalog.Catalog, domain_key: str) -> Option<Batch> {
+    let home: str = domain_key.split("/")[0].clone()
+    let pool = pool_of(c)
+    let sources: Vec<u64> = []
+    for crud in [false, true] { for i in 0..pool.len() { if pool[i].domain_key == domain_key && pool[i].crud == crud && sources.len() < CAP { sources.push(i) } } }
+    if sources.is_empty() { return .None }
+    let targets: Vec<str> = []
+    let beside: u64 = 0
+    for m in pool {
+        if m.domain_key == domain_key { targets.push(m.method_id.clone()) }
+        else if m.r#service == home && beside < CAP { beside += 1; targets.push(m.method_id.clone()) }
+    }
+    let far: u64 = 0
+    for id in across(c.graph, pool, sources, home) { if far < CAP { far += 1; targets.push(id.clone()) } }
+    targets.sort()
+    let text = "SOURCES (link FROM these actions of $domain_key):\n"
+    for i in sources { text.push(line_of(c.graph, pool[i])) }
+    text.push("\nCANDIDATES (link TO these only):\n")
+    for id in targets { if c.methods.get_view_str(id) is .Some(m) { text.push(line_of(c.graph, m.to_owned())) } }
+    .Some(Batch { domain: domain_key.clone(), sources: [pool[i].method_id.clone() for i in sources], targets, text })
+}
+
+priv const SYSTEM: str = "You map how the RPC actions of a Hero system call each other in real workflows. Output only the JSON asked for."
+
+priv fn question(b: Batch) -> str {
+    let out = "The kinds of link:\n- feeds: the source's result is typically used as a parameter of the target.\n- precedes: the source is typically called before the target, no data flow needed.\n"
+    out.push("- requires: the target only works while state the source establishes holds — link from = the prerequisite, to = the dependent.\n- affects: the source changes state the target reads.\n\n")
+    out.push("For each SOURCE action, which CANDIDATE actions are logical next calls in a real workflow? Give each with why (one short line) and confidence 0.0–1.0. At most $PER_SOURCE per source, the strongest; a source with no real next call gets none.\n")
+    out.push("Use only method ids from the lists; kinds are only precedes/feeds/requires/affects; skip trivial CRUD variants (list/get/list_full of the same subject are already known); never link an action to itself.\n")
+    out.push("Answer {\"links\": [{\"from\": <source id>, \"to\": <candidate id>, \"kind\": <kind>, \"why\": <one line>, \"confidence\": <0.0–1.0>}, ...]}.\n\n${b.text}")
+    out
+}
+
+/// What the answer has to look like.
+priv const SCHEMA: str = r#"{"name":"action_links","schema":{"additionalProperties":false,"properties":{"links":{"items":{"additionalProperties":false,"properties":{"confidence":{"type":"number"},"from":{"type":"string"},"kind":{"enum":["precedes","feeds","requires","affects"],"type":"string"},"to":{"type":"string"},"why":{"type":"string"}},"required":["from","to","kind","why","confidence"],"type":"object"},"type":"array"}},"required":["links"],"type":"object"}}"#
+
+priv fn values_of(v: std.json.Value) -> Option<Vec<std.json.Value>> { if v is .List { .. } { .Some([v.at_view(i)?.to_owned() for i in 0..v.len()]) } else { .None } }
+
+/// The links in an answer: as asked, as a bare list, or by their source with `target` for `to`. Nothing when there is no
+/// list of them.
+pub fn links_in(v: std.json.Value) -> Option<Vec<std.json.Value>> {
+    if v.get_view("links") is .Some(l) && values_of(l.to_owned()) is .Some(all) { return .Some(all) }
+    if values_of(v) is .Some(all) { return .Some(all) }
+    let .Object { keys, values } = v else { return .None }
+    let out: Vec<std.json.Value> = []
+    for i in 0..keys.len() {
+        for l in values_of(values[i])? {
+            let .Object { keys: names, values: said } = l else { return .None }
+            let o = std.json.object()
+            for n in 0..names.len() { if names[n] != "target" { o.push(names[n], said[n].clone()) } else if l.get_view("to") is .None { o.push("to", said[n].clone()) } }
+            if l.get_view("from") is .None { o.push("from", .Str { value: keys[i].clone() }) }
+            out.push(o.finish())
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+
+/// The confidence of a link. Models often write the number as a text.
+priv fn sure_of(v: std.json.Value) -> f64 {
+    let .Some(x) = v.get_view("confidence") else { return 0.0 }
+    if x.as_f64() is .Some(n) { return n }
+    let n: Option<f64> = try std.num.parse_f64(x.as_str() ?? "")
+    n ?? 0.0
+}
+
+/// The links that the question allows, and for each other one why not.
+pub fn allowed(all: Vec<std.json.Value>, b: Batch, least: f64) -> (Vec<Link>, Vec<str>) {
+    let out: Vec<Link> = []
+    let dropped: Vec<str> = []
+    for l in all {
+        let (.Some(a), .Some(to), .Some(kind)) = (word(l, "from"), word(l, "to"), word(l, "kind")) else { dropped.push("not a link: ${l.encode()}"); continue }
+        let sure = sure_of(l)
+        let known = false
+        for k in KINDS { if k == kind { known = true } }
+        let why = if a == to { "links an action to itself" } else if sure < least { "below the confidence floor" } else if !b.sources.contains(a) { "from is not a source" }
+            else if !b.targets.contains(to) { "to is not a candidate" } else if !known { "unknown kind" } else { "" }
+        let edge: Option<reflex.research.EdgeKind> = try std.json.decode<reflex.research.EdgeKind>(std.json.encode(kind))
+        if !why.is_empty() || edge is .None { dropped.push("$why: $a -$kind-> $to ($sure)"); continue }
+        out.push(Link { r#from: a, to, kind: edge ?? .Precedes, why: word(l, "why") ?? "", sure })
+    }
+    (out, dropped)
+}
+
+/// One question to the model: the links, and what it cost.
+priv fn ask_links(b: Batch, model: str, least: f64) -> Result<(Vec<Link>, f64), str> needs { reflex.intents.Writer, std.sys.Stdio, std.tasks.Tasks } {
+    let a = reflex.intents.Ask { name: model.clone(), step: .Links, system: SYSTEM, user: question(b), max_tokens: 16384, schema: SCHEMA, thinking: "off" }
+    let last = ""
+    for attempt in 1..4 {
+        match reflex.intents.Writer.ask(a) {
+            .Err(e) => { last = e.clone(); if !reflex.intents.passing(e) { return .Err(e) } }
+            .Ok(s) => match reflex.intents.first_json(s.text) {
+                .None => { last = "$model: output is not JSON" }
+                .Some(v) => {
+                    let .Some(all) = links_in(v) else { let t = v.encode(); return .Err("the reply has no links list: ${t[0..t.floor_char_boundary(300)]}") }
+                    let (kept, dropped) = allowed(all, b, least)
+                    if dropped.len() > 0 { std.sys.Stdio.eprintln("${reflex.NAME}: links of ${b.domain}: kept ${kept.len()} of ${kept.len() + dropped.len()} proposed links") }
+                    return .Ok((kept, s.cost_usd))
+                }
+            },
+        }
+        if attempt < 3 { let _ = try std.tasks.sleep(std.time.millis(500 * attempt.to_i64())) }
+    }
+    .Err(last)
+}
+
+/// The domains that `scope` names, or why there are none. "" is all that changed since a model looked at them.
+priv fn in_scope(r#scope: str, c: reflex.catalog.Catalog, k: Known) -> Result<Vec<str>, str> {
+    let all = reflex.catalog.sorted(c.domains)
+    let at = std.text.trim_matches(r#scope, "/")
+    let parts: Vec<str> = [p.clone() for p in at.split("/") if !p.is_empty()]
+    match parts.len() {
+        0 => .Ok([d.clone() for d in all if (k.scans.lookup(d) ?? "") != links_digest(c, d)]),
+        1 => { let some: Vec<str> = [d.clone() for d in all if d.starts_with("${parts[0]}/")]; if some.is_empty() { .Err("'${parts[0]}' is not served on this machine") } else { .Ok(some) } },
+        2 => { let d = "${parts[0]}/${parts[1]}"; if all.contains(d) { .Ok([d]) } else { .Err("'$d' is not served on this machine") } },
+        _ => .Err("scope '$at' must be '', '<service>' or '<service>/<domain>'"),
+    }
+}
+
+/// Keeps what the model said. Not over what a person said, and not what was rejected.
+priv fn keep_link(mut k: Known, c: reflex.catalog.Catalog, l: Link) -> bool {
+    let key = edge_key(l.r#from, l.kind, l.to)
+    let uses: u32 = 0
+    if k.edges.all.get_view_str(key) is .Some(old) { if old.rejected || old.evidence.contains(.Operator) { return false }; uses = old.uses }
+    let hashes: Vec<str> = []
+    for id in [l.r#from.clone(), l.to.clone()] { if c.methods.get_view_str(id) is .Some(m) { hashes.push(m.schema_hash.clone()) } }
+    let e = reflex.research.KnowledgeEdge { key: key.clone(), r#from: l.r#from.clone(), to: l.to.clone(), kind: l.kind, statement: l.why.clone(), evidence: [.Llm], probability: l.sure.to_f32(), uses, schema_hashes: hashes }
+    k.edges.all.insert(key, e)
+    true
+}
+
+/// What the model said about the domains in `todo`. One that failed is taken again the next time.
+pub struct Answers { pub report: reflex.research.LinkReport, pub todo: Vec<str>, pub failed: Vec<str>, pub links: Vec<Link> }
+
+pub fn ask_domains(k: Known, c: reflex.catalog.Catalog, args: reflex.research.LinkArgs, model: str) -> Answers needs { reflex.intents.Writer, std.sys.Stdio, std.tasks.Tasks } {
+    let out = Answers { report: reflex.research.LinkReport {}, todo: [], failed: [], links: [] }
+    let todo: Vec<str> = []
+    match in_scope(args.r#scope, c, k) { .Ok(d) => { todo = d.clone() }, .Err(e) => { out.report.note = e.clone(); return out } }
+    let total = todo.len()
+    if args.max_batches > 0 { todo.truncate(std.num.min(args.max_batches.to_u64(), total)) }
+    let least: f64 = if args.min_confidence <= 0.0 { 0.5 } else { args.min_confidence.to_f64() }
+    let error = ""
+    for d in todo {
+        let .Some(b) = batch_of(c, d) else { continue }
+        match ask_links(b, model, least) {
+            .Ok((some, cost)) => { out.report.batches += 1; out.report.cost_usd += cost; for l in some { out.links.push(l.clone()) } },
+            .Err(e) => { std.sys.Stdio.eprintln("${reflex.NAME}: links of $d: $e"); out.failed.push(d.clone()); error = e.clone() },
+        }
+    }
+    if out.report.batches == 0 && !error.is_empty() { out.report = reflex.research.LinkReport { note: "model: $error", remaining: total.to_i64() }; return out }
+    out.report.scanned = (todo.len() - out.failed.len()).to_i64()
+    out.report.remaining = total.to_i64() - out.report.scanned
+    out.report.proposed = out.links.len().to_i64()
+    out.todo = todo
+    out
+}
+
+pub fn keep_answers(mut k: Known, c: reflex.catalog.Catalog, mut a: Answers) {
+    for d in a.todo { if !a.failed.contains(d) { k.scans.insert(d.clone(), links_digest(c, d)) } }
+    for l in a.links { if keep_link(mut k, c, l) { a.report.kept += 1 } }
+}
+
+pub fn links(args: reflex.research.LinkArgs, overlays: Vec<reflex.research.PolicyOverlay>) -> reflex.research.LinkReport
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.intents.Desk, reflex.intents.Writer }
+{
+    let model = reflex.setting("HERO_FLOW_LINKS_MODEL")
+    take_turn()
+    let now = sync_now(overlays)
+    reflex.intents.Desk.end_knowing()
+    match now {
+        .Err(e) => reflex.research.LinkReport { note: e.clone() },
+        .Ok(r) => {
+            // The model can take minutes: the knowledge is free meanwhile, and read again after it.
+            let a = ask_domains(r.known, r.catalog, args, model)
+            if a.todo.is_empty() { return a.report }
+            take_turn()
+            let k = load_known()
+            keep_answers(mut k, r.catalog, mut a)
+            save_known(k)
+            reflex.intents.Desk.end_knowing()
+            a.report
+        }
+    }
+}

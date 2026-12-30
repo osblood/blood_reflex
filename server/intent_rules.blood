@@ -1,0 +1,122 @@
+/// What must hold for an `intent.otoml`, and what is only better. An error stops it from being used.
+namespace reflex.intents
+
+/// So many sentences a scope has: at least, best, at most.
+pub struct Counts3 { pub least: u64, pub target: u64, pub most: u64 }
+pub const WIDE: Counts3 = Counts3 { least: 3, target: 20, most: 30 }
+pub const METHOD: Counts3 = Counts3 { least: 2, target: 5, most: 10 }
+pub const SHORTEST: u64 = 8
+pub const LONGEST: u64 = 140
+
+pub fn count_chars(s: str) -> u64 { let n: u64 = 0; for _ in s.chars() { n += 1 }; n }
+
+pub fn is_blank_char(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+
+/// A letter or a digit. Beyond ASCII all counts that is no sign or space.
+pub fn is_letter_char(c: u32) -> bool {
+    if c < 128 { return std.text.is_ascii_alnum(c.to_u8()) }
+    if c < 0xC0 { return c == 0xAA || c == 0xB5 || c == 0xBA || c == 0xB2 || c == 0xB3 || c == 0xB9 || (c >= 0xBC && c <= 0xBE) }
+    !(c == 0xD7 || c == 0xF7 || (c >= 0x2000 && c <= 0x206F) || (c >= 0x20A0 && c <= 0x20CF) || (c >= 0x2190 && c <= 0x2BFF) || (c >= 0x2E00 && c <= 0x2E7F) || (c >= 0x3000 && c <= 0x3004) || (c >= 0x3008 && c <= 0x3020)
+        || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xFE00 && c <= 0xFE6F) || c == 0xFEFF || (c >= 0x1F000 && c <= 0x1FAFF))
+}
+
+/// Only letters, digits and single spaces, small: two sentences that are the same so are the same.
+pub fn plain_words(s: str) -> str {
+    let out = ""
+    let space = false
+    for c in std.text.lower(s).chars() {
+        if is_letter_char(c) { out.push(std.text.from_scalar(c)); space = false }
+        else if is_blank_char(c) && !space && !out.is_empty() { out.push(" "); space = true }
+    }
+    std.text.trim(out)
+}
+
+pub fn one_line(s: str) -> str { std.text.join(reflex.oschema.pieces(std.text.replace(s, "\r", " ")), " ") }
+
+/// The first sentence, at most `most` characters of it: whole words.
+pub fn first_sentence(text: str, most: u64) -> str {
+    let t = one_line(text)
+    let end = t.len()
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if (c == '.' || c == '!' || c == '?') && (i + 1 == t.len() || t.byte(i + 1) == ' ') { end = i + 1; break }
+    }
+    while end > 0 && t.byte(end - 1) == '.' { end -= 1 }
+    let s = std.text.trim(t[0..end])
+    if count_chars(s) <= most { return s }
+    let out = ""
+    for w in s.split(" ") {
+        if count_chars(out) + count_chars(w) + 1 > most { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+priv fn check_purposes(xs: Vec<str>, c: Counts3, file: str, where: str, mut out: Vec<Issue>) {
+    let n = xs.len()
+    if n < c.least { out.push(issue(true, file, where, "$n purposes, need at least ${c.least} (target ${c.target})")) }
+    else if n > c.most { out.push(issue(true, file, where, "$n purposes, at most ${c.most} allowed (target ${c.target})")) }
+    else if n < c.target { out.push(issue(false, file, where, "$n purposes, the target is ${c.target}")) }
+    let seen: Map<str, str> = Map.new()
+    for p in xs {
+        let k = plain_words(p)
+        if seen.lookup(k) is .Some(first) { out.push(issue(true, file, where, "duplicate purpose '$p' (same as '$first')")) } else { seen.insert(k, p.clone()) }
+    }
+}
+
+priv fn check_head(x: Intent, level: str, module: str, file: str, where: str, mut out: Vec<Issue>) {
+    if x.format != FORMAT { out.push(issue(true, file, where, "format '${x.format}' is not understood by this reader (expected '$FORMAT')")) }
+    if x.level != level { out.push(issue(true, file, where, "'level' is '${x.level}', expected '$level'")) }
+    if !module.is_empty() && x.module != module { out.push(issue(true, file, where, "'module' is '${x.module}', expected '$module'")) }
+}
+
+/// `methods`: all of the domain, by the schema.
+pub fn validate_domain(x: Intent, folder: str, module: str, methods: Vec<str>, file: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let where = "${x.module}.${x.domain}"
+    check_head(x, "domain", module, file, where, mut out)
+    if x.domain != folder { out.push(issue(true, file, where, "'domain' is '${x.domain}', expected '$folder'")) }
+    check_purposes(x.purposes, WIDE, file, where, mut out)
+    let known: Set<str> = Set.new()
+    for m in methods { let _ = known.insert(m.clone()) }
+    let seen: Set<str> = Set.new()
+    for m in x.methods {
+        let here = "$where.${m.name}"
+        if !seen.insert(m.name.clone()) { out.push(issue(true, file, here, "method '${m.name}' has more than one [[method]] block")) }
+        if !known.contains(m.name) { out.push(issue(true, file, here, "method '${m.name}' is not in domain '$folder'")) }
+        check_purposes(m.purposes, METHOD, file, here, mut out)
+    }
+    let missing: Vec<str> = [m.clone() for m in known.items_view() if !seen.contains(m)]
+    missing.sort_by() { a, b => std.text.cmp(a, b) }
+    if !missing.is_empty() { out.push(issue(false, file, where, "incomplete: ${missing.len()} method(s) of the spec have no [[method]] block: ${std.text.join(missing, ", ")}")) }
+    out
+}
+
+pub fn validate_module(x: Intent, module: str, file: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    check_head(x, "module", module, file, x.module, mut out)
+    check_purposes(x.purposes, WIDE, file, x.module, mut out)
+    out
+}
+
+priv fn lint_one(purposes: Vec<str>, not_for: Vec<NotFor>, wire: str, names: Set<str>, file: str, where: str, mut out: Vec<Issue>) {
+    for p in purposes {
+        let n = count_chars(p)
+        if n < SHORTEST || n > LONGEST { out.push(issue(false, file, where, "purpose is $n characters, want $SHORTEST-$LONGEST: '$p'")) }
+        if p.contains("\n") { out.push(issue(false, file, where, "purpose spans several lines: '$p'")) }
+        if std.text.trim_end(p).ends_with(".") { out.push(issue(false, file, where, "purpose ends with a period: '$p'")) }
+        if !wire.is_empty() && std.text.lower(p).contains(std.text.lower(wire)) { out.push(issue(false, file, where, "purpose echoes the wire name '$wire': '$p'")) }
+    }
+    if names.len() == 0 { return }
+    for n in not_for { if !n.see.is_empty() && !names.contains(n.see) { out.push(issue(false, file, where, "not_for.see '${n.see}' resolves to no known module, domain or method")) } }
+}
+
+/// `names`: all that a `see` may point at.
+pub fn lint(x: Intent, file: str, names: Set<str>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let where = if x.level == "module" { x.module.clone() } else { "${x.module}.${x.domain}" }
+    lint_one(x.purposes, x.not_for, "", names, file, where, mut out)
+    for m in x.methods { lint_one(m.purposes, m.not_for, m.name, names, file, "$where.${m.name}", mut out) }
+    out
+}

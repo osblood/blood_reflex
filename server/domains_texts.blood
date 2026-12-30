@@ -1,0 +1,154 @@
+/// Which domains of services there are, and the sentences each is found by. They stand beside the schemas in the
+/// checkouts; of a service that is not checked out, hero_router knows them.
+namespace reflex.domains
+
+@derive(std.Eq)
+pub struct Domain {
+    pub r#service: str,
+    pub domain: str,
+    pub summary: str,
+    pub texts: Vec<str>,
+}
+
+priv const SENTENCES: str = "sentences.otoml"
+/// Folders with nothing that somebody wrote.
+priv const SKIP: [str; 6] = ["target", "node_modules", "dist", "build", "tests", "docs"]
+priv const DEEPEST: u64 = 8
+
+/// A name of the wire as words.
+priv fn spoken(name: str) -> str { name.replace("hero_", "").replace("_", " ") }
+
+priv fn add_text(mut texts: Vec<str>, t: str) {
+    let t = std.text.trim(t)
+    if !t.is_empty() { texts.push(t) }
+}
+
+priv fn look_in(folder: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        match e.kind {
+            .Dir => {
+                let skip = e.name.starts_with(".")
+                for s in SKIP { if s == e.name { skip = true } }
+                if !skip && depth < DEEPEST { look_in("$folder/${e.name}", depth + 1, mut out) }
+            }
+            _ => if e.name == reflex.intents.FILE { out.push("$folder/${e.name}") },
+        }
+    }
+}
+
+/// A path as its parts are compared: `a/b` comes before `a-b`.
+priv fn part_order(a: str, b: str) -> std.Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let (x, y) = (a.byte(i), b.byte(i))
+        if x == y { continue }
+        return if x == '/' { .Less } else if y == '/' { .Greater } else { x.cmp(y) }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Every `intent.otoml` in the checkouts.
+pub fn intent_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    look_in(root, 1, mut out)
+    out.sort_by() { a, b => part_order(a, b) }
+    out
+}
+
+priv fn beside(file: str) -> str { "${file[0..file.len() - reflex.intents.FILE.len()]}$SENTENCES" }
+
+priv fn number_bytes(n: u64, many: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = n
+    for _ in 0..many { out.push((left & 255).to_u8()); left = left >> 8 }
+    out
+}
+
+/// Another one when a file is new, gone or changed.
+pub fn fingerprint(files: Vec<str>) -> str needs { std.sys.Fs } {
+    let h = std.crypto.Sha256.new()
+    for f in files {
+        for p in [f.clone(), beside(f)] {
+            let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+            if st is .Some(s) {
+                h.update(std.bytes.of_str(p))
+                h.update(number_bytes(s.len, 8))
+                h.update(number_bytes(s.modified.ns.to_u64(), 16))
+            }
+        }
+    }
+    reflex.intents.hex_of(mut h)
+}
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text
+}
+
+/// The domains of the checkouts, and what could not be read: such a file loses its own texts only.
+pub fn read_files(files: Vec<str>) -> (Vec<Domain>, Vec<str>) needs { std.sys.Fs } {
+    let all: Vec<Domain> = []
+    let at: Map<str, u64> = Map.new()
+    let problems: Vec<str> = []
+    for f in files {
+        let .Some(text) = text_of(f) else { continue }
+        // The file of a module has the same name, and names no domain.
+        let d = reflex.intents.parse_domain(text) catch {
+            reflex.intents.Trouble { text: why } => {
+                let module: Option<reflex.intents.Intent> = try reflex.intents.parse_module(text)
+                if module is .None { problems.push("$f: $why") }
+                continue
+            }
+        }
+        if d.domain.is_empty() { continue }
+        let key = "${d.module}\n${d.domain}"
+        if !at.contains(key) {
+            at.insert(key.clone(), all.len())
+            all.push(Domain { r#service: d.module.clone(), domain: d.domain.clone(), summary: d.summary.clone(), texts: [spoken("${d.module} ${d.domain}")] })
+        }
+        let texts: Vec<str> = []
+        add_text(mut texts, d.summary)
+        for p in d.purposes { add_text(mut texts, p) }
+        for m in d.methods {
+            add_text(mut texts, m.summary)
+            add_text(mut texts, spoken(m.name))
+            for p in m.purposes { add_text(mut texts, p) }
+        }
+        if text_of(beside(f)) is .Some(said) {
+            let more: Vec<str> = try { reflex.intents.texts_at(reflex.intents.otoml(said)?, "sentences")? } catch {
+                reflex.intents.Trouble { text: why } => { problems.push("${beside(f)}: $why"); [] }
+            }
+            for p in more { add_text(mut texts, p) }
+        }
+        let i = at.lookup(key) ?? 0
+        for t in texts { all[i].texts.push(t.clone()) }
+    }
+    all.sort_by() { a, b => match std.text.cmp(a.r#service, b.r#service) { .Equal => std.text.cmp(a.domain, b.domain), o => o } }
+    (all, problems)
+}
+
+/// The domains that hero_router knows and `have` does not.
+pub fn read_router(have: Vec<Domain>) -> Vec<Domain> needs { reflex.router_modules.CatalogCalls } fails { rpcbin.Fault } {
+    let known: Set<str> = Set.new()
+    for d in have { known.insert("${d.r#service}\n${d.domain}") }
+    let modules = reflex.router_modules.CatalogCalls.catalog_modules() catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text: "hero_router catalog_modules: RPC error $code: $text", data } }
+    let out: Vec<Domain> = []
+    for m in modules {
+        for b in m.domains {
+            if known.contains("${m.module}\n${b.domain}") { continue }
+            let d = Domain { r#service: m.module.clone(), domain: b.domain.clone(), summary: b.summary.clone(), texts: [spoken("${m.module} ${b.domain}")] }
+            add_text(mut d.texts, b.summary)
+            // Without its details the domain still counts, by its summary.
+            let more: Option<reflex.router_modules.DomainIntentInfo> = try reflex.router_modules.CatalogCalls.catalog_module_domain(reflex.router_modules.IntentDomainArgs { module: m.module.clone(), domain: b.domain.clone() })
+            if more is .Some(i) {
+                for p in i.purposes { add_text(mut d.texts, p) }
+                for x in i.methods {
+                    add_text(mut d.texts, x.summary)
+                    add_text(mut d.texts, spoken(x.method))
+                    for p in x.purposes { add_text(mut d.texts, p) }
+                }
+            }
+            out.push(d)
+        }
+    }
+    out
+}

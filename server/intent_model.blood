@@ -1,0 +1,168 @@
+/// Asks a model, as a step of the active AI profile or by its name, and moves on to the next one when it does not answer.
+namespace reflex.intents
+
+/// One question. `name`: what to ask for; "" is `step`, and the name of a step is that step.
+pub struct Ask {
+    pub name: str = "",
+    pub step: reflex.ai_profile.AiStepName,
+    pub system: str = "",
+    pub user: str = "",
+    pub temperature: f64 = 0.0,
+    pub max_tokens: u32 = 0,
+    /// The JSON of `{"name", "schema"}`. "" with `json`: any JSON.
+    pub schema: str = "",
+    pub json: bool = false,
+    pub thinking: str = "",
+    pub body: str = "",
+    pub timeout_s: u32 = 0,
+}
+
+pub struct Said {
+    pub text: str = "",
+    pub input_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
+    pub cost_usd: f64 = 0.0,
+    pub finish_reason: str = "",
+}
+
+/// The models of hero_router. A test makes up its own.
+pub shareable service Writer {
+    fn ask(a: Ask) -> Result<Said, str>
+    /// Vectors of length 1, one for each text.
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str>
+}
+
+pub fn step_text(s: reflex.ai_profile.AiStepName) -> str { let w = std.json.encode(s); w[1..w.len() - 1].clone() }
+
+priv fn step_named(name: str) -> Option<reflex.ai_profile.AiStepName> {
+    let found: Option<reflex.ai_profile.AiStepName> = try std.json.decode<reflex.ai_profile.AiStepName>(std.json.encode(name))
+    found
+}
+
+/// The names to ask for, in order. A stronger step first asks for the models that the draft does not start with.
+priv fn names_of(step: reflex.ai_profile.AiStepName) -> Vec<str> needs { std.sys.Fs, std.sys.Net, reflex.Folders, reflex.Router } {
+    let s = reflex.ai_profile.resolve("", step) catch { reflex.ai_profile.Trouble { .. } => return [] }
+    if step != .Escalate && step != .EscalateLast { return s.models }
+    let models: Vec<str> = if s.routes.is_empty() { s.models.clone() } else { [r.route.clone() for r in s.routes] }
+    let draft: Option<reflex.ai_profile.AiStepResolved> = try reflex.ai_profile.resolve("", .Draft)
+    let head: str = match draft { .Some(d) => if !d.routes.is_empty() { d.routes[0].route.clone() } else if !d.models.is_empty() { d.models[0].clone() } else { "" }, .None => "" }
+    others_first(models, head)
+}
+
+priv fn others_first(models: Vec<str>, head: str) -> Vec<str> {
+    let out: Vec<str> = [m.clone() for m in models if m != head]
+    for m in models { if m == head { out.push(m.clone()) } }
+    out
+}
+
+/// Whether hero_router has this name. Nothing when it does not say.
+priv fn known(name: str) -> Option<bool> needs { reflex.aimodels.AimodelsCalls } {
+    let aliases: Option<Vec<reflex.aimodels.AiAlias>> = try reflex.aimodels.AimodelsCalls.ai_alias_list_full()
+    for a in aliases? { if a.name == name { return .Some(true) } }
+    let models: Option<Vec<reflex.aimodels.AiModel>> = try reflex.aimodels.AimodelsCalls.ai_model_list_full()
+    for m in models? { if m.name == name { return .Some(true) } }
+    .Some(false)
+}
+
+priv fn message(role: str, text: str) -> reflex.intent_models.AiChatMessage { reflex.intent_models.AiChatMessage { role: role.clone(), content: text.clone(), tool_call_id: "" } }
+
+/// One call to one name.
+priv fn chat(name: str, a: Ask) -> Result<Said, str> needs { std.sys.Net, std.sys.Clock, reflex.Router, reflex.Memory } {
+    reflex.Memory.keep_request("chat", name, "", "[system]\n${a.system}\n\n[user]\n${a.user}", std.sys.Clock.wall().ns / 1000000)
+    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router aimodels: $text") }
+    let req = reflex.intent_models.AiChatArgs {
+        name: name.clone(), messages: [message("system", a.system), message("user", a.user)], max_tokens: a.max_tokens, temperature: a.temperature,
+        json: a.json && a.schema.is_empty(), thinking: a.thinking.clone(), body: a.body.clone(), timeout_s: a.timeout_s, schema: a.schema.clone(),
+    }
+    let said: Result<reflex.intent_models.AiChatResult, rpcbin.Fault> = try { provide { reflex.intent_models.AimodelsCalls.Remote(peer) } { reflex.intent_models.AimodelsCalls.ai_chat(req)? } }
+    let why: str = match said { .Err(e) => "hero_router ai_chat `$name`: RPC error ${e.code}: ${e.text}", .Ok(r) => if r.call.model.is_empty() { no_model(name, r.call) } else { "" } }
+    if !why.is_empty() && provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { known(name) } == .Some(false) {
+        why.push(" (hero_router has no role, alias or model called `$name`: add it in hero_router's aimodels)")
+    }
+    reflex.close_at(peer)
+    if !why.is_empty() { return .Err(why) }
+    let .Ok(r) = said else { return .Err(why) }
+    .Ok(Said { text: r.text.clone(), input_tokens: r.call.input_tokens.to_u64(), output_tokens: r.call.output_tokens.to_u64(), cost_usd: r.call.cost_usd, finish_reason: r.finish_reason.clone() })
+}
+
+priv fn no_model(name: str, c: reflex.intent_models.AiCallRecord) -> str {
+    let tried: Vec<str> = ["${a.model}: ${a.error}" for a in c.attempts]
+    "no model answered `$name`: ${if c.error.is_empty() { "no model answered" } else { c.error }} [${std.text.join(tried, "; ")}]"
+}
+
+/// To length 1, so that a product is the cosine. A vector of zeros stays.
+pub fn unit(v: Vec<f64>) -> Vec<f32> {
+    let xs: Vec<f32> = [x.to_f32() for x in v]
+    let sum: f32 = 0.0
+    for x in xs { sum += x * x }
+    let n = std.f32.sqrt(sum)
+    if n > 0.0 { [x / n for x in xs] } else { xs }
+}
+
+pub layer Writer.Live: Writer needs { std.sys.Fs, std.sys.Net, std.sys.Clock, reflex.Router, reflex.Folders, reflex.Memory } {
+    fn ask(a: Ask) -> Result<Said, str> {
+        let step: Option<reflex.ai_profile.AiStepName> = if a.name.is_empty() { .Some(a.step) } else { step_named(a.name) }
+        let names: Vec<str> = match step { .Some(s) => names_of(s), .None => [a.name.clone()] }
+        let errors: Vec<str> = []
+        for n in names {
+            match chat(n, a) { .Ok(s) => return .Ok(s), .Err(e) => errors.push("$n: $e") }
+        }
+        let shown: str = if a.name.is_empty() { "${step_text(a.step)} (profile ${reflex.ai_profile.active()})" } else { a.name.clone() }
+        .Err(if errors.is_empty() { "`$shown` has no model to call" } else { "no model of `$shown` answered: ${std.text.join(errors, "; ")}" })
+    }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str> {
+        let out: Vec<Vec<f32>> = []
+        let at: u64 = 0
+        while at < texts.len() {
+            let end = std.num.min(at + 256, texts.len())
+            let some = reflex.embed(texts[at..end].to_vec()) catch { rpcbin.Fault { code, text, .. } => return .Err("hero_router ai_embed `embed`: RPC error $code: $text") }
+            for v in some { out.push(unit(v)) }
+            at = end
+        }
+        .Ok(out)
+    }
+}
+
+/// The first whole JSON value in an answer: models put fences around it, and words after it.
+pub fn first_json(text: str) -> Option<std.json.Value> {
+    let t = std.text.trim(text)
+    if t.starts_with("```json") { t = t[7..].clone() } else if t.starts_with("```") { t = t[3..].clone() }
+    if t.ends_with("```") { t = t[..t.len() - 3].clone() }
+    t = std.text.trim(t)
+    let start = std.num.min(t.find("{") ?? t.len(), t.find("[") ?? t.len())
+    if start == t.len() { let v: Option<std.json.Value> = try std.json.Value.parse(t); return v }
+    let v: Option<std.json.Value> = try std.json.Value.parse(t[start..json_end(t, start)].clone())
+    v
+}
+
+/// Where the value that starts at `from` ends.
+priv fn json_end(t: str, from: u64) -> u64 {
+    let depth: u64 = 0
+    let quoted = false
+    let i = from
+    while i < t.len() {
+        let c = t.byte(i)
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true }
+        else if c == '{' || c == '[' { depth += 1 }
+        else if c == '}' || c == ']' { depth -= 1; if depth == 0 { return i + 1 } }
+        i += 1
+    }
+    t.len()
+}
+
+/// Whether the same question is worth another try: the answer was no JSON, or the model failed for now.
+pub fn passing(e: str) -> bool {
+    if e.contains("output is not JSON") || e.contains("decode failed") { return true }
+    let parts = e.split("HTTP ")
+    for i in 1..parts.len() {
+        let n: u64 = 0
+        while n < parts[i].len() && parts[i].byte(n) >= '0' && parts[i].byte(n) <= '9' { n += 1 }
+        if n != 3 { continue }
+        let status = std.num.parse_u64(parts[i][0..3].clone()) ?? 0
+        return status == 408 || status == 429 || (status >= 500 && status < 600)
+    }
+    let small = std.text.lower(e)
+    small.contains("timed out") || small.contains("timeout")
+}

@@ -1,0 +1,273 @@
+/// The generator over a made-up checkout and a made-up model, as the tests of the Rust service have it.
+namespace reflex.intents
+
+priv const MANIFEST: str = "name = \"demo\"\ndisplay = \"Demo\"\ndescription = \"demo repo\"\nstatus = \"ok\"\n\n[[services]]\nname = \"demo_server\"\npath = \"crates/demo_server\"\ndescription = \"Demo task service. Holds tasks and notes.\"\npurpose = [\"rpc\"]\n\n[[services.sockets]]\nname = \"rpc\"\nprotocol = [\"openrpc\"]\n"
+priv const TASKS: str = "# Task [rootobject]\nTask = {\n  title: str\n}\n\nservice TaskService {\n  version: \"0.1.0\"\n  description: \"Keep a list of tasks.\"\n  task_add(title: str) -> str  # Create a task\n}\n"
+priv const NOTES: str = "service NoteService {\n  version: \"0.1.0\"\n  description: \"Short notes.\"\n  note_add(text: str) -> str  # Store a note\n  note_count() -> u32  # How many notes\n}\n"
+priv const ROOT: str = "/code/demo/crates/demo_server/oschema"
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn put_demo() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("/code/demo/hero_repo.toml", MANIFEST)?
+    put("/code/demo/crates/demo_server/src/lib.rs", "herolib_macros::openrpc_api!(spec = \"oschema\");\n")?
+    put("$ROOT/tasks/tasks.oschema", TASKS)?
+    put("$ROOT/notes/notes.oschema", NOTES)?
+}
+
+priv fn demo() -> reflex.intent_gen.IntentScope { reflex.intent_gen.IntentScope { repos: ["demo"] } }
+
+/// How the made-up model answers.
+priv struct Manner {
+    /// So many sentences for each method in the first answer.
+    many: u64 = 5,
+    /// Gives no other sentences for those that were rejected.
+    stubborn: bool = false,
+    blind: bool = false,
+}
+
+priv const STARTS: Vec<str> = ["please", "why", "show", "can", "my", "reboot", "where", "how", "is", "give", "tell", "stop", "fetch", "drop", "what", "help", "check", "after", "our", "urgent"]
+
+/// Sentences that pass every check on words.
+priv fn good(name: str, n: u64) -> str {
+    let tag = std.text.replace(name, "_", "x")
+    said(["${STARTS[i]} alpha$i$tag beta$i$tag demo gamma$tag" for i in 0..n])
+}
+
+priv fn methods_asked(text: str) -> Vec<str> {
+    let from: Option<u64> = try text.find("=== EVERY METHOD OF THIS DOMAIN ===")
+    let out: Vec<str> = []
+    for l in text[from ?? text.len()..].lines() { if !l.starts_with("- ") || !l.contains("(") { continue }; let parts = l.split("("); let n = parts[0][2..].clone(); if !n.contains(" ") { out.push(n) } }
+    out
+}
+
+priv layer Writer.Scripted(m: Manner, heard: std.sync.Mutex<Vec<str>>): Writer {
+    fn ask(a: Ask) -> Result<Said, str> {
+        let n = heard.with { mut h => h.push(a.user.clone()); h.len() }
+        let text: str = if a.user.contains("=== EVERY METHOD OF THIS DOMAIN ===") {
+            "{\"domain\":${good("domain", 20)},\"methods\":{${std.text.join(["${std.json.encode(x)}:${good(x, m.many)}" for x in methods_asked(a.user)], ",")}}}"
+        } else if a.user.contains("Write 20 phrases for the whole MODULE") { "{\"module\":${good("module", 20)}}" }
+        else if m.stubborn { "{\"replacements\":[]}" }
+        else {
+            let count = a.user.split("\". Reason: ").len() - 1
+            "{\"replacements\":[${std.text.join(["{\"scope\":\"\",\"text\":\"fresh${n}x$i delta${n}x$i demo epsilon${n}x$i\"}" for i in 0..count], ",")}]}"
+        }
+        .Ok(Said { text, input_tokens: 10, output_tokens: 20, cost_usd: 0.001 })
+    }
+    /// A direction of its own for each sentence, and one for what it is about.
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str> {
+        if m.blind { return .Err("no embedder here") }
+        let out: Vec<Vec<f32>> = []
+        for t in texts {
+            let parts = t.split("gamma")
+            let (own, about) = (numbers_of(t), numbers_of(parts[parts.len() - 1]))
+            out.push(unit([if i < 32 { own[i] } else { about[i - 32] * 0.8 } for i in 0..64u64]))
+        }
+        .Ok(out)
+    }
+}
+
+priv fn numbers_of(t: str) -> Vec<f64> {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(t))
+    let d = h.finish()
+    let out: Vec<f64> = []
+    for i in 0..32u64 { out.push(d[i].to_f64() / 255.0 - 0.5) }
+    out
+}
+
+/// Runs, and gives the result with all that was asked.
+priv fn run_with(m: Manner, o: Options) -> (RunResult, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk, Report } fails { Trouble } {
+    let none: Vec<str> = []
+    let heard = std.sync.Mutex.new(none)
+    let r = run_heard(m, o, heard)
+    let all = std.sync.Mutex.into_inner(move heard)
+    (r?, all)
+}
+
+priv fn run_heard(m: Manner, o: Options, heard: std.sync.Mutex<Vec<str>>) -> Result<RunResult, Trouble> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk, Report } {
+    provide { Writer.Scripted(m, heard), Records.Nowhere, Shelf.New } { try run_all(demo(), o) }
+}
+
+priv fn quiet() -> Options { Options { embed: false } }
+priv fn states() -> Vec<str> needs { std.sys.Fs, Desk } fails { Trouble } { let w = walk_scope(demo())?; let out: Vec<str> = [d.state.clone() for d in w[0].domains]; out.push(w[0].state()); out }
+
+test "every planned file is written, and nothing is left to do" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet } {
+        put_demo()?
+        let before = walk_scope(demo())?
+        assert before[0].module == "demo"
+        assert plan(before[0], quiet()) == Plan { domains: ["notes", "tasks"], module: true, why: "missing" }
+        let (r, asked) = run_with(Manner {}, quiet())?
+        assert r.written
+        // The sentences do not name their subject, so each file is asked again three times.
+        assert r.total.calls == 12
+        assert states()? == ["fresh", "fresh", "fresh"]
+        let c = check_of(walk_scope(demo())?)
+        assert c.errors == 0
+        for d in walk_scope(demo())?[0].domains {
+            let .Some(x) = d.intent else { assert false; return }
+            assert x.purposes.len() == 20
+            for m in x.methods { assert m.purposes.len() == 5 }
+        }
+        let tasks: Vec<str> = [a.clone() for a in asked if a.contains("Domain: tasks")]
+        assert tasks[0].contains("##### FILE: tasks/tasks.oschema\n$TASKS")
+        assert tasks[0].contains("- task_get(sid: str) -> Task: Load a single `Task` by SmartID.")
+        assert tasks[0].contains("- notes: Short notes.")
+        let (again, _) = run_with(Manner {}, quiet())?
+        assert again.nothing_to_do
+    }
+}
+
+test "a changed schema, and what a person wrote stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet } {
+        put_demo()?
+        let _ = run_with(Manner {}, quiet())?
+        let path = "$ROOT/notes/intent.otoml"
+        let x = parse_domain(std.sys.Fs.read_text(path)?)?
+        x.keywords = ["memo"]
+        x.methods[0].not_for = [NotFor { text: "add a task", see: "demo.tasks.task_add" }]
+        put(path, render(x))?
+        put("$ROOT/notes/notes.oschema", std.text.replace(NOTES, "Short", "Brief"))?
+        assert states()? == ["changed", "fresh", "changed"]
+        assert plan(walk_scope(demo())?[0], quiet()).domains == ["notes"]
+        let _ = run_with(Manner {}, quiet())?
+        let back = parse_domain(std.sys.Fs.read_text(path)?)?
+        assert back.keywords == ["memo"]
+        assert back.methods[0].not_for[0].see == "demo.tasks.task_add"
+        assert back.summary == "Brief notes."
+        // One without a method is incomplete, and forced or narrowed plans are what they say.
+        back.methods = back.methods[0..1].to_vec()
+        put(path, render(back))?
+        let w = walk_scope(demo())?
+        assert w[0].domains[0].state == "incomplete"
+        assert status_text(w).contains("incomplete")
+        assert plan(w[0], Options { force: true }).domains == ["notes", "tasks"]
+        assert !plan(w[0], Options { force: true, narrow: true }).module
+    }
+}
+
+test "short answers are repaired" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet } {
+        put_demo()?
+        let (r, _) = run_with(Manner { many: 3 }, quiet())?
+        assert r.written
+        assert r.total.repairs >= 2
+        let x = parse_domain(std.sys.Fs.read_text("$ROOT/notes/intent.otoml")?)?
+        for m in x.methods { assert m.purposes.len() == 5 }
+    }
+}
+
+test "what a model cannot fill is topped up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet } {
+        put_demo()?
+        let (r, _) = run_with(Manner { many: 1, stubborn: true }, quiet())?
+        assert r.written
+        assert r.total.escalations == 2
+        assert states()? == ["fresh", "fresh", "fresh"]
+        for m in parse_domain(std.sys.Fs.read_text("$ROOT/notes/intent.otoml")?)?.methods { assert m.purposes.len() >= METHOD.least }
+    }
+}
+
+test "vectors are used, or left out when there are none" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet } {
+        put_demo()?
+        let (r, _) = run_with(Manner {}, Options {})?
+        assert r.written
+        assert r.total.embed_calls >= 3
+        assert r.total.rank_checked > 0
+        let (blind, _) = run_with(Manner { blind: true }, Options { force: true })?
+        assert blind.written
+        assert blind.total.rank_checked == 0
+        let (all, _) = run_with(Manner {}, Options { reset: true })?
+        assert all.written
+        assert all.total.rank_checked > r.total.rank_checked
+    }
+}
+
+test "a new file keeps what a person wrote" {
+    let calls: Vec<reflex.oschema.Call> = [reflex.oschema.Call { name: "job_get", about: "Load a single `Job` by SmartID. More text." }, reflex.oschema.Call { name: "service_restart" }]
+    let old = Intent { module: "hero_proc", domain: "jobs", keywords: ["job", "cron"], not_for: [NotFor { text: "search old logs", see: "hero_proc.logs" }], methods: [MethodIntent { name: "service_restart", not_for: [NotFor { text: "x", see: "y" }] }, MethodIntent { name: "gone_method" }] }
+    let methods: Map<str, Vec<str>> = Map.new()
+    methods.insert("service_restart", numbered("sr", 5))
+    let x = merge_domain("hero_proc", "jobs", "Define and\n  run jobs.", calls, .Some(old), numbered("dom", 20), methods, "sha256:new")
+    assert x.summary == "Define and run jobs."
+    assert x.keywords == ["job", "cron"]
+    assert x.not_for[0].see == "hero_proc.logs"
+    assert x.methods.len() == 2
+    assert x.methods[0].summary == "Load a single `Job` by SmartID"
+    assert x.methods[1].summary == ""
+    assert x.methods[1].not_for[0].see == "y"
+    assert x.methods[1].purposes == numbered("sr", 5)
+    assert parse_domain(render(x))?.methods[1].purposes == numbered("sr", 5)
+    assert method_summary(reflex.oschema.Call { name: "log_insert", about: "write one entry; returns its id" }) == "Write one entry"
+    assert method_summary(reflex.oschema.Call { name: "x", about: "all sources — cached for 5s" }) == "All sources"
+}
+
+test "a new file for a module" {
+    let old = Intent { description: "Hand-written paragraph.", keywords: ["process"], not_for: [NotFor { text: "build a service", see: "lab" }] }
+    let m = merge_module("hero_proc", "Process supervisor. Runs jobs and keeps logs.", .Some(old), numbered("m", 20), "sha256:mod")
+    assert m.summary == "Process supervisor"
+    assert m.description == "Hand-written paragraph."
+    assert m.keywords == ["process"]
+    assert parse_module(render(m))?.not_for[0].see == "lab"
+    assert merge_module("x", "One. Two.", .None, [], "").description == "One. Two."
+    assert merge_module("x", "Only one sentence.", .None, [], "").description == ""
+}
+
+test "texts in TOML need few escapes" {
+    for (s, want) in [("plain", "\"plain\""), ("say \"hi\"", "'say \"hi\"'"), ("it's \"so\"", "\"\"\"it's \"so\"\"\"\""), ("a\\b", "'a\\b'"), ("two\nlines", "\"\"\"\ntwo\nlines\"\"\""), ("bell\u{7}", "\"bell\\u0007\"")] { assert toml_text(s) == want }
+}
+
+/// All sentences as they were asked, over rows in memory.
+priv fn synced(m: Manner, heard: std.sync.Mutex<Vec<str>>) -> Synced needs { sql.Db, std.sys.Fs, std.sys.Clock, Desk } fails { Trouble } {
+    provide { Writer.Scripted(m, heard), Records.Stored, Shelf.New, Report.Quiet } { sync_records()? }
+}
+
+priv fn quality_with(heard: std.sync.Mutex<Vec<str>>) -> str needs { sql.Db, std.sys.Fs, std.sys.Clock, Desk } fails { Trouble } {
+    provide { Writer.Scripted(Manner {}, heard), Records.Stored, Shelf.New, Report.Quiet } { quality([], 3)? }
+}
+
+test "the records follow the files, and the quality is read from them" {
+    let none: Vec<str> = []
+    let heard = std.sync.Mutex.new(none)
+    defer drop_heard(move heard)
+    provide { sql.sqlite.Memory, std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Desk.On("/code"), Report.Quiet, store.Place.Is("hero_reflex", 0) } { records_story(heard)? }
+}
+
+priv fn drop_heard(move m: std.sync.Mutex<Vec<str>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+priv fn records_story(heard: std.sync.Mutex<Vec<str>>) needs { sql.Db, store.Place, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk, Report } fails { Trouble, sql.Error, std.sys.IoError, std.Malformed } {
+    store.make_tables()?
+    put_demo()?
+    let _ = run_heard(Manner {}, quiet(), heard)?
+    // Modules, the domains of one, and the methods of two.
+    let first = synced(Manner {}, heard)?
+    assert first.scopes == 4
+    assert first.rebuilt == 4
+    assert first.embedded > 60
+    let again = synced(Manner {}, heard)?
+    assert again.current == 4
+    assert again.embedded == 0
+    let text = quality_with(heard)?
+    assert text.starts_with("module                         method  top-1  top-3   domain  top-1   module  top-1\ndemo  ")
+    assert text.contains("\nTOTAL ")
+    // One sentence changed: only that one is asked, and only its scope is made again.
+    let path = "$ROOT/notes/intent.otoml"
+    let x = parse_domain(std.sys.Fs.read_text(path)?)?
+    x.methods[0].purposes[0] = "write down a new note for me"
+    put(path, render(x))?
+    let one = synced(Manner {}, heard)?
+    assert one.rebuilt == 1
+    assert one.embedded == 1
+    // A file that is gone takes its records with it. Without vectors nothing is lost.
+    std.sys.Fs.remove(path)?
+    let gone: Result<Synced, Trouble> = try synced(Manner { blind: true }, heard)
+    assert gone.is_ok()
+    let .Ok(g) = gone else { return }
+    assert g.removed == 1
+    assert g.scopes == 3
+}

@@ -1,0 +1,112 @@
+/// `intent.otoml`: what people want when they need a service, a domain or a method, in their own words.
+namespace reflex.intents
+
+pub const FORMAT: str = "hero.intent/1"
+pub const FILE: str = "intent.otoml"
+
+/// A request that seems to fit and does not, and where it goes: `module[.domain[.method]]`, "" for nowhere.
+@derive(std.Eq)
+pub struct NotFor { pub text: str = "", pub see: str = "" }
+
+@derive(std.Eq)
+pub struct MethodIntent {
+    pub name: str = "",
+    pub summary: str = "",
+    pub purposes: Vec<str> = [],
+    pub not_for: Vec<NotFor> = [],
+}
+
+/// The file of a domain. That of a whole service, a module, has no domain and no methods.
+@derive(std.Eq)
+pub struct Intent {
+    pub format: str = "hero.intent/1",
+    pub level: str = "domain",
+    pub module: str = "",
+    pub domain: str = "",
+    pub summary: str = "",
+    pub description: str = "",
+    pub purposes: Vec<str> = [],
+    pub not_for: Vec<NotFor> = [],
+    pub keywords: Vec<str> = [],
+    pub source_hash: str = "",
+    pub methods: Vec<MethodIntent> = [],
+}
+
+/// Why something cannot be read, in one line.
+pub struct Trouble { pub text: str }
+
+priv fn wrong(text: str) -> Trouble { Trouble { text: text.clone() } }
+
+/// The TOML in an OTOML text: that starts with `O:`.
+pub fn otoml(text: str) -> toml.Value fails { Trouble } {
+    if !text.starts_with("O:") { fail wrong("Invalid format: OTOML data must start with 'O:' prefix") }
+    toml.parse(text[2..].clone()) catch { toml.Error { line, col, msg, .. } => fail wrong("TOML parse error at line $line, column $col: $msg") }
+}
+
+/// The text at a key. `needed`: it must be there.
+priv fn text_at(t: toml.Value, key: str, needed: bool) -> str fails { Trouble } {
+    match t.get(key) {
+        .Some(v) => { if v is .Str { v: s } { s.clone() } else { fail wrong("invalid type for `$key`, expected a string") } },
+        .None => if needed { fail wrong("missing field `$key`") } else { "" },
+    }
+}
+
+pub fn texts_at(t: toml.Value, key: str) -> Vec<str> fails { Trouble } {
+    let out: Vec<str> = []
+    match t.get(key) {
+        .None => (),
+        .Some(v) => {
+            let .Array { items } = v else { fail wrong("invalid type for `$key`, expected a sequence") }
+            for x in items { if x is .Str { v: s } { out.push(s.clone()) } else { fail wrong("invalid type in `$key`, expected a string") } }
+        }
+    }
+    out
+}
+
+priv fn tables_at(t: toml.Value, key: str) -> Vec<toml.Value> fails { Trouble } {
+    match t.get(key) {
+        .None => [],
+        .Some(v) => {
+            let .Array { items } = v else { fail wrong("invalid type for `$key`, expected a sequence") }
+            for x in items { if !(x is .Table { .. }) { fail wrong("invalid type in `$key`, expected a table") } }
+            items.clone()
+        }
+    }
+}
+
+priv fn not_for_at(t: toml.Value) -> Vec<NotFor> fails { Trouble } {
+    let out: Vec<NotFor> = []
+    for n in tables_at(t, "not_for")? { out.push(NotFor { text: text_at(n, "text", true)?, see: text_at(n, "see", false)? }) }
+    out
+}
+
+/// What the files of both levels have.
+priv fn head_of(t: toml.Value) -> Intent fails { Trouble } {
+    let i = Intent {
+        format: text_at(t, "format", true)?, level: text_at(t, "level", true)?, module: text_at(t, "module", true)?,
+        summary: text_at(t, "summary", false)?, purposes: texts_at(t, "purposes")?, not_for: not_for_at(t)?,
+        keywords: texts_at(t, "keywords")?, source_hash: text_at(t, "source_hash", false)?,
+    }
+    if i.level != "module" && i.level != "domain" { fail wrong("unknown variant `${i.level}`, expected `module` or `domain`") }
+    i
+}
+
+pub fn parse_domain(text: str) -> Intent fails { Trouble } {
+    let t = otoml(text)?
+    let i = head_of(t)?
+    i.domain = text_at(t, "domain", true)?
+    for m in tables_at(t, "method")? {
+        i.methods.push(MethodIntent { name: text_at(m, "name", true)?, summary: text_at(m, "summary", false)?, purposes: texts_at(m, "purposes")?, not_for: not_for_at(m)? })
+    }
+    i
+}
+
+pub fn parse_module(text: str) -> Intent fails { Trouble } {
+    let t = otoml(text)?
+    let i = head_of(t)?
+    i.description = text_at(t, "description", false)?
+    i
+}
+
+/// One line, as `sha256` of a text or a file.
+pub fn hex_of(mut h: std.crypto.Sha256) -> str { let sum = h.finish(); rpcbin.hex(sum) }

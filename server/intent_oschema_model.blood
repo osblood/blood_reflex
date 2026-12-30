@@ -1,0 +1,182 @@
+/// From `blood_oschema/oschema_generator/model.blood`, so that both read a schema the same way: change it there first.
+/// What a schema says. All types of a service are nodes of one list, and a type names another
+/// by its place there, so an imported type is the same node in both domains.
+namespace reflex.oschema
+
+pub enum Ty {
+    /// `u8` .. `f64`, `bool`, `str`, `obin`, `otime`, `sid`, `ocur`, `olocation`, `oaddress`.
+    Prim { name: str },
+    Named { name: str },
+    Object { fields: Vec<Field> },
+    List { of: u64 },
+    /// Keys are always text on the wire.
+    Dict { of: u64 },
+    Tuple { of: Vec<u64> },
+    Union { of: Vec<u64> },
+    Word { text: str },
+    Number { value: i64 },
+    /// The filter of one field in `<Type>FindParams`: `text`, `word`, `num` or `bool`.
+    Filter { kind: str },
+}
+
+pub enum Lit { Text { text: str }, Int { value: i64 }, Float { text: str }, Bool { value: bool }, Empty }
+
+pub struct Field {
+    pub name: str,
+    pub ty: u64,
+    pub optional: bool = false,
+    pub default: Option<Lit> = .None,
+    pub doc: Vec<str> = [],
+    /// It has `@nonblank`, `@min_length` or `@min_items`: leaving it out is no empty value.
+    pub filled: bool = false,
+    pub search: bool = false,
+    pub translatable: bool = false,
+    pub source_lang: bool = false,
+    pub index: bool = false,
+    /// Not of blanks alone.
+    pub nonblank: bool = false,
+    /// `@min_length` or `@min_items`; 0 when there is none.
+    pub least: u64 = 0,
+    pub unique: Option<Unique> = .None,
+    pub points: Option<Points> = .None,
+}
+
+/// `@unique(project_sid, fold)`: no two rows have the same value, here within one project and
+/// without case.
+pub struct Unique { pub within: Vec<str> = [], pub fold: bool = false }
+
+/// `@ref(project:Project, restrict)`: the sid of another row, here one that cannot be deleted
+/// while this row points at it.
+pub struct Points { pub domain: str = "", pub to: str, pub restrict: bool = false }
+
+pub struct Def {
+    pub name: str,
+    pub ty: u64,
+    pub doc: Vec<str> = [],
+    /// The domain that declares it, when it is another one.
+    pub origin: str = "",
+    pub root: bool = false,
+    pub translatable: bool = false,
+    /// Declared as `Level: str = ..`.
+    pub typed: bool = false,
+    /// Made by the rules for stored types, not written in a file.
+    pub made: bool = false,
+    pub file: str = "",
+    pub line: u64 = 0,
+}
+
+pub struct Import { pub domain: str, pub name: str, pub file: str, pub line: u64, pub column: u64 }
+
+pub struct Param { pub name: str, pub ty: u64, pub optional: bool = false, pub doc: Vec<str> = [] }
+
+/// `@deletes(Project, trash)`: the kind of row a method removes, and whether it can come back.
+pub struct Deletes { pub what: str, pub mode: str }
+
+pub struct Stream { pub emits: Vec<str> = [], pub filter: str = "", pub endpoint: str = "", pub done: str = "" }
+
+pub struct Method {
+    pub name: str,
+    pub params: Vec<Param> = [],
+    pub result: Option<u64> = .None,
+    pub errors: Vec<u64> = [],
+    pub stream: Option<Stream> = .None,
+    /// `public`, `trusted`, or the claims.
+    pub auth: str = "",
+    pub readonly: bool = false,
+    pub deletes: Option<Deletes> = .None,
+    pub doc: Vec<str> = [],
+    /// The `service` it stands in.
+    pub of: str = "",
+    pub made: bool = false,
+    pub file: str = "",
+    pub line: u64 = 0,
+}
+
+pub struct Domain {
+    pub name: str,
+    /// The name of its `service`, and of the first by name when there are more; `version` and `about` are of that one.
+    pub title: str = "",
+    /// The folder it was read from.
+    pub dir: str = "",
+    pub version: str = "",
+    pub about: str = "",
+    /// `auth: enforced`: each method must say who may call it.
+    pub enforced: bool = false,
+    pub defs: Vec<Def> = [],
+    pub methods: Vec<Method> = [],
+    pub imports: Vec<Import> = [],
+}
+
+pub struct Schema { pub service: str, pub nodes: Vec<Ty> = [], pub domains: Vec<Domain> = [] }
+
+pub fn Domain.find(d: Domain, name: str) -> Option<u64> {
+    for i in 0..d.defs.len() { if d.defs[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Schema.domain(s: Schema, name: str) -> Option<u64> {
+    for i in 0..s.domains.len() { if s.domains[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Schema.node(mut s: Schema, move t: Ty) -> u64 {
+    s.nodes.push(move t)
+    s.nodes.len() - 1
+}
+
+pub fn is_prim(name: str) -> bool {
+    match name {
+        "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "str" | "obin" | "otime" | "ocur"
+        | "olocation" | "oaddress" | "sid" | "any" => true,
+        _ => false,
+    }
+}
+
+/// The node behind a name, also when that name is only another name.
+pub fn Schema.behind(s: Schema, d: Domain, ty: u64) -> u64 {
+    let at = ty
+    for _ in 0..32 {
+        let Ty.Named { name } = s.nodes[at] else { return at }
+        let .Some(i) = d.find(name) else { return at }
+        at = d.defs[i].ty
+    }
+    at
+}
+
+/// The words of a fixed list, or `.None`.
+pub fn Schema.words(s: Schema, ty: u64) -> Option<Vec<str>> {
+    match s.nodes[ty] {
+        Ty.Word { text } => .Some([text.clone()]),
+        Ty.Union { of } => {
+            let out: Vec<str> = []
+            for x in of { if s.nodes[x] is Ty.Word { text } { out.push(text.clone()) } else { return .None } }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+priv fn up(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+priv fn low(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn sep(c: u8) -> bool { c == '_' || c == '-' || c == '.' || c == ' ' }
+
+/// `VMSpec` to `vm_spec`, as the names of generated methods are made.
+pub fn snake(s: str) -> str {
+    let out = ""
+    let gap = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if sep(c) { gap = true; continue }
+        if up(c) && i > 0 {
+            let before = s.byte(i - 1)
+            let next_low = i + 1 < s.len() && low(s.byte(i + 1))
+            if low(before) || (!sep(before) && next_low) { gap = true }
+        }
+        if gap && out.len() > 0 { out.push("_") }
+        gap = false
+        out.push(std.text.lower(s[i..i + 1]))
+    }
+    out
+}

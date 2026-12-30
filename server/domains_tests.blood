@@ -1,0 +1,129 @@
+/// The search for domains: files of vectors, scores, and an embedder that is made up.
+namespace reflex.domains
+
+priv fn dom(name: str, texts: Vec<str>) -> Domain { Domain { r#service: "test_svc", domain: name.clone(), summary: "$name things", texts: texts.clone() } }
+
+/// Two numbers for each text, 4 bits each.
+priv fn vecs(rows: Vec<(str, i32, i32)>) -> Vectors {
+    let v = Vectors { dim: 2 }
+    for (t, a, b) in rows { v.keys.push(text_key(t)); v.data.push(((a & 15) | ((b & 15) << 4)).to_u8()) }
+    v
+}
+
+priv fn near(a: f32, b: f32) -> bool { a - b < 0.0001 && b - a < 0.0001 }
+
+test "a file of vectors reads back, and a damaged one does not" {
+    let v = vecs([("a", 7, -7), ("b", -3, 0)])
+    let b = v.encode()
+    assert decode_vectors(b) is .Some(x) && x == v
+    assert decode_vectors(b[..b.len() - 1].to_vec()) is .None
+    assert decode_vectors(std.bytes.of_str("something else entirely, and long")) is .None
+    assert decode_vectors([]) is .None
+}
+
+test "the key of a text is the start of its hash" { assert text_key("abc") == 0xeacf018fbf1678ba }
+
+test "a cosine reads signed numbers, and the length does not count" {
+    let c = vecs([("a", 7, 0), ("b", -7, 0), ("c", 3, 3), ("d", 0, 0)]).cosines([100, 0])
+    assert c[0] == 1.0 && c[1] == -1.0 && c[3] == 0.0
+    assert near(c[2], 0.70710677)
+}
+
+test "keep drops the vectors of texts that are gone" {
+    let v = vecs([("a", 1, 0), ("b", 2, 0), ("c", 3, 0)])
+    let wanted: Set<u64> = Set.new()
+    wanted.insert(text_key("a"))
+    wanted.insert(text_key("c"))
+    v.keep(wanted)
+    assert v == vecs([("a", 1, 0), ("c", 3, 0)])
+}
+
+test "a domain scores by its closest text" {
+    let i = Index.new([dom("x", ["far", "near"]), dom("y", ["far"]), dom("z", ["new"])], [vecs([("far", -7, 0), ("near", 7, 1)])])
+    let b = i.best(0, [100, 0])
+    let .Some(x) = b[0] else { assert false; return }
+    let .Some(y) = b[1] else { assert false; return }
+    assert x.text == 1 && x.score > y.score
+    assert b[2] is .None
+    assert i.complete(0, 0) && !i.complete(0, 2)
+    assert i.texts == 3 && i.wants()
+}
+
+priv fn some(x: f32) -> Option<Best> { .Some(Best { score: x, text: 0 }) }
+
+test "two models are added, and a domain that was not searched is never last" {
+    // The first model prefers 0, the second is much surer of 1.
+    let a: Vec<Option<Best>> = [some(0.60), some(0.59), some(0.10), .None]
+    let b: Vec<Option<Best>> = [some(0.10), some(0.90), some(0.12), .None]
+    let got: Vec<u64> = [h.domain for h in order([a, b], [false, false, false, true])]
+    assert got == [3, 1, 0, 2]
+    // Nothing was searched: every domain is there.
+    assert order([], [true, true]).len() == 2
+}
+
+/// Points a text to the right when it is about money, else to the left.
+priv layer Embedder.Money(fail_at: str): Embedder {
+    fn pack(quality: u8, format: str, texts: Vec<str>) -> Result<Packed, str> {
+        for t in texts { if t == fail_at { return .Err("no answer") } }
+        let out: Vec<u8> = []
+        for t in texts {
+            let money = t.contains("money")
+            if format == "int8" { out.push(if money { 100 } else { 156 }); out.push(0) } else { out.push(if money { 7 } else { 9 }) }
+        }
+        .Ok(Packed { dim: 2, bytes: out })
+    }
+}
+
+priv fn here() -> Vec<Domain> { [dom("bank", ["send money", "pay"]), dom("garden", ["water the plants"])] }
+
+test "vectors are made once, kept in a file, and a search uses them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, reflex.Folders.At("/p", "/d", "/s"), Embedder.Money("") } {
+        assert fill(5, different(here())) is .None
+        let v = load_vectors(5)
+        assert v.keys.len() == 3 && v.dim == 2
+        let f = Index.new(here(), [v]).search([.Ok([100, 0])])
+        let a = answer_of(f, 1) { _, _ => true }
+        assert a.candidates.len() == 1 && a.candidates[0].domain == "bank" && a.candidates[0].matched == "send money"
+        assert a.note == "" && a.total == 2 && a.brief == "test_svc.bank: bank things\n"
+        // Who may not see it does not learn of it.
+        assert answer_of(f, 5) { _, d => d != "bank" }.candidates[0].domain == "garden"
+    }
+}
+
+test "an error of the embedder is told, and every domain comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, reflex.Folders.At("/p", "/d", "/s"), Embedder.Money("pay") } {
+        assert fill(5, different(here())) is .Some(e) && e == "no answer"
+        let f = Index.new(here(), [load_vectors(5)]).search([.Err("no answer")])
+        let a = answer_of(f, 1) { _, _ => true }
+        assert a.candidates.len() == 2 && a.models.is_empty()
+        assert a.note == "gte-multilingual-base: no answer; 2 domain(s) are returned unsearched, their sentences have no vectors yet"
+    }
+}
+
+priv const FILE: str = "O:
+format  = \"hero.intent/1\"
+level   = \"domain\"
+module  = \"test_svc\"
+domain  = \"hero_notes\"
+summary = \"Notes\"
+purposes = [\"write a note\", \" \"]
+[[method]]
+name    = \"note_add\"
+summary = \"Adds one\"
+purposes = [\"remember this\"]
+"
+
+test "the texts of a domain come from its intent and its sentences; a broken file is told" {
+    provide { std.sys.MemFs } {
+        for (path, text) in [("/c/r/s/notes/intent.otoml", FILE), ("/c/r/s/notes/sentences.otoml", "O:\nsentences = [\"jot it down\"]\n"), ("/c/r/s/bad/intent.otoml", "O:\nformat = 3\n"), ("/c/r/target/x/intent.otoml", FILE), ("/c/r/s/intent.otoml", "O:\nformat = \"hero.intent/1\"\nlevel = \"module\"\nmodule = \"test_svc\"\n")] {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") ?? ()
+            std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
+        }
+        let files = intent_files("/c")
+        assert files == ["/c/r/s/bad/intent.otoml", "/c/r/s/intent.otoml", "/c/r/s/notes/intent.otoml"]
+        let (all, problems) = read_files(files)
+        assert all == [Domain { r#service: "test_svc", domain: "hero_notes", summary: "Notes", texts: ["test svc notes", "Notes", "write a note", "Adds one", "note add", "remember this", "jot it down"] }]
+        assert problems.len() == 1 && problems[0].starts_with("/c/r/s/bad/intent.otoml: ")
+        assert fingerprint(files) != fingerprint(files[1..].to_vec())
+    }
+}

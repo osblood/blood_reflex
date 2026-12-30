@@ -1,0 +1,91 @@
+/// How well a search with each sentence finds what the sentence was written for. No model writes anything here.
+namespace reflex.intents
+
+/// Of one module: sentences, and how many found their own first (and, for methods, among the best).
+priv struct Score { methods: u64 = 0, first: u64 = 0, near: u64 = 0, domains: u64 = 0, domains_first: u64 = 0, module: u64 = 0, module_first: u64 = 0 }
+priv struct Miss { place: str, x: Searched }
+
+priv fn Score.add(mut s: Score, o: Score) {
+    s.methods += o.methods; s.first += o.first; s.near += o.near; s.domains += o.domains
+    s.domains_first += o.domains_first; s.module += o.module; s.module_first += o.module_first
+}
+
+priv fn Score.line(s: Score, name: str) -> str {
+    let out = pad(name, 28)
+    for (text, width) in [("${s.methods}", 9u64), (percent(s.first, s.methods), 7), (percent(s.near, s.methods), 7), ("${s.domains}", 9), (percent(s.domains_first, s.domains), 7), ("${s.module}", 9), (percent(s.module_first, s.module), 7)] { out.push(pad_left(text, width)) }
+    "$out\n"
+}
+
+/// A record that is not there, or cannot be read, counts for nothing.
+priv fn searched(name: str) -> Vec<Searched> needs { Records } {
+    if Records.get(name) is .Ok(found) && found is .Some(r) {
+        let got: Option<Vec<Searched>> = try r.self_rank()
+        return got ?? []
+    }
+    []
+}
+
+/// `modules`: none is all of them. `worst`: so many of the sentences that mislead are shown.
+pub fn quality(modules: Vec<str>, worst: u64) -> str needs { std.sys.Fs, std.sys.Clock, Desk, Records, Shelf, Writer, Report } fails { Trouble } {
+    let _ = sync_records()?
+    let names: Vec<str> = []
+    let scores: Vec<Score> = []
+    let misses: Vec<Miss> = []
+    for d in scan_fleet(all_repos()).domains {
+        if !modules.is_empty() && !modules.contains(d.module) { continue }
+        if names.is_empty() || names[names.len() - 1] != d.module {
+            domains_score(names, mut scores, mut misses)
+            names.push(d.module.clone())
+            scores.push(Score {})
+        }
+        let k = scores.len() - 1
+        let found = searched(methods_scope(d.module, d.domain))
+        for x in found {
+            scores[k].methods += 1
+            if x.rank == 0 { scores[k].first += 1 }
+            if x.rank < BEST { scores[k].near += 1 }
+            if x.rank > 0 { misses.push(Miss { place: "${d.module}/${d.domain}", x: x.clone() }) }
+        }
+    }
+    domains_score(names, mut scores, mut misses)
+    let last = searched("modules")
+    for x in last {
+        if !modules.is_empty() && !modules.contains(x.item) { continue }
+        let k = scores.len()
+        for i in 0..names.len() { if names[i] == x.item { k = i } }
+        if k == scores.len() { names.push(x.item.clone()); scores.push(Score {}) }
+        scores[k].module += 1
+        if x.rank == 0 { scores[k].module_first += 1 } else { misses.push(Miss { place: "", x: x.clone() }) }
+    }
+    quality_text(names, scores, misses, worst)
+}
+
+/// The domains of the last module, after its methods.
+priv fn domains_score(names: Vec<str>, mut scores: Vec<Score>, mut misses: Vec<Miss>) needs { Records } {
+    if names.is_empty() { return }
+    let k = scores.len() - 1
+    let found = searched(domains_scope(names[k]))
+    for x in found {
+        scores[k].domains += 1
+        if x.rank == 0 { scores[k].domains_first += 1 } else { misses.push(Miss { place: names[k].clone(), x: x.clone() }) }
+    }
+}
+
+priv fn quality_text(names: Vec<str>, scores: Vec<Score>, misses: Vec<Miss>, worst: u64) -> str {
+    let out = "${pad("module", 28)}   method  top-1  top-3   domain  top-1   module  top-1\n"
+    let order: Vec<u64> = [i for i in 0..names.len()]
+    order.sort_by() { a, b => std.text.cmp(names[a], names[b]) }
+    let all = Score {}
+    for i in order { all.add(scores[i]); out.push(scores[i].line(names[i])) }
+    out.push(all.line("TOTAL"))
+    if worst == 0 || misses.is_empty() { return out }
+    let bad = misses.clone()
+    bad.sort_by() { a, b => if a.x.rank == b.x.rank { std.text.cmp(a.place, b.place) } else { b.x.rank.cmp(a.x.rank) } }
+    let shown = std.num.min(worst, bad.len())
+    out.push("\nphrases that find another item of their scope first (${bad.len()} of them; showing $shown):\n")
+    for m in bad[0..shown] {
+        let own = if m.place.is_empty() { m.x.item.clone() } else { "${m.place}/${m.x.item}" }
+        out.push("  $own \"${m.x.phrase}\" → ${m.x.winner}${if m.x.rank > 1 { " (+${m.x.rank - 1} more)" } else { "" }}\n")
+    }
+    out
+}

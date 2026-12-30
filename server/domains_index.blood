@@ -1,0 +1,129 @@
+/// All that one search reads: the domains, and the vectors of their sentences.
+namespace reflex.domains
+
+/// The models that search, by their quality level at the embedder. One is enough: of 2612 questions it missed 14, and a
+/// second one added 18 wrong ones.
+pub const MODELS: [(u8, str); 1] = [(5, "gte-multilingual-base")]
+
+/// `row` of a vector, and the number of the text it is for.
+@derive(Copy, std.Eq)
+pub struct Row { pub row: u32, pub text: u32 }
+
+pub struct Index {
+    pub domains: Vec<Domain>,
+    /// Different texts over all domains.
+    pub texts: u64,
+    pub vectors: Vec<Vectors>,
+    /// For each model and domain, its texts that have a vector.
+    pub rows: Vec<Vec<Vec<Row>>>,
+}
+
+/// The best text of a domain. Nothing when the domain has no vector.
+@derive(Copy, std.Eq)
+pub struct Best { pub score: f32, pub text: u32 }
+
+/// A domain by its number, with its score and its closest text.
+@derive(Copy)
+pub struct Hit { pub domain: u64, pub score: f32, pub text: Option<u32> }
+
+pub fn Index.new(move domains: Vec<Domain>, move vectors: Vec<Vectors>) -> Index {
+    let keys: Vec<Vec<u64>> = [[text_key(t) for t in d.texts] for d in domains]
+    let rows: Vec<Vec<Vec<Row>>> = []
+    for v in vectors {
+        let at: Map<u64, u32> = Map.new()
+        for i in 0..v.keys.len() { at.insert(v.keys[i], i.to_u32()) }
+        let per: Vec<Vec<Row>> = []
+        for ks in keys {
+            let own: Vec<Row> = []
+            for t in 0..ks.len() { if at.lookup(ks[t]) is .Some(r) { own.push(Row { row: r, text: t.to_u32() }) } }
+            per.push(own)
+        }
+        rows.push(per)
+    }
+    let all: Set<u64> = Set.new()
+    for ks in keys { for k in ks { all.insert(k) } }
+    Index { texts: all.len(), domains, vectors, rows }
+}
+
+/// For each domain its best text in model `m`.
+pub fn Index.best(x: Index, m: u64, q: Vec<i32>) -> Vec<Option<Best>> {
+    let near = x.vectors[m].cosines(q)
+    let out: Vec<Option<Best>> = []
+    for rows in x.rows[m] {
+        let top: Option<Best> = .None
+        // Of equal ones the last.
+        for r in rows {
+            let score = near[r.row.to_u64()]
+            let better = match top { .Some(b) => score >= b.score, .None => true }
+            if better { top = .Some(Best { score, text: r.text }) }
+        }
+        out.push(top)
+    }
+    out
+}
+
+/// Whether every text of domain `d` has a vector in model `m`.
+pub fn Index.complete(x: Index, m: u64, d: u64) -> bool { x.rows[m][d].len() == x.domains[d].texts.len() }
+
+pub fn Index.wants(x: Index) -> bool {
+    for m in 0..x.vectors.len() { for d in 0..x.domains.len() { if !x.complete(m, d) { return true } } }
+    false
+}
+
+/// The scores of a model so that those of two can be added: how far above the average domain.
+priv fn scale(scores: Vec<Option<Best>>) -> Vec<Option<f32>> {
+    let n: u64 = 0
+    let sum: f32 = 0.0
+    for s in scores { if s is .Some(b) { n += 1; sum += b.score } }
+    let many = std.num.max(n, 1).to_f32()
+    let mean = sum / many
+    let apart: f32 = 0.0
+    for s in scores { if s is .Some(b) { let x = b.score - mean; apart += x * x } }
+    let dev = std.f32.sqrt(apart / many)
+    [match s { .Some(b) => Option.Some(if dev > 0.0 { (b.score - mean) / dev } else { 0.0 }), .None => Option.None } for s in scores]
+}
+
+/// The domains, best first. One that was not searched whole is `unsure`, and goes in front: nothing says that it does
+/// not fit.
+pub fn order(per_model: Vec<Vec<Option<Best>>>, unsure: Vec<bool>) -> Vec<Hit> {
+    let scaled = [scale(s) for s in per_model]
+    let hits: Vec<Hit> = []
+    for d in 0..unsure.len() {
+        let score: f32 = 0.0
+        for s in scaled { if s[d] is .Some(x) { score += x } }
+        let text: Option<u32> = .None
+        for s in per_model { if text is .None && s[d] is .Some(b) { text = .Some(b.text) } }
+        hits.push(Hit { domain: d, score, text })
+    }
+    hits.sort_by() { a, b =>
+        if unsure[a.domain] != unsure[b.domain] { return if unsure[a.domain] { .Less } else { .Greater } }
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.domain.cmp(b.domain) }
+    }
+    hits
+}
+
+/// What a search found: the domains, best first, and which of them were not searched whole.
+pub struct Found { pub hits: Vec<Hit>, pub unsure: Vec<bool>, pub briefs: Vec<Domain>, pub used: Vec<u64>, pub notes: Vec<str> }
+
+/// `asked`: for each model the request as numbers, or why there are none. Of each domain it gives only its closest text.
+pub fn Index.search(x: Index, asked: Vec<Result<Vec<i32>, str>>) -> Found {
+    let used: Vec<u64> = []
+    let notes: Vec<str> = []
+    let per: Vec<Vec<Option<Best>>> = []
+    for m in 0..asked.len() {
+        let (_, name) = MODELS[m]
+        match asked[m] {
+            .Ok(q) => if x.vectors[m].dim == q.len() { used.push(m); per.push(x.best(m, q)) } else { notes.push("$name: its vectors are not made yet") },
+            .Err(why) => notes.push("$name: $why"),
+        }
+    }
+    // One model that knows the whole domain is enough to judge it.
+    let unsure: Vec<bool> = [!used.any { m => x.complete(m, d) } for d in 0..x.domains.len()]
+    let hits = order(per, unsure)
+    let briefs: Vec<Domain> = []
+    for h in hits {
+        let d = x.domains[h.domain]
+        briefs.push(Domain { r#service: d.r#service.clone(), domain: d.domain.clone(), summary: d.summary.clone(), texts: match h.text { .Some(t) => [d.texts[t.to_u64()].clone()], .None => [] } })
+    }
+    Found { hits, unsure, briefs, used, notes }
+}

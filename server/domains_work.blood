@@ -1,0 +1,184 @@
+/// The search for domains as it is asked, and the task that makes vectors for new sentences.
+namespace reflex.domains
+
+/// So many domains when the caller names no limit.
+priv const USUAL_LIMIT: u64 = 300
+/// Texts in one call of the embedder, and between two saves.
+priv const BATCH: u64 = 256
+priv const SAVE_EVERY: u64 = 20000
+priv const EMBEDDER: str = "hero_provider_embedder"
+
+/// Vectors in as few bits as asked: one after another in `bytes`.
+pub struct Packed { pub dim: u64, pub bytes: Vec<u8> }
+
+/// The embedder of this Hero.
+pub shareable service Embedder { fn pack(quality: u8, format: str, texts: Vec<str>) -> Result<Packed, str> }
+
+priv fn checked(r: reflex.embedder_calls.PackedResult, many: u64, quality: u8, format: str) -> Result<Packed, str> {
+    if r.count.to_u64() != many || r.quality != quality.to_u32() || r.format != format {
+        return .Err("$EMBEDDER answered ${r.count} ${r.format} vector(s) of quality ${r.quality}, asked for $many $format of $quality")
+    }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(r.data), .Standard) catch { std.Malformed { .. } => return .Err("packed vectors: they are not base64") }
+    if bytes.len() != r.count.to_u64() * r.bytes_per_vector.to_u64() { return .Err("packed vectors: wrong length") }
+    .Ok(Packed { dim: r.dimensions.to_u64(), bytes })
+}
+
+pub layer Embedder.Live: Embedder needs { std.sys.Net, reflex.Router } {
+    fn pack(quality: u8, format: str, texts: Vec<str>) -> Result<Packed, str> {
+        let peer = reflex.open_at(EMBEDDER) catch { rpcbin.Fault { text, .. } => return .Err("$EMBEDDER: $text") }
+        let ask = reflex.embedder_calls.PackedRequest { texts: texts.clone(), quality: .Some(quality), format: format.clone() }
+        let said: Result<reflex.embedder_calls.PackedResult, rpcbin.Fault> = try { provide { reflex.embedder_calls.EmbedCalls.Remote(peer) } { reflex.embedder_calls.EmbedCalls.embed_packed(ask)? } }
+        reflex.close_at(peer)
+        match said {
+            .Ok(r) => checked(r, texts.len(), quality, format),
+            .Err(e) => .Err("$EMBEDDER embed_packed: RPC error ${e.code}: ${e.text}"),
+        }
+    }
+}
+
+/// The request itself in 8 bits, which is more exact than the rows.
+priv fn pack_query(quality: u8, text: str) -> Result<Vec<i32>, str> needs { Embedder } {
+    match Embedder.pack(quality, "int8", [text.clone()]) {
+        .Err(e) => .Err(e),
+        .Ok(p) => { let v = signed(p.bytes); if v.all({ x => x == 0 }) { .Err("the request has an empty vector") } else { .Ok(v) } },
+    }
+}
+
+priv fn stored() -> Vec<Vectors> needs { std.sys.Fs, reflex.Folders } { [load_vectors(q) for (q, _) in MODELS] }
+
+/// What hero_router adds to the domains of the checkouts, or why it could not.
+priv fn from_router(have: Vec<Domain>) -> Result<Vec<Domain>, str> needs { std.sys.Net, reflex.Router } {
+    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
+    let said: Result<Vec<Domain>, rpcbin.Fault> = try { provide { reflex.router_modules.CatalogCalls.Remote(peer) } { read_router(have)? } }
+    reflex.close_at(peer)
+    match said { .Ok(d) => .Ok(d), .Err(e) => .Err(e.text.clone()) }
+}
+
+priv fn read_all(again: bool, was: reflex.intents.IndexState) needs { std.sys.Fs, std.sys.Net, reflex.Router, reflex.Folders, reflex.intents.Desk } {
+    let files = intent_files(reflex.intents.Desk.code())
+    let print = fingerprint(files)
+    if !again && was.here && was.print == print { reflex.intents.Desk.index_checked(); return }
+    let (domains, problems) = read_files(files)
+    match from_router(domains) { .Ok(more) => { for d in more { domains.push(d.clone()) } }, .Err(e) => problems.push(e) }
+    reflex.intents.Desk.put_index(move Index.new(move domains, move stored()), print, std.text.join(problems, "; "))
+}
+
+/// Has the index in memory. It looks for changed files now and then, or now with `again`.
+priv fn ready(again: bool) needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk } {
+    if !again && reflex.intents.Desk.index_state().fresh { return }
+    // One reader of the files at a time: the others find the index ready.
+    while !reflex.intents.Desk.begin_load() { if (try std.tasks.sleep(std.time.millis(50))) is .Err(_) { return } }
+    let was = reflex.intents.Desk.index_state()
+    if again || !was.fresh { read_all(again, was) }
+    reflex.intents.Desk.end_load()
+    reflex.intents.Desk.want_vectors()
+}
+
+/// What the index holds. It is read when it is not in memory.
+pub fn status(again: bool) -> reflex.research.DomainIndexStatus needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk } {
+    ready(again)
+    reflex.intents.Desk.index_status()
+}
+
+/// The domains that may fit `text`, best first, of those that the caller may see.
+pub fn candidates(text: str, limit: u32, who: reflex.catalog.Caller, overlays: Vec<reflex.research.PolicyOverlay>) -> reflex.research.DomainCandidates
+    needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, Embedder }
+{
+    ready(false)
+    let asked: Vec<Result<Vec<i32>, str>> = [pack_query(q, text) for (q, _) in MODELS]
+    let .Some(f) = reflex.intents.Desk.search(asked) else { return reflex.research.DomainCandidates { note: "no domain could be read: the index is gone" } }
+    answer_of(f, if limit == 0 { USUAL_LIMIT } else { limit.to_u64() }) { s, d => reflex.catalog.visible(who, overlays, "$s/$d/_") }
+}
+
+/// `limit` counts the domains that were searched; the others come on top.
+pub fn answer_of(f: Found, limit: u64, visible: (str, str) -> bool) -> reflex.research.DomainCandidates {
+    let notes = f.notes.clone()
+    let waiting: u64 = 0
+    for u in f.unsure { if u { waiting += 1 } }
+    if waiting > 0 { notes.push("$waiting domain(s) are returned unsearched, their sentences have no vectors yet") }
+    let out = reflex.research.DomainCandidates { total: f.unsure.len().to_u32(), models: [MODELS[m].1.clone() for m in f.used], note: std.text.join(notes, "; ") }
+    let n: u64 = 0
+    for i in 0..f.hits.len() {
+        let h = f.hits[i]
+        let d = f.briefs[i].clone()
+        if !visible(d.r#service, d.domain) { continue }
+        if !f.unsure[h.domain] { n += 1 }
+        if n > limit { break }
+        out.brief.push("${d.r#service}.${d.domain}: ${d.summary}\n")
+        out.candidates.push(reflex.research.DomainCandidate { r#service: d.r#service, domain: d.domain, summary: d.summary, matched: if d.texts.is_empty() { "" } else { d.texts[0].clone() }, score: h.score })
+    }
+    out
+}
+
+// The task.
+
+/// One model's vectors for exactly `texts`: those on the disk, and new ones for the rest. What was made before an error
+/// is kept. Gives the error.
+pub fn fill(quality: u8, texts: Vec<(u64, str)>) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks, reflex.Folders, Embedder } {
+    let wanted: Set<u64> = Set.new()
+    for (k, _) in texts { wanted.insert(k) }
+    let v = load_vectors(quality)
+    let before = v.keys.len()
+    v.keep(wanted)
+    let dropped = v.keys.len() != before
+    let have: Set<u64> = Set.new()
+    for k in v.keys { have.insert(k) }
+    let new: Vec<u64> = []
+    for i in 0..texts.len() { if !have.contains(texts[i].0) { new.push(i) } }
+    let error: Option<str> = .None
+    let unsaved: u64 = 0
+    let at: u64 = 0
+    while at < new.len() && error is .None && !std.tasks.scope_cancelled() {
+        let end = std.num.min(at + BATCH, new.len())
+        let batch: Vec<str> = [texts[i].1.clone() for i in new[at..end]]
+        match Embedder.pack(quality, "int4", batch) {
+            .Err(e) => { error = .Some(e.clone()) },
+            .Ok(p) => {
+                if v.dim != 0 && v.dim != p.dim { error = .Some("vectors of ${p.dim} numbers, the stored ones have ${v.dim}"); break }
+                if p.bytes.len() != (end - at) * (p.dim / 2) { error = .Some("packed vectors: wrong length"); break }
+                v.dim = p.dim
+                for i in new[at..end] { v.keys.push(texts[i].0) }
+                for b in p.bytes { v.data.push(b) }
+                unsaved += end - at
+            }
+        }
+        at = end
+        if unsaved >= SAVE_EVERY { unsaved = 0; if v.save(quality) is .Some(e) { error = .Some(e) } }
+    }
+    if unsaved > 0 || dropped { if v.save(quality) is .Some(e) { error = .Some(e) } }
+    error
+}
+
+/// Each text once.
+priv fn different(domains: Vec<Domain>) -> Vec<(u64, str)> {
+    let seen: Set<u64> = Set.new()
+    let out: Vec<(u64, str)> = []
+    for d in domains { for t in d.texts { let k = text_key(t); if seen.insert(k) { out.push((k, t.clone())) } } }
+    out
+}
+
+priv fn build(domains: Vec<Domain>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, reflex.Folders, reflex.intents.Desk, Embedder } {
+    let texts = different(domains)
+    let errors: Vec<str> = []
+    for (q, name) in MODELS {
+        if fill(q, texts) is .Some(e) { errors.push("$name: $e") }
+        // Searched with it from now on. The files may have been read again meanwhile: that reading stays.
+        let now = reflex.intents.Desk.domains() ?? domains.clone()
+        reflex.intents.Desk.renew_index(move Index.new(move now, move stored()))
+    }
+    reflex.intents.Desk.vectors_done()
+    if errors.is_empty() { reflex.intents.Desk.want_vectors(); return }
+    // Tried again at the next look for changed files.
+    let why = std.text.join(errors, "; ")
+    std.sys.Stdio.eprintln("${reflex.NAME}: domain search: $why")
+    reflex.intents.Desk.index_failed(why)
+}
+
+/// Makes the vectors that are missing, one time after another, until it is cancelled.
+pub fn keep_vectors() needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, reflex.Folders, reflex.intents.Desk, Embedder } {
+    while !std.tasks.scope_cancelled() {
+        if reflex.intents.Desk.next_vectors() {
+            match reflex.intents.Desk.domains() { .Some(d) => build(d), .None => reflex.intents.Desk.vectors_done() }
+        } else { reflex.intents.Desk.forget_idle() }
+    }
+}

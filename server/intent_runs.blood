@@ -1,0 +1,213 @@
+/// A run of the generator beside the calls: its row, its log, and its end. There is one at a time.
+namespace reflex.intents
+
+/// Lines that `intent_progress` gives from the end of the log.
+priv const TAIL: u64 = 40
+/// A page of `intent_log` when no size is asked.
+priv const PAGE: u64 = 500
+/// So often the row of a run is saved and its counts are told.
+priv const TICK_NS: u64 = 2000000000
+
+priv fn is_over(r: reflex.intent_gen.IntentRun) -> bool { r.status != .Running }
+
+pub fn load_run(sid: str) -> reflex.intent_gen.IntentRun needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let found: Option<reflex.intent_gen.IntentRun> = try store.get<reflex.intent_gen.IntentRun>(sid)
+    found ?? fail reflex.missing("no intent run '$sid'")
+}
+
+/// The counts as they are at this moment, in the row.
+pub fn with_counts(r: reflex.intent_gen.IntentRun) -> reflex.intent_gen.IntentRun needs { Desk } {
+    let (c, lines) = Desk.run_counts()
+    let x = r.clone()
+    x.pass = c.pass
+    x.planned = c.planned
+    x.done = c.done
+    x.written = c.written
+    x.failed = c.failed
+    x.calls = c.calls
+    x.cost_usd = c.cost_usd
+    x.log_lines = lines.to_u32()
+    x
+}
+
+priv fn stored_lines(sid: str) -> Vec<str> needs { std.sys.Fs, reflex.Folders } { let t = std.sys.Fs.read_text(log_path(sid)) ?? ""; [l.clone() for l in t.lines()] }
+
+pub fn progress_of(sid: str) -> reflex.intent_gen.IntentProgress needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, Desk } fails { rpcbin.Fault } {
+    let r = load_run(sid)?
+    if Desk.active_run() == sid {
+        let run = with_counts(r)
+        let n = run.log_lines.to_u64()
+        return reflex.intent_gen.IntentProgress { run, tail: Desk.run_lines(if n > TAIL { n - TAIL } else { 0 }, TAIL), done: false }
+    }
+    let lines = stored_lines(sid)
+    let done = is_over(r)
+    reflex.intent_gen.IntentProgress { run: r, tail: page_of(lines, if lines.len() > TAIL { lines.len() - TAIL } else { 0 }, TAIL), done }
+}
+
+pub fn log_of(q: reflex.intent_gen.IntentLogArgs) -> reflex.intent_gen.IntentLogPage needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, Desk } fails { rpcbin.Fault } {
+    let r = load_run(q.run_sid)?
+    let limit = if q.limit == 0 { PAGE } else { q.limit.to_u64() }
+    let after = q.after.to_u64()
+    if Desk.active_run() == q.run_sid {
+        let lines = Desk.run_lines(after, limit)
+        return reflex.intent_gen.IntentLogPage { next: (after + lines.len()).to_u32(), done: false, lines }
+    }
+    let all = stored_lines(q.run_sid)
+    let lines = page_of(all, after, limit)
+    let next = after + lines.len()
+    reflex.intent_gen.IntentLogPage { next: next.to_u32(), done: is_over(r) && next >= all.len(), lines }
+}
+
+priv fn asked_by() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { "" } else { who.user_key.clone() ?? (who.router_key.clone() ?? "anonymous") }
+}
+
+/// Makes the row of a run and lets its work begin.
+pub fn begin(q: reflex.intent_gen.IntentGenerateArgs) -> reflex.intent_gen.IntentRun needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, rpcbin.Caller, rpcbin.Live, Desk } fails { rpcbin.Fault } {
+    let at = q.r#scope.clone()
+    if !at.r#all && at.repos.is_empty() { fail store.refused("name the repos to cover, or set all") }
+    if q.reset && q.refine { fail store.refused("reset already ends with a refine pass; set one of them") }
+    // Two at a time would write the same files, and each would be compared with what the other changes.
+    let other = Desk.active_run()
+    if !other.is_empty() { fail store.refused("intent run $other is still running; follow it, or cancel it first") }
+    let o = options(q)
+    let run = reflex.intent_gen.IntentRun {
+        mode: if q.reset { .Reset } else if q.refine { .Refine } else { .Generate }, status: .Running, repos: at.repos.clone(), r#all: at.r#all, domain: at.domain.clone(), force: q.force,
+        embed: o.embed, model: o.model.clone(), escalate_model: o.escalate.clone(), concurrency: o.concurrency, domain_timeout: o.domain_timeout,
+        started_at: reflex.at(reflex.now()), finished_at: reflex.at(0), pass: "plan", summary: "starting", requested_by: asked_by(),
+    }
+    let sid = store.set<reflex.intent_gen.IntentRun>(run)?
+    run.sid = .Some(sid.clone())
+    if Desk.begin_run(sid) is .Some(now) {
+        let _ = store.delete<reflex.intent_gen.IntentRun>(sid)?
+        fail store.refused("intent run $now is still running")
+    }
+    std.sys.Fs.make_dir_all("${reflex.Folders.data()}/intent_gen") ?? ()
+    std.sys.Fs.write(log_path(sid), []) ?? ()
+    provide { Report.Of(sid, Desk.run_began()) } {
+        Report.say("intent run $sid: ${store.word(run.mode)}${if q.force { " (force)" } else { "" }} — model ${o.model}, escalation ${o.escalate}, ${o.concurrency} in parallel, ${if o.embed { "embedding gates on" } else { "embedding gates OFF" }}")
+    }
+    Desk.start_run(sid, q)
+    run
+}
+
+pub fn cancel(sid: str) -> reflex.intent_gen.IntentRun needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, rpcbin.Live, Desk } fails { rpcbin.Fault } {
+    let run = load_run(sid)?
+    if is_over(run) { return run }
+    if Desk.active_run() != sid { fail store.refused("intent run $sid is not running here") }
+    provide { Report.Of(sid, Desk.run_began()) } { Report.say("cancel requested") }
+    Desk.stop_run(sid)
+    run
+}
+
+priv fn work(sid: str, q: reflex.intent_gen.IntentGenerateArgs) -> Result<RunResult, str> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Desk } {
+    provide { Report.Of(sid, Desk.run_began()), Writer.Live, Records.Stored, Shelf.New } {
+        Report.say("walking ${if q.r#scope.r#all { "every oschema under $$PATH_CODE" } else { std.text.join(q.r#scope.repos, ", ") }}")
+        try { Result.Ok(run_all(q.r#scope, options(q))?) } catch { Trouble { text } => Result.Err(text) }
+    }
+}
+
+priv fn save(r: reflex.intent_gen.IntentRun) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    let _ = store.set<reflex.intent_gen.IntentRun>(r) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: intent run ${r.sid ?? ""} could not be saved: $text"); return } }
+}
+
+priv fn tell(sid: str, r: reflex.intent_gen.IntentRun) needs { rpcbin.Live } {
+    rpcbin.Live.publish(sid, "intent.progress", "{\"pass\":${std.json.encode(r.pass)},\"planned\":${r.planned},\"done\":${r.done},\"written\":${r.written},\"failed\":${r.failed},\"calls\":${r.calls},\"cost_usd\":${std.json.encode(r.cost_usd)}}")
+}
+
+/// What the row says at the end. `out`: nothing when the run was told to stop.
+pub fn ended(r: reflex.intent_gen.IntentRun, out: Option<Result<RunResult, str>>) -> reflex.intent_gen.IntentRun needs { Desk } {
+    let x = with_counts(r)
+    x.pass = ""
+    let .Some(got) = out else {
+        x.status = .Cancelled
+        x.summary = "cancelled — ${x.written} file(s) written before it stopped; generate again to finish the rest"
+        return x
+    }
+    match got {
+        .Err(e) => { x.status = .Failed; x.error = e.clone(); x.summary = "failed: $e" },
+        .Ok(g) => if g.nothing_to_do {
+            x.status = .Succeeded
+            x.summary = "everything is fresh — nothing to generate"
+        } else {
+            x.status = if g.written { .Succeeded } else { .Failed }
+            x.summary = "${x.written} file(s) written, ${x.failed} failed, ${x.calls} call(s), ${g.total.escalations} escalation(s), ${g.total.reverted} reverted, ${money(x.cost_usd)}"
+            if !g.written { x.error = "${x.failed} domain(s) or module(s) not written" }
+        },
+    }
+    x
+}
+
+/// Ends a run: the row, the log, who follows it, and its place.
+priv fn finish(sid: str, r: reflex.intent_gen.IntentRun, out: Option<Result<RunResult, str>>) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, rpcbin.Live, Desk } {
+    let x = ended(r, out)
+    x.finished_at = reflex.at(reflex.now())
+    let word = store.word(x.status)
+    provide { Report.Of(sid, Desk.run_began()) } { Report.say("run $word: ${x.summary}") }
+    let (_, lines) = Desk.run_counts()
+    x.log_lines = lines.to_u32()
+    save(x)
+    tell(sid, x)
+    Desk.end_run(sid)
+    rpcbin.Live.finish(sid, "intent.done", "{\"status\":${std.json.encode(word)},\"summary\":${std.json.encode(x.summary)}}")
+}
+
+/// Watches over one run. A model that is still answering when the run is told to stop is not waited for.
+priv fn supervise() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Desk } {
+    let .Some((sid, q)) = Desk.run_asked() else { return }
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        let run = load_run(sid) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: $text"); Desk.end_run(sid); return } }
+        scope {
+            let task = fork { work(sid, q) }
+            let told: u64 = 0
+            while !std.tasks.Task.is_finished(task) && Desk.run_goes(sid) && !std.tasks.scope_cancelled() {
+                let now = std.sys.Clock.now()
+                if now - told >= TICK_NS {
+                    told = now
+                    run = with_counts(run)
+                    tell(sid, run)
+                    save(run)
+                }
+                let _ = try std.tasks.sleep(std.time.millis(100))
+            }
+            if Desk.run_goes(sid) && std.tasks.Task.is_finished(task) { finish(sid, run, .Some(std.tasks.Task.join_ok(move task))) }
+            else {
+                // When the whole program stops, the row stays `running`: the next start marks it.
+                if !Desk.run_goes(sid) { finish(sid, run, .None) }
+                std.tasks.Task.cancel(move task)
+            }
+        }
+    }
+}
+
+/// Starts the runs that are asked for, until the program stops.
+pub fn keep_generating() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Desk } {
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !std.tasks.scope_cancelled() {
+            let left = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for t in move going { if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else { left.push_linear(move t) } }
+            going = move left
+            if Desk.next_run() { going.push_linear(fork { supervise() }) }
+        }
+        for t in move going { std.tasks.Task.cancel(move t) }
+    }
+}
+
+/// A run that the rows still call running was cut off when the program stopped.
+pub fn mark_interrupted() needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let start = reflex.now()
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        let all = store.all<reflex.intent_gen.IntentRun>() catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: intent runs: $text"); return } }
+        for r in all {
+            if is_over(r) || r.started_at.secs >= start { continue }
+            let x = r.clone()
+            x.status = .Interrupted
+            x.pass = ""
+            x.summary = "interrupted — the server stopped while it ran (${x.written} file(s) written); generate again to finish what is left"
+            save(x)
+            std.sys.Stdio.eprintln("reflex: intent run ${x.sid ?? ""} was interrupted by a restart")
+        }
+    }
+}

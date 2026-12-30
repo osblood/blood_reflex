@@ -1,0 +1,167 @@
+/// Keeps the records of the scopes in the store, and brings them in line with the files.
+namespace reflex.intents
+
+/// The records of the vectors that the role `embed` makes.
+pub service Records {
+    fn get(name: str) -> Result<Option<ScopeRecord>, str>
+    fn put(r: ScopeRecord) -> Result<(), str>
+    fn remove(name: str) -> Result<(), str>
+    /// The hash of each record there is.
+    fn hashes() -> Result<Map<str, str>, str>
+}
+
+priv const PLACE: str = "osiskv:hero_reflex:intent_gen"
+
+priv fn read_hashes() -> Map<str, str> needs { sql.Db } fails { sql.Error, rpcbin.Malformed } {
+    match store.read_key("$PLACE:scope_hashes:embed")? { .Some(b) => { let h = store.row_of<ScopeHashes>(b)?; h.hashes }, .None => Map.new() }
+}
+
+/// As the type of the store has them: by name.
+priv fn write_hashes(h: Map<str, str>) needs { sql.Db } fails { sql.Error } {
+    let names: Vec<str> = [k.clone() for k in h.keys_view()]
+    names.sort_by() { a, b => std.text.cmp(a, b) }
+    let sorted: Map<str, str> = Map.new()
+    for n in names { sorted.insert(n.clone(), h.lookup(n) ?? "") }
+    store.write_key("$PLACE:scope_hashes:embed", store.row_bytes(ScopeHashes { hashes: sorted }))?
+}
+
+pub layer Records.Stored: Records needs { sql.Db } {
+    fn get(name: str) -> Result<Option<ScopeRecord>, str> {
+        let bytes = store.read_key("$PLACE:scopes:embed:$name") catch { e => return .Err("intent_gen.scopes get: ${sql_text(e)}") }
+        let .Some(b) = bytes else { return .Ok(.None) }
+        let r = store.row_of<ScopeRecord>(b) catch { rpcbin.Malformed { what } => return .Err("intent_gen.scopes get: $what") }
+        .Ok(.Some(r))
+    }
+    fn put(r: ScopeRecord) -> Result<(), str> {
+        try {
+            store.write_key("$PLACE:scopes:embed:${r.r#scope}", store.row_bytes(r))?
+            let h = read_hashes()?
+            h.insert(r.r#scope.clone(), r.hash.clone())
+            write_hashes(h)?
+            Result.Ok(())
+        } catch { rpcbin.Malformed { what } => Result.Err("intent_gen.scope_hashes get: $what"), e => Result.Err("intent_gen.scopes put: ${sql_text(e)}") }
+    }
+    fn remove(name: str) -> Result<(), str> {
+        try {
+            let key = "$PLACE:scopes:embed:$name"
+            sql"DELETE FROM osis_kv WHERE db = 0 AND key = $key".exec()?
+            let h = read_hashes()?
+            if h.remove(name).is_some() { write_hashes(h)? }
+            Result.Ok(())
+        } catch { rpcbin.Malformed { what } => Result.Err("intent_gen.scope_hashes get: $what"), e => Result.Err("intent_gen.scopes delete: ${sql_text(e)}") }
+    }
+    fn hashes() -> Result<Map<str, str>, str> { try { Result.Ok(read_hashes()?) } catch { rpcbin.Malformed { what } => Result.Err("intent_gen.scope_hashes get: $what"), e => Result.Err("intent_gen.scope_hashes get: ${sql_text(e)}") } }
+}
+
+priv fn sql_text(e: sql.Error) -> str { let f = store.broken(e); f.text }
+
+/// Without vectors nothing is kept.
+pub layer Records.Nowhere: Records {
+    fn get(_name: str) -> Result<Option<ScopeRecord>, str> { .Ok(.None) }
+    fn put(_r: ScopeRecord) -> Result<(), str> { .Ok(()) }
+    fn remove(_name: str) -> Result<(), str> { .Ok(()) }
+    fn hashes() -> Result<Map<str, str>, str> { .Ok(Map.new()) }
+}
+
+/// What a run knows for all its domains: the vectors it has seen, and the intents of the modules.
+pub shareable service Shelf {
+    /// The vectors it has of these.
+    fn known(texts: Vec<str>) -> Vec<(str, Vec<f32>)>
+    fn keep(more: Vec<(str, Vec<f32>)>)
+    fn modules() -> Vec<Intent>
+    fn set_modules(all: Vec<Intent>)
+    /// In place of the one with its name.
+    fn put_module(x: Intent)
+}
+
+priv struct Shelved { v: Vectors, modules: Vec<Intent> = [] }
+priv fn close_shelf(move m: std.sync.Mutex<Shelved>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Shelf.New: Shelf {
+    let held: std.sync.Mutex<Shelved> = std.sync.Mutex.new(Shelved { v: Vectors.new() })
+
+    fn known(texts: Vec<str>) -> Vec<(str, Vec<f32>)> {
+        held.with { mut h =>
+            let out: Vec<(str, Vec<f32>)> = []
+            for t in texts { if h.v.find(t) is .Some(k) { out.push((t.clone(), h.v.all[k].clone())) } }
+            out
+        }
+    }
+    fn keep(more: Vec<(str, Vec<f32>)>) { held.with { mut h => for (t, x) in more { h.v.put(t, x.clone()) } } }
+    fn modules() -> Vec<Intent> { held.with { mut h => h.modules.clone() } }
+    fn set_modules(all: Vec<Intent>) { held.with { mut h => h.modules = all.clone() } }
+    fn put_module(x: Intent) {
+        held.with { mut h =>
+            h.modules = [m.clone() for m in h.modules if m.module != x.module]
+            h.modules.push(x.clone())
+            h.modules.sort_by() { a, b => std.text.cmp(a.module, b.module) }
+        }
+    }
+}
+
+/// Puts the vectors of records on the shelf: what they have is not asked again.
+pub fn seed(names: Vec<str>) needs { Records, Shelf, Report } {
+    for n in names {
+        match Records.get(n) {
+            .Err(e) => Report.say("    $n: vectors not read: $e"),
+            .Ok(found) => if found is .Some(r) {
+                let v = r.vectors() catch { Trouble { text } => { Report.say("    $n: vectors not read: $text"); continue } }
+                Shelf.keep([(r.rows[i].phrase.clone(), v[i].clone()) for i in 0..v.len()])
+            },
+        }
+    }
+}
+
+/// What a sync did.
+pub struct Synced { pub scopes: u64 = 0, pub current: u64 = 0, pub rebuilt: u64 = 0, pub removed: u64 = 0, pub embedded: u64 = 0 }
+
+priv fn or_trouble<T>(move r: Result<T, str>) -> T fails { Trouble } { match move r { .Ok(x) => x, .Err(e) => fail wrong(e) } }
+
+/// Makes the records again of which the files say something else, and removes those of files that are gone.
+/// Only sentences that no record and no shelf has are asked for.
+pub fn sync_records() -> Synced needs { std.sys.Fs, std.sys.Clock, Desk, Records, Shelf, Writer, Report } fails { Trouble } {
+    let want = scan_fleet(all_repos()).contents()
+    let have = or_trouble(Records.hashes())?
+    let stale: Vec<Content> = [c.clone() for c in want if have.lookup(c.name) != .Some(c.hash())]
+    let out = Synced { scopes: want.len(), current: want.len() - stale.len() }
+    for c in stale {
+        if !have.contains(c.name) { continue }
+        // A scope that changed still has most of its sentences.
+        if Records.get(c.name) is .Ok(found) && found is .Some(r) {
+            let v: Option<Vec<Vec<f32>>> = try r.vectors()
+            if v is .Some(rows) { Shelf.keep([(r.rows[i].phrase.clone(), rows[i].clone()) for i in 0..rows.len()]) }
+        }
+    }
+    let known = Vectors.new()
+    let asked: Set<str> = Set.new()
+    for c in stale { for r in c.rows { let _ = asked.insert(r.phrase.clone()) } }
+    let all: Vec<str> = [p.clone() for p in asked.items_view()]
+    all.sort_by() { a, b => std.text.cmp(a, b) }
+    for (t, x) in Shelf.known(all) { known.put(t, x.clone()) }
+    let todo: Vec<str> = [p.clone() for p in all if known.find(p) is .None]
+    if todo.len() > 0 { Report.say("embedding ${todo.len()} phrase(s) for ${stale.len()} scope(s)") }
+    let since = std.sys.Clock.now()
+    while out.embedded < todo.len() {
+        let part = todo[out.embedded..std.num.min(out.embedded + 2048, todo.len())].to_vec()
+        let vs = or_trouble(Writer.embed(part))?
+        for i in 0..part.len() { if i < vs.len() { known.put(part[i], vs[i].clone()) } }
+        Shelf.keep([(part[i].clone(), vs[i].clone()) for i in 0..std.num.min(part.len(), vs.len())])
+        out.embedded += part.len()
+        if todo.len() > 2048 { Report.say("  embedded ${out.embedded}/${todo.len()} (${(std.sys.Clock.now() - since + 500000000) / 1000000000}s)") }
+    }
+    for c in stale {
+        let .Some(r) = c.record(known) else { fail wrong("${c.name}: a phrase has no vector") }
+        or_trouble(Records.put(r))?
+        out.rebuilt += 1
+    }
+    let names: Set<str> = Set.new()
+    for c in want { let _ = names.insert(c.name.clone()) }
+    for n in have.keys_view() { if is_intent_scope(n) && !names.contains(n) { or_trouble(Records.remove(n))?; out.removed += 1 } }
+    out
+}
+
+/// The same, told in the log of a run: that it fails only costs the next one some time.
+pub fn finish_records() needs { std.sys.Fs, std.sys.Clock, Desk, Records, Shelf, Writer, Report } {
+    let s = sync_records() catch { Trouble { text } => { Report.say("vector records not updated: $text"); return } }
+    Report.say("vector records: ${s.scopes} scope(s), ${s.current} current, ${s.rebuilt} rebuilt, ${s.removed} removed, ${s.embedded} phrase(s) embedded")
+}

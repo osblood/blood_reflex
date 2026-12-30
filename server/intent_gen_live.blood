@@ -1,16 +1,40 @@
-/// What the domain `intent_gen` does. This file is yours: `oschema` made it once, and never writes it again.
+/// What the domain `intent_gen` does. The work itself is in the files `intent_*.blood`.
 namespace reflex.intent_gen
 
-pub layer IntentGenApi.Live: IntentGenApi {
-    fn intent_status(req: IntentScope) -> IntentStatus fails { rpcbin.Fault } { rpcbin.not_made("intent_status")? }
-    fn intent_check(req: IntentScope) -> IntentCheckResult fails { rpcbin.Fault } { rpcbin.not_made("intent_check")? }
-    fn intent_plan(req: IntentGenerateArgs) -> IntentPlanResult fails { rpcbin.Fault } { rpcbin.not_made("intent_plan")? }
-    fn intent_generate(req: IntentGenerateArgs) -> IntentRun fails { rpcbin.Fault } { rpcbin.not_made("intent_generate")? }
-    fn intent_cancel(run_sid: str) -> IntentRun fails { rpcbin.Fault } { rpcbin.not_made("intent_cancel")? }
-    fn intent_active() -> std.Vec<IntentRun> fails { rpcbin.Fault } { rpcbin.not_made("intent_active")? }
-    fn intent_progress(run_sid: str) -> IntentProgress fails { rpcbin.Fault } { rpcbin.not_made("intent_progress")? }
-    fn intent_log(req: IntentLogArgs) -> IntentLogPage fails { rpcbin.Fault } { rpcbin.not_made("intent_log")? }
-    fn intent_quality(req: IntentQualityArgs) -> str fails { rpcbin.Fault } { rpcbin.not_made("intent_quality")? }
-    fn intent_index() -> IntentIndexResult fails { rpcbin.Fault } { rpcbin.not_made("intent_index")? }
-    fn intent_follow(run_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("intent_follow")? }
+priv fn walked(s: IntentScope) -> Vec<reflex.intents.Walked> needs { std.sys.Fs, reflex.intents.Desk } fails { rpcbin.Fault } {
+    reflex.intents.walk_scope(s) catch { reflex.intents.Trouble { text } => fail store.refused(text) }
+}
+
+priv fn trouble(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+
+/// The vectors of all sentences, brought in line with the files.
+priv fn index() -> IntentIndexResult needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.intents.Desk } fails { rpcbin.Fault } {
+    provide { reflex.intents.Writer.Live, reflex.intents.Records.Stored, reflex.intents.Shelf.New, reflex.intents.Report.Quiet } {
+        let s = reflex.intents.sync_records() catch { reflex.intents.Trouble { text } => fail trouble(text) }
+        IntentIndexResult { scopes: s.scopes.to_u32(), current: s.current.to_u32(), rebuilt: s.rebuilt.to_u32(), removed: s.removed.to_u32(), embedded: s.embedded.to_u32() }
+    }
+}
+
+priv fn quality(q: IntentQualityArgs) -> str needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, reflex.intents.Desk } fails { rpcbin.Fault } {
+    provide { reflex.intents.Writer.Live, reflex.intents.Records.Stored, reflex.intents.Shelf.New, reflex.intents.Report.Quiet } {
+        reflex.intents.quality(q.modules, if q.worst == 0 { 20 } else { q.worst.to_u64() }) catch { reflex.intents.Trouble { text } => fail trouble(text) }
+    }
+}
+
+pub layer IntentGenApi.Live: IntentGenApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.intents.Desk } {
+    fn intent_status(req: IntentScope) -> IntentStatus fails { rpcbin.Fault } { reflex.intents.status_of(walked(req)?) }
+    fn intent_check(req: IntentScope) -> IntentCheckResult fails { rpcbin.Fault } { reflex.intents.check_of(walked(req)?) }
+    fn intent_plan(req: IntentGenerateArgs) -> IntentPlanResult fails { rpcbin.Fault } { reflex.intents.plan_of(walked(req.r#scope)?, reflex.intents.options(req)) }
+    fn intent_generate(req: IntentGenerateArgs) -> IntentRun fails { rpcbin.Fault } { rpcbin.Caller.who().require_admin()?; reflex.intents.begin(req)? }
+    fn intent_cancel(run_sid: str) -> IntentRun fails { rpcbin.Fault } { rpcbin.Caller.who().require_admin()?; reflex.intents.cancel(run_sid)? }
+    fn intent_active() -> std.Vec<IntentRun> fails { rpcbin.Fault } {
+        let sid = reflex.intents.Desk.active_run()
+        if sid.is_empty() { return [] }
+        [reflex.intents.with_counts(reflex.intents.load_run(sid)?)]
+    }
+    fn intent_progress(run_sid: str) -> IntentProgress fails { rpcbin.Fault } { reflex.intents.progress_of(run_sid)? }
+    fn intent_log(req: IntentLogArgs) -> IntentLogPage fails { rpcbin.Fault } { reflex.intents.log_of(req)? }
+    fn intent_quality(req: IntentQualityArgs) -> str fails { rpcbin.Fault } { quality(req)? }
+    fn intent_index() -> IntentIndexResult fails { rpcbin.Fault } { rpcbin.Caller.who().require_admin()?; index()? }
+    fn intent_follow(run_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { let _ = reflex.intents.load_run(run_sid)?; rpcbin.Follow { topic: run_sid.clone() } }
 }

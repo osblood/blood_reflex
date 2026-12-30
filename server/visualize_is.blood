@@ -1,0 +1,57 @@
+/// What can stand behind `is`.
+namespace reflex.jinja
+
+priv fn cased(s: str, down: bool) -> bool {
+    let (low, up) = (std.text.lower(s), std.text.upper(s))
+    if low == up { return false }
+    if down { s == low } else { s == up }
+}
+
+/// `v is name(args)`.
+priv fn tested(mut m: Machine, name: str, v: u64, move g: Given) -> bool fails { Bad } {
+    let two = one_of(["divisibleby", "startingwith", "endingwith", "sameas", "eq", "equalto", "==", "ne", "!=", "lt", "lessthan", "<", "le", "<="], name) || one_of(["gt", "greaterthan", ">", "ge", ">=", "in"], name)
+    g.plain(if two { 1 } else { 0 }, "")?
+    let o = if two { g.must(0)? } else { UNDEFINED }
+    match name {
+        "undefined" => m.is_undefined(v), "defined" => !m.is_undefined(v), "none" => m.vals[v] is .Null,
+        "safe" | "escaped" => listed_in(m.escaped, v),
+        "boolean" => m.vals[v] is .Bool { .. },
+        "odd" | "even" => {
+            let n = m.whole(v)
+            if m.vals[v] is .Float { x } { if x.is_finite() && std.f64.fract(x) == 0.0 { n = .Some(cut_off(x)) } }
+            if n is .Some(k) { (!k.is_zero() && k.trailing_zeros() == .Some(0)) == (name == "odd") } else { false }
+        },
+        "divisibleby" => {
+            if m.number(v) is .None || m.number(o) is .None { return false }
+            if !m.is_true(o) { fail unable(m, "%", v, o) }
+            let r = calculate(mut m, "%", v, o)?
+            !m.is_true(r)
+        },
+        "number" => m.number(v) is .Some(_),
+        "integer" | "int" => m.vals[v] is .Int { .. } || m.vals[v] is .Big { .. },
+        "float" => m.vals[v] is .Float { .. },
+        "string" => m.vals[v] is .Text { .. },
+        "sequence" => m.is_undefined(v) || m.kind(v) == "sequence",
+        "iterable" => m.is_nothing(v) || m.count(v) is .Some(_),
+        "mapping" => m.kind(v) == "map",
+        "startingwith" => m.input(v)?.starts_with(m.input(o)?),
+        "endingwith" => m.input(v)?.ends_with(m.input(o)?),
+        "lower" => if m.as_text(v) is .Some(s) { cased(s, true) } else { false },
+        "upper" => if m.as_text(v) is .Some(s) { cased(s, false) } else { false },
+        "sameas" => {
+            let (a, b) = (rank(m.vals[v]), rank(m.vals[o]))
+            if a >= 6 || b >= 6 { v == o } else { a == b && (m.vals[v] is .Float { .. }) == (m.vals[o] is .Float { .. }) && same(m, v, o) }
+        },
+        "eq" | "equalto" | "==" => same(m, v, o),
+        "ne" | "!=" => !same(m, v, o),
+        "lt" | "lessthan" | "<" => compare(m, v, o) < 0,
+        "le" | "<=" => compare(m, v, o) <= 0,
+        "gt" | "greaterthan" | ">" => compare(m, v, o) > 0,
+        "ge" | ">=" => compare(m, v, o) >= 0,
+        "in" => { m.known(o)?; holds(mut m, o, v) catch { Bad { .. } => false } },
+        "true" => m.vals[v] is .Bool { b: true },
+        "false" => m.vals[v] is .Bool { b: false },
+        "filter" => is_filter(m.word(v)?),
+        _ => is_test(m.word(v)?),
+    }
+}

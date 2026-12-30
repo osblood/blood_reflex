@@ -1,0 +1,120 @@
+/// The checks that a list is varied: how its sentences start, and which parts of a domain they are about.
+namespace reflex.intents
+
+/// A group of methods is the answer to at most so many sentences of a domain.
+pub const MOST_OF_GROUP: u64 = 5
+
+priv fn first_words(s: str, n: u64) -> Vec<str> { let w = words(s); w[..std.num.min(n, w.len())].to_vec() }
+
+/// A name with the sentences that have it; the largest first, and then by name.
+priv struct Bunch { name: str, at: Vec<u64> }
+
+priv fn bunches(pairs: Vec<(str, u64)>) -> Vec<Bunch> {
+    let where: Map<str, u64> = Map.new()
+    let out: Vec<Bunch> = []
+    for (name, i) in pairs {
+        if where.lookup(name) is .Some(k) { out[k].at.push(i) } else { where.insert(name.clone(), out.len()); out.push(Bunch { name: name.clone(), at: [i] }) }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+priv fn largest_first(mut xs: Vec<Bunch>) { xs.sort_by() { a, b => let by = b.at.len().cmp(a.at.len()); if by == .Equal { std.text.cmp(a.name, b.name) } else { by } } }
+
+/// No two start with the same three words, and most start with a word of their own.
+pub fn openers_gate(xs: Vec<str>, target: u64) -> Vec<Reject> {
+    let out: Vec<Reject> = []
+    let gone: Set<u64> = Set.new()
+    let seen: Map<str, u64> = Map.new()
+    let firsts: Vec<(str, u64)> = []
+    for i in 0..xs.len() {
+        if std.text.trim(xs[i]).is_empty() { continue }
+        let start = first_words(xs[i], 3)
+        if start.len() > 0 { firsts.push((start[0].clone(), i)) }
+        if start.len() < 3 { continue }
+        let key = std.text.join(start, " ")
+        if seen.lookup(key) is .Some(first) {
+            out.push(reject_close(i, "starts with the same three words (\"$key\") as another phrase", xs[first]))
+            let _ = gone.insert(i)
+        } else { seen.insert(key, i) }
+    }
+    let n = firsts.len()
+    let most = std.num.max(target, 1u64)
+    let wanted = std.num.min((n * first_words_wanted(target) + most - 1) / most, n)
+    let groups = bunches(firsts)
+    if groups.len() < wanted {
+        // Each new sentence brings at most one new first word: so many go back, of the words that come most.
+        let need = wanted - groups.len()
+        largest_first(mut groups)
+        let picks: Vec<(u64, str)> = []
+        let depth = if groups.is_empty() { 0u64 } else { groups[0].at.len() }
+        while depth > 1 {
+            depth -= 1
+            for g in groups { if g.at.len() > depth { picks.push((g.at[depth], g.name.clone())) } }
+        }
+        // One that goes back already counts too.
+        let ordered: Vec<(u64, str)> = [p.clone() for p in picks if gone.contains(p.0)]
+        for p in picks { if !gone.contains(p.0) { ordered.push(p.clone()) } }
+        for (i, w) in ordered {
+            if need == 0 { break }
+            need -= 1
+            if gone.insert(i) { out.push(reject(i, "too many phrases start with \"$w\"; start this one differently")) }
+        }
+    }
+    out.sort_by() { a, b => a.at.cmp(b.at) }
+    out
+}
+
+/// `service_restart` is of the group `service`.
+pub fn method_group(name: str) -> str { name.split("_")[0].clone() }
+
+pub fn method_groups(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { let g = method_group(n); if !out.contains(g) { out.push(g) } }
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// Every group is the answer to some sentence, and none to too many. `answers`: the group each sentence is about, or "".
+pub fn coverage_gate(xs: Vec<str>, answers: Vec<str>, groups: Vec<str>, least: u64, most: u64) -> Vec<Reject> {
+    let pairs: Vec<(str, u64)> = [(answers[i].clone(), i) for i in 0..answers.len() if !answers[i].is_empty() && i < xs.len() && !std.text.trim(xs[i]).is_empty()]
+    let had = bunches(pairs)
+    let covered: Vec<str> = [b.name.clone() for b in had]
+    let missing: Vec<str> = [g.clone() for g in groups if !covered.contains(g)]
+    let want = std.num.min(least, groups.len())
+    let need = if want > covered.len() { want - covered.len() } else { 0u64 }
+    let hint = if missing.is_empty() { "" } else { "; write it for one of: ${std.text.join(missing, ", ")}" }
+    let out: Vec<Reject> = []
+    for k in 0..had.len() {
+        for i in most..had[k].at.len() { out.push(reject(had[k].at[i], "more than $most phrases are about ${had[k].name}$hint")) }
+        had[k].at.truncate(most)
+    }
+    let still = if need > out.len() { need - out.len() } else { 0u64 }
+    largest_first(mut had)
+    let progress = true
+    while still > 0 && progress {
+        progress = false
+        for k in 0..had.len() {
+            // Each group that has one keeps one.
+            if still == 0 || had[k].at.len() < 2 { continue }
+            let last: Option<u64> = try had[k].at.pop()
+            out.push(reject(last ?? 0, "${had[k].name} already has enough phrases$hint"))
+            still -= 1
+            progress = true
+        }
+    }
+    out.sort_by() { a, b => a.at.cmp(b.at) }
+    out
+}
+
+/// A group with what is said of it.
+pub struct Ref { pub group: str, pub texts: Vec<str> }
+
+/// The group whose words are closest to a sentence; "" when none is close.
+pub fn group_by_words(s: str, refs: Vec<Ref>, least: f32) -> str {
+    let w = content_words(s)
+    let best: f32 = -1.0
+    let name = ""
+    for r in refs { for t in r.texts { let near = jaccard(w, content_words(t)); if near > best { best = near; name = r.group.clone() } } }
+    if best >= least { name } else { "" }
+}

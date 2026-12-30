@@ -1,0 +1,184 @@
+/// The checks on sentences, as the tests of the Rust service have them.
+namespace reflex.intents
+
+priv fn places(rs: Vec<Reject>) -> Vec<u64> { [r.at for r in rs] }
+priv fn numbered(tag: str, n: u64) -> Vec<str> { ["$tag $i" for i in 0..n] }
+
+test "form accepts a request and rejects descriptions" {
+    for s in ["restart hero_db, it is stuck", "why is my nightly job not running", "set OPENROUTER_API_KEY for my service"] { assert form(s) == "" }
+    assert form("").starts_with("missing")
+    assert form("short").contains("characters")
+    assert form(std.text.repeat("x", 141)).contains("characters")
+    assert form("restart the router now.").contains("period")
+    for s in ["This method restarts a service", "To restart a service quickly", "Allows the user to restart things", "the call is used to restart things", "two\nlines here please"] { assert form(s) != "" }
+    assert form("call service_restart on the indexer").contains("service_restart")
+}
+
+test "other languages are caught" {
+    assert is_english("restart hero_router please")
+    assert is_english("café opening hours for the router")
+    assert !is_english("重启服务 hero_db")
+    assert !is_english("перезапустить сервис")
+    let xs = numbered("restart service number", 20)
+    assert !is_foreign_answer(xs)
+    for i in 0..5 { xs[i] = "重启服务" }
+    assert is_foreign_answer(xs)
+    let r = form_gate(["restart the router please", "重启服务 hero_db 现在"])
+    assert places(r) == [1]
+    assert r[0].why == "not English"
+}
+
+test "the name of the method is capped, and never whole" {
+    let subject = Subject.of("jobs", ["service_restart"])
+    let r = echo_gate(["restart the hero_db service now", "the hero_router service keeps restarting", "please do service_restart for me", "restart the indexer service after the upgrade", "restarted the hero_proc service box twice"], "service_restart", 5, subject)
+    assert places(r) == [2, 4]
+    assert r[0].why.contains("service_restart")
+    let many: Vec<str> = ["restart box number $i now" for i in 0..14]
+    many.push("reboot the indexer")
+    assert places(echo_gate(many, "service_restart", 20, subject)) == [12, 13]
+    let own = own_words("service_restart")
+    assert uses_own_word("it restarted twice overnight", own)
+    assert uses_own_word("all my services are down", own)
+    assert !uses_own_word("reboot the box", own)
+}
+
+test "a sentence names its subject" {
+    let subject = Subject.of("logs", ["log_find", "log_delete", "log_entry_get", "log_entry_set"])
+    let r = subject_gate(["clear everything before Monday", "delete the hero_proc log entries older than Monday", "show me the latest logs of hero_router", "what does hero_proc hold for the voice service", "list every entry from last night"], subject)
+    assert places(r) == [0, 3]
+    assert r[0].why.contains("log")
+    for (w, s) in [("entries", "entry"), ("logs", "log"), ("statuses", "status"), ("status", "status")] { assert stem(w) == s }
+}
+
+test "nobody says what he does not want" {
+    assert places(contrast_gate(["count the errors, not the entries", "why is my job not running", "use the tail rather than a full search"])) == [0, 2]
+}
+
+test "sentences start differently" {
+    let r = openers_gate(["restart the router after the upgrade", "restart the router because it hangs", "bounce hero_db please"], 20)
+    assert places(r) == [1]
+    assert r[0].close == "restart the router after the upgrade"
+    let same = openers_gate(["restart item$i word$i thing$i" for i in 0..20], 20)
+    assert same.len() == 15
+    assert !places(same).contains(0)
+    assert openers_gate(["w$i item$i thing" for i in 0..20], 20).is_empty()
+    assert places(openers_gate(["show the job log", "show the run log", "why did the job fail", "the job is stuck", "ci wants the job id"], 5)) == [1]
+}
+
+test "sentences have other words" {
+    let xs: Vec<str> = ["restart the indexer service now", "restart indexer service right now", "why did my nightly backup fail"]
+    assert places(lexical_gate(xs, Subject.none())) == [1]
+    assert jaccard(content_words(xs[0]), content_words(xs[2])) < CLOSE_WORDS
+    let tight: Vec<str> = ["hero_proc job logs", "hero_proc job stop"]
+    assert lexical_gate(tight, Subject.none()).len() == 1
+    assert lexical_gate(tight, Subject.of("jobs", ["job_get", "job_set"])).is_empty()
+}
+
+test "duplicates are those of the validator" {
+    assert duplicate_gate(["Restart hero_db!", "restart hero db", "other thing here"]).is_empty()
+    assert places(duplicate_gate(["Restart the DB now", "restart the db now!", "x y z w"])) == [1]
+}
+
+priv fn vectors_of(xs: Vec<str>, vs: Vec<Vec<f32>>) -> Vectors {
+    let v = Vectors.new()
+    for i in 0..xs.len() { v.put(xs[i], vs[i].clone()) }
+    v
+}
+
+test "sentences that mean the same go back" {
+    let xs: Vec<str> = ["a one", "b two", "c three", "d four"]
+    let apart: Vec<Vec<f32>> = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    assert semantic_gate(xs, vectors_of(xs, apart)).is_empty()
+    apart[3] = [0.99, 0.01, 0.0, 0.0]
+    let r = semantic_gate(xs, vectors_of(xs, apart))
+    assert places(r) == [3]
+    assert r[0].close == "a one"
+    let names = numbered("s", 24)
+    let same: Vec<Vec<f32>> = []
+    for i in 0..24u64 { same.push([1.0, 0.01 * i.to_f32()]) }
+    assert semantic_gate(names, vectors_of(names, same)).len() == PAIRS_A_ROUND
+}
+
+priv fn ranked(id: str, family: str, texts: Vec<str>, v: Vectors, hits: Vec<Vec<Hit>>) -> Ranked { Ranked { id: id.clone(), family: family.clone(), texts: texts.clone(), at: places_in(texts, v), hits: hits.clone() } }
+
+test "a sentence finds its own method among the best" {
+    let v = vectors_of(["restart a", "restart drift", "ra", "rb", "rc"], [[1.0, 0.0], [0.0, 1.0], [-0.1, 1.0], [-0.2, 1.0], [-0.3, 1.0]])
+    let lists: Vec<Ranked> = [ranked("m/d/service_restart", "m/d/service_restart", ["restart a", "restart drift"], v, []), ranked("m/d/a", "m/d/a", ["ra"], v, []), ranked("m/d/b", "m/d/b", ["rb"], v, []), ranked("m/d/c", "m/d/c", ["rc"], v, [])]
+    let mine: Vec<Reject> = [x.1.clone() for x in retrieval_gate(lists, v) if x.0 == 0]
+    assert places(mine) == [1]
+    assert mine[0].why.starts_with("a search for this phrase finds m/d/a")
+    assert gate_of(mine[0].why) == "retrieval"
+    for x in retrieval_gate(lists[0..3].to_vec(), v) { assert x.0 != 0 }
+}
+
+test "the family does not count, the pool does" {
+    let v = vectors_of(["job a", "job drift", "sibling"], [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]])
+    assert retrieval_gate([ranked("m/d/job_get", "m/d/job*", ["job a", "job drift"], v, []), ranked("m/d/job_list", "m/d/job*", ["sibling"], v, [])], v).is_empty()
+    let hits: Vec<Hit> = [Hit { family: "o/x/a", method: "o/x/a", score: 0.9 }, Hit { family: "o/x/b", method: "o/x/b", score: 0.8 }, Hit { family: "o/x/c", method: "o/x/c", score: 0.7 }]
+    let r = retrieval_gate([ranked("m/d/job_get", "m/d/job*", ["job a", "job drift"], v, [[], hits])], v)
+    assert r.len() == 1
+    assert r[0].1.why.contains("o/x/a")
+}
+
+test "stored methods are a family" {
+    let names: Set<str> = Set.new()
+    for n in ["job_get", "job_list", "job_list_full", "job_cancel", "run_list"] { let _ = names.insert(n.clone()) }
+    for (n, f) in [("job_list", "job*"), ("job_list_full", "job*"), ("job_get", "job*"), ("job_cancel", "job_cancel"), ("run_list", "run_list")] { assert family_of(n, names) == f }
+}
+
+test "the pool gives the best family first" {
+    let v = vectors_of(["pa1", "pa2", "pb1"], [[1.0, 0.0], [0.6, 0.8], [0.0, 1.0]])
+    let pool = Pool.of([Peer { id: "m/d/a", family: "m/d/a", summary: "A", phrases: ["pa1", "pa2"] }, Peer { id: "m/d/b", family: "m/d/b", summary: "B", phrases: ["pb1"] }], v)
+    let asked: Vec<f32> = [0.0, 1.0]
+    let top = pool.top(v, asked, 2)
+    assert top[0].method == "m/d/b"
+    assert top[1].method == "m/d/a"
+    assert top[1].phrase == "pa2"
+}
+
+test "the name of the service is capped" {
+    let xs: Vec<str> = ["pause the hero_agent dream schedule", "is the hero_agent evolve schedule on", "a hero_agent schedule came back on", "disable the dream schedule while I am away", "turn the nightly evolve schedule back on"]
+    let r = module_name_gate(xs, "hero_agent", 5)
+    assert places(r) == [2]
+    assert gate_of(r[0].why) == "provider"
+    assert module_name_gate(xs, "", 5).is_empty()
+}
+
+test "how bad a reason is" {
+    for (why, n) in [("", 0u64), ("ends with a period", 3), ("repeats the method name \"x_y\"; say it", 3), ("a search for this phrase finds a first", 2), ("does not name what it is about", 2), ("starts with the same three words", 1)] { assert severity(why) == n }
+}
+
+test "every group gets its sentences" {
+    let groups: Vec<str> = ["job", "run", "service"]
+    let xs = numbered("sentence", 8)
+    let r = coverage_gate(xs, ["job" for _ in 0..8], groups, 3, 5)
+    assert places(r) == [5, 6, 7]
+    assert r[0].why.contains("run, service")
+    let one = coverage_gate(xs[0..4].to_vec(), ["job", "job", "run", ""], groups, 3, 5)
+    assert places(one) == [1]
+    assert one[0].why.contains("service")
+    assert coverage_gate(xs[0..3].to_vec(), ["job", "run", "service"], groups, 3, 5).is_empty()
+}
+
+test "which group a sentence is about, by its words" {
+    assert method_group("service_restart") == "service"
+    assert method_groups(["job_get", "job_set", "run_list"]) == ["job", "run"]
+    let refs: Vec<Ref> = [Ref { group: "job", texts: ["show the output of my backup job"] }, Ref { group: "secret", texts: ["store the api key for the router"] }]
+    assert group_by_words("where is my backup output", refs, 0.15) == "job"
+    assert group_by_words("zzz qqq", refs, 0.15) == ""
+}
+
+test "one reason for each sentence" {
+    let m = merge_rejects([[reject(1, "form")], [reject(1, "lexical"), reject(0, "lexical")]])
+    assert places(m) == [0, 1]
+    assert m[1].why == "form"
+}
+
+test "plain sentences always reach the minimum" {
+    let seen: Set<str> = Set.new()
+    for s in fallback_phrases("job_get", [""], []) { let _ = seen.insert(plain_words(s)) }
+    assert seen.len() >= WIDE.least
+    let got = fallback_phrases("job_get", ["Fetch one job by id."], ["jobs", "hero_proc"])
+    assert got[0] == "Fetch one job by id"
+    assert got.contains("job get in hero proc")
+}

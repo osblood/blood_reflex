@@ -1,0 +1,190 @@
+/// Reads what a model answers: only sentences, as JSON. An answer that was cut off is used as far as it goes.
+namespace reflex.intents
+
+priv fn object_in(text: str) -> Option<std.json.Value> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(text)
+    if v is .Some(x) && x.is_object() { v } else { .None }
+}
+
+priv fn without_fence(text: str) -> str {
+    let t = std.text.trim(text)
+    if !t.starts_with("```") { return t }
+    let first: Option<u64> = try t.find("\n")
+    let rest = std.text.trim_end(if first is .Some(i) { t[i + 1..] } else { t[3..] })
+    std.text.trim(if rest.ends_with("```") { rest[..rest.len() - 3].clone() } else { rest })
+}
+
+/// The object in an answer, and whether it had to be mended.
+pub fn answer_object(text: str) -> Option<(std.json.Value, bool)> {
+    let body = without_fence(text)
+    if object_in(body) is .Some(v) { return .Some((v.clone(), false)) }
+    let start: Option<u64> = try body.find("{")
+    let from = start?
+    let end: Option<u64> = try std.text.rfind(body, "}")
+    if end is .Some(e) && e > from && object_in(body[from..e + 1].clone()) is .Some(v) { return .Some((v.clone(), false)) }
+    .Some((mended(body[from..].clone())?, true))
+}
+
+/// Cuts back to the last whole value, and closes what is open. `s` starts with `{`.
+pub fn mended(s: str) -> Option<std.json.Value> {
+    let open = ""
+    let (quoted, skip) = (false, false)
+    let good: Option<(u64, str)> = .None
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if quoted {
+            if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { quoted = false; good = .Some((i + 1, open.clone())) }
+            continue
+        }
+        if c == '"' { quoted = true } else if c == '{' { open.push("}") } else if c == '[' { open.push("]") }
+        else if c == '}' || c == ']' {
+            if !open.is_empty() { open = open[..open.len() - 1].clone() }
+            good = .Some((i + 1, open.clone()))
+            if open.is_empty() { break }
+        }
+    }
+    let (end, left) = good?
+    let cut = std.text.trim_end(s[..end])
+    if left.ends_with("}") && cut.ends_with("\"") {
+        // The last text can be a key: that has no value then.
+        let q: Option<u64> = try std.text.rfind(cut[..cut.len() - 1], "\"")
+        if q is .Some(k) { let before = std.text.trim_end(cut[..k]); if before.ends_with("{") || before.ends_with(",") { cut = before } }
+    }
+    while cut.ends_with(",") { cut = cut[..cut.len() - 1].clone() }
+    if std.text.trim_end(cut).ends_with(":") { return .None }
+    for i in 0..left.len() { let k = left.len() - 1 - i; cut.push(left[k..k + 1]) }
+    object_in(without_last_commas(cut))
+}
+
+/// `[1, 2,]` to `[1, 2]`.
+priv fn without_last_commas(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let (quoted, skip) = (false, false)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if quoted { if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { quoted = false }; continue }
+        if c == '"' { quoted = true }
+        if c != ',' { continue }
+        let k = i + 1
+        while k < s.len() && std.text.is_ascii_space(s.byte(k)) { k += 1 }
+        if k < s.len() && (s.byte(k) == '}' || s.byte(k) == ']') { out.push(s[from..i]); from = i + 1 }
+    }
+    out.push(s[from..])
+    out
+}
+
+priv fn texts_in(v: std.json.Value, key: str) -> Option<Vec<str>> {
+    let list = v.get_view(key)?
+    let out: Vec<str> = []
+    if !list.is_array() { return .Some(out) }
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(std.text.trim(s)) } }
+    .Some(out)
+}
+
+pub struct DomainAnswer {
+    pub domain: Vec<str> = [],
+    /// Each method that was asked for; one that was left out has no sentences.
+    pub methods: Map<str, Vec<str>>,
+    /// What was wrong with the shape. Nothing: it is perfect.
+    pub problems: Vec<str> = [],
+    pub salvaged: bool = false,
+}
+
+pub fn DomainAnswer.none() -> DomainAnswer { let m: Map<str, Vec<str>> = Map.new(); DomainAnswer { methods: m } }
+
+/// The number of lists that are as long as asked: which of a few answers is best.
+pub fn DomainAnswer.score(a: DomainAnswer) -> u64 {
+    let n: u64 = if a.domain.len() == WIDE.target { 1 } else { 0 }
+    for (_, l) in a.methods.entries() { if l.len() == METHOD.target { n += 1 } }
+    n
+}
+
+pub fn DomainAnswer.all(a: DomainAnswer) -> Vec<str> {
+    let out = a.domain.clone()
+    for (_, l) in a.methods.entries() { out.append_cloned(l) }
+    out
+}
+
+priv fn counted(what: str, target: u64, xs: Vec<str>, mut problems: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [s.clone() for s in xs if !s.is_empty()]
+    if out.len() != target { problems.push("$what: ${out.len()} phrases, want $target") }
+    out.truncate(target)
+    out
+}
+
+priv const NOT_JSON: str = "answer was not valid JSON (salvaged)"
+
+/// `with_domain`: the sentences for the domain are asked for too.
+pub fn domain_answer(text: str, methods: Vec<str>, with_domain: bool) -> Option<DomainAnswer> {
+    let (v, salvaged) = answer_object(text)?
+    let out = DomainAnswer.none()
+    out.salvaged = salvaged
+    if salvaged { out.problems.push(NOT_JSON.clone()) }
+    if with_domain { out.domain = counted("domain", WIDE.target, texts_in(v, "domain") ?? [], mut out.problems) }
+    let empty = std.json.object().finish()
+    let given: std.json.Value = if v.get_view("methods") is .Some(m) && m.is_object() { m.to_owned() } else { empty }
+    for m in methods {
+        let list: Vec<str> = match texts_in(given, m) {
+            .Some(l) => counted(m, METHOD.target, l, mut out.problems),
+            .None => { out.problems.push("no key for method $m"); [] },
+        }
+        out.methods.insert(m.clone(), list)
+    }
+    if given is .Object { keys, .. } { for i in 0..keys.len() { if !methods.contains(keys.get(i)) { out.problems.push("unknown method key ${keys.get(i)}") } } }
+    .Some(out)
+}
+
+/// The sentences for a module, and what is wrong with the shape.
+pub fn module_answer(text: str) -> Option<(Vec<str>, Vec<str>)> {
+    let (v, salvaged) = answer_object(text)?
+    let problems: Vec<str> = []
+    if salvaged { problems.push(NOT_JSON.clone()) }
+    let list = counted("module", WIDE.target, texts_in(v, "module") ?? [], mut problems)
+    .Some((list, problems))
+}
+
+/// A new sentence, and the scope it is for.
+pub struct Fresh { pub r#scope: str, pub text: str }
+
+pub fn repair_answer(text: str) -> Option<Vec<Fresh>> {
+    let (v, _) = answer_object(text)?
+    let list = v.get_view("replacements")?
+    if !list.is_array() { return .None }
+    let out: Vec<Fresh> = []
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        if x.as_str() is .Some(s) { out.push(Fresh { r#scope: "", text: std.text.trim(s) }); continue }
+        let .Some(t) = x.get_view("text") else { continue }
+        let said: str = if x.get_view("scope") is .Some(s) { s.as_str() ?? "" } else { "" }
+        if t.as_str() is .Some(s) { out.push(Fresh { r#scope: std.text.trim(said), text: std.text.trim(s) }) }
+    }
+    .Some(out)
+}
+
+/// Which new sentence is for which rejected one, "" for none. As many as asked: one after the other. Else by their scope.
+pub fn matched(scopes: Vec<str>, xs: Vec<Fresh>) -> Vec<str> {
+    if scopes.len() == xs.len() { return [x.text.clone() for x in xs] }
+    let used: Set<u64> = Set.new()
+    let out: Vec<str> = []
+    for s in scopes {
+        let found = ""
+        for i in 0..xs.len() { if !used.contains(i) && xs[i].r#scope == s { let _ = used.insert(i); found = xs[i].text.clone(); break } }
+        out.push(found)
+    }
+    out
+}
+
+priv const TEXTS: str = r#"{"type":"array","items":{"type":"string"}}"#
+
+/// The shape of an answer for a domain, with a key for each method: a model that keeps to it cannot forget one.
+pub fn domain_schema(methods: Vec<str>, with_domain: bool) -> str {
+    let names = std.text.join([std.json.encode(m) for m in methods], ",")
+    let props = std.text.join(["${std.json.encode(m)}:$TEXTS" for m in methods], ",")
+    let inner = "{\"type\":\"object\",\"properties\":{$props},\"required\":[$names],\"additionalProperties\":false}"
+    let (first, need): (str, str) = if with_domain { ("\"domain\":$TEXTS,", "\"domain\",") } else { ("", "") }
+    "{\"name\":\"intent_domain\",\"schema\":{\"type\":\"object\",\"properties\":{$first\"methods\":$inner},\"required\":[$need\"methods\"],\"additionalProperties\":false}}"
+}
+
+pub const MODULE_SCHEMA: str = r#"{"name":"intent_module","schema":{"type":"object","properties":{"module":{"type":"array","items":{"type":"string"}}},"required":["module"],"additionalProperties":false}}"#
+pub const REPAIR_SCHEMA: str = r#"{"name":"intent_repair","schema":{"type":"object","properties":{"replacements":{"type":"array","items":{"type":"object","properties":{"scope":{"type":"string"},"text":{"type":"string"}},"required":["scope","text"],"additionalProperties":false}}},"required":["replacements"],"additionalProperties":false}}"#

@@ -1,0 +1,12 @@
+/// The contracts of everything that runs here.
+namespace reflex.catalog
+
+/// Every service that hero_router has here, with all its domains; and how many there are. Other Heroes are left out on purpose.
+pub fn local_contracts(overlays: Vec<reflex.research.PolicyOverlay>) -> (Contracts, u64) needs { reflex.router_catalog.CatalogCalls } {
+    let c = Contracts { catalog: Catalog.new(overlays), errors: [] }
+    let all = reflex.router_catalog.CatalogCalls.catalog_service_list(reflex.router_catalog.LocationRef { location: LOCAL }) catch {
+        rpcbin.Fault { code, text, .. } => { c.errors.push("catalog.catalog_service_list local: RPC error $code: $text"); return (c, 0) }
+    }
+    for s in all { for d in s.domains { read_domain(mut c, LOCAL, s.r#service, d) } }
+    (c, all.len())
+}

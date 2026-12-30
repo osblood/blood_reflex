@@ -28,6 +28,8 @@ pub struct Machine {
     /// In a macro: its own frames begin at `floor`, and the ones below `under` are those where it was written.
     priv floor: u64, priv under: u64,
     priv rounds: Vec<Round>, priv out: str, priv fuel: i64, priv depth: u64,
+    /// Blocks and expressions that are at work now, each within the one before.
+    priv nested: u64 = 0,
     /// Printing what is not there is an error.
     priv strict: bool,
     /// Inside `autoescape true`.
@@ -218,62 +220,6 @@ pub fn Machine.as_int(m: Machine, v: u64) -> Option<i64> {
         .Float { x } => if x.is_finite() && std.f64.fract(x) == 0.0 && x < 9.0e18 && x > -9.0e18 { .Some(flow_types.int_of_f64(x)) } else { .None },
         _ => .None,
     }
-}
-
-priv fn order(o: std.Ordering) -> i64 { match o { .Less => -1, .Equal => 0, .Greater => 1 } }
-priv fn order_f64(a: f64, b: f64) -> i64 { if a == b { 0 } else if a < b { -1 } else if a > b { 1 } else if a.is_nan() { 1 } else { -1 } }
-
-priv fn compare_all(m: Machine, a: Vec<u64>, b: Vec<u64>, level: u64) -> i64 {
-    for i in 0..std.num.min(a.len(), b.len()) { let c = compare_at(m, a[i], b[i], level); if c != 0 { return c } }
-    order_f64(a.len().to_f64(), b.len().to_f64())
-}
-
-/// -1, 0 or 1. Values of different kinds have an order as well.
-priv fn compare(m: Machine, a: u64, b: u64) -> i64 { compare_at(m, a, b, 0) }
-priv fn compare_at(m: Machine, a: u64, b: u64, level: u64) -> i64 {
-    if level > DEEPEST { return 0 }
-    let (ra, rb) = (rank(m.vals[a]), rank(m.vals[b]))
-    let numbers = (ra == 2 || ra == 3) && (rb == 2 || rb == 3)
-    if ra != rb && !numbers { return if ra < rb { -1 } else { 1 } }
-    if numbers {
-        if m.vals[a] is .Int { n } { if m.vals[b] is .Int { n: k } { return if n < k { -1 } else if n > k { 1 } else { 0 } } }
-        if m.whole(a) is .Some(x) { if m.whole(b) is .Some(y) { return if x < y { -1 } else if y < x { 1 } else { 0 } } }
-        return order_f64(m.number(a) ?? 0.0, m.number(b) ?? 0.0)
-    }
-    match m.vals[a] {
-        .Text { s } => if m.vals[b] is .Text { s: t } { order(std.text.cmp(s, t)) } else { 0 },
-        .Map { keys, values } => if m.vals[b] is .Map { keys: k2, values: v2 } {
-            for i in 0..std.num.min(keys.len(), k2.len()) {
-                let c = compare_at(m, keys[i], k2[i], level + 1)
-                if c == 0 { c = compare_at(m, values[i], v2[i], level + 1) }
-                if c != 0 { return c }
-            }
-            order_f64(keys.len().to_f64(), k2.len().to_f64())
-        } else { 0 },
-        .Undefined => 0, .Quiet => 0, .Null => 0,
-        _ => {
-            let (ta, tb) = (m.vals[a] is .Tuple { .. }, m.vals[b] is .Tuple { .. })
-            if ta != tb { return if tb { -1 } else { 1 } }
-            if m.parts(a) is .Some(x) { if m.parts(b) is .Some(y) { return compare_all(m, x, y, level + 1) } }
-            order_f64(a.to_f64(), b.to_f64())
-        },
-    }
-}
-
-priv fn same(m: Machine, a: u64, b: u64) -> bool { same_at(m, a, b, 0) }
-priv fn same_at(m: Machine, a: u64, b: u64, level: u64) -> bool {
-    if a == b || level > DEEPEST { return true }
-    let (ra, rb) = (rank(m.vals[a]), rank(m.vals[b]))
-    // A slice is the same as a list with the same parts.
-    if (ra == 6 || ra == 8) && (rb == 6 || rb == 8) {
-        let (ta, tb) = (m.vals[a] is .Tuple { .. }, m.vals[b] is .Tuple { .. })
-        if ta != tb { return false }
-        let (x, y) = (m.parts(a) ?? [], m.parts(b) ?? [])
-        if x.len() != y.len() { return false }
-        for i in 0..x.len() { if !same_at(m, x[i], y[i], level + 1) { return false } }
-        return true
-    }
-    compare(m, a, b) == 0
 }
 
 /// Where a key stands in a map, or where it belongs.

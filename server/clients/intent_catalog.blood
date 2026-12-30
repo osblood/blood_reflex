@@ -1,0 +1,110 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.router_modules
+
+/// Domain row in a module intent
+@derive(rpcbin.Wire, std.Json)
+pub struct DomainIntentBrief {
+    /// domain name
+    pub domain: str = "",
+    /// one line
+    pub summary: str = "",
+    /// method count
+    pub methods: u32 = 0,
+    /// methods that have an intent entry
+    pub with_intent: u32 = 0,
+    /// true=schema changed since intent written
+    pub stale: bool = false,
+}
+
+/// Intent of one domain with every method's intent
+@derive(rpcbin.Wire, std.Json)
+pub struct DomainIntentInfo {
+    /// router name = socket dir
+    pub module: str = "",
+    /// domain name
+    pub domain: str = "",
+    /// one line
+    pub summary: str = "",
+    /// sentences a person would type
+    pub purposes: std.Vec<str> = [],
+    /// requests that belong elsewhere
+    pub not_for: std.Vec<NotForRef> = [],
+    /// matching keywords
+    pub keywords: std.Vec<str> = [],
+    /// every method with summary and purposes
+    pub methods: std.Vec<MethodIntentInfo> = [],
+    /// true=schema changed since intent written
+    pub stale: bool = false,
+}
+
+/// Module + domain to look up
+@derive(rpcbin.Wire, std.Json)
+pub struct IntentDomainArgs {
+    /// router name = socket dir
+    pub module: str = "",
+    /// domain name
+    pub domain: str = "",
+}
+
+/// Summary, purposes and not_for of one method from its intent file, with its HTTP route
+@derive(rpcbin.Wire, std.Json)
+pub struct MethodIntentInfo {
+    /// router name = socket dir
+    pub module: str = "",
+    /// domain name
+    pub domain: str = "",
+    /// wire name
+    pub method: str = "",
+    /// one line; falls back to the OpenRPC description
+    pub summary: str = "",
+    /// ~5 sentences a person would type
+    pub purposes: std.Vec<str> = [],
+    /// requests easily confused with this method
+    pub not_for: std.Vec<NotForRef> = [],
+    /// true=schema changed since intent written
+    pub stale: bool = false,
+    /// HTTP path of the domain RPC
+    pub route: str = "",
+}
+
+/// Intent of one module (service): summary, sentences, domains
+@derive(rpcbin.Wire, std.Json)
+pub struct ModuleIntentInfo {
+    /// router name = socket dir
+    pub module: str = "",
+    /// one line; fallback manifest description
+    pub summary: str = "",
+    /// ""=none
+    pub description: str = "",
+    /// ~20 sentences a person would type
+    pub purposes: std.Vec<str> = [],
+    /// requests that belong to other modules
+    pub not_for: std.Vec<NotForRef> = [],
+    /// matching keywords
+    pub keywords: std.Vec<str> = [],
+    /// one brief per domain
+    pub domains: std.Vec<DomainIntentBrief> = [],
+    /// false=no intent file; summary is a fallback
+    pub has_intent: bool = false,
+    /// true=schema changed since the intent was written
+    pub stale: bool = false,
+}
+
+/// A neighbouring request that belongs to another module, domain or method
+@derive(rpcbin.Wire, std.Json)
+pub struct NotForRef {
+    /// request that is easy to misroute here
+    pub text: str = "",
+    /// "<module>[.<domain>[.<method>]]"; ""=none
+    pub see: str = "",
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "catalog")
+pub shareable service CatalogCalls {
+    fn catalog_modules() -> std.Vec<ModuleIntentInfo> fails { rpcbin.Fault }
+    fn catalog_module_domain(args: IntentDomainArgs) -> DomainIntentInfo fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 2] = [("catalog", "catalog_modules", "159f67ae0248dd6e"), ("catalog", "catalog_module_domain", "39155e93400e5c6a")]

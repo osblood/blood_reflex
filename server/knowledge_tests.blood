@@ -1,0 +1,110 @@
+/// The knowledge, over a small catalog and a model that is made up.
+namespace reflex.knowledge
+
+priv fn method(id: str, result: str, params: Vec<(str, str)>) -> reflex.research.CatalogMethod {
+    let p = id.split("/")
+    let (subject, action) = reflex.catalog.split_name(p[2], "")
+    reflex.research.CatalogMethod {
+        method_id: id.clone(), r#service: p[0].clone(), domain_key: "${p[0]}/${p[1]}", subject, action, rpc_name: p[2].clone(), param_style: .ByName,
+        params: [reflex.research.ParamSpec { name: n.clone(), type_ref: reflex.research.TypeRef { type_id: t.clone() }, required: true } for (n, t) in params],
+        result: reflex.research.TypeRef { type_id: result.clone() }, supported: true, policy: reflex.catalog.default_policy(""), schema_hash: "h-${p[2]}",
+    }
+}
+
+priv fn small() -> reflex.catalog.Catalog {
+    let c = reflex.catalog.Catalog.new([])
+    let all = [method("svc/a/job_create", "string", []), method("svc/a/job_delete", "void", [("sid", "string")]), method("svc/a/job_list", "void", []), method("svc/a/job_list_full", "void", []), method("other/c/job_list", "void", [])]
+    for m in all {
+        c.methods.insert(m.method_id.clone(), m.clone())
+        c.domains.insert(m.domain_key.clone(), reflex.research.CatalogDomain { domain_key: m.domain_key.clone(), r#service: m.r#service.clone() })
+    }
+    c
+}
+
+priv fn edges_of(c: reflex.catalog.Catalog) -> Edges { let e = Edges { all: Map.new() }; for x in build(c) { e.all.insert(x.key.clone(), x.clone()) }; e }
+
+test "variants, what undoes, and alternatives" {
+    let e = edges_of(small())
+    for k in ["svc/a/job_list|variant_of|svc/a/job_list_full", "svc/a/job_delete|undoes|svc/a/job_create", "other/c/job_list|alternative|svc/a/job_list"] { assert e.all.contains(k) }
+}
+
+test "a question is filtered, and walks from a method" {
+    let e = edges_of(small())
+    assert query(e, reflex.research.GraphArgs {}) { _ => true }.len() == e.all.len()
+    for x in query(e, reflex.research.GraphArgs {}, { id => !id.starts_with("other/") }) { assert !x.r#from.starts_with("other/") }
+    let near = query(e, reflex.research.GraphArgs { method_ids: ["svc/a/job_create"] }) { _ => true }
+    assert near.len() == 1 && near[0].kind == .Undoes
+}
+
+test "the forms in which models answer" {
+    for t in [r#"{"links": [{"from": "a/b/x", "to": "a/b/y", "kind": "feeds"}]}"#, r#"[{"from": "a/b/x", "to": "a/b/y", "kind": "feeds"}]"#, r#"{"a/b/x": [{"target": "a/b/y", "kind": "feeds", "confidence": 0.9}]}"#] {
+        let v = std.json.Value.parse(t) catch { std.json.Bad { .. } => { assert false; return } }
+        let l = links_in(v) ?? []
+        assert l.len() == 1
+        assert word(l[0], "from") == .Some("a/b/x") && word(l[0], "to") == .Some("a/b/y")
+    }
+    for t in [r#"{"note": "none"}"#, "{}"] { let v = std.json.Value.parse(t) catch { std.json.Bad { .. } => { assert false; return } }; assert links_in(v) is .None }
+}
+
+test "a row of the older catalog" {
+    let text = "O:\ncreated_at = \"1790502196\"\nevidence = [\"types\"]\nfrom = \"a/b/plan_list\"\nkey = \"a/b/plan_list|alternative|c/d/plan_list\"\nkind = \"alternative\"\nprobability = 0.6\nrejected = false\nschema_hashes = []\nsid = \"0e8d\"\nstatement = \"both list plans\"\nto = \"c/d/plan_list\"\ntype_proven = false\nuses = 0\n"
+    let .Some(e) = row_edge(text) else { assert false; return }
+    assert e.kind == .Alternative && e.to == "c/d/plan_list" && e.probability == 0.6 && !curated(e)
+    assert row_edge("O:\nfrom = \"x\"\n") is .None
+}
+
+test "the file is the one of Rust, and reads back" {
+    let k = nothing_known()
+    k.synced_at = 5
+    k.scans.insert("svc/a", "00ff")
+    let e = method("svc/a/job_create", "string", [])
+    let x = derived(e, .Undoes, e, "a \"b\"", 0.7, false, ["h"])
+    k.edges.all.insert(x.key.clone(), x.clone())
+    let text = encode_known(k)
+    assert text == r#"{"edges":{"svc/a/job_create|undoes|svc/a/job_create":{"key":"svc/a/job_create|undoes|svc/a/job_create","from":"svc/a/job_create","to":"svc/a/job_create","kind":"undoes","statement":"a \"b\"","evidence":["types"],"probability":0.7,"type_proven":false,"uses":0,"rejected":false,"schema_hashes":["h"]}},"link_scans":{"svc/a":"00ff"},"synced_at":5}"#
+    let .Some(back) = decode_known(text) else { assert false; return }
+    assert encode_known(back) == text
+    assert decode_known("[]") is .None && decode_known("{\"edges\":3}") is .None
+}
+
+/// Says the same to every question.
+priv layer reflex.intents.Writer.Says(text: str): reflex.intents.Writer {
+    fn ask(a: reflex.intents.Ask) -> Result<reflex.intents.Said, str> { if text.is_empty() { .Err("HTTP 400: no") } else { .Ok(reflex.intents.Said { text: text.clone(), cost_usd: 0.5 }) } }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f32>>, str> { .Err("no") }
+}
+
+priv const ANSWER: str = r#"```json
+{"links": [
+ {"from": "svc/a/job_create", "to": "svc/a/job_list", "kind": "precedes", "why": "see it", "confidence": "0.9"},
+ {"from": "svc/a/job_create", "to": "svc/a/job_create", "kind": "precedes", "why": "", "confidence": 1},
+ {"from": "svc/a/job_create", "to": "x/y/z", "kind": "feeds", "why": "", "confidence": 1},
+ {"from": "svc/a/job_list", "to": "svc/a/job_delete", "kind": "feeds", "why": "", "confidence": 0.1}
+]}
+```"#
+
+test "a scan keeps what the lists allow, and a domain is asked once until it changes" {
+    provide { std.sys.Stdio.Null, std.tasks.PoolTasks, reflex.intents.Writer.Says(ANSWER) } {
+        let c = small()
+        let k = nothing_known()
+        let r = renew(mut k, c, 7)
+        assert r.stale == 2 && r.edges == r.built && k.synced_at == 7
+        let a = ask_domains(k, c, reflex.research.LinkArgs { r#scope: "svc" }, "")
+        keep_answers(mut k, c, mut a)
+        assert a.report.scanned == 1 && a.report.kept == 1 && a.report.remaining == 0 && a.report.cost_usd == 0.5
+        let again = renew(mut k, c, 8)
+        // The link of the model stays, and what the contracts say is made again.
+        assert again.kept_llm == 1 && again.dropped == 0 && again.stale == 1
+        assert k.edges.all.contains("svc/a/job_create|precedes|svc/a/job_list")
+        for (s, said) in [("no", "'no' is not served on this machine"), ("svc/b", "'svc/b' is not served on this machine"), ("a/b/c", "scope 'a/b/c' must be '', '<service>' or '<service>/<domain>'")] {
+            assert ask_domains(k, c, reflex.research.LinkArgs { r#scope: s.clone() }, "").report.note == said
+        }
+    }
+}
+
+test "a model that refuses costs nothing and scans nothing" {
+    provide { std.sys.Stdio.Null, std.tasks.PoolTasks, reflex.intents.Writer.Says("") } {
+        let c = small()
+        let a = ask_domains(nothing_known(), c, reflex.research.LinkArgs {}, "")
+        assert a.report.note == "model: HTTP 400: no" && a.report.remaining == 2 && a.todo.is_empty()
+    }
+}

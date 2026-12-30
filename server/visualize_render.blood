@@ -58,9 +58,20 @@ priv fn give(p: Page, mut m: Machine, to: Target, v: u64) fails { Bad } {
     }
 }
 
+/// Blocks and expressions within each other, through all calls: they are worked out on the stack of the thread.
+priv const DEEPEST_WORK: u64 = 600
+
 priv fn deeper(mut m: Machine, by: u64) fails { Bad } { m.depth += by; if m.depth > 500 { fail wrong("recursion limit exceeded") } }
 
 priv fn steps_run(p: Page, mut m: Machine, body: Vec<Step>) -> Flow fails { Bad } {
+    m.nested += 1
+    if m.nested > DEEPEST_WORK { fail wrong("recursion limit exceeded") }
+    let f = steps_each(p, mut m, body)?
+    m.nested -= 1
+    f
+}
+
+priv fn steps_each(p: Page, mut m: Machine, body: Vec<Step>) -> Flow fails { Bad } {
     for s in body {
         m.burn(64) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(s.line) }
         let f = step_run(p, mut m, s) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(s.line) }
@@ -250,7 +261,11 @@ priv fn macro_run(p: Page, mut m: Machine, v: u64, g: Given) -> u64 fails { Bad 
 
 priv fn eval(p: Page, mut m: Machine, e: Node) -> u64 fails { Bad } {
     m.burn(64) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
-    eval_in(p, mut m, e) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
+    m.nested += 1
+    if m.nested > DEEPEST_WORK { fail wrong("recursion limit exceeded").at(e.line) }
+    let v = eval_in(p, mut m, e) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
+    m.nested -= 1
+    v
 }
 
 priv fn eval_or(p: Page, mut m: Machine, e: Option<Box<Node>>) -> u64 fails { Bad } { if e is .Some(x) { eval(p, mut m, x.view())? } else { NULL } }

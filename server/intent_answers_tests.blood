@@ -1,0 +1,103 @@
+/// What is asked of a model and how its answers are read, as the tests of the Rust service have them.
+namespace reflex.intents
+
+priv fn said(xs: Vec<str>) -> str { "[${std.text.join([std.json.encode(x) for x in xs], ",")}]" }
+priv const TWO: Vec<str> = ["a_get", "b_set"]
+priv fn perfect() -> str { "{\"domain\":${said(numbered("d", 20))},\"methods\":{\"a_get\":${said(numbered("a", 5))},\"b_set\":${said(numbered("b", 5))}}}" }
+
+test "a perfect answer" {
+    let body = perfect()
+    let .Some(a) = domain_answer(body, TWO, true) else { assert false; return }
+    assert a.problems.is_empty()
+    assert a.score() == 3
+    assert (a.methods.lookup("b_set") ?? [])[4] == "b 4"
+    for s in ["```json\n$body\n```", "Here you go:\n$body\nHope it helps"] {
+        let .Some(x) = domain_answer(s, TWO, true) else { assert false; return }
+        assert x.problems.is_empty()
+    }
+}
+
+test "what is wrong with the shape is named" {
+    let .Some(a) = domain_answer("{\"domain\":${said(numbered("x", 40))},\"methods\":{\"a_get\":[\"a\",\"b\"],\"zzz\":[]}}", TWO, true) else { assert false; return }
+    assert a.problems == ["domain: 40 phrases, want 20", "a_get: 2 phrases, want 5", "no key for method b_set", "unknown method key zzz"]
+    assert a.domain.len() == 20
+    assert a.methods.lookup("b_set") == .Some([])
+    assert a.methods.lookup("zzz") == .None
+}
+
+test "an answer that was cut off is used" {
+    let full = perfect()
+    let cut = (full.find("\"b 3") ?? 0) + 3
+    let .Some(a) = domain_answer(full[..cut].clone(), TWO, true) else { assert false; return }
+    assert a.salvaged
+    assert a.domain.len() == 20
+    assert a.methods.lookup("b_set") == .Some(["b 0", "b 1", "b 2"])
+    let key = (full.find("\"b_set\"") ?? 0) + 7
+    let .Some(b) = domain_answer(full[..key].clone(), TWO, true) else { assert false; return }
+    assert (b.methods.lookup("a_get") ?? []).len() == 5
+    assert b.methods.lookup("b_set") == .Some([])
+    let .Some((list, _)) = module_answer("{\"module\": [\"a b c d e f\", \"g h i j k\",]}") else { assert false; return }
+    assert list.len() == 2
+    assert answer_object("no json here").is_none()
+}
+
+test "answers for a module, and for a repair" {
+    let .Some((list, problems)) = module_answer("{\"module\":${said(numbered("m", 20))}}") else { assert false; return }
+    assert list.len() == 20
+    assert problems.is_empty()
+    let .Some(r) = repair_answer("{\"replacements\":[{\"scope\":\"a_get\",\"text\":\" new one \"},\"bare text\"]}") else { assert false; return }
+    assert r[0].text == "new one"
+    assert r[1].r#scope == ""
+    let keys: Vec<str> = ["a", "b", "a"]
+    assert matched(keys, [Fresh { r#scope: "w", text: t.clone() } for t in ["x", "y", "z"]]) == ["x", "y", "z"]
+    assert matched(keys, [Fresh { r#scope: "a", text: "a1" }, Fresh { r#scope: "b", text: "b1" }]) == ["a1", "b1", ""]
+}
+
+test "a part of a domain has no sentences for it" {
+    let body = "{\"methods\":{\"a_get\":${said(numbered("a", 5))}}}"
+    let .Some(a) = domain_answer(body, ["a_get"], false) else { assert false; return }
+    assert a.problems.is_empty()
+    let .Some(b) = domain_answer(body, ["a_get"], true) else { assert false; return }
+    assert b.problems[0].starts_with("domain")
+}
+
+test "the shapes are JSON and want every method" {
+    for with_domain in [true, false] {
+        let v = std.json.Value.parse(domain_schema(TWO, with_domain))?
+        let props = v.get("schema")?.get("properties")?
+        assert props.get("methods")?.get("required")?.encode() == "[\"a_get\",\"b_set\"]"
+        assert props.get_view("domain").is_some() == with_domain
+    }
+    let _ = std.json.Value.parse(MODULE_SCHEMA)?
+    let _ = std.json.Value.parse(REPAIR_SCHEMA)?
+}
+
+test "the question for a domain" {
+    let calls: Vec<reflex.oschema.Call> = [
+        reflex.oschema.Call { name: "job_get", params: "sid: str", result: "Job", about: "Load a job" },
+        reflex.oschema.Call { name: "service_restart", params: "name: str", result: "bool", about: "Restart one service" },
+    ]
+    let p = domain_prompt("hero_proc", "Process supervisor.", "jobs", "Define and run jobs.", [Named { name: "logs", summary: "Query log lines." }], [PromptFile { path: "jobs/00.oschema", content: "# status" }, PromptFile { path: "jobs/10.oschema", content: "Job = {}" }], [PromptFile { path: "shared", content: "Citation = { url: str }" }], calls, calls, true)
+    let t = domain_text(p)
+    assert t.starts_with("Module: hero_proc. Process supervisor.\nDomain: jobs. Define and run jobs.\n")
+    for part in ["B. 5 phrases for EVERY method", "(jobs, service)", "The service name\n\"hero_proc\" is NOT a subject", "- logs: Query log lines.\n", "##### FILE: jobs/00.oschema\n# status\n##### FILE: jobs/10.oschema\n",
+        "##### IMPORTED FROM: shared\nCitation = { url: str }\n", "There are 2.", "- job_get(sid: str) -> Job: Load a job\n", "- service_restart(name: str) -> bool: Restart one service\n", "At least 2 of", "no group to more than 5: job, service."] { assert t.contains(part) }
+    assert t.ends_with("{\"domain\": [\"...\", ...], \"methods\": {\"<method name>\": [\"...\", ...], ...}}")
+    assert !t.contains("{{")
+}
+
+test "the question for a module cuts the README" {
+    let t = module_text(ModulePrompt { module: "hero_proc", manifest_description: "Process supervisor.", readme: std.text.repeat("r", 7000), domains: [Named { name: "jobs", summary: "Run jobs." }], other_modules: [Named { name: "hero_router", summary: "Routes HTTP." }] })
+    assert t.starts_with("Module: hero_proc\nWhat the repo says about itself: Process supervisor.\n")
+    assert !t.contains(std.text.repeat("r", 6001))
+    assert t.contains("- jobs: Run jobs.\n")
+    assert t.ends_with("{\"module\": [\"...\", ... 20]}")
+}
+
+test "the question for other sentences" {
+    let t = repair_text(RepairPrompt { files: [PromptFile { path: "logs/logs.oschema", content: "service LogService {}" }], rejected: [Rejected { r#scope: "log_find", text: "find logs", reason: "too short" }, Rejected { r#scope: "domain", text: "show me the logs", reason: "uses mostly the same words", too_close_to: "show the logs" }], kept: [Kept { r#scope: "log_find", texts: ["grep old lines", "what failed"] }] })
+    assert t.starts_with("##### FILE: logs/logs.oschema\nservice LogService {}\n")
+    assert t.contains("- log_find: \"find logs\". Reason: too short\n")
+    assert t.contains("- domain: \"show me the logs\". Reason: uses mostly the same words; too close to \"show the logs\"\n")
+    assert t.contains("- log_find: grep old lines | what failed\n")
+}

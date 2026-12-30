@@ -1,0 +1,222 @@
+/// Goes through checkouts: each service with schemas, its domains as the compiler reads them, and the intents beside them.
+namespace reflex.intents
+
+pub struct WalkedDomain {
+    pub name: str,
+    pub dir: str,
+    pub hash: str,
+    /// `fresh`, `changed`, `missing` or `incomplete`.
+    pub state: str,
+    /// What the `service` in the schema says of itself.
+    pub about: str,
+    pub methods: Vec<str>,
+    pub intent: Option<Intent>,
+}
+
+/// All schemas of one service, or of one library.
+pub struct Walked {
+    pub repo: str,
+    pub dir: str,
+    pub module: str,
+    pub about: str,
+    pub root: str,
+    pub domains: Vec<WalkedDomain> = [],
+    pub intent: Option<Intent> = .None,
+    pub issues: Vec<Issue> = [],
+}
+
+/// The hash of a module: of its domains and of what the manifest says.
+pub fn Walked.hash(w: Walked) -> str {
+    let pairs: Vec<(str, str)> = [(d.name.clone(), d.hash.clone()) for d in w.domains]
+    pairs.sort_by() { a, b => std.text.cmp(a.0, b.0) }
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(FORMAT))
+    for (name, hash) in pairs { h.update(std.bytes.of_str("$name\0$hash\0")) }
+    h.update(std.bytes.of_str(w.about))
+    "sha256:${hex_of(mut h)}"
+}
+
+pub fn Walked.state(w: Walked) -> str { match w.intent { .None => "missing", .Some(i) => if i.source_hash != w.hash() { "changed" } else { "fresh" } } }
+
+/// The root as it is written in the checkout.
+pub fn Walked.place(w: Walked) -> str { if w.root.starts_with("${w.dir}/") { w.root[w.dir.len() + 1..].clone() } else if w.root == w.dir { "" } else { w.root.clone() } }
+
+/// The macros that name a folder with schemas: first those that serve it, then those that only read it.
+priv const MACROS: Vec<str> = ["serve_service!", "openrpc_api!", "osis_methods!", "openrpc_types!", "openrpc_from_oschema!", "oschema_load!"]
+
+priv fn collect_rust(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 6 { return }
+    for e in entries_in(dir) {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir || (e.kind is .Symlink && is_folder(path)) { collect_rust(path, depth + 1, mut out) } else if e.name.ends_with(".rs") { out.push(path) }
+    }
+}
+
+priv fn first_quoted(s: str) -> Option<str> {
+    let parts = s.split("\"")
+    if parts.len() < 3 { .None } else { .Some(parts[1].clone()) }
+}
+
+/// What each call of the macro `name` has as `spec = ".."`, or else as its first text.
+pub fn macro_texts(text: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while true {
+        let found: Option<u64> = try std.text.find_from(text, name, at)
+        let .Some(i) = found else { break }
+        at = i + name.len()
+        let from = at
+        while from < text.len() && std.text.is_ascii_space(text.byte(from)) { from += 1 }
+        if from >= text.len() || !(text.byte(from) == '(' || text.byte(from) == '{' || text.byte(from) == '[') { continue }
+        let body = text[from + 1..text.floor_char_boundary(std.num.min(from + 2000, text.len()))].clone()
+        let spec: Option<u64> = try body.find("spec")
+        if spec is .Some(k) {
+            let rest = std.text.trim_start(body[k + 4..])
+            if rest.starts_with("=") { if first_quoted(rest) is .Some(s) { out.push(s.clone()) }; continue }
+        }
+        let t = std.text.trim_start(body)
+        if t.starts_with("\"") && first_quoted(t) is .Some(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// By folder and name, not by letter: `a/x.rs` stands before `a.rs`.
+priv fn by_path(a: str, b: str) -> Ordering { std.text.cmp(std.text.replace(a, "/", "\u{1}"), std.text.replace(b, "/", "\u{1}")) }
+
+priv fn has_domains(path: str) -> bool needs { std.sys.Fs } { is_folder(path) && !reflex.oschema.domains_in(path).is_empty() }
+
+priv fn root_in_code(package: str) -> str needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    collect_rust("$package/src", 0, mut files)
+    files.sort_by() { a, b => by_path(a, b) }
+    let texts: Vec<str> = []
+    for f in files {
+        let text = std.sys.Fs.read_text(f) ?? ""
+        for m in MACROS { if text.contains(m) { texts.push(text.clone()); break } }
+    }
+    for m in MACROS {
+        for text in texts {
+            for said in macro_texts(text, m) {
+                let path = if said.starts_with("/") { said.clone() } else { "$package/$said" }
+                if has_domains(path) { return path }
+            }
+        }
+    }
+    ""
+}
+
+/// The folder with the schemas of a service; "" when it has none.
+priv fn root_of(dir: str, s: RepoService) -> str needs { std.sys.Fs } {
+    let path = std.text.trim(s.path)
+    if path.is_empty() { return "" }
+    while path.starts_with("./") { path = path[2..].clone() }
+    let package = "$dir/$path"
+    if !is_folder(package) || (!s.purposes.is_empty() && !s.purposes.contains("rpc")) { return "" }
+    let named = root_in_code(package)
+    if !named.is_empty() { return named }
+    for n in ["oschema", "schema", "schemas"] { if has_domains("$package/$n") { return "$package/$n" } }
+    ""
+}
+
+priv fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+/// `./crates/x/` and `crates/x` are the same.
+priv fn plain_path(p: str) -> str {
+    let s = std.text.replace(p, "\\", "/")
+    while s.starts_with("/") { s = s[1..].clone() }
+    while s.starts_with("./") { s = s[2..].clone() }
+    while s.starts_with("/") { s = s[1..].clone() }
+    while s.ends_with("/") { s = s[..s.len() - 1].clone() }
+    s
+}
+
+priv fn about_in(repo: Repo, package: str) -> str {
+    for s in repo.services { if plain_path(s.path) == plain_path(package) { return if s.about.is_empty() { repo.about.clone() } else { s.about.clone() } } }
+    repo.about.clone()
+}
+
+/// The intents of a root. One that cannot be read makes that none of them count.
+priv fn intents_of(root: str, domains: Vec<str>) -> (Option<Intent>, Map<str, Intent>) needs { std.sys.Fs } fails { Issue } {
+    let whole = read_intent("$root/$FILE", true, "module")?
+    let out: Map<str, Intent> = Map.new()
+    for d in domains { if read_intent("$root/$d/$FILE", false, d)? is .Some(x) { out.insert(d.clone(), x.clone()) } }
+    (whole, out)
+}
+
+priv fn state_of(x: Option<Intent>, hash: str, methods: Vec<str>) -> str {
+    let .Some(i) = x else { return "missing" }
+    if i.source_hash != hash { return "changed" }
+    let (ours, theirs): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for m in methods { let _ = ours.insert(m.clone()) }
+    for m in i.methods { let _ = theirs.insert(m.name.clone()); if !ours.contains(m.name) { return "incomplete" } }
+    if ours.len() == theirs.len() { "fresh" } else { "incomplete" }
+}
+
+priv fn walk_root(repo: Repo, dir: str, module: str, root: str, only: str) -> Walked needs { std.sys.Fs } {
+    let above: str = std.path.parent(root) ?? ""
+    let package = if above.starts_with("$dir/") { above[dir.len() + 1..].clone() } else { "" }
+    let out = Walked { repo: repo.name.clone(), dir: dir.clone(), module: module.clone(), about: about_in(repo, package), root: root.clone() }
+    let names = reflex.oschema.domains_in(root)
+    let (whole, files) = intents_of(root, names) catch { Issue { error, file, where, text } => { out.issues.push(Issue { error, file, where, text }); let none: Map<str, Intent> = Map.new(); let nothing: Option<Intent> = .None; (nothing, none) } }
+    out.intent = whole
+    for name in names {
+        if !only.is_empty() && name != only { continue }
+        let said: Result<reflex.oschema.Schema, reflex.oschema.Wrong> = try reflex.oschema.load(root, name)
+        if said is .Err(e) { out.issues.push(issue(true, "$root/$name", name, "cannot load domain: ${e.line}:${e.column}: ${e.what}")) }
+        let .Ok(s) = said else { continue }
+        let d = s.domains[0]
+        let methods: Vec<str> = [c.name.clone() for c in reflex.oschema.calls_of(s, d)]
+        let hash = reflex.oschema.source_hash(s, d)
+        let intent: Option<Intent> = files.lookup(name)
+        out.domains.push(WalkedDomain { name: name.clone(), dir: "$root/$name", hash: hash.clone(), state: state_of(intent, hash, methods), about: reflex.oschema.about_of(d), methods, intent })
+    }
+    out
+}
+
+/// `libraries`: also schemas that belong to no service.
+priv fn walk_repo(repo: Repo, only: str, libraries: bool) -> Vec<Walked> needs { std.sys.Fs } {
+    // By the real path: two services may name one root in two ways, and it is one.
+    let dir = real(repo.dir)
+    let out: Vec<Walked> = []
+    let seen: Vec<str> = []
+    for s in repo.services {
+        let found = root_of(dir, s)
+        if found.is_empty() { continue }
+        let root = real(found)
+        if seen.contains(root) { continue }
+        seen.push(root.clone())
+        out.push(walk_root(repo, dir, s.module, root, only))
+    }
+    if !libraries { return out }
+    let packages: Vec<str> = [dir.clone()]
+    for n in names_in("$dir/crates") { if is_folder("$dir/crates/$n") { packages.push("$dir/crates/$n") } }
+    for p in packages {
+        let found = root_in_code(p)
+        if found.is_empty() { continue }
+        let root = real(found)
+        if seen.contains(root) { continue }
+        seen.push(root.clone())
+        out.push(walk_root(repo, dir, repo.name, root, only))
+    }
+    out
+}
+
+/// `all`: with the schemas of libraries, and without those of tests and examples, which no service serves.
+pub fn walk(dirs: Vec<str>, only: str, all: bool) -> Vec<Walked> needs { std.sys.Fs } fails { Trouble } {
+    let repos: Vec<Repo> = [load_repo(d)? for d in dirs]
+    let out: Vec<Walked> = []
+    for r in repos {
+        for w in walk_repo(r, only, all) {
+            let toy = false
+            for p in w.place().split("/") { if p == "tests" || p == "examples" || p == "fixtures" { toy = true } }
+            if !all || !toy { out.push(w.clone()) }
+        }
+    }
+    out
+}
+
+/// What a scope means, and all schemas in it.
+pub fn walk_scope(s: reflex.intent_gen.IntentScope) -> Vec<Walked> needs { std.sys.Fs, Desk } fails { Trouble } {
+    if !s.r#all && s.repos.is_empty() { fail wrong("name the repos to cover, or set all") }
+    walk(if s.r#all { all_repos() } else { resolve_repos(s.repos)? }, s.domain, s.r#all)?
+}

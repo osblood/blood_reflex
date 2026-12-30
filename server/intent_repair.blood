@@ -1,0 +1,271 @@
+/// Asks for sentences until they pass the checks: a few times, and at the end of a stronger model.
+namespace reflex.intents
+
+/// So often one question is asked before the best of the answers is taken.
+priv const TRIES: u64 = 3
+/// Rounds with the usual model. One more is with the stronger one.
+priv const ROUNDS: u64 = 2
+/// About so many sentences go in one question.
+priv const PART: u64 = 60
+/// A model counts its thinking as answer too.
+pub const HEADROOM: u64 = 32768
+
+/// The same question for the same thing gets the same number, so that an answer can be repeated.
+pub fn seed_for(label: str) -> u64 {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(label))
+    let d = h.finish()
+    let n: u64 = 0
+    for i in 4..8u64 { n = n * 256 + d[i].to_u64() }
+    n % 2147483648
+}
+
+pub fn question(model: str, user: str, temperature: f64, seed: u64, max_tokens: u64, schema: str) -> Ask {
+    Ask { name: model.clone(), step: .IntentGen, system: system_text(), user: user.clone(), temperature, max_tokens: max_tokens.to_u32(), schema: schema.clone(), thinking: "low", body: "{\"seed\":$seed}", timeout_s: 1800 }
+}
+
+/// An answer, how good it is, and whether it is perfect.
+pub struct Read<T> { pub value: T, pub score: u64, pub perfect: bool }
+
+/// Asks until an answer is perfect. Only the first time with the shape: some models refuse that.
+pub fn ask_well<T: std.Clone>(base: Ask, mut st: Stats, read: str -> Option<Read<T>> from { read }) -> Result<T, str> needs { Writer, Report } {
+    let best: Option<Read<T>> = .None
+    let last = ""
+    for n in 1..=TRIES {
+        if !Report.going() { return .Err("the run was stopped") }
+        let a = base.clone()
+        if n > 1 { a.schema = "" }
+        a.json = a.schema.is_empty()
+        match Writer.ask(a) {
+            .Err(e) => { st.calls += 1; let _ = Report.step(.Called { cost: 0.0 }); last = e.clone() },
+            .Ok(s) => {
+                st.calls += 1
+                st.input_tokens += s.input_tokens
+                st.output_tokens += s.output_tokens
+                st.cost_usd += s.cost_usd
+                let _ = Report.step(.Called { cost: s.cost_usd })
+                match read(s.text) {
+                    .None => last = "answer held no JSON object (${s.text.len()} chars, finish ${std.json.encode(s.finish_reason)}): ${std.json.encode(std.text.trim(s.text[..s.text.floor_char_boundary(std.num.min(160, s.text.len()))]))}",
+                    .Some(r) => {
+                        if r.perfect { return .Ok(r.value.clone()) }
+                        last = "answer had the wrong shape (score ${r.score}, finish ${std.json.encode(s.finish_reason)}, ${s.output_tokens} output tokens)"
+                        st.notes.push("attempt $n: $last")
+                        let better = match best { .None => true, .Some(b) => r.score > b.score }
+                        if better { best = .Some(r.clone()) }
+                    },
+                }
+            },
+        }
+    }
+    let .Some(b) = best else { return .Err("no usable answer after $TRIES attempts: $last") }
+    st.notes.push("used the best of $TRIES imperfect answers ($last)")
+    .Ok(b.value.clone())
+}
+
+/// The vectors of the sentences of one file. `on` is false from the first time that they could not be made.
+priv struct Sight { on: bool, v: Vectors, hits: Map<str, Vec<Hit>> }
+
+priv fn Sight.learn(mut s: Sight, texts: Vec<str>, mut st: Stats) needs { Writer, Shelf } {
+    if !s.on { return }
+    let asked: Set<str> = Set.new()
+    for t in texts { if !std.text.trim(t).is_empty() && s.v.find(t) is .None { let _ = asked.insert(t.clone()) } }
+    let todo: Vec<str> = [t.clone() for t in asked.items_view()]
+    if todo.is_empty() { return }
+    for (t, x) in Shelf.known(todo) { s.v.put(t, x.clone()) }
+    todo = [t.clone() for t in todo if s.v.find(t) is .None]
+    todo.sort_by() { a, b => std.text.cmp(a, b) }
+    let at: u64 = 0
+    while at < todo.len() {
+        let part = todo[at..std.num.min(at + 256, todo.len())].to_vec()
+        st.embed_calls += 1
+        match Writer.embed(part) {
+            .Err(e) => { s.on = false; st.notes.push("embeddings unavailable ($e); self-rank and near-duplicate checks skipped"); return },
+            .Ok(vs) => {
+                let pairs: Vec<(str, Vec<f32>)> = [(part[i].clone(), vs[i].clone()) for i in 0..std.num.min(part.len(), vs.len())]
+                Shelf.keep(pairs)
+                for (t, x) in pairs { s.v.put(t, x.clone()) }
+            },
+        }
+        at += part.len()
+    }
+}
+
+/// Makes the vectors that are missing, looks among the peers, and does all checks.
+priv fn judge(mut s: Sight, works: Vec<Work>, r: Rules, pool: Pool, mut st: Stats) -> Vec<Vec<Reject>> needs { Writer, Shelf } {
+    let texts: Vec<str> = []
+    for w in works { texts.append_cloned(w.texts) }
+    for x in r.refs { texts.append_cloned(x.texts) }
+    s.learn(texts, mut st)
+    if s.on && !pool.peers.is_empty() {
+        for t in works[0].texts {
+            if s.hits.contains(t) { continue }
+            let .Some(k) = s.v.find(t) else { continue }
+            s.hits.insert(t.clone(), pool.top(s.v, s.v.all[k], BEST + 1))
+        }
+    }
+    evaluate(works, r, s.v, s.on, s.hits)
+}
+
+priv fn total(rs: Vec<Vec<Reject>>) -> u64 { let n: u64 = 0; for r in rs { n += r.len() }; n }
+
+/// In parts of about `PART` sentences, each work whole: its new sentences must differ from each other too.
+priv fn parts_of(send: Vec<Vec<Reject>>) -> Vec<Vec<(u64, Vec<Reject>)>> {
+    let out: Vec<Vec<(u64, Vec<Reject>)>> = []
+    let size: u64 = PART
+    for k in 0..send.len() {
+        if send[k].is_empty() { continue }
+        if size >= PART { out.push([]); size = 0 }
+        let last = out.len() - 1
+        out[last].push((k, send[k].clone()))
+        size += send[k].len()
+    }
+    out
+}
+
+priv struct Asked { works: Vec<u64>, places: Vec<u64>, keys: Vec<str>, bad: Vec<u64>, ask: Ask }
+
+priv fn question_for(part: Vec<(u64, Vec<Reject>)>, works: Vec<Work>, files: Vec<PromptFile>, about: Vec<Named>, model: str, seed: u64) -> Asked {
+    let p = RepairPrompt { files: files.clone() }
+    let keys: Vec<str> = []
+    let (of, places, bad): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for (k, rs) in part {
+        let gone: Vec<u64> = [r.at for r in rs]
+        for r in rs {
+            p.rejected.push(Rejected { r#scope: works[k].key.clone(), text: works[k].texts[r.at].clone(), reason: r.why.clone(), too_close_to: r.close.clone() })
+            keys.push(works[k].key.clone())
+            of.push(k)
+            places.push(r.at)
+            bad.push(severity(r.why))
+        }
+        p.kept.push(Kept { r#scope: works[k].key.clone(), texts: [works[k].texts[i].clone() for i in 0..works[k].texts.len() if !gone.contains(i) && !works[k].texts[i].is_empty()] })
+    }
+    p.about = [n.clone() for n in about if keys.contains(n.name)]
+    let ask = question(model, repair_text(p), 0.3, seed, std.num.min(keys.len() * 80 + HEADROOM, 200000), REPAIR_SCHEMA)
+    Asked { works: of, places, keys, bad, ask }
+}
+
+/// A sentence that was put in place of another one.
+priv struct Swap { work: u64, at: u64, old: str, bad: u64 }
+
+/// Puts back the old sentence where the new one is worse. Gives how many.
+priv fn take_back(mut works: Vec<Work>, swaps: Vec<Swap>, rejects: Vec<Vec<Reject>>) -> u64 {
+    let n: u64 = 0
+    for s in swaps {
+        let why = ""
+        for r in rejects[s.work] { if r.at == s.at && why.is_empty() { why = r.why.clone() } }
+        if severity(why) > s.bad { works[s.work].texts[s.at] = s.old.clone(); n += 1 }
+    }
+    n
+}
+
+/// Checks, asks for other sentences, and checks again. `until`: no round starts after that; 0 is never.
+/// `about`: what each method or domain does. `peers`: what the wide one competes with.
+pub fn repair(label: str, mut works: Vec<Work>, r: Rules, files: Vec<PromptFile>, about: Vec<Named>, move peers: Vec<Peer>, o: Options, until: u64, mut st: Stats) needs { std.sys.Clock, std.tasks.Tasks, Writer, Shelf, Report } {
+    let none: Map<str, Vec<Hit>> = Map.new()
+    let sight = Sight { on: o.embed, v: Vectors.new(), hits: none }
+    let pool = pool_for(label, move peers, mut sight, mut st)
+    let rejects = judge(mut sight, works, r, pool, mut st)
+    let (ok0, n0) = rank_counts(works, r, rejects, sight.on)
+    if n0 > 0 { Report.say("    $label: first answer — self-rank ${rank_text(ok0, n0)}") }
+    let round: u64 = 0
+    while total(rejects) > 0 && round <= ROUNDS && Report.going() {
+        let left = total(rejects)
+        if until > 0 && std.sys.Clock.now() >= until {
+            Report.say("    $label: time budget used — writing what passes ($left reject(s) left: ${breakdown(rejects)})")
+            st.notes.push("time budget used after $round repair round(s)")
+            break
+        }
+        let strong = round == ROUNDS
+        // The stronger model is only for what misleads or cannot be written: a list that is less varied stays.
+        let send: Vec<Vec<Reject>> = if strong { [[x.clone() for x in rs if severity(x.why) >= 2] for rs in rejects] } else { rejects.clone() }
+        if total(send) == 0 {
+            Report.say("    $label: no escalation — only $left variety/coverage miss(es) left (${breakdown(rejects)}), kept")
+            break
+        }
+        let model = if strong { st.escalations += 1; o.escalate.clone() } else { o.model.clone() }
+        Report.say("    $label: repair round ${round + 1} — $left phrase(s) rejected (${breakdown(rejects)})${if strong { ", escalating ${total(send)} that matter to $model" } else { "" }}")
+        let .Some(swaps) = one_round(label, mut works, send, files, about, model, round, until, mut st) else { break }
+        round += 1
+        rejects = judge(mut sight, works, r, pool, mut st)
+        if swaps.is_empty() { continue }
+        let back = take_back(mut works, swaps, rejects)
+        if back > 0 {
+            st.reverted += back
+            st.replaced -= back
+            rejects = judge(mut sight, works, r, pool, mut st)
+        }
+        let (ok, n) = rank_counts(works, r, rejects, sight.on)
+        Report.say("    $label: round $round result — kept ${swaps.len() - back} of ${swaps.len()} replacement(s), reverted $back worse; ${total(rejects)} still rejected${if n > 0 { ", self-rank ${rank_text(ok, n)}" } else { "" }}")
+    }
+    settle(label, mut works, r, rejects, sight.on, round, (ok0, n0), mut st)
+}
+
+priv fn pool_for(label: str, move peers: Vec<Peer>, mut s: Sight, mut st: Stats) -> Pool needs { Writer, Shelf, Report } {
+    if !s.on || peers.is_empty() { return Pool {} }
+    let texts: Vec<str> = []
+    for p in peers { texts.append_cloned(p.phrases) }
+    let before = st.embed_calls
+    let count = peers.len()
+    s.learn(texts, mut st)
+    let calls = st.embed_calls - before
+    Report.say("    $label: ranked against $count peer(s), ${texts.len()} phrase(s)${if calls > 0 { ", $calls embed call(s)" } else { "" }}")
+    Pool.of(move peers, s.v)
+}
+
+/// Asks for all parts at once, and puts the answers in the works. Nothing when the time was over.
+priv fn one_round(label: str, mut works: Vec<Work>, send: Vec<Vec<Reject>>, files: Vec<PromptFile>, about: Vec<Named>, model: str, round: u64, until: u64, mut st: Stats) -> Option<Vec<Swap>> needs { std.sys.Clock, std.tasks.Tasks, Writer, Report } {
+    let parts = parts_of(send)
+    let seed = seed_for(label) + round + 1
+    let asked: Vec<Asked> = [question_for(parts[g], works, files, about, model, seed + g * 4294967296) for g in 0..parts.len()]
+    if until > 0 {
+        let now = std.sys.Clock.now()
+        let seconds = if until > now { (until - now) / 1000000000 + 1 } else { 1u64 }
+        for i in 0..asked.len() { asked[i].ask.timeout_s = std.num.min(1800, seconds).to_u32() }
+    }
+    let got: Vec<(Result<Vec<Fresh>, str>, Stats)> = std.tasks.for_n_bounded(asked.len(), 4) { i => ask_repair(asked[i]) }
+    if until > 0 && std.sys.Clock.now() >= until {
+        for (x, _) in got { if x is .Err(_) {
+            Report.say("    $label: time budget used during repair round ${round + 1} — abandoned, writing what passes")
+            st.notes.push("time budget used during repair round ${round + 1}")
+            return .None
+        } }
+    }
+    let swaps: Vec<Swap> = []
+    for i in 0..got.len() {
+        st.add(got[i].1)
+        st.repairs += 1
+        st.notes.append_cloned(got[i].1.notes)
+        if got[i].0 is .Err(_) { st.notes.push("repair round ${round + 1} part failed") }
+        let .Ok(fresh) = got[i].0 else { continue }
+        let texts = matched(asked[i].keys, fresh)
+        for k in 0..texts.len() {
+            if texts[k].is_empty() { continue }
+            let (w, at) = (asked[i].works[k], asked[i].places[k])
+            swaps.push(Swap { work: w, at, old: works[w].texts[at].clone(), bad: asked[i].bad[k] })
+            works[w].texts[at] = texts[k].clone()
+            st.replaced += 1
+        }
+    }
+    .Some(swaps)
+}
+
+priv fn ask_repair(a: Asked) -> (Result<Vec<Fresh>, str>, Stats) needs { Writer, Report } {
+    let st = Stats {}
+    let n = a.keys.len()
+    let got = ask_well<Vec<Fresh>>(a.ask, mut st, { t => let r = repair_answer(t)?; let k = r.len(); Option.Some(Read { value: r, score: k, perfect: k == n }) })
+    (got, st)
+}
+
+/// Counts what is still wrong, and marks the sentences that still mislead: those go.
+priv fn settle(label: str, mut works: Vec<Work>, r: Rules, rejects: Vec<Vec<Reject>>, on: bool, round: u64, first: (u64, u64), mut st: Stats) needs { Report } {
+    let misses: u64 = 0
+    for k in 0..rejects.len() { for x in rejects[k] { if gate_of(x.why) == "retrieval" { works[k].misses.push(x.at); misses += 1 } } }
+    let (ok, n) = rank_counts(works, r, rejects, on)
+    st.rank_checked += n
+    st.rank_ok += ok
+    st.rank_checked_first += first.1
+    st.rank_ok_first += first.0
+    let left = total(rejects) - misses
+    if left > 0 { st.notes.push("$left phrase(s) still fail a variety rule after repair (kept)") }
+    Report.say("    $label: settled after $round repair round(s) — ${if n > 0 { "self-rank ${rank_text(first.0, first.1)} → ${rank_text(ok, n)}, " } else { "" }}replaced ${st.replaced}, reverted ${st.reverted}, $misses misfire(s) to drop, $left variety miss(es) kept")
+}

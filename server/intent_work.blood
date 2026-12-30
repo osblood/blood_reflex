@@ -1,0 +1,17 @@
+/// The work of this area that goes on beside the calls.
+namespace reflex.intents
+
+/// Calls that ask other services, or that write rows of their own: they keep no transaction open.
+pub fn is_work(m: rpcbin.Method) -> bool {
+    for name in ["/research/domain_index_sync", "/research/knowledge_sync", "/research/knowledge_links", "/intent_gen/intent_generate", "/intent_gen/intent_cancel", "/intent_gen/intent_index", "/intent_gen/intent_quality"] { if m.full.ends_with(name) { return true } }
+    false
+}
+
+pub fn keep_working() needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Desk } {
+    mark_interrupted()
+    scope {
+        let runs = fork { keep_generating() }
+        provide { reflex.domains.Embedder.Live } { reflex.domains.keep_vectors() }
+        std.tasks.Task.cancel(move runs)
+    }
+}

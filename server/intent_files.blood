@@ -1,0 +1,118 @@
+/// Reading and writing `intent.otoml`. Written so that a change is easy to see: one sentence on a line.
+namespace reflex.intents
+
+/// A text as TOML, in the shape of quotes that needs the fewest escapes: the same choice as the TOML of Rust.
+pub fn toml_text(s: str) -> str {
+    let (singles, doubles): (u64, u64) = (0, 0)
+    let (single, double): (u64, u64) = (0, 0)
+    let (codes, slash, lines) = (false, false, false)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        single = if c == '\'' { single + 1 } else { 0u64 }
+        double = if c == '"' { double + 1 } else { 0u64 }
+        singles = std.num.max(singles, single)
+        doubles = std.num.max(doubles, double)
+        if c == '\\' { slash = true } else if c == '\n' { lines = true } else if (c < 32 && c != '\t') || c == 127 { codes = true }
+    }
+    if !codes && !slash && doubles == 0 && !lines { return "\"$s\"" }
+    if !codes && singles == 0 && !lines { return "'$s'" }
+    let first = if lines { "\n" } else { "" }
+    if !codes && !slash && doubles <= 2 { return "\"\"\"$first$s\"\"\"" }
+    if !codes && singles <= 2 { return "'''$first$s'''" }
+    if lines { "\"\"\"$first${escaped(s, 2)}\"\"\"" } else { "\"${escaped(s, 0)}\"" }
+}
+
+/// `quotes`: so many together need no escape. Then new lines need none either.
+priv fn escaped(s: str, quotes: u64) -> str {
+    let out = ""
+    let from: u64 = 0
+    let row: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        row = if c == '"' { row + 1 } else { 0u64 }
+        let sign: str = match c {
+            '"' => if row > quotes { "\\\"" } else { "" },
+            8 => "\\b",
+            '\t' => "\\t",
+            '\n' => if quotes == 0 { "\\n" } else { "" },
+            12 => "\\f",
+            '\r' => "\\r",
+            '\\' => "\\\\",
+            _ => if c < 32 || c == 127 { "\\u00${std.text.upper(rpcbin.hex([c]))}" } else { "" },
+        }
+        if sign.is_empty() { continue }
+        out.push(s[from..i])
+        out.push(sign)
+        from = i + 1
+        row = 0
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn list_lines(key: str, items: Vec<str>) -> str {
+    if items.is_empty() { return "$key = []\n" }
+    let out = "$key = [\n"
+    for s in items { out.push("  ${toml_text(s)},\n") }
+    out.push("]\n")
+    out
+}
+
+priv fn not_for_lines(table: str, items: Vec<NotFor>) -> str {
+    let out = ""
+    for n in items { out.push("[[$table]]\ntext = ${toml_text(n.text)}\nsee  = ${toml_text(n.see)}\n") }
+    out
+}
+
+/// The whole file, of a domain or of a module.
+pub fn render(x: Intent) -> str {
+    let out = "O:\nformat  = ${toml_text(x.format)}\nlevel   = ${toml_text(x.level)}\nmodule  = ${toml_text(x.module)}\n"
+    if x.level == "domain" { out.push("domain  = ${toml_text(x.domain)}\n") }
+    out.push("summary = ${toml_text(x.summary)}\nsource_hash = ${toml_text(x.source_hash)}\n")
+    if x.level == "module" && !x.description.is_empty() { out.push("description = ${toml_text(x.description)}\n") }
+    if !x.keywords.is_empty() { out.push("keywords = [${std.text.join([toml_text(k) for k in x.keywords], ", ")}]\n") }
+    out.push("\n${list_lines("purposes", x.purposes)}")
+    if !x.not_for.is_empty() { out.push("\n${not_for_lines("not_for", x.not_for)}") }
+    for m in x.methods {
+        out.push("\n[[method]]\nname    = ${toml_text(m.name)}\nsummary = ${toml_text(m.summary)}\n${list_lines("purposes", m.purposes)}${not_for_lines("method.not_for", m.not_for)}")
+    }
+    out
+}
+
+/// What is wrong with a file. An `error` keeps it from being used.
+pub struct Issue { pub error: bool, pub file: str, pub where: str, pub text: str }
+
+pub fn Issue.show(i: Issue) -> str { "${if i.error { "error" } else { "warning" }}: ${i.file} [${i.where}]: ${i.text}" }
+
+pub fn issue(error: bool, file: str, where: str, text: str) -> Issue { Issue { error, file: file.clone(), where: where.clone(), text: text.clone() } }
+
+/// The intent in a file, of a domain or of a module. Nothing when there is no file.
+pub fn read_intent(path: str, module: bool, where: str) -> Option<Intent> needs { std.sys.Fs } fails { Issue } {
+    if !is_file(path) { return .None }
+    let text = reflex.read_file(path) catch { reflex.FileTrouble { text } => fail issue(true, path, where, "cannot read: $text") }
+    let x = try { if module { parse_module(text)? } else { parse_domain(text)? } } catch { Trouble { text } => fail issue(true, path, where, "does not parse: $text") }
+    .Some(x)
+}
+
+/// `Fs.stat` tells of a link, not of what it leads to.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path.clone())
+    if s is .Some(x) { .Some(x.kind) } else { .None }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { if kind_of(path) is .Some(k) { k is .File } else { false } }
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { if kind_of(path) is .Some(k) { k is .Dir } else { false } }
+
+/// What is in a folder; nothing when it cannot be read. `Fs.list` alone refuses a link to a folder.
+pub fn entries_in(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(std.sys.Fs.resolve(path) ?? path.clone())
+    found ?? []
+}
+
+/// The names in a folder, in order.
+pub fn names_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in entries_in(path) { out.push(e.name.clone()) }
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}

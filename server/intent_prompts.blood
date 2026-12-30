@@ -1,0 +1,271 @@
+/// What is asked of a model, in the same words as in Rust: a model must not answer other sentences because the program changed.
+/// Made from `intent_gen/generator/prompts/*.txt` of hero_reflex.
+namespace reflex.intents
+
+/// A name with its summary.
+pub struct Named { pub name: str = "", pub summary: str = "" }
+/// A file, or all files of a domain in one.
+pub struct PromptFile { pub path: str, pub content: str }
+
+pub struct DomainPrompt {
+    pub module: str, pub module_summary: str, pub domain: str, pub domain_summary: str,
+    pub subject_examples: str = "",
+    pub siblings: Vec<Named> = [],
+    pub files: Vec<PromptFile> = [],
+    pub imports: Vec<PromptFile> = [],
+    pub methods: Vec<reflex.oschema.Call> = [],
+    /// Those that this answer is for: all, or a part of a large domain.
+    pub targets: Vec<reflex.oschema.Call> = [],
+    pub batched: bool = false,
+    /// It also gives the sentences for the domain.
+    pub write_domain: bool = true,
+    pub min_groups: u64 = 0,
+    pub group_names: str = "",
+}
+
+pub struct ModulePrompt { pub module: str, pub manifest_description: str, pub readme: str, pub domains: Vec<Named> = [], pub other_modules: Vec<Named> = [] }
+
+pub struct Rejected { pub r#scope: str, pub text: str, pub reason: str, pub too_close_to: str = "" }
+/// The sentences of a scope that stay.
+pub struct Kept { pub r#scope: str, pub texts: Vec<str> }
+pub struct RepairPrompt { pub files: Vec<PromptFile> = [], pub about: Vec<Named> = [], pub rejected: Vec<Rejected> = [], pub kept: Vec<Kept> = [] }
+
+/// At most `most` bytes, with `...` behind it when that is not all.
+priv fn cut_to(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[..s.floor_char_boundary(most)]}..." } }
+
+/// What holds for every sentence.
+pub fn system_text() -> str {
+    let out = ""
+    out.push("You write search phrases for an API catalogue.\n")
+    out.push("\n")
+    out.push("Each phrase is something a real person would type or say when they need the\n")
+    out.push("thing described: a request, a question or a complaint. It is NEVER a\n")
+    out.push("description of the software. An agent will later compare a user's words\n")
+    out.push("against your phrases to decide which API to call, so a phrase is only useful\n")
+    out.push("if it sounds like the user, not like the documentation.\n")
+    out.push("\n")
+    out.push("Hard rules for every phrase:\n")
+    out.push("- Written as the person asking: \"restart hero_db\", \"why is my job stuck\",\n")
+    out.push("  \"I need the new config live\". Not \"This method restarts…\", not \"To restart…\",\n")
+    out.push("  not \"Allows the user to…\".\n")
+    out.push("- One line, 8 to 140 characters, no trailing period, English only.\n")
+    out.push("- No API identifiers: never write a method name, a snake_case word, or a type name.\n")
+    out.push("- Each phrase must be fully answered by the thing described. If it needs\n")
+    out.push("  several other steps, it belongs to a wider scope. Leave it out.\n")
+    out.push("- No two phrases may share their first three words. Vary the first word:\n")
+    out.push("  in a list of 20, no first word more than twice (\"how\" counts too); the 5\n")
+    out.push("  phrases of one method each start with a different word.\n")
+    out.push("- No two phrases of a list may use mostly the same words. The subject words\n")
+    out.push("  do not count, the rest must differ: a new situation, not a reworded one.\n")
+    out.push("- Say only what this person wants. Never compare with another call: no\n")
+    out.push("  \", not …\", no \"rather than\", no \"instead of\".\n")
+    out.push("- Every phrase names its subject. All phrases of all services end up in ONE\n")
+    out.push("  shared search pool, read with no context around them, so a phrase must\n")
+    out.push("  still make sense on its own: say WHAT it acts on (\"delete the hero_proc log\n")
+    out.push("  entries older than Monday\", \"restart the hero_indexer service\", \"store an\n")
+    out.push("  API key as a secret\"). Never an implied object: not \"clear everything\n")
+    out.push("  before Monday\", not \"show me them\", not \"restart it\".\n")
+    out.push("- Name the thing acted on, not the service that provides it: \"restart the\n")
+    out.push("  hero_indexer service\" (hero_indexer is what is restarted), not \"use\n")
+    out.push("  hero_proc to restart it\". Name the providing service only where a person\n")
+    out.push("  would really type it, and in at most 2 of 5 phrases.\n")
+    out.push("- Use the words a person searches with, including the plain verb of the\n")
+    out.push("  action (\"publish\", \"disable\", \"restore\"); do not paraphrase them away.\n")
+    out.push("\n")
+    out.push("You answer with JSON only, exactly in the requested shape.\n")
+    out
+}
+
+/// The question for a domain, or for a part of its methods.
+pub fn domain_text(p: DomainPrompt) -> str {
+    let out = ""
+    out.push("Module: ${p.module}. ${p.module_summary}\n")
+    out.push("Domain: ${p.domain}. ${p.domain_summary}\n")
+    out.push("\n")
+    out.push("Other domains in this module. Their requests do NOT belong here:\n")
+    for d in p.siblings {
+        out.push("- ${d.name}: ${d.summary}\n")
+    }
+    out.push("\n")
+    out.push("\n")
+    out.push("=== THE SCHEMA OF THIS DOMAIN ===\n")
+    out.push("All source files of the domain, concatenated. The comments are the authors'\n")
+    out.push("documentation: read them, they explain what each thing is for.\n")
+    out.push("\n")
+    for f in p.files {
+        out.push("##### FILE: ${f.path}\n")
+        out.push("${f.content}\n")
+    }
+    for i in p.imports {
+        out.push("##### IMPORTED FROM: ${i.path}\n")
+        out.push("${i.content}\n")
+    }
+    out.push("\n")
+    out.push("=== EVERY METHOD OF THIS DOMAIN ===\n")
+    out.push("This is the complete list, including methods generated automatically from the\n")
+    out.push("types (get/set/delete/list/find/…). They do not appear literally above.\n")
+    if p.batched {
+        out.push("Read all of them: they are the neighbours your phrases must not fit.\n")
+    } else {
+        out.push("Write for EVERY one of them. There are ${p.methods.len()}.\n")
+    }
+    out.push("\n")
+    for m in p.methods {
+        out.push("- ${m.name}(${m.params}) -> ${m.result}: ${m.line()}\n")
+    }
+    out.push("\n")
+    if p.batched {
+        out.push("\n")
+        out.push("=== THE METHODS TO WRITE FOR IN THIS ANSWER ===\n")
+        out.push("The domain is large, so it is written in parts. Write for exactly these\n")
+        out.push("${p.targets.len()} methods, and only these:\n")
+        for m in p.targets {
+            out.push("- ${m.name}\n")
+        }
+    }
+    out.push("\n")
+    out.push("=== WHAT TO WRITE ===\n")
+    out.push("\n")
+    out.push("Only sentences: search phrases a person would type (see the rules you were given).\n")
+    out.push("\n")
+    out.push("Every phrase names its subject: the thing it acts on (${p.subject_examples}),\n")
+    out.push("because it is read later with no module or domain around it, in one search\n")
+    out.push("pool with every other service. \"clear everything before Monday\" is useless;\n")
+    out.push("\"delete the ${p.domain} older than Monday\" is right. The service name\n")
+    out.push("\"${p.module}\" is NOT a subject: use it only where a person would really type\n")
+    out.push("it, in at most 2 of a method's 5 phrases.\n")
+    out.push("\n")
+    if p.write_domain {
+        out.push("A. 20 phrases for the DOMAIN as a whole: requests a person makes when this area\n")
+        out.push("   is what they need, before they know which call. At least ${p.min_groups} of\n")
+        out.push("   these method groups must each be the natural answer to at least one phrase,\n")
+        out.push("   and no group to more than 5: ${p.group_names}. A phrase may need two or\n")
+        out.push("   three calls of this domain. Write them in this order and these counts:\n")
+        out.push("     4 command      a direct instruction; each uses a different verb\n")
+        out.push("     3 question     asked as a question, each opening differently (how / can / which / is there)\n")
+        out.push("     3 symptom      what is wrong or what they observe, NOT the fix\n")
+        out.push("     2 goal         the result they want; the action is implied\n")
+        out.push("     2 newcomer     plain everyday words, no technical terms at all\n")
+        out.push("     2 operator     terse jargon, like a quick chat message to a colleague\n")
+        out.push("     2 concrete     includes a real name or value (a service, a time, an id)\n")
+        out.push("     2 automation   said from a script, CI job or another program\n")
+        out.push("\n")
+    }
+    out.push("B. 5 phrases for EVERY method ")
+    if p.batched {
+        out.push("in the part above")
+    } else {
+        out.push("in the list above")
+    }
+    out.push(". Each phrase must be fully\n")
+    out.push("   answered by THAT call alone. Build it on what only this call does: its\n")
+    out.push("   specific object, parameter or outcome, so no neighbouring call answers it\n")
+    out.push("   as well, here or in any other service. Say it positively; never name or\n")
+    out.push("   contrast another call. A sibling that does the same thing to another type\n")
+    out.push("   (a job vs a run) is told apart by naming the type. Name the thing the\n")
+    out.push("   method acts on and use the words a person searches with, its plain verb\n")
+    out.push("   included (at most 3 of the 5); never write the method name itself. The 5\n")
+    out.push("   are five different situations, in this order, each starting with a\n")
+    out.push("   different word:\n")
+    out.push("     1 command      a direct instruction\n")
+    out.push("     1 question     asked as a question\n")
+    out.push("     1 symptom      what is wrong or what they observe, NOT the fix\n")
+    out.push("     1 goal         the result they want; the action is implied\n")
+    out.push("     1 concrete     a real name or value, or said from a script or CI job\n")
+    out.push("\n")
+    if p.write_domain {
+        out.push("Answer with JSON only: exactly 20 strings for the domain, exactly 5 per method,\n")
+        out.push("and a key for every method ")
+        if p.batched {
+            out.push("of this part")
+        } else {
+            out.push("listed")
+        }
+        out.push(".\n")
+        out.push("{\"domain\": [\"...\", ...], \"methods\": {\"<method name>\": [\"...\", ...], ...}}")
+    } else {
+        out.push("Answer with JSON only: exactly 5 strings per method, and a key for every\n")
+        out.push("method of this part (no domain list in this part).\n")
+        out.push("{\"methods\": {\"<method name>\": [\"...\", ...], ...}}")
+    }
+    out
+}
+
+/// The question for a whole service.
+pub fn module_text(p: ModulePrompt) -> str {
+    let out = ""
+    out.push("Module: ${p.module}\n")
+    out.push("What the repo says about itself: ${p.manifest_description}\n")
+    out.push("README (start):\n")
+    out.push("${cut_to(p.readme, 6000)}\n")
+    out.push("\n")
+    out.push("Its domains:\n")
+    for d in p.domains {
+        out.push("- ${d.name}: ${d.summary}\n")
+    }
+    out.push("\n")
+    out.push("\n")
+    out.push("Other modules in the Hero stack (their requests do NOT belong here):\n")
+    for m in p.other_modules {
+        out.push("- ${m.name}: ${m.summary}\n")
+    }
+    out.push("\n")
+    out.push("\n")
+    out.push("Write 20 phrases for the whole MODULE: what a person says when this service\n")
+    out.push("is the one they need, before they know its domains. Every phrase names its\n")
+    out.push("subject — ${p.module}, or the thing it acts on (a service, a job, a log, a\n")
+    out.push("secret…) — because it is read later with no context around it. Every domain above must\n")
+    out.push("be the natural answer to at least one phrase. Same order and counts as always\n")
+    out.push("(4 command, 3 question, 3 symptom, 2 goal, 2 newcomer, 2 operator, 2 concrete,\n")
+    out.push("2 automation).\n")
+    out.push("\n")
+    out.push("Answer with JSON only: {\"module\": [\"...\", ... 20]}")
+    out
+}
+
+/// The question for other sentences in place of rejected ones.
+pub fn repair_text(p: RepairPrompt) -> str {
+    let out = ""
+    for f in p.files {
+        out.push("##### FILE: ${f.path}\n")
+        out.push("${f.content}\n")
+    }
+    out.push("\n")
+    if !p.about.is_empty() {
+        out.push("What each scope below does:\n")
+        for a in p.about {
+            out.push("- ${a.name}: ${a.summary}\n")
+        }
+        out.push("\n")
+    }
+    out.push("These phrases were rejected. Scope = the domain or the method they were written for:\n")
+    for r in p.rejected {
+        out.push("- ${r.r#scope}: \"${r.text}\". Reason: ${r.reason}")
+        if !r.too_close_to.is_empty() {
+            out.push("; too close to \"${r.too_close_to}\"")
+        }
+        out.push("\n")
+    }
+    out.push("\n")
+    out.push("\n")
+    out.push("For each scope above, the phrases being kept. Your replacements must differ from them:\n")
+    for k in p.kept {
+        out.push("- ${k.r#scope}: ${std.text.join(k.texts, " | ")}\n")
+    }
+    out.push("\n")
+    out.push("\n")
+    out.push("Write one replacement for each rejected phrase. Take a\n")
+    out.push("different situation, not a reworded one: change who is asking, why, or what\n")
+    out.push("they noticed. Same rules as before, and the replacement must name its\n")
+    out.push("subject (what it acts on), since it is read later with no context around it.\n")
+    out.push("\n")
+    out.push("When a phrase was rejected because a search finds another method first,\n")
+    out.push("build the replacement on what only this scope does (see above): its own\n")
+    out.push("object, parameter or outcome, in the words a person would use for it. The\n")
+    out.push("plain verb of the call (\"publish\", \"disable\", \"restore\") is fine; never\n")
+    out.push("mention or contrast the other method.\n")
+    out.push("\n")
+    out.push("Answer with JSON only, one replacement per rejected phrase, same order:\n")
+    out.push("{\"replacements\": [{\"scope\": \"...\", \"text\": \"...\"}, ...]}")
+    out
+}

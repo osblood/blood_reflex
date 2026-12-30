@@ -35,7 +35,7 @@ pub fn Parser.name(mut p: Parser) -> str fails { Bad } {
 pub fn Parser.enter(mut p: Parser) fails { Bad } { p.depth += 1; if p.depth > 150 { fail syntax("template exceeds maximum recursion limits", p.last()) } }
 
 /// One more operator, filter or key in this tag. Each lies within the next, and is worked out on the stack.
-priv fn Parser.link(mut p: Parser) fails { Bad } { p.links += 1; if p.links > 1000 { fail syntax("template exceeds maximum recursion limits", p.last()) } }
+priv fn Parser.link(mut p: Parser) fails { Bad } { p.links += 1; if p.links > 500 { fail syntax("template exceeds maximum recursion limits", p.last()) } }
 
 priv fn node(move e: Expr, line: u64) -> Node { Node { e, line } }
 
