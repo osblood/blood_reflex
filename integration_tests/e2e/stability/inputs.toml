@@ -13,8 +13,9 @@ rust_musl = "/home/builder/hero/var/test_blood_reflex/hero_reflex_musl"
 rust_glibc = "/home/builder/hero/var/test_blood_reflex/hero_reflex_gnu"
 # How many flows are stored before the load.
 flows = "300"
-# The long load: rounds of one part, two parts one after the other in each of two flows, and the seconds of a round.
-rounds = "10"
+# The long load: rounds of one part, and the seconds of a round. There are eight parts, two in each of four flows. A round may
+# take twice as long, as the runs that go on are waited for, and a script may take 280 seconds.
+rounds = "6"
 seconds = "20"
 # How often it is killed in the middle of work.
 times = "5"

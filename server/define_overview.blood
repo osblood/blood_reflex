@@ -38,13 +38,7 @@ priv fn has_words(f: Flow, words: Vec<str>) -> bool {
 priv fn last_activity(o: FlowOverview) -> i64 { match o.last_run { .Some(r) => std.num.max(r.started_at.secs, o.saved_at.secs), .None => o.saved_at.secs } }
 
 pub fn overview(q: FlowOverviewArgs) -> Vec<FlowOverview> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
-    let counts: Map<str, u32> = Map.new()
-    let last: Map<str, reflex.run.Run> = Map.new()
-    for r in store.all<reflex.run.Run>()? {
-        counts.insert(r.flow_sid.clone(), (counts.lookup(r.flow_sid) ?? 0) + 1)
-        let newest = match last.lookup(r.flow_sid) { .Some(b) => is_newer(r, b), .None => true }
-        if newest { last.insert(r.flow_sid.clone(), r.clone()) }
-    }
+    let runs = reflex.run.runs_by_flow()?
     let words = query_words(q.query)
     let out: Vec<FlowOverview> = []
     for f in store.all<Flow>()? {
@@ -53,7 +47,13 @@ pub fn overview(q: FlowOverviewArgs) -> Vec<FlowOverview> needs { sql.Db, store.
         let calls: Vec<str> = []
         for s in runs_of(f).steps { if !calls.contains(s.1) { calls.push(s.1.clone()) } }
         calls.sort()
-        let run: Option<LastRun> = match last.lookup(sid) {
+        let newest: Option<reflex.run.Run> = .None
+        let count: u32 = 0
+        if runs.get_view(sid) is .Some(of) {
+            count = of.count
+            for r in store.rows_of<reflex.run.Run>(of.last)? { let first = match newest { .Some(b) => is_newer(r, b), .None => true }; if first { newest = .Some(r.clone()) } }
+        }
+        let run: Option<LastRun> = match newest {
             .Some(r) => .Some(LastRun {
                 run_sid: r.sid.clone() ?? "", status: store.word(r.status), started_at: r.started_at, finished_at: r.finished_at,
                 asked: match r.origin { .Some(o) => std.text.trim(o.request), .None => "" }, label: std.text.trim(r.label),
@@ -63,7 +63,7 @@ pub fn overview(q: FlowOverviewArgs) -> Vec<FlowOverview> needs { sql.Db, store.
         let saved: Option<i64> = try std.num.parse_i64(f.updated_at.clone() ?? "")
         out.push(FlowOverview {
             sid: sid.clone(), name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), folder: f.folder.clone(), tags: f.tags.clone(), status: f.status,
-            revision: f.revision, steps: f.steps.len().to_u32(), outline: if q.outline { outline_of(f.last_plan) } else { [] }, calls, runs: counts.lookup(sid) ?? 0, last_run: run,
+            revision: f.revision, steps: f.steps.len().to_u32(), outline: if q.outline { outline_of(f.last_plan) } else { [] }, calls, runs: count, last_run: run,
             saved_at: rpcbin.Time { secs: saved ?? 0 },
         })
     }

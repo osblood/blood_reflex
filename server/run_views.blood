@@ -8,12 +8,58 @@ priv fn by_start(mut runs: Vec<Run>, waiting_first: bool) {
     runs.sort_by() { a, b => let c = place_of_run(b, waiting_first).cmp(place_of_run(a, waiting_first)); if c == .Equal { (b.sid.clone() ?? "").cmp(a.sid.clone() ?? "") } else { c } }
 }
 
+/// Runs begin in the order in which they are made, but for those that wait together, and at most 64 go on at once: so the
+/// newest of all is one of this many that were made last.
+priv const NEAR: u64 = 64
+
+/// The runs with these values in the index that were made last, first. It reads no more rows than it takes to be sure of `most`.
+priv fn newest(where: Vec<store.Cell>, most: u64, since: i64, keep: |Run| -> bool) -> Vec<Run> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let found = store.holders(store.Row.domain<Run>(), store.Row.kind<Run>(), where) catch { e => fail store.broken(e) }
+    let ids = [(rpcbin.number_of(s) ?? 0, s.clone()) for s in found]
+    ids.sort_by() { a, b => b.0.cmp(a.0) }
+    let out: Vec<Run> = []
+    let begun: u64 = 0
+    let old: u64 = 0
+    for (_, id) in ids {
+        if begun >= most + NEAR || old >= NEAR { break }
+        let r: Option<Run> = store.find<Run>(id) catch { _ => .None }
+        let .Some(r) = r else { continue }
+        if since != 0 && r.started_at.secs < since { if r.started_at.secs > 0 { old += 1 }; continue }
+        if !keep(r) { continue }
+        if r.started_at.secs > 0 { begun += 1 }
+        out.push(r)
+    }
+    out
+}
+
 pub fn query(q: RunQuery) -> Vec<Run> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
     let limit = if q.limit == 0 { 50u64 } else { q.limit.to_u64() }
-    let runs: Vec<Run> = [r.clone() for r in store.all<Run>()? if (q.flow_name.is_empty() || r.flow_name == q.flow_name) && (q.status.is_empty() || q.status.contains(r.status)) && (q.since.secs == 0 || r.started_at.secs >= q.since.secs)]
+    let where: Vec<store.Cell> = []
+    if !q.flow_name.is_empty() { where.push(store.word_cell("flow_name", q.flow_name)) }
+    if q.status.len() == 1 { where.push(store.word_cell("status", store.word(q.status[0]))) }
+    let first = q.offset.to_u64()
+    let runs = newest(where, first + limit, q.since.secs) { r => q.status.is_empty() || q.status.contains(r.status) }?
     by_start(mut runs, false)
-    let first = std.num.min(q.offset.to_u64(), runs.len())
-    [r.clone() for r in runs[first..std.num.min(first + limit, runs.len())]]
+    let from = std.num.min(first, runs.len())
+    [r.clone() for r in runs[from..std.num.min(from + limit, runs.len())]]
+}
+
+/// How many runs each flow has, and the few that were made last: one of them is its newest.
+pub struct RunsOfFlow { pub count: u32, pub last: Vec<str> }
+
+/// From the index alone: no run is read.
+pub fn runs_by_flow() -> Map<str, RunsOfFlow> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let pairs = store.texts_of(store.Row.domain<Run>(), store.Row.kind<Run>(), "flow_sid", []) catch { e => fail store.broken(e) }
+    let all = [(rpcbin.number_of(sid) ?? 0, sid.clone(), flow.clone()) for (sid, flow) in pairs]
+    all.sort_by() { a, b => b.0.cmp(a.0) }
+    let out: Map<str, RunsOfFlow> = Map.new()
+    for (_, sid, flow) in all {
+        let x = out.remove(flow) ?? RunsOfFlow { count: 0, last: [] }
+        x.count += 1
+        if x.last.len() < 8 { x.last.push(sid.clone()) }
+        let _ = out.insert(flow.clone(), x)
+    }
+    out
 }
 
 priv struct FlowNames { title: str, folder: str }

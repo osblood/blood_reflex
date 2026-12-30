@@ -1,0 +1,5 @@
+image = "localhost/test_communicator_box"
+tag = "1"
+box = "test_blood_reflex_wait"
+network = "test_blood_reflex_wait_net"
+bin = "/home/builder/hero/bin"

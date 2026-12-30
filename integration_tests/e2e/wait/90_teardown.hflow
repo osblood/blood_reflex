@@ -1,0 +1,6 @@
+# Take the box away.
+flow blood_reflex_wait_teardown "Take the box away"
+input box: string
+input network: string
+gone = blood_reflex_e2e_down(boxes=[box], network=network)
+output removed = gone.removed

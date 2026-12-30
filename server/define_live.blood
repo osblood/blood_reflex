@@ -140,8 +140,8 @@ pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, 
         let f = parse_document(req.r#from, req.content) catch { Misshapen { lines } => return FlowConvertResult { errors: lines } }
         FlowConvertResult { content: print_document(req.to, document_of(f), false)? }
     }
-    fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Clone { req: req.clone() })?.sid)? }
-    fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Rename { req: req.clone() })?.sid)? }
+    fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.Clone { req: req.clone() })?.sid)? }
+    fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.Rename { req: req.clone() })?.sid)? }
     fn flow_remove(flow_sid: str) -> bool fails { rpcbin.Fault } {
         let f = flow_anywhere(flow_sid)?
         refuse_carried(f)?
@@ -150,9 +150,9 @@ pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, 
     }
     fn flow_caller_list(name: str) -> std.Vec<FlowCaller> fails { rpcbin.Fault } { callers_of([runs_of(f) for f in store.all<Flow>()?], name) }
     fn flow_revision_list_by_flow(flow_sid: str) -> std.Vec<FlowRevision> fails { rpcbin.Fault } { revisions(flow_sid)? }
-    fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Upsert { req: req.clone() })?.sid)? }
-    fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Remove { req: req.clone() })?.sid)? }
-    fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { stored(change(.RenameStep { req: req.clone() })?.sid)? }
+    fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.Upsert { req: req.clone() })?.sid)? }
+    fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.Remove { req: req.clone() })?.sid)? }
+    fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.RenameStep { req: req.clone() })?.sid)? }
     fn flow_layout_set(req: LayoutSetArgs) -> bool fails { rpcbin.Fault } {
         let f = flow_anywhere(req.flow_sid)?
         refuse_carried(f)?
@@ -161,7 +161,7 @@ pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, 
         true
     }
     fn flow_tag(req: FlowTagArgs) -> u32 fails { rpcbin.Fault } { tag(req)? }
-    fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { stored(change(.Promote { req: req.clone() })?.sid)? }
+    fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { saved_flow(change(.Promote { req: req.clone() })?.sid)? }
     fn flow_schema() -> str fails { rpcbin.Fault } { SCHEMA.clone() }
     fn flow_check(req: FlowCheckArgs) -> CheckedFlow fails { rpcbin.Fault } { mark(req)? }
     fn flow_checked_list() -> std.Vec<CheckedFlow> fails { rpcbin.Fault } { checked_list() }

@@ -1,6 +1,6 @@
 # All kinds of work at once, on all three at the same time, so what else the machine does hits all alike. After every round: wrong
-# answers, memory, open files, disk. A flow may take ten minutes, so the long load is two of them.
-flow blood_reflex_stable_soak_again "The long load, part 3 and 4"
+# answers, memory, open files, disk. A flow may take ten minutes, so the long load is four of them.
+flow blood_reflex_stable_soak_two "The long load, part 3 and 4"
 input musl: string
 input glibc: string
 input blood: string

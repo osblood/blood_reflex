@@ -60,7 +60,7 @@ pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, st
         let sealed = req.sealed ?? false
         let doc = reflex.define.document_of(f)
         // A flow that is saved gets its plan, so then it is always stored.
-        if req.save { doc = reflex.define.stored(reflex.define.change(.Import { flow: doc.clone(), overwrite: true, sealed, note: "check_document" })?.sid)? }
+        if req.save { doc = reflex.define.saved_flow(reflex.define.change(.Import { flow: doc.clone(), overwrite: true, sealed, note: "check_document" })?.sid)? }
         let r = check_now(doc, req.save || req.store != Option.Some(false), sealed)?
         if places is .Some(p) { put_places(req.content, p, mut r) }
         if req.format == .Pyflow { for i in 0..r.diagnostics.len() { r.diagnostics[i].message = in_python(r.diagnostics[i].message) } }

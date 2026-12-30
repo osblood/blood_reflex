@@ -23,10 +23,10 @@ pub fn load_flow(sid: str) -> Flow needs { sql.Db, store.Place, reflex.router_se
         for f in carried() { if f.sid == Option.Some(sid.clone()) { return f.clone() } }
         fail reflex.missing("no Flow '$sid' in a service that runs here")
     }
-    stored(sid)?
+    saved_flow(sid)?
 }
 
-pub fn stored(sid: str) -> Flow needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+pub fn saved_flow(sid: str) -> Flow needs { sql.Db, store.Place } fails { rpcbin.Fault } {
     let f: Option<Flow> = store.find<Flow>(sid) ?? .None
     match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
 }

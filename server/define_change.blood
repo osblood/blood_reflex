@@ -35,7 +35,7 @@ priv fn rename(req: FlowRenameArgs) -> Saved
     for c in callers { for x in flows { if x.name == c.name {
         let again = save_flow(with_body_renamed(with_sid(x), old, req.name), true, false, "follow rename $old → ${req.name}")?
         // One that was checked stays checked.
-        if x.status != .Draft { let _ = reflex.check.check_one(stored(again.sid)?, true, false) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: check of ${x.name} after a rename: $text"); reflex.check.CheckResult {} } } }
+        if x.status != .Draft { let _ = reflex.check.check_one(saved_flow(again.sid)?, true, false) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: check of ${x.name} after a rename: $text"); reflex.check.CheckResult {} } } }
         break
     } } }
     saved
@@ -135,7 +135,7 @@ pub fn change(c: Change) -> Saved needs { sql.Db, store.Place, std.sys.Clock, st
 
 /// A flow that may be carried by a service, for a method that only reads.
 pub fn flow_anywhere(sid: str) -> Flow needs { sql.Db, store.Place, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Memory } fails { rpcbin.Fault } {
-    if service_of(sid) is .None { return stored(sid)? }
+    if service_of(sid) is .None { return saved_flow(sid)? }
     let peer = reflex.check.router_at()?
     let out: Result<Flow, rpcbin.Fault> = try { provide { reflex.router_services.ServicesCalls.Remote(peer) } { load_flow(sid)? } }
     reflex.close_at(peer)
