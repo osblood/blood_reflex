@@ -32,7 +32,7 @@ pub const P_POST: u8 = 8
 
 /// The strength of an expression as a whole. 9: nothing can break it. 0: it cannot be parsed.
 pub fn cel_prec(s: str) -> u8 {
-    let n = cel.parse(s, 64) catch { _ => return 0 }
+    let n = cel.parse(s, 64) catch { cel.CelError { .. } => return 0 }
     match n.e {
         .Cond { .. } => P_COND,
         .Binary { op, .. } => match op {

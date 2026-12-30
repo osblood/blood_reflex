@@ -1,0 +1,175 @@
+/// `each` and `loop` with their bodies in place.
+namespace flow_lang
+
+priv const LOOPS: str = r#"flow restart_failed
+
+jobs = hero_proc.jobs.job_list(filter={service=service})
+
+failed = jobs.filter(j, j.status == 'failed')
+
+statuses = each failed as job
+logs = hero_proc.jobs.job_logs(sid=job.sid)
+
+job_restart = hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+    guard logs.size() > 0
+
+value job.status
+end
+
+run = hero_proc.jobs.job_start(name=service)
+
+loop
+    max 20
+    delay 5s
+run = hero_proc.jobs.job_get(sid=run.sid)
+until run.status != 'running'
+
+output statuses
+output final = run.status
+"#
+
+test "each and loop are flows in place" {
+    let d = ok(LOOPS)
+    assert ids(d.steps) == "jobs failed statuses_each statuses run run_loop"
+    assert sub_names(d) == "statuses_body run_body"
+    let fe = step(d, "statuses_each")
+    assert fe.kind == .Foreach && fe.expr == "failed" && fe.body == "statuses_body" && fe.concurrency == 1
+    assert fe.args.len() == 2 && arg(fe, "job") == "item" && arg(fe, "reason") == "in.reason"
+    assert step(d, "statuses").kind == .Transform && step(d, "statuses").expr == "statuses_each.map(x, x.value)"
+    let b = sub(d, "statuses_body")
+    assert b.inline && input_names(b) == "job reason"
+    assert ids(b.steps) == "logs job_restart"
+    assert arg(b.steps[0], "sid") == "in.job.sid" && arg(b.steps[1], "reason") == "in.reason"
+    assert b.steps[1].guard == "logs.size() > 0"
+    assert outs(b.outputs) == "value=in.job.status"
+    let lp = step(d, "run_loop")
+    assert lp.kind == .Loop && lp.body == "run_body" && lp.args.len() == 1 && arg(lp, "run") == "run"
+    assert lp.until == "item.run.status != 'running'" && lp.max_items == 20 && lp.delay_ms == 5000
+    let lb = sub(d, "run_body")
+    assert lb.inline && input_names(lb) == "run" && lb.steps[0].id == "run_next"
+    assert arg(lb.steps[0], "sid") == "in.run.sid" && outs(lb.outputs) == "run=run_next"
+    // Behind the loop, `run` is what it ended with.
+    assert outs(d.outputs) == "statuses=statuses final=run_loop.run.status"
+    assert round_trip(d) == LOOPS
+}
+
+priv const LOOPS_MORE: str = r#"flow more
+
+input limit: int
+
+# Restart each, four at a time.
+each jobs as i, item
+    parallel 4
+    mode collect
+restarted = hero_proc.jobs.job_restart(position=i, sid=item.sid)
+end
+
+state = svc.d.start()
+
+n = svc.d.count()
+
+loop
+    max 10
+check = svc.d.poll(sid=state.sid)
+
+state = svc.d.get(sid=check.sid)
+
+n = svc.d.count(after=state.sid)
+
+state = svc.d.again(n=n)
+until state.done or n > limit
+
+tally = each things as t
+    parallel 0
+seen = svc.d.see(n=n, t=t)
+
+value seen.ok
+end
+
+output n
+output s = state.sid
+"#
+
+test "loops with two names, a place and names from outside" {
+    let d = ok(LOOPS_MORE)
+    assert ids(d.steps) == "restarted_each state n state_loop tally_each tally"
+    let fe = d.steps[0].clone()
+    assert fe.concurrency == 4 && fe.mode == .Some(.Collect) && fe.description == "Restart each, four at a time."
+    assert arg(fe, "item") == "item" && arg(fe, "i") == "index"
+    let b = (d.subflows.clone() ?? [])[0].clone()
+    assert input_names(b) == "item i"
+    assert arg(b.steps[0], "sid") == "in.item.sid" && arg(b.steps[0], "position") == "in.i"
+    let lp = step(d, "state_loop")
+    let lb = sub(d, "state_body")
+    // Only the stop test reads `limit`.
+    assert input_names(lb) == "state n limit"
+    assert ids(lb.steps) == "check state_next n_next state_next_2"
+    assert arg(lb.steps[0], "sid") == "in.state.sid" && arg(lb.steps[2], "after") == "state_next.sid" && arg(lb.steps[3], "n") == "n_next"
+    assert outs(lb.outputs) == "state=state_next_2 n=n_next"
+    assert lp.until == "item.state.done || item.n > item.limit"
+    assert arg(lp, "state") == "state" && arg(lp, "n") == "n" && arg(lp, "limit") == "in.limit"
+    assert step(d, "tally_each").concurrency == 0 && arg(step(d, "tally_each"), "n") == "state_loop.n"
+    assert outs(d.outputs) == "n=state_loop.n s=state_loop.state.sid"
+    assert round_trip(d) == LOOPS_MORE
+}
+
+test "loops in loops and in blocks" {
+    let d = ok("flow nest\n\neach groups as g\neach g.members as m\nx = svc.d.m(g=g.id, m=m)\nend\nend\n\ntry\na = svc.d.m()\n\neach a.items as it\nb = svc.d.m(it=it, other=a.id)\nend\n\non fail\nundo = svc.d.undo()\nend\n")
+    assert sub_names(d) == "x_each_body x_body a_block b_body"
+    assert input_names(sub(d, "x_body")) == "m g"
+    let outer = sub(d, "x_each_body").steps[0].clone()
+    assert outer.id == "x_each" && arg(outer, "g") == "in.g" && outer.expr == "in.g.members"
+    assert d.steps[0].id == "x_each_each"
+    assert input_names(sub(d, "b_body")) == "it a"
+    assert arg(sub(d, "a_block").steps[1], "a") == "a"
+    let _ = round_trip(d)
+}
+
+test "loops with a fault" {
+    let all: Vec<(str, str, str)> = [
+        ("each xs as x\na = svc.d.m(x=x)\n", "this 'each' has no 'end'", ""),
+        ("loop\n    max 3\na = svc.d.m()\nend\n", "closes a 'loop'", ""),
+        ("until a\n", "'until' without a 'loop'", ""),
+        ("loop\n    max 3\na = svc.d.m()\nuntil a.done\n", "the loop state", ""),
+        ("xs = each ys as y\na = svc.d.m(y=y)\nend\n", "ends with a 'value <expression>' line", ""),
+        ("each ys as y\na = svc.d.m(y=y)\nvalue a\nend\n", "a 'value' line ends a collected each block", ""),
+        ("xs = each ys as y\nvalue y\na = svc.d.m(y=y)\nend\n", "the 'value' line is the last line", ""),
+        ("each ys as y\na = svc.d.m(y=y)\nend\n\nb = svc.d.m(a=a.id)\n", "is set inside a loop body above", ""),
+        ("a = svc.d.m()\n\neach ys as y\na = svc.d.m(y=y)\nend\n", "set inside this each block and outside it", ""),
+        ("s = svc.d.m()\n\nloop\n    max 3\ntmp = svc.d.m()\n\ns = svc.d.m(t=tmp.id)\nuntil tmp.ok\n", "'tmp' is set inside the loop body", "/steps/1/until"),
+    ]
+    for c in all { assert refuses("flow t\n\n${c.0}", c.1, c.2) }
+}
+
+test "a body that cannot be in place is printed as a flow" {
+    let d = ok(LOOPS)
+    let subs = d.subflows.clone() ?? []
+    subs[1].title = "Poll"
+    d.subflows = .Some(subs)
+    let t = print(d)
+    assert t.contains("flow run_body \"Poll\"") && t.contains("run_loop = loop run_body(")
+    assert t.contains("each failed as job")
+    assert !sub(ok(t), "run_body").inline
+}
+
+test "a sealed flow shows its loops as flows" {
+    // As in Rust: the seal is not in the text, so the text never reads back as this flow.
+    let d = ok(LOOPS)
+    d.sealed = true
+    assert print(d).contains("flow run_body") && !print(d).contains("each failed as job")
+}
+
+test "loops in colour, and every start of them" {
+    let h = highlight(LOOPS)
+    for w in ["each", "as", "end", "loop", "until", "value"] { assert h.contains("<span class=\"tk-kw\">$w</span>") }
+    assert plain(h) == "$LOOPS "
+    for t in [LOOPS, LOOPS_MORE] { for k in 0..t.len() { any_text(t[0..k].clone()) } }
+}
+
+test "blocks and loops see the helpers around them" {
+    let d = ok("flow t\n\ninput sid: string\n\nfn tag(s: string) -> string = '#' + s\n\none = describe(sid=sid)\n\noutput text = tag(one.text)\n\nflow describe\n\ninput sid: string\n\nfn shout(s: string) -> string = s.upperAscii()\n\nj = hero_proc.jobs.job_get(sid=sid)\n\ntry\nstopped = hero_proc.jobs.job_stop(sid=j.sid)\nloud = shout(stopped.status)\n\ntry\nagain = hero_proc.jobs.job_get(sid=stopped.sid)\nlouder = shout(again.status) + tag(again.status)\n\non fail\nretried = hero_proc.jobs.job_retry(sid=sid)\nend\n\non fail\nundo = hero_proc.jobs.job_retry(sid=sid)\nend\n\nnames = each [j.status, loud, louder] as s\nv = shout(s)\nvalue v\nend\n\noutput text = names.join(',')\n")
+    assert !sub(d, "describe").inline
+    for n in ["stopped_block", "again_block", "names_body"] { assert sub(d, n).inline }
+    assert step(flow_with(sub(d, "names_body").steps), "v").kind == .Transform
+    assert step(flow_with(sub(d, "stopped_block").steps), "loud").kind == .Transform
+}

@@ -1,0 +1,171 @@
+/// Flows inside a document, `try` blocks and joins on how a step ended.
+namespace flow_lang
+
+priv const SUBFLOWS: str = r#"flow deploy_site
+
+lock = hero_db.locks.lock_take(name=name)
+
+vm = provision_vm(name=name)
+    after lock
+
+record = dns.records.record_set(ip=vm.id, name=name)
+
+finally
+unlock = hero_db.locks.lock_release(name=name)
+
+output url = record.url
+
+# Create and start a VM; delete it again when that fails.
+flow provision_vm
+node gw_amsterdam
+
+input name: string
+
+created = tf.vm.vm_create(name=name)
+
+started = tf.vm.vm_start(id=created.id)
+
+on fail
+undo = tf.vm.vm_delete(id=created.id)
+
+output id = created.id
+"#
+
+test "a second flow line is a flow inside the document" {
+    let d = ok(SUBFLOWS)
+    assert d.name == "deploy_site" && d.steps.len() == 4
+    assert sub_names(d) == "provision_vm"
+    let s = sub(d, "provision_vm")
+    assert !s.inline && s.node == .Some("gw_amsterdam")
+    assert s.description == "Create and start a VM; delete it again when that fails."
+    assert input_names(s) == "name"
+    assert arg(s.steps[0], "name") == "in.name"
+    assert s.steps[2].phase == .Some(.Fail)
+    assert outs(s.outputs) == "id=created.id"
+    assert round_trip(d) == SUBFLOWS
+    // The older word.
+    assert ok(SUBFLOWS.replace("\nflow provision_vm\n", "\ndag provision_vm\n")).same(d)
+}
+
+priv const BLOCK: str = r#"flow deploy_site
+
+lock = hero_db.locks.lock_take(name=name)
+
+# Create and start the VM; undo it alone when that fails.
+try
+    node gw_amsterdam
+vm = tf.vm.vm_create(name=name)
+
+started = tf.vm.vm_start(id=vm.id)
+
+on fail
+undo = tf.vm.vm_delete(id=vm.id)
+end
+
+record = dns.records.record_set(ip=vm.ip, name=name)
+
+output url = record.url
+"#
+
+test "a try block is a flow in place" {
+    let d = ok(BLOCK)
+    assert sub_names(d) == "vm_block"
+    let s = sub(d, "vm_block")
+    assert s.inline && input_names(s) == "name"
+    // Only what is read behind it.
+    assert outs(s.outputs) == "vm=vm"
+    assert arg(s.steps[0], "name") == "in.name"
+    let b = step(d, "vm_block")
+    assert b.kind == .Flow && b.body == "vm_block" && b.node == "gw_amsterdam"
+    assert arg(b, "name") == "in.name"
+    assert b.description == "Create and start the VM; undo it alone when that fails."
+    assert arg(step(d, "record"), "ip") == "vm_block.vm.ip"
+    assert parse(BLOCK)?.map.find("/subflows/0/steps/2/args/id") is .Some(at) && piece(BLOCK, at) == "vm.id"
+    assert round_trip(d) == BLOCK
+    let h = highlight(BLOCK)
+    assert h.contains("<span class=\"tk-kw\">try</span>") && h.contains("<span class=\"tk-kw\">end</span>")
+    assert plain(h) == "$BLOCK "
+}
+
+priv const NESTED: str = r#"flow nested
+
+a = svc.d.m(x=x)
+
+try
+b = svc.d.m(x=a.y)
+
+try
+c = svc.d.m(x=b.y)
+
+on fail
+undo_c = svc.d.undo(x=c.y)
+end
+
+on fail
+undo_b = svc.d.undo(x=b.y)
+end
+
+d = svc.d.m(x=c.y)
+"#
+
+test "blocks in blocks" {
+    let d = ok(NESTED)
+    assert sub_names(d) == "b_block c_block"
+    assert input_names(sub(d, "b_block")) == "a"
+    assert outs(sub(d, "b_block").outputs) == "c=c_block.c"
+    assert outs(sub(d, "c_block").outputs) == "c=c"
+    assert arg(step(d, "d"), "x") == "b_block.c.y"
+    assert arg(step(d, "b_block"), "a") == "a"
+    assert round_trip(d) == NESTED
+}
+
+test "blocks with a fault" {
+    assert refuses("flow t\n\ntry\na = svc.d.m()\n", "has no 'end'", "")
+    assert refuses("flow t\n\na = svc.d.m()\nend\n", "'end' without a 'try'", "")
+    assert refuses("flow t\n\ntry\na = svc.d.m()\nend\n", "needs an 'on fail' or 'finally'", "")
+    assert refuses("flow t\n\ntry\ninput x\na = svc.d.m()\n\nfinally\nb = svc.d.m()\nend\n", "only steps", "")
+    assert refuses("flow t\n\ntry\na = svc.d.m()\n\nfinally\nb = svc.d.m()\nend\n\na = svc.d.m()\n", "assigned inside the try block", "")
+    assert refuses("flow t\n\nx = svc.d.m()\n\nflow sub\nfolder ops\n\ny = svc.d.m()\n", "belongs to the document's first flow", "/subflows/0/folder")
+}
+
+test "a block that try cannot say is printed as a flow" {
+    let d = ok(BLOCK)
+    let s = sub(d, "vm_block")
+    s.title = "Provision"
+    d.subflows = .Some([s])
+    let t = print(d)
+    assert t.contains("flow vm_block \"Provision\"") && !t.contains("\ntry\n")
+    assert !sub(ok(t), "vm_block").inline
+}
+
+priv const OUTCOME: str = r#"flow resolve
+
+ip_ok = dns_primary.lookup.resolve(name=name)
+
+ip_failed = dns_backup.lookup.resolve(name=name)
+    when ip_ok.failed
+
+ip = join ip_ok
+    ok: ip_ok
+    failed: ip_failed
+
+record = dns.records.record_set(ip=ip.address, name=name)
+"#
+
+test "a join on how a step ended" {
+    let d = ok(OUTCOME)
+    assert step(d, "ip_failed").when == ["ip_ok.failed"]
+    let j = step(d, "ip")
+    assert j.kind == .Join && j.branch == "ip_ok"
+    assert j.arms == [Arm { name: "ok", expr: "ip_ok" }, Arm { name: "failed", expr: "ip_failed" }]
+    assert round_trip(d) == OUTCOME
+    let _ = round_trip(ok("flow t\n\ninput sid: string\n\njob = hero_proc.jobs.job_get(sid=sid)\n\ntry\nstopped = hero_proc.jobs.job_stop(sid=sid)\n\non fail\nagain = hero_proc.jobs.job_retry(sid=sid)\nend\n\nst_ok = hero_proc.jobs.job_get(sid=stopped.sid)\n\nst_failed = hero_proc.jobs.job_get(sid=sid)\n    when st_ok.failed\n\nst = join st_ok\n    ok: st_ok\n    failed: st_failed\n\noutput status = st.status\n"))
+}
+
+test "a block that gives what nobody reads is printed as a flow" {
+    let d = ok(BLOCK)
+    let s = sub(d, "vm_block")
+    s.outputs = [OutputDef { name: "started", expr: "started" }, OutputDef { name: "vm", expr: "vm" }]
+    d.subflows = .Some([s])
+    assert print(d).contains("flow vm_block") && !print(d).contains("\ntry\n")
+}

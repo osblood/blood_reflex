@@ -1,0 +1,89 @@
+/// The colours, and texts that nobody would write.
+namespace flow_lang
+
+/// HTML without its tags: the text again.
+priv fn plain(html: str) -> str {
+    let out = ""
+    for p in html.split("<") { out.push(if seek(p, 0, p.len(), ">") is .Some(k) { p[k + 1..] } else { p }) }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Is all of the text still there, with a space behind it when it ends with a line end?
+priv fn keeps(text: str) -> bool { plain(highlight(text)) == (if text.is_empty() || text.ends_with("\n") { "$text " } else { text.clone() }) }
+
+/// Reads and colours any text. It must not stop, and an error must lie in the text.
+priv fn any_text(text: str) {
+    for e in errs(text) { assert e.span.start <= e.span.end && e.span.end <= text.len() }
+    assert keeps(text)
+}
+
+/// The class of the token that starts where `word` stands for the `nth` time. NONE: there is none.
+priv fn class_of(text: str, word: str, nth: u64) -> str {
+    let at = seek(text, 0, text.len(), word) ?? text.len()
+    for n in 0..nth { at = seek(text, at + word.len(), text.len(), word) ?? text.len() }
+    for t in tokens(text) { if t.start == at { return t.class.clone() } }
+    "NONE"
+}
+
+test "colours keep the text" {
+    for g in golden_texts() {
+        assert keeps(g.1)
+        assert keeps(g.2)
+    }
+    let h = highlight("${golden("long_text")}note = \"\"\"\n    > **bold** and *em*, [a](b) `c`\n    1. x\n    \"\"\"\n")
+    for c in ["tk-kw", "tk-def", "tk-method", "tk-key", "tk-type", "tk-str", "tk-num", "tk-ref", "tk-input", "tk-scope", "tk-punct", "tk-comment", "tk-interp", "tk-md-h", "tk-md-strong", "tk-md-em", "tk-md-list", "tk-md-code", "tk-json-key", "tk-md-quote", "tk-md-link"] { assert h.contains(c) }
+    assert highlight("flow x\n").ends_with(" ")
+    assert highlight("") == " "
+    assert class_of("flow d\nx = list.filter(j, j.ok)\n", "j,", 0) == "tk-scope"
+}
+
+test "colours of helpers and of the library" {
+    let s = "flow d\nfn double_it(v: int) -> int = v * 2\nx = math.greatest(lists.range(3))\ny = double_it(x)\nz = x.?a\nw = [1].transformList(i, e, e + i)\n"
+    let all: Vec<(str, u64, str)> = [("fn", 0, "tk-kw"), ("double_it", 0, "tk-def"), ("v", 0, "tk-scope"), ("int", 0, "tk-type"), ("int", 1, "tk-type"), ("v * 2", 0, "tk-scope"), ("math", 0, "tk-fn"), ("greatest", 0, "tk-fn"), ("lists", 0, "tk-fn"), ("range", 0, "tk-fn"), ("double_it", 1, "tk-fn"), ("a\nw", 0, "NONE"), ("transformList", 0, "tk-fn"), ("e + i", 0, "tk-scope"), ("i)", 0, "tk-scope")]
+    for c in all { assert class_of(s, c.0, c.1) == c.2 }
+    assert keeps(s)
+}
+
+test "colours in long texts" {
+    let s = "flow d\nx = \"\"\"\n    # head\n    - [x] a **b** _c_ `d` | <http://e>\n    ```\n    code\n    ```\n    ---\n    {{ y }} t\n    \"\"\"\nj = \"\"\"json\n    {\"k\": \"v\", \"n\": -1.5e3, \"t\": true}\n    \"\"\"\n"
+    let all: Vec<(str, str)> = [("# head", "tk-md-h"), ("- [x] ", "tk-md-list"), ("**b**", "tk-md-strong"), ("_c_", "tk-md-em"), ("`d`", "tk-md-code"), ("| <", "tk-md-punct"), ("<http", "tk-md-link"), ("```\n    code", "tk-md-fence"), ("code", "tk-md-code"), ("---", "tk-md-punct"), ("{{ y", "tk-interp"), ("y }}", "tk-input"), (" t\n", "tk-text"), ("json", "tk-kw"), ("\"k\"", "tk-json-key"), ("\"v\"", "tk-str"), ("-1.5e3", "tk-num"), ("true", "tk-bool")]
+    for c in all { assert class_of(s, c.0, 0) == c.1 }
+    assert keeps(s)
+}
+
+priv fn token(start: u64, end: u64) -> Token { Token { start, end, class: "c" } }
+
+test "tokens that do not fit are left out" {
+    assert render("aéb", [token(0, 1), token(0, 3), token(1, 2), token(3, 9), token(3, 4)]) == "<span class=\"c\">a</span>é<span class=\"c\">b</span>"
+    assert esc("a<b>&c") == "a&lt;b&gt;&amp;c"
+}
+
+priv const BITS: [str; 88] = ["flow", " ", "\n", "    ", "\t", "x", "=", "(", ")", "{", "}", "[", "]", ",", ":", "'", "\"", "\"\"\"", "\"\"\"json", "{{", "}}", "\\", "#", "é", "日本", "—", "a.b.c(", "k=", "->", "each", "loop", "until", "each xs as x\n", "ys = each xs as i, x\n", "loop\n    max 3\n", "until x.done\n", "value x\n", "end\n", "try\n", "branch", "join", "validate", "as", "input", "output", "fn", "fn f(", ".?", "[?", "math.", "cel.bind(", "?", "required", "retry", "no", "max", "5s", "1mb", "else", "in.", "err.", "item", "**", "`", "- ", "> ", "```", "limits", "folder", "tags", "label", "\"q\"", "not", "and", "True", "!", "&&", "->é", "é->", "each é -> b(a=1)", "\\\n", "(foo())", "x/y(", "on fail\n", "finally\n", "flow s\n", "- [ ] ", "<a:b>"]
+
+/// The next number of a row that looks like chance.
+priv fn next_random(mut r: u64) -> u64 {
+    r = r ^ (r << 13)
+    r = r ^ (r >> 7)
+    r = r ^ (r << 17)
+    r
+}
+
+test "any text is read" {
+    let r: u64 = 11400714819323198485
+    for i in 0..4000 {
+        let s = ""
+        for k in 0..next_random(mut r) % 40 { s.push(BITS[next_random(mut r) % 88]) }
+        any_text(s)
+    }
+    let s = golden("intro")
+    let k: u64 = 0
+    while k < s.len() {
+        any_text(s[0..k].clone())
+        k = next_char(s, k)
+    }
+}
+
+test "a field that may be missing has the colour of a field" {
+    let s = "flow d\nx = in.?b + err.?c + q.?e\n"
+    assert class_of(s, "b", 0) == "tk-input" && class_of(s, "c", 0) == "tk-scope" && class_of(s, "e\n", 0) == "NONE"
+}

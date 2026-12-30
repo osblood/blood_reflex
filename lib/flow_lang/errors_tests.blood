@@ -1,0 +1,55 @@
+/// What is refused, with what message and at which place.
+namespace flow_lang
+
+test "errors have a place" {
+    assert wrong_at("flow d\ninput limit: int\nlimit = 1\n", "NAME_CLASH", "/steps/0/id") == .Some("limit")
+    assert wrong_at("flow d\nx = svc.dom.m(1)\n", "method arguments must be named", "/steps/0") == .Some("svc.dom.m(1)")
+    assert wrong_at("flow d\nx = \"\"\"\n  a\n    \"\"\"\n", "text is left of the closing", "/steps/0/expr") == .Some("  a")
+    let all: Vec<(str, str, str)> = [
+        ("flow d\nx = other(a=1, 2)\n", "arguments of a flow call must be named", "/steps/0"),
+        ("flow d\nx = f(r={a=1, 'b': 2})\n", "use one style in a record", "/steps/0/args/r"),
+        ("flow d\nx = 1\n    timeout 5s # why\n", "comments on this line are not kept", ""),
+        ("flow d\n# floating\n\nx = 1\n", "not attached to anything", ""),
+        ("x = 1\n", "a document starts with: flow <name>", "/name"),
+        ("flow d\nx = 1\n\tguard true\n", "use spaces, not tabs", ""),
+        ("flow d\nx = \"\"\"\n  a\n", "text block is not closed", ""),
+        ("flow d\nx = 1\n    retry 3\n    retry 4\n", "'retry' is given twice", "/steps/0"),
+        ("flow d\nx = 1\n    bogus 3\n", "unknown modifier 'bogus'", "/steps/0"),
+        ("flow d\nx = 1\n    a: 1\n", "only branch and join steps have arms", "/steps/0/arms/0"),
+        ("flow d\nx = f(\n", "bracket is not closed", ""),
+        ("flow d\n  x = 1\n", "unexpected indentation", ""),
+        ("flow d\nx = 1\n    timeout soon\n", "timeout <duration>", "/steps/0/timeout_ms"),
+        ("flow d\nin = 1\n", "must match [a-z][a-z0-9_]* and not be a reserved word", "/steps/0/id"),
+        ("flow d\nx = each items\n", "each <list> -> <body>", "/steps/0"),
+        ("flow d\nx = loop p(a=1)\n", "loop <body>(state=…) until <condition>", "/steps/0"),
+        ("flow d\nx = \"\"\"\n  {{ a\n  \"\"\"\n", "{{ is not closed", "/steps/0/expr"),
+        ("flow d \"no end\n", "the title is a \"quoted string\"", "/title"),
+        ("flow d\nx = svc.dom.m(Bad=1)\n", "argument name 'Bad'", "/steps/0/args/Bad"),
+        ("flow d\ntags a, B-c\n", "each tag matches", "/tags"),
+    ]
+    for c in all { assert refuses(c.0, c.1, c.2) }
+    // All errors, and not the first one only.
+    assert errs("flow d\nx = a.b.c(1)\ny = q.r.s(2)\n").len() == 2
+}
+
+test "comments that cannot be kept" {
+    let said = "comments on this line are not kept"
+    assert wrong_at("flow d\nx = f(\n  a=[1, # c\n  2],\n)\n", said, "") == .Some("# c")
+    assert refuses("flow d\nx = [1,\n  # c\n  2]\n", said, "")
+    assert wrong_at("flow d\nx = 1\n    # note\ny = 2\n", said, "") == .Some("# note")
+    // Between the arguments of a call it tells about the step.
+    assert ok("flow d\nx = f(\n  a=1,  # why\n)\n").steps[0].description == "why"
+}
+
+test "tabs stand in strings only" {
+    assert wrong_at("flow d\nx = 1\t+ 2\n", "a tab is only allowed inside a string", "") == .Some("\t")
+    let d = ok("flow d\nx = 'a\tb'\ny = \"\"\"\n    a\tb\n    \"\"\"\n")
+    assert d.steps[0].expr == "'a\tb'" && d.steps[1].expr == "'a\tb'"
+}
+
+test "numbers that do not fit are refused" {
+    // Rust keeps these as they are: its numbers have 64 bits and a sign.
+    assert refuses("flow d\nx = each y -> b(a=item)\n    parallel -5\n", "parallel <number>", "/steps/0/concurrency")
+    assert refuses("flow d\nx = each y -> b(a=item)\n    max 5000000000\n", "max <number>", "/steps/0/max_items")
+    assert ok("flow d\nx = each y -> b(a=item)\n    max 4294967295\n").steps[0].max_items == 4294967295
+}

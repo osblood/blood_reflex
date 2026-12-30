@@ -98,8 +98,9 @@ test "what a helper is made of" {
     assert t.contains("fn untyped(a, b) = a + b\n")
     assert t.contains("fn rec(r: string) -> {name: string} = {name=r}\n")
     // Behind the inputs, before the steps.
-    let at = { w: str => seek(t, 0, t.len(), w) ?? 0 }
-    assert at("input n") > 0 && at("input n") < at("fn ") && at("fn ") < at("x = ")
+    let input = seek(t, 0, t.len(), "input n") ?? 0
+    let first = seek(t, 0, t.len(), "fn ") ?? 0
+    assert input > 0 && input < first && first < (seek(t, 0, t.len(), "x = ") ?? 0)
     let m = parse(text)?.map
     assert m.find("/functions/1/body") is .Some(s) && piece(text, s) == "m[?k].orValue(0)"
     assert m.spans.contains("/functions/pick")

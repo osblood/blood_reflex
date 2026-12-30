@@ -1,0 +1,55 @@
+/// The helpers for all that makes a flow.
+namespace flow_lang
+
+test "steps and errors that are read" {
+    let all = set_of(["a", "b"])
+    assert sorted(refs("a.x + err.b.message + c.y", all)) == ["a", "b"]
+    assert refs("", all).len() == 0
+    assert uses_err("err.b.message", "b") && !uses_err("b.message", "b")
+}
+
+test "reading and changing visit the same expressions" {
+    let s = Step { expr: "e", key: "k", expect: "x", guard: "g", until: "u", args: args_of([("a", "arg")]), arms: [Arm { expr: "arm" }] }
+    assert step_exprs(s) == ["arg", "e", "k", "x", "g", "u", "arm"]
+    let seen: Vec<str> = []
+    each_step_expr(mut s) { e =>
+        seen.push(e.clone())
+        e = "$e!"
+    }
+    assert seen == ["arg", "e", "k", "x", "g", "u", "arm"]
+    assert step_exprs(s) == ["arg!", "e!", "k!", "x!", "g!", "u!", "arm!"]
+}
+
+test "the nearest scope counts" {
+    let scopes: Vec<Map<str, str>> = [args_of([("x", "1"), ("y", "2")]), args_of([("x", "3")])]
+    assert lookup(scopes, "x") == .Some("3") && lookup(scopes, "y") == .Some("2") && lookup(scopes, "z") is .None
+}
+
+test "how strongly an expression holds together" {
+    let all: Vec<(str, u8)> = [("a ? b : c", P_COND), ("a || b", P_OR), ("a && b", P_AND), ("a < b", P_REL), ("a in b", P_REL), ("a - b", P_ADD), ("a % b", P_MUL), ("!a", P_UNARY), ("a.b", P_POST), ("a[0]", P_POST), ("a.size()", P_POST), ("a.map(x, x)", P_POST), ("a.?b", P_POST), ("size(a)", 9), ("a", 9), ("(", 0)]
+    for c in all { assert cel_prec(c.0) == c.1 }
+}
+
+test "a flow made step by step" {
+    let m = Making { frontier: ["a", "b"] }
+    let _ = m.add_step(transform("a", "1"), .None, false)
+    let _ = m.add_step(transform("b", "a + 1"), .None, false)
+    // `b` is read, and `a` comes before `b`: nothing is left to wait for.
+    let k = m.add_step(transform("c", "b + 1"), .None, true)
+    assert k == 2 && m.flow.steps[k].after == []
+    assert m.flow.steps[m.add_step(transform("d", "1"), .None, true)].after == ["a", "b"]
+    assert m.flow.steps[m.add_step(transform("e", "1"), .Some(["d"]), true)].after == ["d"]
+    m.rename_step("a", "z")
+    assert m.flow.steps[0].id == "z" && m.flow.steps[3].after == ["z", "b"] && m.frontier == ["z", "b"]
+    assert sorted(m.ids) == ["b", "c", "d", "e", "z"]
+    assert sorted(m.before.get_cloned("e") ?? Set.new()) == ["b", "d", "z"]
+}
+
+test "what is launched becomes a step" {
+    let m = SourceMap { spans: Map.new() }
+    let s = launch_step(mut m, 2, "x", Launch { kind: .Foreach { list: "xs", body: "b", seq: true }, args: [LaunchArg { name: "v", expr: "item", span: Span { start: 5, end: 9 } }], span: Span { start: 1, end: 2 } })
+    assert s.same(Step { id: "x", kind: .Foreach, expr: "xs", body: "b", concurrency: 1, args: args_of([("v", "item")]) })
+    assert m.find("/steps/2/args/v") == .Some(Span { start: 5, end: 9 }) && m.find("/steps/2/body") == .Some(Span { start: 1, end: 2 })
+    let c = launch_step(mut m, 0, "y", Launch { kind: .Call { call: "a/b/c" }, args: [], span: Span { start: 3, end: 4 } })
+    assert c.kind == .Call && c.call == "a/b/c" && m.find("/steps/0/call") == .Some(Span { start: 3, end: 4 })
+}

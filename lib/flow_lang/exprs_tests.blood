@@ -74,3 +74,14 @@ test "signs of more than one byte are not cut" {
     }
     assert print(flow_with([transform("x", "é && in.y"), transform("y", "'é' + é")])).contains("'é' + é")
 }
+
+test "a line of 100 bytes is not cut, one of 101 is" {
+    assert print(ok("flow d\nx = a.b.c(k='${std.text.repeat("y", 85)}')\n")) == "flow d\n\nx = a.b.c(k='${std.text.repeat("y", 85)}')\n"
+    assert print(ok("flow d\nx = a.b.c(k='${std.text.repeat("y", 86)}')\n")) == "flow d\n\nx = a.b.c(\n    k='${std.text.repeat("y", 86)}',\n)\n"
+}
+
+test "two brackets that are text stay in the block" {
+    let t = "flow d\n\nx = \"\"\"\n    a \\{{b}} {{c}}\n    d\n    \"\"\"\n"
+    assert ok(t).steps[0].expr == "'a {{b}} ' + string(in.c) + '\nd'"
+    assert print(ok(t)) == t
+}

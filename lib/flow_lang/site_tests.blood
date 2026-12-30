@@ -1,0 +1,106 @@
+/// What fits where the cursor is.
+namespace flow_lang
+
+priv const HEAD: str = "flow f\nnode gw_1\ninput service: string\n\nlist = hero_proc.jobs.job_list(filter={service=service})\n"
+
+/// What fits at the `|`.
+priv fn at(s: str) -> Site {
+    let k = seek(s, 0, s.len(), "|") ?? 0
+    let t = "${s[0..k]}${s[k + 1..]}"
+    let p = line_col(t, k)
+    site_at(t, p.0, p.1)
+}
+
+priv fn head(s: str) -> Site { at("$HEAD$s") }
+
+priv fn locals_at(s: str) -> str { if at(s) is .Expr { locals, .. } { std.text.join(locals, " ") } else { "NO EXPRESSION" } }
+
+test "the first word of a line" {
+    assert head("inp|") == .Statement("inp")
+    assert head("|") == .Statement("")
+    assert head("    ret|") == .Modifier("ret")
+    assert at("flow f\nloop\n    ma|") == .Modifier("ma")
+    assert at("flow f\nfolder a\n    x|") == .Nothing
+}
+
+test "a call" {
+    assert head("x = hero|") == .CallService("hero")
+    assert head("x: int = |") == .CallService("")
+    assert head("x = hero_proc.|") == .CallDomain { service: "hero_proc", prefix: "" }
+    assert head("x = hero_proc.jobs.job_|") == .CallMethod { service: "hero_proc", domain: "jobs", prefix: "job_" }
+    assert head("x = each list -> hero_proc.j|") == .CallDomain { service: "hero_proc", prefix: "j" }
+    assert head("x = hero_proc.jobs.job_get(|") == .CallArg { method_id: "hero_proc/jobs/job_get", prefix: "", used: [] }
+    assert head("x = hero_proc.jobs.job_get(sid=list.sid,\n    re|") == .CallArg { method_id: "hero_proc/jobs/job_get", prefix: "re", used: ["sid"] }
+    assert head("x = hero_proc.jobs.job_get(sid=se|") == .Expr { prefix: "se", steps: ["list"], inputs: ["service"], locals: [] }
+    assert head("x = hero_proc.jobs.job_get() |") == .Nothing
+}
+
+test "names and fields" {
+    assert head("x = hero_proc.jobs.job_get(sid=list.|)") == .StepField { step: "list", prefix: "" }
+    assert head("    when list.st|") == .StepField { step: "list", prefix: "st" }
+    assert head("output n = size(li|") is .Expr { prefix, .. } && prefix == "li"
+    assert at("flow f\nr = branch\n    yes: co|") is .Expr { prefix, .. } && prefix == "co"
+    // A step does not read itself.
+    assert head("list2 = list.size() + li|") is .Expr { steps, .. } && steps == ["list"]
+    assert head("x = in.se|") == .Expr { prefix: "se", steps: [], inputs: ["service"], locals: [] }
+    assert head("x = in.se|").prefix() == "se"
+}
+
+test "nothing in comments and strings" {
+    for s in ["# a comm|", "x = list # a b|", "x = hero_proc.jobs.job_get(sid='ab|", "x = \"\"\"\n  te|", "input na|"] { assert head(s) == .Nothing }
+}
+
+test "the name of a node" {
+    assert at("flow f\nnode gw|") == .Node("gw")
+    assert at("flow f\nnode |") == .Node("")
+    assert head("    node gw_a|") == .Node("gw_a")
+    assert at("flow f\nnode gw_1 x|") == .Nothing
+    assert at("flow f\nfolder a\n    node x|") == .Nothing
+}
+
+test "names of loops" {
+    assert locals_at("${HEAD}x = each list -> restart_one(job=it|") == "item index"
+    assert locals_at("${HEAD}x = each list -> hero_proc.jobs.job_get(sid=|") == "item index"
+    // The nearest first.
+    assert locals_at("flow f\ninput xs: [string]\nys = each xs as i, v\neach v as w\nz = a.b.c(q=|") == "w v i"
+    // A step in the block sees them, the line of the block does not.
+    assert locals_at("flow f\neach xs as v\nz = a.b.c()\n    when |") == "v"
+    assert locals_at("flow f\neach xs as v\n    when |") == ""
+    assert at("flow f\neach xs as v\nz = a.b.c()\nend\nq = |") == .CallService("")
+    assert locals_at("flow f\neach xs as v\nz = a.b.c()\nend\nq = v + |") == ""
+}
+
+test "the call of a flow" {
+    assert head("x = restart_one(|") == .FlowArg { flow: "restart_one", prefix: "", used: [] }
+    assert head("x = restart_one(job=list, re|") == .FlowArg { flow: "restart_one", prefix: "re", used: ["job"] }
+    assert head("x = each list -> restart_one(|") == .FlowArg { flow: "restart_one", prefix: "", used: [] }
+    // A helper and a function take expressions.
+    assert at("flow f\nfn twice(v: int) -> int = v * 2\nx = twice(|") is .Expr { .. }
+    assert head("x = size(|") is .Expr { .. }
+}
+
+test "flows, helpers and nodes of a text" {
+    let t = "flow main\nnode gw_1\ninput a: int\n\nfn twice(v: int) -> int = v * 2\n\nx = sub(b=a)\ny = hero_proc.jobs.job_list()\n    node gw_2\n\nflow sub\ninput b: string = 'x'\ninput c?\nz = hero_proc.jobs.job_get(sid=b)\n"
+    assert sections(t) == [Section { name: "main", inputs: [("a", "int")], main: true }, Section { name: "sub", inputs: [("b", "string = 'x'"), ("c", "?")], main: false }]
+    assert helpers(t) == [("twice", "(v: int) -> int")]
+    let one: Option<str> = .Some("gw_1")
+    let two: Option<str> = .Some("gw_2")
+    assert node_at(t, 7, 5) == NodeAt { flow: one.clone() }
+    for p in [node_at(t, 8, 10), node_at(t, 9, 5), step_node(t, "y")] { assert p == NodeAt { step: two.clone(), flow: one.clone() } }
+    assert node_at(t, 14, 10) == NodeAt {} && step_node(t, "z") == NodeAt {}
+}
+
+test "single things of a text" {
+    let t = "${HEAD}output n = list\n"
+    assert flow_node(t) == .Some("gw_1")
+    assert step_call(t, "list") == .Some("hero_proc/jobs/job_list")
+    assert step_call(t, "n") is .None
+    assert declared(t).0 == ["list"] && declared(t).1 == ["service"]
+    assert offset_of("ab\ncd", 2, 2) == 4 && offset_of("ab\ncd", 9, 1) == 5
+}
+
+test "the node of another flow does not count" {
+    let t = "flow main\nx = sub()\n\nflow sub\nnode gw_3\ny = 1\n"
+    assert node_at(t, 2, 1) == NodeAt {} && flow_node(t) is .None
+    assert step_node(t, "y").flow == .Some("gw_3")
+}

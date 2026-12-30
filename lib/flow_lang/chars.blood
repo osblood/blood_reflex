@@ -155,7 +155,7 @@ priv fn whole(s: str) -> Option<i64> {
     let at: u64 = if byte_at(b, 0) == '-' || byte_at(b, 0) == '+' { 1 } else { 0 }
     if at >= b.len() { return .None }
     for i in at..b.len() { if !is_digit(b[i]) { return .None } }
-    let n = std.num.parse_i64(s) catch { _ => return .None }
+    let n = std.num.parse_i64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
     .Some(n)
 }
 

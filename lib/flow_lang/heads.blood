@@ -73,7 +73,7 @@ priv fn put_header(mut d: Flow, w: str, rest: str) -> Option<str> {
             _ => return .Some("inflight let_finish | abandon"),
         },
         "limits" => match parse_limits(rest) {
-            .Ok(l) => d.limits = .Some(l.clone()),
+            .Ok(l) => d.limits = .Some(l),
             .Err(m) => {
                 d.limits = .Some(Limits {})
                 return .Some(m.clone())

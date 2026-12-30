@@ -26,7 +26,7 @@ priv fn cut_all(s: str, move cuts: Vec<Cut>) -> str {
 /// What an expression reads. Nothing when it cannot be parsed.
 priv fn refs_in(e: str) -> Vec<cel.Reference> {
     if e.is_empty() { return [] }
-    cel.parse_refs(e) catch { _ => [] }
+    cel.parse_refs(e) catch { cel.CelError { .. } => [] }
 }
 
 /// Changes an expression where it reads a name: `f` sees the name and the whole expression, and says what to cut. An expression that cannot be parsed stays as it is.

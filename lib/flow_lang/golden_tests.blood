@@ -78,15 +78,18 @@ test "headers and modifiers" {
     assert m.steps[3].r#type == "int"
 }
 
+priv fn input(d: Flow, name: str) -> InputDef {
+    for i in d.inputs { if i.name == name { return i.clone() } }
+    assert name == "an input of the flow"
+    InputDef {}
+}
+
 test "every form of an input" {
     let d = ok(golden("inputs"))
-    let f: Map<str, InputDef> = Map.new()
-    for i in d.inputs { f.insert(i.name.clone(), i.clone()) }
-    let at = { n: str => f.get_cloned(n) ?? InputDef { name: "none" } }
-    assert at("service").required && at("service").r#type == "string"
-    assert at("dry_run").name == "dry_run" && !at("dry_run").required && at("dry_run").r#type == ""
-    assert !at("limit").required && at("limit").r#default == "50"
-    assert at("token").required
-    assert at("page").required && at("page").r#default == "1"
-    assert at("dry_run").description == "optional (required = false), type inferred"
+    assert input(d, "service").required && input(d, "service").r#type == "string"
+    assert !input(d, "dry_run").required && input(d, "dry_run").r#type == ""
+    assert !input(d, "limit").required && input(d, "limit").r#default == "50"
+    assert input(d, "token").required
+    assert input(d, "page").required && input(d, "page").r#default == "1"
+    assert input(d, "dry_run").description == "optional (required = false), type inferred"
 }

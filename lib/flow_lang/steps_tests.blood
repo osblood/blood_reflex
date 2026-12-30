@@ -23,16 +23,17 @@ test "calls and flows stay what they are" {
     let _ = round_trip(flow_with([Step { id: "restart_one", kind: .Flow, body: "restart_one", args: args_of([("job", "1")]) }, Step { id: "h", kind: .Flow, body: "restart_one" }]))
 }
 
+priv fn text_at(t: str, m: SourceMap, path: str) -> str { if m.spans.get_cloned(path) is .Some(s) { piece(t, s) } else { "NONE" } }
+
 test "the parts of the text" {
     let t = "flow d\n\ninput s: string\n\nx = svc.dom.m(a=s, b=2)\n    guard s != ''\n\noutput o = x\n"
     let m = parse(t)?.map
-    let at = { p: str => if m.spans.get_cloned(p) is .Some(s) { piece(t, s) } else { "NONE" } }
-    assert at("/name") == "d"
-    assert at("/inputs/0") == "input s: string" && at("/inputs/s") == "input s: string"
-    assert at("/steps/0/args/a") == "s" && at("/steps/0/call") == "svc.dom.m"
-    assert at("/steps/0/guard") == "s != ''"
-    assert at("/steps/0").starts_with("x = svc") && at("/steps/0").ends_with("guard s != ''")
-    assert at("/outputs/0/expr") == "x"
+    assert text_at(t, m, "/name") == "d"
+    assert text_at(t, m, "/inputs/0") == "input s: string" && text_at(t, m, "/inputs/s") == "input s: string"
+    assert text_at(t, m, "/steps/0/args/a") == "s" && text_at(t, m, "/steps/0/call") == "svc.dom.m"
+    assert text_at(t, m, "/steps/0/guard") == "s != ''"
+    assert text_at(t, m, "/steps/0").starts_with("x = svc") && text_at(t, m, "/steps/0").ends_with("guard s != ''")
+    assert text_at(t, m, "/outputs/0/expr") == "x"
     assert m.find("/steps/0/args/a/deep") is .Some(s) && piece(t, s) == "s"
 }
 
@@ -57,7 +58,6 @@ output url = dns.url
 "#
 
 test "a node for the flow, and steps that clean up" {
-    // In Rust the example prints `ip` before `name`: arguments are sorted.
     let d = ok(FAIL_PATH)
     assert d.node == .Some("gw_amsterdam")
     assert step(d, "vm").phase is .None && step(d, "dns").phase is .None
@@ -65,7 +65,9 @@ test "a node for the flow, and steps that clean up" {
     assert step(d, "dns").node == "gw_brussels" && step(d, "check").node == "local"
     assert step(d, "check").kind == .Flow
     assert arg(step(d, "undo_vm"), "id") == "vm.id"
-    assert round_trip(d) == FAIL_PATH.replace("name=name, ip=vm.ip", "ip=vm.ip, name=name")
+    assert round_trip(d) == FAIL_PATH
+    // As in Rust: a step `dns` hides the service `dns`, so its right side is an expression and no call.
+    assert step(d, "dns").kind == .Transform
     let h = highlight(FAIL_PATH)
     assert plain(h) == "$FAIL_PATH "
     for w in ["<span class=\"tk-kw\">finally</span>", "<span class=\"tk-kw\">on</span>", "<span class=\"tk-str\">gw_amsterdam</span>"] { assert h.contains(w) }
@@ -77,9 +79,10 @@ test "a node for an each and a loop" {
     let _ = round_trip(d)
 }
 
+priv fn in_phase(id: str, e: str, p: StepPhase) -> Step { Step { id: id.clone(), kind: .Transform, expr: e.clone(), phase: .Some(p) } }
+
 test "phases are printed together" {
-    let mk = { id: str, e: str, p: StepPhase => Step { id: id.clone(), kind: .Transform, expr: e.clone(), phase: .Some(p) } }
-    let d = flow_with([mk("z", "2", .Finally), mk("a", "1", .Main), mk("f", "a + 1", .Fail), transform("b", "a + 2")])
+    let d = flow_with([in_phase("z", "2", .Finally), in_phase("a", "1", .Main), in_phase("f", "a + 1", .Fail), transform("b", "a + 2")])
     let t = print(d)
     let back = ok(t)
     assert ids(back.steps) == "a b f z"

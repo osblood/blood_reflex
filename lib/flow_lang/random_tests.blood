@@ -1,0 +1,48 @@
+/// Flows made by chance: what is printed reads back as the same flow. In Rust this is the test with `proptest`.
+namespace flow_lang
+
+priv const ATOMS: [str; 31] = ["in.x", "in.limit", "s0", "s1.items", "'#'", "\"a,b\"", "'it\\'s'", "'two\nlines'", "'tab\there'", "{'k': in.v}", "{'k':in.v}", "{}", "[1, 2]", "true", "null", "42", "size(in.x)", "s0.filter(j, j.ok)", "'{{ x }}'", "'é'", "in.x.?a.orValue(1)", "in.x[?'k']", "cel.bind(v, in.x, v + s0)", "math.greatest([1, in.x])", "lists.range(3)", "s0.transformList(i, x, i > 0, x)", "s1.reduce(a, x, 0, a + x)", "timestamp('2026-10-10T12:00:00Z') + duration('1h')", "'%.2f'.format([in.x])", "h(in.x, 2)", "h()"]
+priv const JOINS: [str; 11] = [" && ", "&&", " || ", " == ", " != ", " + ", " +\n", " +\n  ", " +  \n    ", "\n|| ", ",\n  "]
+
+priv fn random_expr(mut r: u64, depth: u64) -> str {
+    let kind = next_random(mut r) % 12
+    if depth == 0 || kind > 8 { return ATOMS[next_random(mut r) % 31].clone() }
+    let a = random_expr(mut r, depth - 1)
+    match kind {
+        0 => {
+            let j = JOINS[next_random(mut r) % 11].clone()
+            let b = random_expr(mut r, depth - 1)
+            if j.starts_with(",") { "[$a$j$b]" } else { "$a$j$b" }
+        },
+        1 => "!$a",
+        2 => "!($a)",
+        3 => "($a)",
+        4 => "(\n  $a\n)",
+        5 => "$a ? ${random_expr(mut r, depth - 1)} : ${random_expr(mut r, depth - 1)}",
+        6 => "{'a': $a, 'b':\n    ${random_expr(mut r, depth - 1)}}",
+        7 => "'p\n' + string($a) + 'q'",
+        _ => "text('json', 'x\n' + string($a))",
+    }
+}
+
+priv fn random_flow(mut r: u64) -> Flow {
+    let def = random_expr(mut r, 4)
+    let d = flow_with([transform("s0", "1"), transform("s1", "2"), transform("hz", "h()")])
+    d.inputs = [InputDef { name: "x", r#default: def.clone() }]
+    d.functions = [FunctionDef { name: "h", params: [ParamDef { name: "p", r#type: "{a: int, b?: [string]}" }], result: "int", body: def.clone(), description: "a, b # c" }]
+    for k in 0..1 + next_random(mut r) % 5 {
+        let e = random_expr(mut r, 4)
+        let s = transform("t$k", e)
+        if k % 2 == 1 { s.guard = e.clone() }
+        d.steps.push(s)
+        d.steps.push(call("c$k", "svc/dom/m", [("a", e.clone()), ("b", def.clone())]))
+        d.steps.push(Step { id: "f$k", kind: .Foreach, expr: e.clone(), body: "body", args: args_of([("v", e.clone())]) })
+    }
+    d.outputs = [OutputDef { name: "o", expr: random_expr(mut r, 4), description: "a, b # c" }]
+    d
+}
+
+test "flows made by chance come back" {
+    let r: u64 = 88172645463325252
+    for i in 0..300 { let _ = round_trip(random_flow(mut r)) }
+}

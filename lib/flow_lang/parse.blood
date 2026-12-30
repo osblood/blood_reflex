@@ -59,7 +59,7 @@ priv fn fresh(mut w: Whole, base: str) -> str {
 
 /// A flow that was read, as a flow inside the document.
 priv fn sub_of(d: Flow, inline: bool) -> SubFlow {
-    SubFlow { name: d.name.clone(), title: d.title.clone(), description: d.description.clone(), inline, node: d.node.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(), functions: d.functions.clone(), steps: d.steps.clone(), limits: d.limits.clone(), on_failure: d.on_failure, inflight: d.inflight }
+    SubFlow { name: d.name.clone(), title: d.title.clone(), description: d.description.clone(), inline, node: d.node.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(), functions: d.functions.clone(), steps: d.steps.clone(), limits: d.limits, on_failure: d.on_failure, inflight: d.inflight }
 }
 
 /// The names of all steps and flows of the document.

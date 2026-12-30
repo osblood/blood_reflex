@@ -40,7 +40,7 @@ pub fn print(flow: Flow) -> str {
         for k in 0..all.len() { if !p.inline.contains(k) { all[k].inline = false } }
         want.subflows = .Some(all)
     }
-    let back = parse(p.text) catch { _ => return print_doc(flow, false).text.clone() }
+    let back = parse(p.text) catch { Refused { .. } => return print_doc(flow, false).text.clone() }
     if back.flow.same(want) { p.text.clone() } else { print_doc(flow, false).text.clone() }
 }
 

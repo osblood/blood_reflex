@@ -1,0 +1,35 @@
+/// A text block, computed, is the text that was written.
+namespace flow_lang
+
+priv fn computed(e: str) -> str {
+    let node = cel.parse(e, 64) catch { _ => return "DOES NOT PARSE" }
+    let v = std.json.decode<std.json.Value>("{\"in\": {\"a\": \"A\", \"b\": 2, \"c\": true}}") catch { _ => return "NO VALUES" }
+    let run = cel.Evaluator.new(100000)
+    let out = run.run(cel.Values.of(v), node) catch { x => return "FAILS: ${x.message}" }
+    if out is .Val(x) && x is .Str(s) { s.clone() } else { "NO TEXT" }
+}
+
+test "a text block is its text" {
+    let all: Vec<(str, str)> = [("{{a}} x", "A x"), ("x {{a}}", "x A"), ("{{a}}{{b}}{{c}}", "A2true"), ("{{a}}\n{{b}}", "A\n2"), ("\\{{a}} 'q' \"d\" \\n \\", "{{a}} 'q' \"d\" \\n \\"), ("t\tab  \nend", "t\tab  \nend"), ("last line\n", "last line\n"), ("  indented\nnot", "  indented\nnot"), ("# head\n\n- {{ a + 'z' }}", "# head\n\n- Az")]
+    for c in all {
+        for tag in ["", "md", "json", "zz_unknown+1"] {
+            let text = "flow d\nx = \"\"\"$tag\n"
+            for l in c.0.split("\n") { text.push(if l.is_empty() { "\n" } else { "    $l\n" }) }
+            text.push("    \"\"\"\n")
+            let d = ok(text)
+            let kept = d.steps[0].expr.clone()
+            assert if is_plain_tag(tag) { !kept.starts_with("text(") } else { kept.starts_with("text('$tag', ") }
+            assert computed(kept) == c.1
+            let printed = round_trip(d)
+            if c.0.contains("\n") { assert printed.contains(if is_plain_tag(tag) { "x = \"\"\"\n" } else { "\"\"\"" }) }
+        }
+    }
+}
+
+test "texts that are no block" {
+    let d = ok("flow d\nx = \"\"\"\n    \"\"\"\n")
+    assert d.steps[0].expr == "''" && computed("''") == ""
+    let _ = round_trip(d)
+    assert round_trip(flow_with([transform("x", "text('md', 'a\nb')")])).contains("x = text('md', 'a\nb')")
+    assert round_trip(flow_with([transform("x", "text('json', '{}')")])).contains("x = text('json', '{}')")
+}

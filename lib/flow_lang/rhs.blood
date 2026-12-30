@@ -10,6 +10,7 @@ priv struct Names {
 }
 
 /// The kinds, with where their parts are.
+@derive(Copy)
 priv enum Rhs {
     Branch,
     Join { branch: Span },

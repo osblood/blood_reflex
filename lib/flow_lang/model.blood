@@ -47,7 +47,7 @@ pub enum ForeachMode {
     Collect,
 }
 
-@derive(Eq, std.Json)
+@derive(Copy, Eq, std.Json)
 pub struct RetryPolicy {
     /// At least 1: the first one counts.
     pub max_attempts: u32 = 0
@@ -136,7 +136,7 @@ pub struct FunctionDef {
 }
 
 /// 0: the limit of the system.
-@derive(Eq, std.Json)
+@derive(Copy, Eq, std.Json)
 pub struct Limits {
     pub max_parallel: u32 = 0
     pub run_timeout_ms: u64 = 0
@@ -237,7 +237,7 @@ pub fn Flow.same(a: Flow, b: Flow) -> bool {
 
 /// A sub-flow as the flow that it prints as.
 pub fn sub_as_flow(s: SubFlow) -> Flow {
-    Flow { name: s.name.clone(), title: s.title.clone(), description: s.description.clone(), node: s.node.clone(), inputs: s.inputs.clone(), outputs: s.outputs.clone(), functions: s.functions.clone(), steps: s.steps.clone(), limits: s.limits.clone(), on_failure: s.on_failure, inflight: s.inflight, layout: s.layout.clone() }
+    Flow { name: s.name.clone(), title: s.title.clone(), description: s.description.clone(), node: s.node.clone(), inputs: s.inputs.clone(), outputs: s.outputs.clone(), functions: s.functions.clone(), steps: s.steps.clone(), limits: s.limits, on_failure: s.on_failure, inflight: s.inflight, layout: s.layout.clone() }
 }
 
 /// Every expression of a step, to read.
@@ -254,7 +254,7 @@ pub fn step_exprs(s: Step) -> Vec<str> {
 
 /// Every expression of a step, to change: the same ones in the same order.
 pub fn each_step_expr(mut s: Step, f: (mut str) -> ()) {
-    s.args.for_each_mut { k, v => f(mut v) }
+    s.args.for_each_mut { _, v => f(mut v) }
     f(mut s.expr)
     f(mut s.key)
     f(mut s.expect)

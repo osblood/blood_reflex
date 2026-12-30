@@ -104,7 +104,7 @@ priv fn put_modifier(mut s: Step, w: str, rest: str) -> Option<str> {
         },
         "retry" => {
             let .Some(r) = parse_retry(rest) else { return .Some("retry N [every|backoff <duration>] [max <duration>]") }
-            s.retry = .Some(r.clone())
+            s.retry = .Some(r)
         },
         "max" => {
             let .Some(n) = small(rest) else { return .Some("max <number>") }
