@@ -1,0 +1,31 @@
+# hero_repo.toml — blood_reflex
+
+name        = "blood_reflex"
+display     = "Blood Reflex"
+description = "Turns a request into a checked flow and runs it: the service hero_reflex, written in Blood."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_reflex"
+forge_repo_branch = "development"
+
+[[services]]
+name = "blood_reflex"
+# The code is in server/. hero_router looks for the schemas here, in `oschema`, a link to `oschemas`.
+path = "services/hero_reflex"
+display = "Blood Reflex"
+description = "The methods of hero_reflex, from a program in Blood."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# `rpc` as another service. Without one it takes the name of the repo.
+sockets = []
+dioxuswidgets = []
+dependencies = []
+
+[[services.binaries]]
+name = "hreflex"
+server_args = ["--server"]
+description = "The server (--server) and the command line."

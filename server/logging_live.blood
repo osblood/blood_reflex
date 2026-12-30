@@ -1,0 +1,19 @@
+/// What the domain `logging` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.logging
+
+pub layer LoggingApi.Live: LoggingApi {
+    fn log_insert(entry: LogEntryIn) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("log_insert")? }
+    fn log_insert_batch(entries: std.Vec<LogEntryIn>) -> LogInsertResult fails { rpcbin.Fault } { rpcbin.not_made("log_insert_batch")? }
+    fn log_find(query: LogQuery) -> LogPage fails { rpcbin.Fault } { rpcbin.not_made("log_find")? }
+    fn log_count(query: LogQuery) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("log_count")? }
+    fn log_get(seq: u64) -> LogEntry fails { rpcbin.Fault } { rpcbin.not_made("log_get")? }
+    fn log_sources(prefix: str) -> std.Vec<SourceInfo> fails { rpcbin.Fault } { rpcbin.not_made("log_sources")? }
+    fn log_follow(args: LogFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("log_follow")? }
+    fn dict_names(args: DictNamesArgs) -> std.Vec<DictName> fails { rpcbin.Fault } { rpcbin.not_made("dict_names")? }
+    fn dict_latest(args: DictLatestArgs) -> std.Vec<NamedDict> fails { rpcbin.Fault } { rpcbin.not_made("dict_latest")? }
+    fn dict_history(args: DictHistoryArgs) -> DictPage fails { rpcbin.Fault } { rpcbin.not_made("dict_history")? }
+    fn day_list() -> std.Vec<DayInfo> fails { rpcbin.Fault } { rpcbin.not_made("day_list")? }
+    fn day_drop(date: str) -> DayDropResult fails { rpcbin.Fault } { rpcbin.not_made("day_drop")? }
+    fn log_cleanup(args: LogCleanupArgs) -> LogCleanupResult fails { rpcbin.Fault } { rpcbin.not_made("log_cleanup")? }
+    fn stats() -> IngestStats fails { rpcbin.Fault } { rpcbin.not_made("stats")? }
+}

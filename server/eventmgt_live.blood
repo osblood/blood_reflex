@@ -1,0 +1,21 @@
+/// What the domain `eventmgt` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.eventmgt
+
+pub layer EventmgtApi.Live: EventmgtApi {
+    fn event_raise(event: EventRaise) -> EventRaiseResult fails { rpcbin.Fault } { rpcbin.not_made("event_raise")? }
+    fn event_ack(args: EventAckArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_ack")? }
+    fn event_resolve(args: EventResolveArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_resolve")? }
+    fn event_suppress(args: EventSuppressArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_suppress")? }
+    fn event_reopen(args: EventReopenArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_reopen")? }
+    fn event_note(args: EventNoteArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_note")? }
+    fn event_search(query: EventQuery) -> std.Vec<Event> fails { rpcbin.Fault } { rpcbin.not_made("event_search")? }
+    fn event_occurrences(query: OccurrenceQuery) -> OccurrencePage fails { rpcbin.Fault } { rpcbin.not_made("event_occurrences")? }
+    fn event_summary(args: EventSummaryArgs) -> std.Vec<EventCount> fails { rpcbin.Fault } { rpcbin.not_made("event_summary")? }
+    fn event_follow(args: EventFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("event_follow")? }
+    fn trigger_evaluate(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { rpcbin.not_made("trigger_evaluate")? }
+    fn trigger_test(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { rpcbin.not_made("trigger_test")? }
+    fn watchdog_ping(args: WatchdogPingArgs) -> WatchdogPingResult fails { rpcbin.Fault } { rpcbin.not_made("watchdog_ping")? }
+    fn watchdog_pause(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { rpcbin.not_made("watchdog_pause")? }
+    fn watchdog_resume(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { rpcbin.not_made("watchdog_resume")? }
+    fn watchdog_check_due() -> std.Vec<WatchdogTransition> fails { rpcbin.Fault } { rpcbin.not_made("watchdog_check_due")? }
+}

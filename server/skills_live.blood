@@ -1,0 +1,10 @@
+/// What the domain `skills` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.skills
+
+pub layer SkillsApi.Live: SkillsApi {
+    fn skill_list(req: SkillListArgs) -> std.Vec<SkillSummary> fails { rpcbin.Fault } { rpcbin.not_made("skill_list")? }
+    fn skill_get(req: SkillGetArgs) -> SkillDoc fails { rpcbin.Fault } { rpcbin.not_made("skill_get")? }
+    fn skill_match(req: SkillMatchArgs) -> std.Vec<SkillDoc> fails { rpcbin.Fault } { rpcbin.not_made("skill_match")? }
+    fn skill_load_dir(req: SkillLoadDirArgs) -> SkillLoadResult fails { rpcbin.Fault } { rpcbin.not_made("skill_load_dir")? }
+    fn skill_reload() -> SkillLoadResult fails { rpcbin.Fault } { rpcbin.not_made("skill_reload")? }
+}

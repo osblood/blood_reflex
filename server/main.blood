@@ -1,0 +1,139 @@
+/// Hero Reflex as a service: its wiring, and its server. The standard commands, such as `--start` and `--status`,
+/// are in the library `command_line`.
+namespace reflex
+
+pub const NAME: str = "blood_reflex"
+pub const VERSION: str = "0.1.0"
+priv const ABOUT: str = "Turns a request into a checked flow and runs it: hero_reflex, written in Blood"
+/// Whose schemas these are. The rows have this name in the database, so the Rust service can read the same file.
+pub const CONTRACT: str = "hero_reflex"
+
+priv const OWN: str = "
+  --server NAME FILE   run the server here under another name, with another database: for tests
+"
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
+
+/// What runs for each call. A call that writes is one transaction: all of it, or nothing.
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        if methods[index].reads { return answer(index, who, params)? }
+        try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
+            rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+            rpcbin.Malformed { what } => fail rpcbin.Malformed { what },
+            e => fail store.broken(e),
+        }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+
+/// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            reflex.cache.CacheRows.Stored,
+            reflex.check.CheckRows.Stored,
+            reflex.coordinator.CoordinatorRows.Stored,
+            reflex.define.DefineRows.Stored,
+            reflex.eventmgt.EventmgtRows.Stored,
+            reflex.intent_gen.IntentGenRows.Stored,
+            reflex.research.ResearchRows.Stored,
+            reflex.run.RunRows.Stored,
+            reflex.schedule.ScheduleRows.Stored,
+            reflex.skills.SkillsRows.Stored,
+            reflex.ai_profile.AiProfileApi.Live,
+            reflex.cache.CacheApi.Live,
+            reflex.check.CheckApi.Live,
+            reflex.compose.ComposeApi.Live,
+            reflex.coordinator.CoordinatorApi.Live,
+            reflex.define.DefineApi.Live,
+            reflex.eventmgt.EventmgtApi.Live,
+            reflex.intent_gen.IntentGenApi.Live,
+            reflex.logging.LoggingApi.Live,
+            reflex.research.ResearchApi.Live,
+            reflex.run.RunApi.Live,
+            reflex.schedule.ScheduleApi.Live,
+            reflex.skills.SkillsApi.Live,
+            reflex.system.SystemApi.Live,
+        } { rpc_dispatch(index, who, params)? }
+    }
+}
+
+/// Opens what is stored. The index of a domain is made again when the schema has other `@index` fields.
+priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    reflex.cache.open_rows()?
+    reflex.check.open_rows()?
+    reflex.coordinator.open_rows()?
+    reflex.define.open_rows()?
+    reflex.eventmgt.open_rows()?
+    reflex.intent_gen.open_rows()?
+    reflex.research.open_rows()?
+    reflex.run.open_rows()?
+    reflex.schedule.open_rows()?
+    reflex.skills.open_rows()?
+}
+
+priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
+}
+
+/// The server, with the task that brings its rows to the disk.
+priv fn run_server(server: rpcbin.Server) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let watch = rpcbin.stop_signals()?
+    let code: u8 = scope {
+        let disk = fork { store.keep_on_disk() }
+        let code = listen(server, watch)
+        std.tasks.Task.cancel(move disk)
+        code
+    }
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+/// `--server`: opens the rows and serves until it is told to stop.
+priv fn serve(name: str, file: str, about: command_line.About) -> u8
+    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
+    try {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0) } {
+            store.make_tables()?
+            open_all()?
+            run_server(server)?
+        }
+    } catch {
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: $kind"); 1 },
+        e => { std.sys.Stdio.eprintln("$file: $e"); 1 },
+    }
+}
+
+/// The usual database. Its folder is made when it is not there.
+priv fn usual_file() -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    "$folder/$NAME.sqlite"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        // All of services/hero_reflex is in this program: see gen/carried.blood.
+        let about = about(provide { Inside } { carried() })
+        // First the standard commands: none of them opens the rows or makes a file.
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if args[0] != "--server" || args.len() == 2 || args.len() > 3 { return command_line.wrong_command(NAME) }
+        let usual = args.len() == 1
+        let name = if usual { NAME.clone() } else { args[1].clone() }
+        let file = if usual { usual_file() } else { args[2].clone() }
+        provide { std.sys.Signals.Live } { serve(name, file, about) }
+    }
+}

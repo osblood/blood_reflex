@@ -1,0 +1,12 @@
+/// What the domain `check` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.check
+
+pub layer CheckApi.Live: CheckApi {
+    fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_flow")? }
+    fn check_document(req: CheckDocumentArgs) -> CheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_document")? }
+    fn check_expression(req: ExprCheckArgs) -> ExprCheckResult fails { rpcbin.Fault } { rpcbin.not_made("check_expression")? }
+    fn check_compat(req: CompatArgs) -> CompatResult fails { rpcbin.Fault } { rpcbin.not_made("check_compat")? }
+    fn check_codes() -> std.Vec<DiagCodeInfo> fails { rpcbin.Fault } { rpcbin.not_made("check_codes")? }
+    fn check_autofix(req: AutofixArgs) -> AutofixResult fails { rpcbin.Fault } { rpcbin.not_made("check_autofix")? }
+    fn check_complete(req: CompleteArgs) -> CompleteResult fails { rpcbin.Fault } { rpcbin.not_made("check_complete")? }
+}

@@ -1,0 +1,17 @@
+/// What the domain `system` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.system
+
+pub layer SystemApi.Live: SystemApi {
+    fn system_ping() -> str fails { rpcbin.Fault } { rpcbin.not_made("system_ping")? }
+    fn system_status() -> SystemStatus fails { rpcbin.Fault } { rpcbin.not_made("system_status")? }
+    fn system_limits() -> SystemLimits fails { rpcbin.Fault } { rpcbin.not_made("system_limits")? }
+    fn system_limits_set(limits: SystemLimits) -> SystemLimits fails { rpcbin.Fault } { rpcbin.not_made("system_limits_set")? }
+    fn system_stats() -> RunStats fails { rpcbin.Fault } { rpcbin.not_made("system_stats")? }
+    fn system_recover() -> RecoverReport fails { rpcbin.Fault } { rpcbin.not_made("system_recover")? }
+    fn system_agent_guide() -> str fails { rpcbin.Fault } { rpcbin.not_made("system_agent_guide")? }
+    fn system_settings() -> std.Vec<SystemSetting> fails { rpcbin.Fault } { rpcbin.not_made("system_settings")? }
+    fn system_setting_set(setting: SettingArgs) -> SystemSetting fails { rpcbin.Fault } { rpcbin.not_made("system_setting_set")? }
+    fn system_reset(targets: std.Vec<ResetTarget>) -> ResetReport fails { rpcbin.Fault } { rpcbin.not_made("system_reset")? }
+    fn model_request_list(req: ModelRequestListArgs) -> std.Vec<ModelRequest> fails { rpcbin.Fault } { rpcbin.not_made("model_request_list")? }
+    fn model_request_scan(req: ModelRequestScanArgs) -> ModelRequestScan fails { rpcbin.Fault } { rpcbin.not_made("model_request_scan")? }
+}

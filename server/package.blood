@@ -1,0 +1,14 @@
+/// The one program of the service: its server and its command line.
+Package {
+    name: "reflex"
+    entry: "reflex.main"
+    // services/<name> in the program: gen/carried.c is made by `make gen`.
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+    ]
+}

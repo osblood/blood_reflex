@@ -1,0 +1,18 @@
+/// What the domain `ai_profile` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.ai_profile
+
+pub layer AiProfileApi.Live: AiProfileApi {
+    fn ai_profile_list() -> std.Vec<AiProfileInfo> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_list")? }
+    fn ai_profile_get(name: str) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_get")? }
+    fn ai_profile_set(profile: AiProfile) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_set")? }
+    fn ai_profile_rename(req: AiProfileRenameArgs) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_rename")? }
+    fn ai_profile_delete(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_delete")? }
+    fn ai_profile_toml_get(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_toml_get")? }
+    fn ai_profile_toml_set(req: AiProfileTomlSetArgs) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_toml_set")? }
+    fn ai_profile_default_toml(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_default_toml")? }
+    fn ai_profile_step(req: AiProfileStepArgs) -> AiStepResolved fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_step")? }
+    fn ai_profile_steps(name: str) -> std.Vec<AiStepResolved> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_steps")? }
+    fn ai_profile_active_get() -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_active_get")? }
+    fn ai_profile_active_set(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_active_set")? }
+    fn ai_profile_seed(replace: bool) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_seed")? }
+}

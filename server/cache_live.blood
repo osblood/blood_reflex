@@ -1,0 +1,9 @@
+/// What the domain `cache` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.cache
+
+pub layer CacheApi.Live: CacheApi {
+    fn cache_lookup(req: CacheLookupArgs) -> CacheLookup fails { rpcbin.Fault } { rpcbin.not_made("cache_lookup")? }
+    fn cache_stats(ns: str) -> CacheStats fails { rpcbin.Fault } { rpcbin.not_made("cache_stats")? }
+    fn cache_retire(req: CacheRetireArgs) -> bool fails { rpcbin.Fault } { rpcbin.not_made("cache_retire")? }
+    fn cache_clear(ns: str) -> u32 fails { rpcbin.Fault } { rpcbin.not_made("cache_clear")? }
+}

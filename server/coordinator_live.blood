@@ -1,0 +1,12 @@
+/// What the domain `coordinator` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.coordinator
+
+pub layer CoordinatorApi.Live: CoordinatorApi {
+    fn coord_run(req: CoordRunArgs) -> CoordRunResult fails { rpcbin.Fault } { rpcbin.not_made("coord_run")? }
+    fn coord_start(req: CoordRunArgs) -> CoordSession fails { rpcbin.Fault } { rpcbin.not_made("coord_start")? }
+    fn coord_plan(req: CoordRunArgs) -> CoordPlan fails { rpcbin.Fault } { rpcbin.not_made("coord_plan")? }
+    fn coord_approve(req: CoordApproveArgs) -> CoordRunResult fails { rpcbin.Fault } { rpcbin.not_made("coord_approve")? }
+    fn coord_cancel(req: CoordCancelArgs) -> CoordSession fails { rpcbin.Fault } { rpcbin.not_made("coord_cancel")? }
+    fn coord_events(req: CoordEventsArgs) -> std.Vec<CoordEvent> fails { rpcbin.Fault } { rpcbin.not_made("coord_events")? }
+    fn coord_follow(session_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("coord_follow")? }
+}

@@ -1,0 +1,24 @@
+/// What the domain `define` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.define
+
+pub layer DefineApi.Live: DefineApi {
+    fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } { rpcbin.not_made("flow_import")? }
+    fn flow_export(req: FlowExportArgs) -> str fails { rpcbin.Fault } { rpcbin.not_made("flow_export")? }
+    fn flow_convert(req: FlowConvertArgs) -> FlowConvertResult fails { rpcbin.Fault } { rpcbin.not_made("flow_convert")? }
+    fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_clone")? }
+    fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_rename")? }
+    fn flow_remove(flow_sid: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_remove")? }
+    fn flow_caller_list(name: str) -> std.Vec<FlowCaller> fails { rpcbin.Fault } { rpcbin.not_made("flow_caller_list")? }
+    fn flow_revision_list_by_flow(flow_sid: str) -> std.Vec<FlowRevision> fails { rpcbin.Fault } { rpcbin.not_made("flow_revision_list_by_flow")? }
+    fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_upsert")? }
+    fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_remove")? }
+    fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_rename")? }
+    fn flow_layout_set(req: LayoutSetArgs) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_layout_set")? }
+    fn flow_tag(req: FlowTagArgs) -> u32 fails { rpcbin.Fault } { rpcbin.not_made("flow_tag")? }
+    fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("subflow_promote")? }
+    fn flow_schema() -> str fails { rpcbin.Fault } { rpcbin.not_made("flow_schema")? }
+    fn flow_check(req: FlowCheckArgs) -> CheckedFlow fails { rpcbin.Fault } { rpcbin.not_made("flow_check")? }
+    fn flow_checked_list() -> std.Vec<CheckedFlow> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_list")? }
+    fn flow_checked_match(request: str) -> std.Vec<CheckedMatch> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_match")? }
+    fn flow_overview(req: FlowOverviewArgs) -> std.Vec<FlowOverview> fails { rpcbin.Fault } { rpcbin.not_made("flow_overview")? }
+}

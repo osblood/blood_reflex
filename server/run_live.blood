@@ -1,0 +1,22 @@
+/// What the domain `run` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.run
+
+pub layer RunApi.Live: RunApi {
+    fn run_start(req: RunStartArgs) -> Run fails { rpcbin.Fault } { rpcbin.not_made("run_start")? }
+    fn run_flow(req: RunFlowArgs) -> RunFlowResult fails { rpcbin.Fault } { rpcbin.not_made("run_flow")? }
+    fn run_cancel(run_sid: str) -> Run fails { rpcbin.Fault } { rpcbin.not_made("run_cancel")? }
+    fn run_kill(run_sid: str) -> Run fails { rpcbin.Fault } { rpcbin.not_made("run_kill")? }
+    fn run_rerun(run_sid: str) -> Run fails { rpcbin.Fault } { rpcbin.not_made("run_rerun")? }
+    fn run_remove(run_sid: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("run_remove")? }
+    fn run_query(req: RunQuery) -> std.Vec<Run> fails { rpcbin.Fault } { rpcbin.not_made("run_query")? }
+    fn run_inspect(run_sid: str) -> RunInspect fails { rpcbin.Fault } { rpcbin.not_made("run_inspect")? }
+    fn run_step(req: StepDetailArgs) -> StepRun fails { rpcbin.Fault } { rpcbin.not_made("run_step")? }
+    fn run_events(req: EventsQuery) -> EventPage fails { rpcbin.Fault } { rpcbin.not_made("run_events")? }
+    fn run_payload(req: PayloadArgs) -> PayloadChunk fails { rpcbin.Fault } { rpcbin.not_made("run_payload")? }
+    fn run_log(req: RunLogArgs) -> std.Vec<RunLogLine> fails { rpcbin.Fault } { rpcbin.not_made("run_log")? }
+    fn run_report(run_sid: str) -> RunReport fails { rpcbin.Fault } { rpcbin.not_made("run_report")? }
+    fn run_wait(req: RunWaitArgs) -> Run fails { rpcbin.Fault } { rpcbin.not_made("run_wait")? }
+    fn run_visualize(req: VisualizeArgs) -> reflex.compose.Visualization fails { rpcbin.Fault } { rpcbin.not_made("run_visualize")? }
+    fn run_overview(req: RunOverviewArgs) -> std.Vec<RunOverview> fails { rpcbin.Fault } { rpcbin.not_made("run_overview")? }
+    fn run_follow(run_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("run_follow")? }
+}

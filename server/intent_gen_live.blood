@@ -1,0 +1,16 @@
+/// What the domain `intent_gen` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.intent_gen
+
+pub layer IntentGenApi.Live: IntentGenApi {
+    fn intent_status(req: IntentScope) -> IntentStatus fails { rpcbin.Fault } { rpcbin.not_made("intent_status")? }
+    fn intent_check(req: IntentScope) -> IntentCheckResult fails { rpcbin.Fault } { rpcbin.not_made("intent_check")? }
+    fn intent_plan(req: IntentGenerateArgs) -> IntentPlanResult fails { rpcbin.Fault } { rpcbin.not_made("intent_plan")? }
+    fn intent_generate(req: IntentGenerateArgs) -> IntentRun fails { rpcbin.Fault } { rpcbin.not_made("intent_generate")? }
+    fn intent_cancel(run_sid: str) -> IntentRun fails { rpcbin.Fault } { rpcbin.not_made("intent_cancel")? }
+    fn intent_active() -> std.Vec<IntentRun> fails { rpcbin.Fault } { rpcbin.not_made("intent_active")? }
+    fn intent_progress(run_sid: str) -> IntentProgress fails { rpcbin.Fault } { rpcbin.not_made("intent_progress")? }
+    fn intent_log(req: IntentLogArgs) -> IntentLogPage fails { rpcbin.Fault } { rpcbin.not_made("intent_log")? }
+    fn intent_quality(req: IntentQualityArgs) -> str fails { rpcbin.Fault } { rpcbin.not_made("intent_quality")? }
+    fn intent_index() -> IntentIndexResult fails { rpcbin.Fault } { rpcbin.not_made("intent_index")? }
+    fn intent_follow(run_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("intent_follow")? }
+}

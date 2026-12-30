@@ -1,0 +1,14 @@
+/// What the domain `research` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.research
+
+pub layer ResearchApi.Live: ResearchApi {
+    fn catalog_tree(path: str) -> std.Vec<TreeEntry> fails { rpcbin.Fault } { rpcbin.not_made("catalog_tree")? }
+    fn catalog_search(query: CatalogQuery) -> CatalogSearchResult fails { rpcbin.Fault } { rpcbin.not_made("catalog_search")? }
+    fn catalog_describe(req: DescribeArgs) -> MethodContracts fails { rpcbin.Fault } { rpcbin.not_made("catalog_describe")? }
+    fn domain_candidates(query: DomainQuery) -> DomainCandidates fails { rpcbin.Fault } { rpcbin.not_made("domain_candidates")? }
+    fn domain_index_status() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_status")? }
+    fn domain_index_sync() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_sync")? }
+    fn knowledge_graph(req: GraphArgs) -> std.Vec<KnowledgeEdge> fails { rpcbin.Fault } { rpcbin.not_made("knowledge_graph")? }
+    fn knowledge_sync() -> KnowledgeSyncReport fails { rpcbin.Fault } { rpcbin.not_made("knowledge_sync")? }
+    fn knowledge_links(req: LinkArgs) -> LinkReport fails { rpcbin.Fault } { rpcbin.not_made("knowledge_links")? }
+}

@@ -1,0 +1,13 @@
+/// What the domain `schedule` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace reflex.schedule
+
+pub layer ScheduleApi.Live: ScheduleApi {
+    fn schedule_save(req: ScheduleSaveArgs) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_save")? }
+    fn schedule_remove(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("schedule_remove")? }
+    fn schedule_enable(name: str) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_enable")? }
+    fn schedule_disable(name: str) -> Schedule fails { rpcbin.Fault } { rpcbin.not_made("schedule_disable")? }
+    fn schedule_trigger(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("schedule_trigger")? }
+    fn schedule_clean() -> u64 fails { rpcbin.Fault } { rpcbin.not_made("schedule_clean")? }
+    fn schedule_next(req: ScheduleNextArgs) -> std.Vec<rpcbin.Time> fails { rpcbin.Fault } { rpcbin.not_made("schedule_next")? }
+    fn cron_check(req: CronCheckArgs) -> CronCheck fails { rpcbin.Fault } { rpcbin.not_made("cron_check")? }
+}
