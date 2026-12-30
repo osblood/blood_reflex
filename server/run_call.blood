@@ -160,18 +160,24 @@ priv fn wait_declared(node: str, r#service: str) -> Waited needs { reflex.Router
     out
 }
 
-/// Reads what a domain can be asked, from hero_router. `.Some`: why not.
-priv fn learn(a: Ask, node: str, kind: str) -> Option<str> needs { Links, reflex.Router, std.sys.Net } {
+/// Reads what a domain can be asked, from hero_router. `.Err`: why not.
+priv fn read_domain(a: Ask, node: str) -> Result<Option<json_wire.Domain>, str> needs { reflex.Router, std.sys.Net } {
     let place = "$node/${a.r#service}/${a.domain}"
-    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Some("hero_router: $text") }
+    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
     let said: Result<str, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } {
         reflex.router_catalog.CatalogCalls.catalog_domain_openrpc(reflex.router_catalog.DomainRef { location: node.clone(), r#service: a.r#service.clone(), domain: a.domain.clone() })?
     } }
     reflex.close_at(peer)
-    let text = match said { .Ok(t) => t.clone(), .Err(e) => return .Some("$place catalog.catalog_domain_openrpc: RPC error ${e.code}: ${e.text}") }
-    let x = json_wire.Interface.read(a.r#service, std.bytes.of_str("{${std.json.encode(a.domain)}:$text}")) catch { json_wire.NotDefinitions { what } => return .Some("$place: invalid wire schema: $what") }
-    if x.domains.len() > 0 { Links.learn(kind, x.domains[0]) }
-    .None
+    let text = match said { .Ok(t) => t.clone(), .Err(e) => return .Err("$place catalog.catalog_domain_openrpc: RPC error ${e.code}: ${e.text}") }
+    let x = json_wire.Interface.read(a.r#service, std.bytes.of_str("{${std.json.encode(a.domain)}:$text}")) catch { json_wire.NotDefinitions { what } => return .Err("$place: invalid wire schema: $what") }
+    .Ok(if x.domains.len() > 0 { Option.Some(x.domains[0].clone()) } else { Option.None })
+}
+
+priv fn kind_of_call(a: Ask) -> str { "${place_of(a.node)}/${a.r#service}/${a.domain}#${a.schema_hash}" }
+
+/// A service that was updated can have another form of a method than what is kept. True: there is a new one now.
+priv fn renewed(a: Ask) -> bool needs { Links, reflex.Router, std.sys.Net } {
+    match read_domain(a, place_of(a.node)) { .Ok(.Some(d)) => Links.renew(kind_of_call(a), d), _ => false }
 }
 
 priv fn prepare_call(sockets: str, a: Ask) -> Result<Ready, Got> needs { Links, reflex.Router, std.sys.Net, std.sys.Fs } {
@@ -192,9 +198,11 @@ priv fn prepare_call(sockets: str, a: Ask) -> Result<Ready, Got> needs { Links, 
             .NotUp { why } => return .Err(.Transport { sent: false, message: "${a.r#service} is declared on $node but did not come up within $DECLARED_SECS s ($why)" }),
         }
     }
-    let kind = "$node/${a.r#service}/${a.domain}#${a.schema_hash}"
-    if !Links.knows(kind) { if learn(a, node, kind) is .Some(why) { return .Err(.Transport { sent: false, message: why }) } }
-    let packed = match Links.pack(kind, a.method, a.params) {
+    let kind = kind_of_call(a)
+    let kept = Links.knows(kind)
+    if !kept { match read_domain(a, node) { .Ok(.Some(d)) => Links.learn(kind, d), .Ok(.None) => (), .Err(why) => return .Err(.Transport { sent: false, message: why }) } }
+    let first = Links.pack(kind, a.method, a.params)
+    let packed = match if first is .Err(_) && kept && renewed(a) { Links.pack(kind, a.method, a.params) } else { first } {
         .Ok(p) => p,
         .Err(.NoMethod) => return .Err(.Application { code: -32601, message: "method ${a.r#service}/${a.domain}/${a.method} not found in binary catalog", data: .None }),
         .Err(.Bad { why }) => return .Err(.Application { code: -32602, message: "failed to pack params for ${a.domain}.${a.method}: $why", data: .None }),
@@ -204,9 +212,11 @@ priv fn prepare_call(sockets: str, a: Ask) -> Result<Ready, Got> needs { Links, 
 
 priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys.Net, std.tasks.Tasks } {
     let session = r.session.clone()
-    for attempt in 0..2 {
-        let m = rpcbin.call_head(rpcbin.KIND_CALL, session, r.packed.id)
-        m.append_copy(r.packed.params)
+    let packed = Packed { id: r.packed.id.clone(), params: r.packed.params.clone() }
+    let renews = true
+    for attempt in 0..3 {
+        let m = rpcbin.call_head(rpcbin.KIND_CALL, session, packed.id)
+        m.append_copy(packed.params)
         let reply = match over_socket(r.path, m, a.timeout_ms) { .Ok(x) => x, .Err(g) => return g }
         if reply.status == 0 {
             return match Links.show(r.kind, a.method, reply.result) {
@@ -219,6 +229,11 @@ priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys
             Links.drop_pass(wanted(a).1)
             match session_for(a) { .Ok(id) => session = id, .Err(g) => return g }
             continue
+        }
+        // It does not know the call in this form, so it did not run.
+        if renews && attempt < 2 && (reply.status == 14 || reply.status == 15) {
+            renews = false
+            if renewed(a) { if Links.pack(r.kind, a.method, a.params) is .Ok(p) { packed = p; continue } }
         }
         return refusal_of(reply)
     }

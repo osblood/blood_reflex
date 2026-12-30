@@ -1,0 +1,34 @@
+namespace reflex.run
+
+/// The interface of a service with one method `put`, which takes `param`.
+priv fn with_param(param: str) -> json_wire.Domain fails { json_wire.NotDefinitions } {
+    let doc = "{\"d\":{\"openrpc\":\"1.3.2\",\"info\":{\"title\":\"s\",\"version\":\"1\"},\"methods\":[{\"name\":\"put\",\"params\":[{\"name\":\"$param\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"result\":{\"name\":\"r\",\"schema\":{\"type\":\"string\"}}}]}}"
+    json_wire.Interface.read("s", std.bytes.of_str(doc))?.domains[0].clone()
+}
+
+priv fn updated(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>, old: json_wire.Domain, new: json_wire.Domain) needs { std.sys.Net, std.sys.Clock } {
+    provide { Links.Kept(lines, passes, kinds) } {
+        Links.learn("k", old)
+        let before = Links.pack("k", "put", "{\"a\":\"x\"}")
+        assert before is .Ok(_)
+        assert Links.pack("k", "put", "{\"b\":\"x\"}") is .Err(_)
+        // Read again and still the same: nothing to try again for.
+        assert !Links.renew("k", old)
+        assert Links.renew("k", new)
+        let after = Links.pack("k", "put", "{\"b\":\"x\"}")
+        assert after is .Ok(_)
+        if before is .Ok(x) { if after is .Ok(y) { assert x.id != y.id } }
+        assert !Links.renew("k", new)
+    }
+}
+
+test "a service that was updated: its new form takes the place of the old one" {
+    let old = with_param("a")?
+    let new = with_param("b")?
+    assert is_same(old, with_param("a")?) && !is_same(old, new)
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let links = Open.new()
+        updated(links.lines, links.passes, links.kinds, old, new)
+        Open.close(move links)
+    }
+}

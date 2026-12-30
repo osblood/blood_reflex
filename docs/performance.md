@@ -6,45 +6,45 @@ Measured 2026-12-30 by `integration_tests/e2e/performance/report.py`, which writ
 
 | Case | At once | Rust, published | Rust, glibc | Blood | Blood / published | Blood / glibc |
 |---|--:|--:|--:|--:|--:|--:|
-| ping | 1 | 2,442 (1,301 to 2,545) | 2,580 (1,846 to 2,655) | 2,148 (1,044 to 2,404) | 0.9× | 0.8× |
-| ping | 32 | 5,466 (3,440 to 5,805) | 5,703 (5,618 to 5,897) | 5,070 (4,500 to 5,586) | 0.9× | 0.9× |
-| read a flow of 60 steps | 8 | 955 (581 to 988) | 1,549 (777 to 1,631) | 1,492 (1,061 to 1,817) | 1.6× | 1.0× |
-| list 100 of the flows | 8 | 186 (129 to 232) | 350 (346 to 360) | 624 (348 to 980) | 3.4× | 1.8× |
-| events of a run of 50 rounds | 8 | 134 (124 to 151) | 265 (239 to 269) | 312 (282 to 315) | 2.3× | 1.2× |
-| check a flow of 60 steps | 1 | 25 (19 to 29) | 36 (21 to 38) | 61 (39 to 89) | 2.4× | 1.7× |
-| check a flow of 60 steps | 8 | 38 (30 to 46) | 115 (104 to 124) | 245 (223 to 257) | 6.4× | 2.1× |
-| import a small flow | 8 | 238 (173 to 259) | 375 (365 to 379) | 1,094 (893 to 1,120) | 4.6× | 2.9× |
-| write a log line | 8 | 5,773 (5,354 to 5,813) | 5,634 (5,091 to 5,862) | 5,664 (4,448 to 5,712) | 1.0× | 1.0× |
-| find 50 log lines | 8 | 39 (23 to 52) | 51 (34 to 72) | 632 (610 to 643) | 16.2× | 12.4× |
-| run: four sums | 1 | 20 (17 to 20) | 19 (19 to 21) | 24 (23 to 26) | 1.2× | 1.2× |
-| run: four sums | 16 | 41 (36 to 46) | 44 (35 to 48) | 94 (78 to 105) | 2.3× | 2.1× |
-| run: 20 calls in a row | 1 | 8 (7 to 8) | 8 (7 to 9) | 12 (10 to 12) | 1.5× | 1.4× |
-| run: 20 calls in a row | 16 | 10 (6 to 11) | 11 (5 to 11) | 18 (13 to 22) | 1.9× | 1.7× |
-| run: 50 rounds, 8 at a time | 1 | 2 (2 to 3) | 2 (2 to 3) | 8 (7 to 10) | 4.2× | 4.2× |
-| run: 50 rounds, 8 at a time | 8 | 3 (1 to 3) | 3 (2 to 3) | 16 (15 to 17) | 5.5× | 5.5× |
+| ping | 1 | 1,974 (829 to 2,326) | 1,866 (717 to 2,444) | 1,876 (1,833 to 1,964) | 1.0× | 1.0× |
+| ping | 32 | 4,092 (2,029 to 4,909) | 4,863 (2,707 to 5,411) | 4,843 (3,644 to 5,045) | 1.2× | 1.0× |
+| read a flow of 60 steps | 8 | 777 (642 to 1,067) | 1,412 (1,365 to 1,483) | 1,543 (1,487 to 1,656) | 2.0× | 1.1× |
+| list 100 of the flows | 8 | 144 (71 to 217) | 302 (271 to 345) | 672 (563 to 897) | 4.7× | 2.2× |
+| events of a run of 50 rounds | 8 | 110 (100 to 129) | 201 (129 to 233) | 271 (213 to 295) | 2.5× | 1.3× |
+| check a flow of 60 steps | 1 | 17 (12 to 30) | 31 (19 to 37) | 79 (34 to 86) | 4.6× | 2.6× |
+| check a flow of 60 steps | 8 | 29 (16 to 44) | 81 (39 to 121) | 159 (100 to 247) | 5.5× | 2.0× |
+| import a small flow | 8 | 175 (98 to 251) | 248 (199 to 375) | 629 (250 to 903) | 3.6× | 2.5× |
+| write a log line | 8 | 2,194 (1,549 to 5,703) | 2,121 (1,028 to 5,510) | 3,009 (1,514 to 4,471) | 1.4× | 1.4× |
+| find 50 log lines | 8 | 28 (21 to 46) | 44 (30 to 89) | 453 (310 to 605) | 16.3× | 10.3× |
+| run: four sums | 1 | 12 (9 to 16) | 14 (12 to 14) | 18 (15 to 22) | 1.5× | 1.3× |
+| run: four sums | 16 | 30 (23 to 43) | 36 (24 to 47) | 72 (59 to 96) | 2.4× | 2.0× |
+| run: 20 calls in a row | 1 | 8 (5 to 8) | 8 (5 to 8) | 10 (7 to 12) | 1.4× | 1.4× |
+| run: 20 calls in a row | 16 | 11 (11 to 11) | 11 (11 to 11) | 18 (17 to 18) | 1.6× | 1.6× |
+| run: 50 rounds, 8 at a time | 1 | 2 (1 to 2) | 2 (1 to 3) | 8 (7 to 9) | 3.6× | 3.4× |
+| run: 50 rounds, 8 at a time | 8 | 3 (0 to 3) | 1 (0 to 3) | 13 (9 to 17) | 4.9× | 9.8× |
 
-The median of 4 runs each, with the lowest and highest. 573,393 answers were read; 0 were wrong or missing.
+The median of 4 runs each, with the lowest and highest. 415,054 answers were read; 0 were wrong or missing.
 
 ## Processor time and waiting time
 
 | Case | At once | CPU ms: Rust, published | CPU ms: Rust, glibc | CPU ms: Blood | p50 / p99 ms: Rust, published | p50 / p99 ms: Rust, glibc | p50 / p99 ms: Blood |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| ping | 1 | 0.05 | 0.04 | 0.06 | 0.4 / 0.7 | 0.4 / 0.5 | 0.4 / 0.9 |
-| ping | 32 | 0.04 | 0.03 | 0.05 | 5.7 / 10.5 | 5.5 / 9.7 | 6.0 / 14.3 |
-| read a flow of 60 steps | 8 | 2.46 | 0.97 | 0.20 | 7.8 / 19.0 | 4.8 / 10.4 | 5.3 / 10.8 |
-| list 100 of the flows | 8 | 20.73 | 10.32 | 6.70 | 43.2 / 57.7 | 21.7 / 43.5 | 15.7 / 25.1 |
-| events of a run of 50 rounds | 8 | 19.69 | 6.47 | 0.95 | 56.8 / 109.3 | 29.0 / 53.7 | 25.3 / 42.3 |
-| check a flow of 60 steps | 1 | 38.62 | 22.31 | 10.04 | 34.9 / 74.9 | 26.3 / 41.1 | 17.5 / 33.4 |
-| check a flow of 60 steps | 8 | 98.53 | 32.14 | 12.13 | 203.7 / 291.9 | 67.6 / 107.2 | 32.4 / 45.3 |
-| import a small flow | 8 | 16.09 | 9.89 | 3.36 | 33.0 / 50.6 | 20.2 / 45.2 | 7.2 / 12.7 |
-| write a log line | 8 | 0.06 | 0.06 | 0.08 | 1.4 / 2.1 | 1.4 / 2.1 | 1.4 / 2.3 |
-| find 50 log lines | 8 | 46.84 | 29.79 | 1.69 | 216.7 / 390.1 | 155.0 / 328.5 | 12.6 / 14.0 |
-| run: four sums | 1 | 19.54 | 19.01 | 11.34 | 40.4 / 102.8 | 39.4 / 128.0 | 36.1 / 129.8 |
-| run: four sums | 16 | 27.46 | 25.59 | 12.77 | 373.2 / 549.9 | 348.2 / 588.2 | 164.1 / 280.1 |
-| run: 20 calls in a row | 1 | 68.18 | 63.21 | 28.56 | 120.3 / 193.7 | 119.1 / 183.4 | 98.9 / 156.5 |
-| run: 20 calls in a row | 16 | 121.74 | 97.63 | 40.47 | 1,470.4 / 1,664.2 | 1,464.7 / 1,599.2 | 834.1 / 957.3 |
-| run: 50 rounds, 8 at a time | 1 | 339.06 | 301.22 | 62.34 | 473.8 / 574.3 | 483.8 / 556.8 | 126.2 / 252.6 |
-| run: 50 rounds, 8 at a time | 8 | 518.57 | 405.54 | 64.99 | 2,000.0 / 2,000.0 | 2,000.0 / 2,000.0 | 507.3 / 654.0 |
+| ping | 1 | 0.07 | 0.06 | 0.07 | 0.5 / 0.9 | 0.5 / 1.6 | 0.5 / 1.1 |
+| ping | 32 | 0.08 | 0.04 | 0.06 | 6.5 / 23.6 | 6.3 / 14.1 | 6.3 / 13.5 |
+| read a flow of 60 steps | 8 | 2.45 | 1.05 | 0.19 | 9.8 / 22.7 | 5.2 / 12.4 | 4.8 / 11.7 |
+| list 100 of the flows | 8 | 25.07 | 11.31 | 3.60 | 54.4 / 82.6 | 25.1 / 51.9 | 11.5 / 27.1 |
+| events of a run of 50 rounds | 8 | 19.34 | 7.48 | 1.06 | 70.7 / 123.3 | 37.5 / 80.0 | 28.4 / 55.4 |
+| check a flow of 60 steps | 1 | 56.86 | 26.13 | 7.20 | 50.4 / 152.6 | 32.6 / 51.6 | 11.9 / 23.7 |
+| check a flow of 60 steps | 8 | 108.23 | 35.22 | 13.39 | 320.4 / 484.2 | 107.4 / 174.1 | 54.5 / 92.8 |
+| import a small flow | 8 | 17.93 | 10.94 | 3.93 | 53.5 / 80.0 | 30.4 / 66.4 | 14.6 / 33.2 |
+| write a log line | 8 | 0.13 | 0.12 | 0.12 | 2.8 / 16.5 | 2.9 / 16.8 | 2.5 / 13.6 |
+| find 50 log lines | 8 | 45.57 | 27.36 | 2.31 | 297.9 / 517.2 | 185.1 / 365.3 | 18.7 / 36.1 |
+| run: four sums | 1 | 33.49 | 30.22 | 18.75 | 67.9 / 160.9 | 65.0 / 154.6 | 45.1 / 182.0 |
+| run: four sums | 16 | 34.78 | 28.37 | 15.52 | 549.7 / 752.5 | 460.4 / 609.2 | 220.0 / 379.8 |
+| run: 20 calls in a row | 1 | 67.45 | 61.80 | 32.39 | 120.6 / 210.4 | 121.9 / 211.2 | 106.5 / 165.6 |
+| run: 20 calls in a row | 16 | 102.22 | 83.77 | 36.64 | 1,287.0 / 1,502.2 | 1,277.2 / 1,433.4 | 849.9 / 972.0 |
+| run: 50 rounds, 8 at a time | 1 | 314.39 | 271.22 | 66.69 | 441.1 / 502.8 | 411.0 / 468.2 | 120.3 / 315.2 |
+| run: 50 rounds, 8 at a time | 8 | 487.50 | 208.39 | 75.34 | 2,000.0 / 2,000.0 | 1,000.0 / 1,000.0 | 646.7 / 816.9 |
 
 CPU is that of the service itself, per request, without the router and hero_proc.
 
@@ -52,16 +52,16 @@ CPU is that of the service itself, per request, without the router and hero_proc
 
 | | Rust, published | Rust, glibc | Blood |
 |---|--:|--:|--:|
-| Size of the program, MB | 107 | 110 | 22 |
-| From start to the first answer, ms | 1,249 | 1,226 | 1,229 |
-| Memory after the start, MB | 11.0 | 21.0 | 11.3 |
-| Memory with the flows stored, MB | 28.0 | 108.8 | 48.5 |
-| Memory after the load, MB | 117.5 | 564.8 | 179.7 |
-| The same with the pages of the program, MB | 182.4 | 632.4 | 202.7 |
-| Highest, with the pages of the program, MB | 224.8 | 660.6 | 203.3 |
-| CPU at rest, % | 24.4 | 0.2 | 0 |
-| Threads | 16 | 16 | 73 |
-| Disk after the load, MB | 53.2 | 55.4 | 187.0 |
+| Size of the program, MB | 107 | 110 | 23 |
+| From start to the first answer, ms | 1,267 | 1,230 | 1,228 |
+| Memory after the start, MB | 11.0 | 20.9 | 11.2 |
+| Memory with the flows stored, MB | 27.7 | 96.1 | 47.4 |
+| Memory after the load, MB | 98.9 | 526.2 | 164.6 |
+| The same with the pages of the program, MB | 163.9 | 591.1 | 188.4 |
+| Highest, with the pages of the program, MB | 198.9 | 633.4 | 188.4 |
+| CPU at rest, % | 33.8 | 0 | 0 |
+| Threads | 17 | 15 | 142 |
+| Disk after the load, MB | 51.4 | 50.9 | 152.6 |
 
 ## How to read this
 

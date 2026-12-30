@@ -51,12 +51,21 @@ pub shareable service Links {
     fn drop_pass(who: str)
     fn knows(kind: str) -> bool
     fn learn(kind: str, d: json_wire.Domain)
+    /// The same for one that is there. False: it is what we had already.
+    fn renew(kind: str, d: json_wire.Domain) -> bool
     fn pack(kind: str, method: str, params: str) -> Result<Packed, Unpackable>
     fn show(kind: str, method: str, bytes: Vec<u8>) -> Result<str, str>
 }
 
 priv fn lent(kinds: std.sync.Mutex<Kinds>, kind: str) -> Option<std.sync.Shared<json_wire.Domain>> {
     kinds.with { mut k => match k.names.lookup(kind) { .Some(i) => Option.Some(std.sync.Shared.share(k.all.view_linear()[i])), .None => Option.None } }
+}
+
+/// The id of a method is a hash over all of its form.
+pub fn is_same(a: json_wire.Domain, b: json_wire.Domain) -> bool {
+    if a.methods.len() != b.methods.len() { return false }
+    for i in 0..a.methods.len() { if a.methods[i].id != b.methods[i].id { return false } }
+    true
 }
 
 priv fn pack_in(d: json_wire.Domain, method: str, params: str) -> Result<Packed, Unpackable> {
@@ -114,6 +123,17 @@ pub layer Links.Kept(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.syn
             if k.names.contains(kind) { Option.Some(move new) } else { let _ = k.names.insert(kind.clone(), k.all.len_linear()); k.all.push_linear(move new); Option.None }
         }
         match move extra { .Some(x) => std.sync.Shared.release(move x), .None => () }
+    }
+    fn renew(kind: str, d: json_wire.Domain) -> bool {
+        let same = match lent(kinds, kind) {
+            .Some(old) => { let s = old.with { x => is_same(x, d) }; std.sync.Shared.release(move old); s },
+            .None => false,
+        }
+        if same { return false }
+        let new = std.sync.Shared.new(d.clone())
+        // The old one stays: a call can be at work with it. So this is only for a real change.
+        kinds.with { mut k => let _ = k.names.insert(kind.clone(), k.all.len_linear()); k.all.push_linear(move new) }
+        true
     }
     fn pack(kind: str, method: str, params: str) -> Result<Packed, Unpackable> {
         match lent(kinds, kind) {
