@@ -99,17 +99,30 @@ priv fn on_line(raw: i32, path: str, body: Vec<u8>, ms: u64) -> Option<Result<rp
 
 priv fn drop_line(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
 
+/// Whether a connection waits for the next call. Not one to another Hero: when its name gets another key, hero_router makes a
+/// new socket under the same path, and a connection from before still leads to the Hero that is gone.
+priv fn keeps_line(node: str) -> bool { is_here(node) }
+
+test "a connection is kept for a service here, and never for one on another Hero" {
+    assert keeps_line("") && keeps_line("local")
+    assert !keeps_line("root") && !keeps_line("far")
+}
+
+priv fn after_answer(keep: bool, path: str, raw: i32) needs { Links, std.sys.Net } {
+    if !keep || !Links.give(path, raw) { drop_line(raw) }
+}
+
 /// A connection that was kept can be closed by now. Then nothing can be written to it, and the call goes out on another one.
-priv fn over_socket(path: str, body: Vec<u8>, ms: u64) -> Result<rpcbin.Reply, Got> needs { Links, std.sys.Net, std.tasks.Tasks } {
-    while Links.take(path) is .Some(raw) {
+priv fn over_socket(path: str, keep: bool, body: Vec<u8>, ms: u64) -> Result<rpcbin.Reply, Got> needs { Links, std.sys.Net, std.tasks.Tasks } {
+    while keep && Links.take(path) is .Some(raw) {
         let r = on_line(raw, path, body, ms)
-        if r is .Some(.Ok(reply)) { if !Links.give(path, raw) { drop_line(raw) }; return .Ok(reply.clone()) }
+        if r is .Some(.Ok(reply)) { after_answer(keep, path, raw); return .Ok(reply.clone()) }
         drop_line(raw)
         if r is .Some(.Err(g)) { return .Err(g.clone()) }
     }
     let raw = try { std.os.into_raw(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }) } catch { std.sys.IoError { kind, .. } => return .Err(.Transport { sent: false, message: "$path: $kind" }) }
     match on_line(raw, path, body, ms) {
-        .Some(.Ok(reply)) => { if !Links.give(path, raw) { drop_line(raw) }; .Ok(reply.clone()) },
+        .Some(.Ok(reply)) => { after_answer(keep, path, raw); .Ok(reply.clone()) },
         .Some(.Err(g)) => { drop_line(raw); .Err(g.clone()) },
         .None => { drop_line(raw); .Err(.Transport { sent: false, message: "$path: broken pipe" }) },
     }
@@ -231,7 +244,7 @@ priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys
     for attempt in 0..4 {
         let m = rpcbin.call_head(rpcbin.KIND_CALL, session, packed.id)
         m.append_copy(packed.params)
-        let reply = match over_socket(r.path, m, a.timeout_ms) {
+        let reply = match over_socket(r.path, keeps_line(a.node), m, a.timeout_ms) {
             .Ok(x) => x,
             .Err(g) => {
                 if !reopens || !wants_new_socket(a.node, g) { return g }
