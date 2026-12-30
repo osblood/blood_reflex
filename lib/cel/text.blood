@@ -1,0 +1,95 @@
+/// Text as Rust handles it: blanks are those of Unicode, and places are counted in characters.
+namespace cel
+
+priv fn blank(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
+
+/// Without the blanks around it.
+priv fn trimmed(s: str) -> str { flow_types.trimmed(s) }
+
+/// An int as Rust reads one: `+5` is good, a blank is not.
+priv fn read_int(s: str) -> Option<i64> {
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if digit(c) { digits += 1 } else if i > 0 || (c != '+' && c != '-') { return .None }
+    }
+    if digits == 0 { return .None }
+    let t = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    try { .Some(std.text.parse_i64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// A double as Rust reads one: also `1.`, `.5`, `+1`, `inf` and `nan`.
+priv fn read_double(s: str) -> Option<f64> {
+    let minus = s.starts_with("-")
+    let t = if minus || s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    let word = std.text.ascii_lower_str(t)
+    let x: f64 = 0.0
+    if word == "inf" || word == "infinity" { x = 1.0 / 0.0 }
+    else if word == "nan" { x = 0.0 / 0.0 }
+    else {
+        let whole = digits_end(t, 0)
+        let end = whole
+        let frac_from = whole
+        if end < t.len() && t.byte(end) == '.' {
+            frac_from = end + 1
+            end = digits_end(t, frac_from)
+        }
+        let frac = t[frac_from..end].clone()
+        if whole == 0 && frac.len() == 0 { return .None }
+        let power = ""
+        if end < t.len() {
+            if t.byte(end) != 'e' && t.byte(end) != 'E' { return .None }
+            let at = end + 1
+            if at < t.len() && (t.byte(at) == '-' || t.byte(at) == '+') { at += 1 }
+            if at == t.len() || digits_end(t, at) != t.len() { return .None }
+            power = "e${t[end + 1..]}"
+        }
+        let head = if whole == 0 { "0" } else { t[..whole].clone() }
+        let plain = "$head.${if frac.len() == 0 { "0" } else { frac }}$power"
+        x = std.num.parse_f64(plain) catch { std.Malformed { .. } => return .None }
+    }
+    .Some(if minus { -x } else { x })
+}
+
+/// With the first `most` of `from` replaced. An empty `from` is found before each character and at the end.
+priv fn replace_some(s: str, from: str, to: str, most: u64) -> str {
+    let out = ""
+    let done: u64 = 0
+    if from.len() == 0 {
+        for c in s.chars() {
+            if done < most { out.push(to); done += 1 }
+            out.push_scalar(c)
+        }
+        if done < most { out.push(to) }
+        return out
+    }
+    let at: u64 = 0
+    while done < most {
+        let hit = std.text.find_from(s, from, at) catch { NotFound { .. } => break }
+        out.push(s[at..hit])
+        out.push(to)
+        at = hit + from.len()
+        done += 1
+    }
+    out.push(s[at..])
+    out
+}
+
+/// A number in another base. A negative one is written as its 64 bits, as in Rust.
+priv fn in_base(n: i64, base: u64, upper: bool) -> str {
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let x = n.to_u64()
+    let back: Vec<u64> = []
+    while x >= base {
+        back.push(x % base)
+        x = x / base
+    }
+    back.push(x)
+    let out = ""
+    let i = back.len()
+    while i > 0 {
+        i -= 1
+        out.push(digits[back[i]..back[i] + 1])
+    }
+    out
+}

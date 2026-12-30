@@ -1,0 +1,143 @@
+/// Removes old days: the files of the log, and the text files that programs wrote while it was down.
+namespace event_log
+
+/// One day that is asked by name. Never today: that one is written now.
+pub fn drop_day(files: Files, date: str, now: i64) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+    if date == date_of(now, now) { fail store.refused("refusing to drop today's active UTC day partition") }
+    let out = drop_files(files, date)?
+    // Without a month and a day of two digits, there is no name of a text file in it.
+    if date.len() >= 10 && date.is_char_boundary(5) && date.is_char_boundary(10) {
+        let (n, bytes) = remove_label(files.fallback, date[5..10])
+        out.files += n
+        out.bytes += bytes
+    }
+    out
+}
+
+/// Removes every day before a date, or before the last `keep_days` days; with `include_today` all.
+pub fn cleanup(files: Files, args: LogCleanupArgs, now: i64) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+    let today = date_of(now, now)
+    let all = args.include_today ?? false
+    let before = if all { today.clone() } else { cutoff(args, today, now)? }
+    let out = LogCleanupResult { before_date: before.clone() }
+    for d in day_list(files)? {
+        if !all && (d.date == today || !(std.text.cmp(d.date, before) == .Less)) { continue }
+        let gone = drop_files(files, d.date)?
+        out.sqlite_days_dropped += 1
+        out.sqlite_files += gone.files
+        out.sqlite_bytes += gone.bytes
+        out.sqlite_rows += gone.rows
+    }
+    // The last day whose text files go: today, or the day before the cutoff.
+    let last: Option<i64> = if all { Option.Some(now) } else if day_number(before) is .Some(n) { Option.Some((n - 1) * DAY_SECS) } else { Option.None }
+    if last is .Some(at) {
+        let had = tree_bytes(files.fallback)
+        out.fallback_files = remove_texts(files.fallback, date_of(std.num.max(at, 0), now))
+        let has = tree_bytes(files.fallback)
+        out.fallback_bytes = if had > has { had - has } else { 0 }
+    }
+    out
+}
+
+priv fn cutoff(args: LogCleanupArgs, today: str, now: i64) -> str fails { rpcbin.Fault } {
+    let asked = args.before_date ?? ""
+    if asked.trim().len() > 0 {
+        if day_number(asked) is .None { fail store.refused("invalid before_date '$asked' (expected YYYY-MM-DD)") }
+        return if std.text.cmp(asked, today) == .Greater { today.clone() } else { asked.clone() }
+    }
+    date_of(now - std.num.max(args.keep_days ?? 7, 1).to_i64() * DAY_SECS, now)
+}
+
+// The text files: `<fallback>/hero_db/kvs/12-30.log`, and `12-30.log.1` when a day has more of them.
+
+priv struct Found { priv dirs: Vec<str>, priv files: Vec<str> }
+
+/// The folders and files in `dir`; none when it cannot be read.
+priv fn found_in(dir: str) -> Found needs { std.sys.Fs } {
+    let out = Found { dirs: [], files: [] }
+    let list = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for e in list {
+        if e.kind == .Dir { out.dirs.push(e.name.clone()) } else if e.kind == .File { out.files.push(e.name.clone()) }
+    }
+    out
+}
+
+pub fn tree_bytes(dir: str) -> u64 needs { std.sys.Fs } {
+    let here = found_in(dir)
+    let sum: u64 = 0
+    for f in here.files { sum += try { std.sys.Fs.stat("$dir/$f")?.len } catch { _ => 0 } }
+    for d in here.dirs { sum += tree_bytes("$dir/$d") }
+    sum
+}
+
+priv fn removed(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { _ => false } }
+
+/// The text files of the day `12-30`, of whatever year.
+priv fn remove_label(dir: str, label: str) -> (u32, u64) needs { std.sys.Fs } {
+    let here = found_in(dir)
+    let n: u32 = 0
+    let bytes: u64 = 0
+    for f in here.files {
+        if f != "$label.log" && !f.starts_with("$label.log.") { continue }
+        let size = try { std.sys.Fs.stat("$dir/$f")?.len } catch { _ => continue }
+        if removed("$dir/$f") {
+            n += 1
+            bytes += size
+        }
+    }
+    for d in here.dirs {
+        let (more, size) = remove_label("$dir/$d", label)
+        n += more
+        bytes += size
+    }
+    (n, bytes)
+}
+
+/// `12-30.log`, or `12-30.log.4`.
+priv fn is_text_log(name: str) -> bool {
+    if name.len() < 9 { return false }
+    for i in 0..5 { if i != 2 && !std.text.is_ascii_digit(name.byte(i)) { return false } }
+    if name.byte(2) != '-' || !name.is_char_boundary(5) { return false }
+    let rest = name[5..].clone()
+    if rest == ".log" { return true }
+    if !rest.starts_with(".log.") { return false }
+    let _ = std.text.parse_u64(rest[5..]) catch { _ => return false }
+    true
+}
+
+/// Removes the text files up to the day `last`, and each folder that is empty then. A source has at
+/// most three parts, so nothing deeper is looked at.
+priv fn remove_texts(root: str, last: str) -> u32 needs { std.sys.Fs } {
+    let n: u32 = 0
+    let first = found_in(root)
+    for d in first.dirs { n += remove_texts_in("$root/$d", 1, last) }
+    n
+}
+
+priv fn remove_texts_in(dir: str, depth: u64, last: str) -> u32 needs { std.sys.Fs } {
+    let here = found_in(dir)
+    let n: u32 = 0
+    let taken: u64 = 0
+    for f in here.files {
+        if !is_text_log(f) { continue }
+        let path = "$dir/$f"
+        let .Some(day) = day_of_text(path, f) else { continue }
+        if !(std.text.cmp(day, last) == .Greater) && removed(path) { taken += 1 }
+    }
+    n += taken.to_u32()
+    if depth < 3 { for d in here.dirs { n += remove_texts_in("$dir/$d", depth + 1, last) } }
+    // Refused while there is still something in it, which is what we want.
+    if taken > 0 { let _ = removed(dir) }
+    n
+}
+
+/// The day of a text file, as `2026-12-30`. Its name has no year: that is the last one in which the
+/// day is not more than a day after the file was written.
+priv fn day_of_text(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let written = try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { _ => return .None }
+    if written < 0 { return .None }
+    let edge = date_of(written + DAY_SECS, written)
+    let year = std.text.parse_u64(edge[0..4]) ?? 0
+    if std.text.cmp(name[0..5], edge[5..10]) == .Greater { year -= 1 }
+    .Some("${padded(year, 4)}-${name[0..5]}")
+}

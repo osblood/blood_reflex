@@ -1,0 +1,137 @@
+/// A step: its name, its type, and what it does.
+namespace flow_lang
+
+priv fn check_step_name(mut p: Parser, id: str, a: u64, b: u64, path: str) {
+    if !good_name(id) { err(mut p, a, b, "$path/id", "step id '$id' must match [a-z][a-z0-9_]* and not be a reserved word") }
+    if p.names.inputs.contains(id) { err(mut p, a, b, "$path/id", "NAME_CLASH: '$id' is both a step and an input") }
+}
+
+priv fn add_step(mut p: Parser, s: Step) {
+    p.flow.steps.push(s.clone())
+    p.mods.push(Set.new())
+}
+
+/// The right side of a step: its text, and where that is in the document.
+priv struct Right {
+    text: str
+    at: u64
+    path: str
+}
+
+priv fn mark_in(mut p: Parser, r: Right, field: str, s: Span) -> str {
+    mark(mut p, "${r.path}/$field", r.at + s.start, r.at + s.end)
+    piece(r.text, s)
+}
+
+priv fn expr_in(mut p: Parser, doc: Doc, r: Right, field: str, s: Span) -> str { read_expr(mut p, doc, r.at + s.start, r.at + s.end, "${r.path}/$field", true) }
+
+/// The arguments: each with its name.
+priv fn args_in(mut p: Parser, doc: Doc, r: Right, s: Span) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for x in read_args(r.text, s.start, s.end) {
+        if !x.named {
+            err(mut p, r.at + x.value.start, r.at + x.value.end, "${r.path}/args", "arguments must be named: name=value")
+            continue
+        }
+        let name = piece(r.text, x.name)
+        let path = "${r.path}/args/$name"
+        let a = r.at + x.name.start
+        let b = r.at + x.name.end
+        if !is_ident(name) { err(mut p, a, b, path, "argument name '$name' must match [a-z][a-z0-9_]*") }
+        if out.contains(name) { err(mut p, a, b, path, "argument '$name' is given twice") }
+        let v = expr_in(mut p, doc, r, "args/$name", x.value)
+        out.insert(name, v)
+    }
+    out
+}
+
+/// Puts what the right side says in the step. `declared`: where the type before the `=` is, when there is one.
+priv fn put_right(mut p: Parser, doc: Doc, r: Right, k: Rhs, mut s: Step, declared: Span) {
+    match k {
+        .Branch => s.kind = .Branch,
+        .Join { branch } => {
+            s.kind = .Join
+            s.branch = mark_in(mut p, r, "branch", branch)
+        },
+        .Each { list, body, args } => {
+            s.kind = .Foreach
+            s.expr = expr_in(mut p, doc, r, "expr", list)
+            s.body = mark_in(mut p, r, "body", body)
+            s.args = args_in(mut p, doc, r, args)
+        },
+        .Validate { expr, ty } => {
+            s.kind = .Validate
+            s.expr = expr_in(mut p, doc, r, "expr", expr)
+            if !s.r#type.is_empty() { err(mut p, declared.start, declared.end, "${r.path}/type", "a validate step takes its type after 'as'") }
+            s.r#type = mark_in(mut p, r, "type", ty)
+        },
+        .Loop { body, args, until } => {
+            s.kind = .Loop
+            s.body = mark_in(mut p, r, "body", body)
+            s.args = args_in(mut p, doc, r, args)
+            s.until = expr_in(mut p, doc, r, "until", until)
+        },
+        .Call { callee, args } => {
+            s.kind = .Call
+            s.call = mark_in(mut p, r, "call", callee).replace(".", "/")
+            s.args = args_in(mut p, doc, r, args)
+        },
+        .Flow { body, args } => {
+            s.kind = .Flow
+            s.body = mark_in(mut p, r, "body", body)
+            s.args = args_in(mut p, doc, r, args)
+        },
+        .Transform => {
+            s.kind = .Transform
+            s.expr = expr_in(mut p, doc, r, "expr", paren_transform(r.text, p.names) ?? Span { start: 0, end: r.text.len() })
+        },
+    }
+}
+
+/// `name[: type] = …`
+priv fn step_line(mut p: Parser, doc: Doc, line: Line, t: str, desc: str) -> Option<u64> {
+    let a = line.start
+    let i = p.flow.steps.len()
+    let path = "/steps/$i"
+    let e = ident_end(t, 0)
+    let id = t[0..e].clone()
+    check_step_name(mut p, id, a, a + e, path)
+    mark(mut p, path, a, line.end)
+    mark(mut p, "$path/id", a, a + e)
+    let .Some(eq) = find_equals(t, e) else {
+        err(mut p, a, line.end, path, "expected name = …")
+        return .None
+    }
+    let s = Step { id, description: desc.clone(), phase: p.phase }
+    let left = piece(t, trim(t, e, eq))
+    if left.starts_with(":") {
+        s.r#type = trimmed(left[1..])
+        if s.r#type.is_empty() { err(mut p, a + e, a + eq, "$path/type", "expected a type after ':'") }
+        mark(mut p, "$path/type", a + e, a + eq)
+    } else if !left.is_empty() { err(mut p, a + e, a + eq, path, "expected name = … or name: type = …") }
+    let at = trim(t, eq + 1, t.len())
+    let r = Right { text: piece(t, at), at: a + at.start, path }
+    match classify(r.text, p.names) {
+        .Ok(k) => put_right(mut p, doc, r, k, mut s, Span { start: a + e, end: a + eq }),
+        .Err(bad) => {
+            err(mut p, r.at + bad.start, r.at + bad.end, r.path, bad.message)
+            s.kind = .Transform
+            s.expr = r.text.clone()
+        },
+    }
+    add_step(mut p, s)
+    .Some(i)
+}
+
+/// `value <expression>`: what an each collects for one item. It is the output `value` of the body.
+priv fn value_line(mut p: Parser, doc: Doc, a: u64, t: str, desc: str) {
+    let end = a + before_space(t, 0, t.len())
+    if !p.value_ok {
+        err(mut p, a, end, "", "a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end")
+        return
+    }
+    p.value_seen = true
+    mark(mut p, "/outputs/0", a, end)
+    let expr = read_expr(mut p, doc, a + 5, a + t.len(), "/outputs/0/expr", true)
+    p.flow.outputs.push(OutputDef { name: "value", expr, description: desc.clone() })
+}

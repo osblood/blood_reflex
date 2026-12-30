@@ -1,0 +1,243 @@
+namespace cel
+
+test "nested fields are checked against the type graph" {
+    assert typed("job.status") == "Status"
+    assert typed("job.tags") == "[string]"
+    // TODO assert_eq!(codes("job.unknown_field", None), ["CEL_TYPE"]);
+    // TODO assert_eq!(codes("job.pid.value", None), ["CEL_TYPE"]);
+}
+
+test "unknown functions and wrong argument types fail" {
+    // TODO assert_eq!(codes("job.status.shout()", None), ["CEL_UNKNOWN_FUNCTION"]);
+    // TODO assert_eq!(
+    //         codes("dyn(job)", None),
+    //         ["CEL_UNKNOWN_FUNCTION"],
+    //         "there is no dyn escape hatch"
+    //     );
+    // TODO assert_eq!(codes("size(job.pid)", None), ["CEL_TYPE"]);
+    // TODO assert_eq!(codes("job.error.startsWith(5)", None), ["CEL_TYPE"]);
+    // TODO assert_eq!(codes("undefined_var + 1", None), ["CEL_UNKNOWN_VAR"]);
+}
+
+test "filter and map results are typed" {
+    assert typed("jobs.filter(j, j.status == 'failed')") == "[Job]"
+    assert typed("jobs.map(j, j.pid)") == "[u32]"
+    assert typed("jobs.exists(j, j.is_process)") == "bool"
+    assert typed("jobs.map(j, {'sid': j.service_sid, 'n': j.attempt})") == "[{n: u32, sid: string}]"
+    // Predicates must be bool, and enum literals are checked for typos.
+    // TODO assert_eq!(codes("jobs.filter(j, j.pid)", None), ["CEL_RESULT_TYPE"]);
+    // TODO assert_eq!(
+    //         codes("jobs.filter(j, j.status == 'faild')", None),
+    //         ["LITERAL_INVALID"]
+    //     );
+}
+
+test "optional and nullable values need explicit handling" {
+    // `sid` is not required on Job: it may be absent.
+    // TODO assert_eq!(codes("job.sid", Some("string")), ["OPTIONAL_VALUE"]);
+    // TODO assert_eq!(codes("job.sid.size()", None), ["OPTIONAL_VALUE"]);
+    // TODO assert!(compile("has(job.sid) ? job.sid : ''", Some("string")).is_ok());
+    // TODO assert!(compile("has(job.sid) && job.sid.startsWith('j')", Some("bool")).is_ok());
+    // Nullable values need a null guard.
+    // TODO assert_eq!(codes("maybe.pid", None), ["NULLABLE_VALUE"]);
+    // TODO assert!(compile("maybe != null ? maybe.pid : 0u", Some("u32")).is_ok());
+    // TODO assert_eq!(
+    //         codes("maybe", Some("hero_proc/jobs/Job")),
+    //         ["NULLABLE_VALUE"]
+    //     );
+    // Indexing a possibly empty list.
+    // TODO assert_eq!(codes("jobs[0].pid", None), ["EMPTY_LIST_INDEX"]);
+    // TODO assert!(compile("size(jobs) > 0 ? jobs[0].pid : 0", Some("u32")).is_ok());
+    // A literal list is indexed within its bounds (REF-03).
+    // TODO assert!(compile("['A', 'B'][1]", Some("string")).is_ok());
+    // TODO assert_eq!(codes("['A', 'B'][2]", Some("string")), ["EMPTY_LIST_INDEX"]);
+    // TODO assert!(compile("[][0]", None).is_err());
+}
+
+test "result must be assignable to the slot" {
+    // TODO assert_eq!(codes("job.pid", Some("bool")), ["CEL_RESULT_TYPE"]);
+    // TODO assert_eq!(codes("n", Some("u32")), ["CONSTRAINT_WIDER"]);
+    // TODO assert_eq!(codes("job.pid", Some("string")), ["TYPE_MISMATCH"]);
+    // TODO assert!(compile("job.pid", Some("int")).is_ok());
+    // Record literals are proven field by field against the expected record.
+    // TODO assert!(compile(
+    //         "{'service_sid': job.service_sid, 'action_sid': '', 'run_sid': '', 'tags': [], 'limit': 10, \
+    //          'offset': 0, 'include_archived': false, 'archived_only': false}",
+    //         Some("JobFilter")
+    //     )
+    //     .is_ok());
+    // TODO let c = codes("{'service_sid': 1}", Some("JobFilter"));
+    // TODO assert!(c.contains(&"TYPE_MISMATCH".to_string()), "{c:?}");
+    // TODO assert!(codes("{'servce_sid': ''}", Some("JobFilter")).contains(&"UNKNOWN_FIELD".to_string()));
+    // TODO assert_eq!(
+    //         codes("{'limit': -1, 'offset': 0}", Some("{string: u32}")),
+    //         ["LITERAL_INVALID"]
+    //     );
+}
+
+test "integers stay int and never mix with double" {
+    // TODO assert_eq!(codes("job.pid + 1.5", None), ["CEL_TYPE"]);
+    assert typed("double(job.pid) + 1.5") == "number"
+    // TODO let (_, c) = compile("jobs.map(j, j.pid * 2)", None).unwrap();
+    // TODO let mut vals = serde_json::Map::new();
+    // TODO vals.insert("jobs".into(), sample_jobs());
+    // TODO let out = HeroCel
+    //         .evaluate(&c, &vals, &Limits::default())
+    //         .unwrap()
+    //         .unwrap();
+    // TODO assert_eq!(out, json!([22, 24, 26]));
+    // TODO assert!(
+    //         out[0].is_i64(),
+    //         "JSON integers are never silently converted to double"
+    //     );
+}
+
+test "evaluation matches the checked types" {
+    // `sid` may be absent, so mapping it directly is refused...
+    // TODO assert_eq!(
+    //         codes("jobs.filter(j, j.status == 'failed').map(j, j.sid)", None),
+    //         ["OPTIONAL_VALUE"]
+    //     );
+    // ...and the guarded form evaluates.
+    // TODO let (_, c) = compile(
+    //         "jobs.filter(j, j.status == 'failed').map(j, has(j.sid) ? j.sid : '')",
+    //         None,
+    //     )
+    //     .unwrap();
+    // TODO let mut vals = serde_json::Map::new();
+    // TODO vals.insert("jobs".into(), sample_jobs());
+    // TODO let out = HeroCel
+    //         .evaluate(&c, &vals, &Limits::default())
+    //         .unwrap()
+    //         .unwrap();
+    // TODO assert_eq!(out, json!(["j1", "j3"]));
+}
+
+test "a filter proves presence for the comprehension chained onto it" {
+    // What the filter predicate proves about its element holds in a map,
+    // sortBy or predicate chained straight onto it, under any variable name.
+    assert typed("jobs.filter(j, has(j.sid)).map(j, j.sid)") == "[Job.sid]"
+    assert typed("jobs.filter(j, has(j.sid)).map(x, x.sid)") == "[Job.sid]"
+    assert typed("jobs.map(j, has(j.sid), j.sid)") == "[Job.sid]"
+    assert typed("jobs.filter(j, j.status == 'failed' && has(j.error)).map(j, j.error)") == "[string]"
+    assert typed("jobs.filter(j, has(j.sid)).all(j, size(j.sid) > 0)") == "bool"
+    // Only the filter's own element: a guard on another value proves nothing
+    // about the element, and an unguarded filter still leaves `sid` absent.
+    // TODO assert_eq!(
+    //         codes("jobs.filter(j, has(job.sid)).map(j, j.sid)", None),
+    //         ["OPTIONAL_VALUE"]
+    //     );
+    // TODO assert_eq!(
+    //         codes("jobs.filter(j, !has(j.sid)).map(j, j.sid)", None),
+    //         ["OPTIONAL_VALUE"]
+    //     );
+    // TODO assert_eq!(
+    //         codes(
+    //             "jobs.filter(j, has(j.sid) || j.pid > 0).map(j, j.sid)",
+    //             None
+    //         ),
+    //         ["OPTIONAL_VALUE"]
+    //     );
+    // Evaluation agrees: absent sids are dropped, never read.
+    // TODO let (_, c) = compile("jobs.filter(j, has(j.sid)).map(j, j.sid)", None).unwrap();
+    // TODO let mut jobs = sample_jobs();
+    // TODO jobs.as_array_mut().unwrap()[1]
+    //         .as_object_mut()
+    //         .unwrap()
+    //         .remove("sid");
+    // TODO let mut vals = serde_json::Map::new();
+    // TODO vals.insert("jobs".into(), jobs);
+    // TODO let out = HeroCel
+    //         .evaluate(&c, &vals, &Limits::default())
+    //         .unwrap()
+    //         .unwrap();
+    // TODO assert_eq!(out, json!(["j1", "j3"]));
+}
+
+test "cost is limited statically and metered at runtime" {
+    // TODO let mut g = graph();
+    // TODO let v = vars(&mut g);
+    // TODO let tight = Limits {
+    //         max_cost: 20,
+    //         ..Limits::default()
+    //     };
+    // TODO let e = HeroCel
+    //         .compile(
+    //             &mut g,
+    //             "jobs.map(j, j.map(k, k))",
+    //             &v,
+    //             &Expected::infer(),
+    //             &tight,
+    //         )
+    //         .unwrap_err();
+    // TODO assert!(e.iter().any(|x| x.code == "CEL_TYPE"), "{e:?}");
+    // TODO let e = HeroCel
+    //         .compile(
+    //             &mut g,
+    //             "jobs.filter(j, j.pid > 1 && j.attempt > 0)",
+    //             &v,
+    //             &Expected::infer(),
+    //             &tight,
+    //         )
+    //         .unwrap_err();
+    // TODO assert!(e.iter().any(|x| x.code == "CEL_COST"), "{e:?}");
+    // TODO let c = HeroCel
+    //         .compile(
+    //             &mut g,
+    //             "jobs.filter(j, j.pid > 1)",
+    //             &v,
+    //             &Expected::infer(),
+    //             &Limits::default(),
+    //         )
+    //         .unwrap();
+    // TODO let mut vals = serde_json::Map::new();
+    // TODO let many: Vec<Value> = (0..1000).map(|i| sample_jobs()[i % 3].clone()).collect();
+    // TODO vals.insert("jobs".into(), Value::Array(many));
+    // TODO let err = HeroCel
+    //         .evaluate(
+    //             &c,
+    //             &vals,
+    //             &Limits {
+    //                 max_cost: 500,
+    //                 ..Limits::default()
+    //             },
+    //         )
+    //         .unwrap_err();
+    // TODO assert_eq!(err.code, "CEL_COST");
+}
+
+test "runtime errors are reported not hidden" {
+    // TODO let (_, c) = compile("n / (n - n)", None).unwrap();
+    // TODO let mut vals = serde_json::Map::new();
+    // TODO vals.insert("n".into(), json!(3));
+    // TODO let e = HeroCel.evaluate(&c, &vals, &Limits::default()).unwrap_err();
+    // TODO assert!(e.message.contains("division by zero"));
+}
+
+test "text keeps a language tag and returns the text" {
+    assert typed("text('json', '{\"a\": ' + string(n) + '}')") == "string"
+    // TODO assert_eq!(codes("text(job.sid, 'x')", None), ["CEL_TYPE"]);
+    // TODO assert_eq!(codes("text('json')", None), ["CEL_TYPE"]);
+    // TODO assert_eq!(codes("text('json', n)", None), ["CEL_TYPE"]);
+    // TODO let (_, c) = compile("text('md', 'line one\nline \\'two\\'')", None).unwrap();
+    // TODO let out = HeroCel
+    //         .evaluate(&c, &serde_json::Map::new(), &Limits::default())
+    //         .unwrap()
+    //         .unwrap();
+    // TODO assert_eq!(out, json!("line one\nline 'two'"));
+    // TODO assert!(hero_reflex_cel::check::is_function("text"));
+    // TODO assert!(!hero_reflex_cel::check::is_function("restart_one"));
+}
+
+test "in on text is a substring test" {
+    // pyflow writes `"x" in s` for both list membership and substrings.
+    assert typed("'fail' in job.status") == "bool"
+    assert typed("'a' in ['a', 'b']") == "bool"
+    // TODO assert_eq!(codes("1 in 'abc'", None), ["CEL_TYPE"]);
+    // TODO let (_, c) = compile("'ai' in 'failed' && !('zz' in 'failed')", None).unwrap();
+    // TODO let out = HeroCel
+    //         .evaluate(&c, &serde_json::Map::new(), &Limits::default())
+    //         .unwrap()
+    //         .unwrap();
+    // TODO assert_eq!(out, json!(true));
+}

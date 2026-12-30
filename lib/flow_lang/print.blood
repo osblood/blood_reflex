@@ -1,0 +1,83 @@
+/// From flow to text, always written in the same way. What is written reads back as exactly the same flow, and an expression is written in its short form only where that form gives back what is kept.
+///
+/// The work: `in_place.blood` says which flows are written in place as a block, `unwrite.blood` puts back the names people write, and `print_section.blood`, `print_steps.blood` and `print_expr.blood` write.
+namespace flow_lang
+
+priv const WIDTH: u64 = 100
+
+/// The document that is written.
+priv struct Pages {
+    d: Flow
+    subs: Vec<SubFlow>
+    helpers: Set<str>
+    /// Write the bodies of each and loop in place.
+    loops: bool
+}
+
+/// The names around a step that is written.
+priv struct Known {
+    steps: Set<str>
+    inputs: Set<str>
+    helpers: Set<str>
+}
+
+priv struct Printed {
+    text: str
+    /// Some each or loop has its body in place.
+    looped: bool
+    /// The flows that are written in place, by their number.
+    inline: Set<u64>
+}
+
+/// The text of a flow. What only the stored row has, and the drawing, are not in it.
+pub fn print(flow: Flow) -> str {
+    let p = print_doc(flow, true)
+    if !p.looped { return p.text.clone() }
+    // Loops in place only when that reads back as this flow. A flow with a heading of its own is read as one that is not in place.
+    let want = flow.clone()
+    if want.subflows is .Some(subs) {
+        let all = subs.clone()
+        for k in 0..all.len() { if !p.inline.contains(k) { all[k].inline = false } }
+        want.subflows = .Some(all)
+    }
+    let back = parse(p.text) catch { _ => return print_doc(flow, false).text.clone() }
+    if back.flow.same(want) { p.text.clone() } else { print_doc(flow, false).text.clone() }
+}
+
+priv fn print_doc(d: Flow, loops: bool) -> Printed {
+    let subs: Vec<SubFlow> = d.subflows.clone() ?? []
+    let w = Pages { d: d.clone(), subs, helpers: set_of([f.name.clone() for f in d.functions]), loops }
+    let inline: Set<u64> = Set.new()
+    let looped = false
+    let sections: Vec<Flow> = [d.clone()]
+    for s in w.subs { sections.push(sub_as_flow(s)) }
+    for s in sections {
+        for t in tries_of(w, s, 0) { let _ = inline.insert(t.sub) }
+        for c in loops_of(w, s) {
+            let _ = inline.insert(c.sub)
+            looped = true
+        }
+    }
+    let out = ""
+    section(mut out, w, d, true)
+    for k in 0..w.subs.len() {
+        if inline.contains(k) { continue }
+        out.push("\n")
+        section(mut out, w, sections[k + 1], false)
+    }
+    Printed { text: out, looped, inline }
+}
+
+/// Text between `"`, as the parser reads it.
+priv fn quote(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")}\"" }
+
+/// A description, as comment lines.
+priv fn comment(mut out: str, desc: str) {
+    if desc.is_empty() { return }
+    for l in desc.split("\n") {
+        let n = before_space(l, 0, l.len())
+        out.push(if n == 0 { "#" } else { "# " })
+        out.push(l[0..n])
+        out.push("\n")
+    }
+}

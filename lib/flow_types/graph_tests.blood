@@ -1,0 +1,64 @@
+namespace flow_types
+
+priv fn text_type(id: str, name: str) -> TypeDef { TypeDef.new(id, name, .String) }
+
+test "a clone has its own changes" {
+    let base = TypeGraph.with_builtins()
+    base.insert(text_type("a/x/Job", "Job"))
+    base.insert(text_type("b/y/Job", "Job"))
+    base.insert(text_type("c/z/Run", "Run"))
+    let n = base.len()
+
+    let g = base.clone()
+    g.insert(text_type("d/w/Job", "Job"))
+    assert g.remove("a/x/Job") is .Some(d) && d.name == "Job"
+    g.insert(text_type("c/z/Run", "Renamed"))
+    assert g.len() == n
+    assert !g.contains("a/x/Job")
+    assert g.get("c/z/Run") is .Some(d) && d.name == "Renamed"
+    assert g.resolve_short("Job") == ["b/y/Job", "d/w/Job"]
+    assert g.resolve_short("Run") == ["c/z/Run"]
+    assert g.resolve_short("Renamed") == ["c/z/Run"]
+
+    assert base.len() == n
+    assert base.resolve_short("Job").len() == 2
+    assert base != g
+
+    // Through JSON and back it is the same graph.
+    let back = TypeGraph.from_json(std.json.decode<std.json.Value>(g.to_json().encode())?)?
+    assert back == g
+    assert back.resolve_short("Job").len() == 2
+}
+
+test "every kind comes back from JSON" {
+    let g = TypeGraph.with_builtins()
+    let fields: Vec<Field> = [Field { name: "a", ty: TypeRef.int().or_null(), required: true, description: "d", default: "1" }]
+    let r = g.record_of(fields)
+    let l = g.list_of(r)
+    let t = g.tuple_of([l.clone(), TypeRef.bool()])
+    let m = g.map_of(t)
+    g.insert(TypeDef { id: "s/d/U", name: "U", kind: .Union { variants: [m, TypeRef.void()], discriminator: .Some("k") },
+        constraints: Constraints { min_int: .Some(-3), max_num: .Some(2.5), min_len: .Some(4), pattern: .Some("^a$$") }, description: "u" })
+    g.insert(TypeDef.new("s/d/E", "E", .Enum { values: ["x", "y"] }))
+    assert TypeGraph.from_json(g.to_json())? == g
+}
+
+test "the JSON of a type is that of Rust" {
+    let g = TypeGraph.with_builtins()
+    assert g.get("u8") is .Some(d) && d.to_json().encode() == "{\"id\":\"u8\",\"name\":\"u8\",\"kind\":\"Int\",\"constraints\":{\"min_int\":0,\"max_int\":255,\"min_num\":null,\"max_num\":null,\"min_len\":null,\"max_len\":null,\"min_items\":null,\"max_items\":null,\"pattern\":null,\"format\":null},\"description\":\"\"}"
+    assert g.get("duration") is .Some(d) && d.kind.to_json().encode() == "{\"Nominal\":{\"id\":\"string\",\"nullable\":false}}"
+    let one = TypeDef { id: "x", name: "x", kind: .Number, constraints: Constraints { min_num: .Some(1.0), max_num: .Some(1e16) } }
+    assert one.to_json().encode().contains("\"min_num\":1.0,\"max_num\":1e+16")
+}
+
+test "the hash changes with a type that is reached" {
+    let g = TypeGraph.with_builtins()
+    g.insert(text_type("a/b/T", "T"))
+    let l = g.list_of(TypeRef.of("a/b/T"))
+    let before = g.closure_hash([l.clone()])
+    assert before.len() == 32
+    g.insert(text_type("a/b/Other", "Other"))
+    assert g.closure_hash([l.clone()]) == before
+    g.insert(TypeDef { id: "a/b/T", name: "T", kind: .String, description: "new" })
+    assert g.closure_hash([l]) != before
+}

@@ -1,0 +1,278 @@
+/// A flow as data: its steps, inputs, outputs and helpers. The same fields as the stored type of the server, without what only the row has.
+namespace flow_lang
+
+/// What a step does.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum StepKind {
+    Call,
+    Transform,
+    Branch,
+    Join,
+    Foreach,
+    Validate,
+    Flow,
+    Loop,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum FailureMode {
+    FailFast,
+    Continue,
+}
+
+/// `Abandon`: do not wait for what still runs when the flow is stopped.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum InflightMode {
+    LetFinish,
+    Abandon,
+}
+
+/// `Fail`: cleanup when the flow did not succeed. `Finally`: cleanup always.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum StepPhase {
+    Main,
+    Fail,
+    Finally,
+}
+
+/// `Collect`: run all items, and give the outcome of each.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ForeachMode {
+    FailFast,
+    Collect,
+}
+
+@derive(Eq, std.Json)
+pub struct RetryPolicy {
+    /// At least 1: the first one counts.
+    pub max_attempts: u32 = 0
+    pub delay_ms: u64 = 0
+    /// Twice as long after each attempt.
+    pub backoff: bool = false
+    /// 0: no limit.
+    pub max_delay_ms: u64 = 0
+}
+
+/// One way out of a branch, or one way into a join.
+@derive(Eq, std.Json)
+pub struct Arm {
+    pub name: str = ""
+    /// Of a branch: a condition, "" is `else`. Of a join: the value.
+    pub expr: str = ""
+}
+
+/// One step. The fields that its kind does not use stay empty.
+@derive(std.Json)
+pub struct Step {
+    pub id: str = ""
+    pub kind: StepKind = .Call
+    pub label: str = ""
+    pub description: str = ""
+    /// `<service>/<domain>/<method>`
+    pub call: str = ""
+    pub node: str = ""
+    /// The name of a parameter, and its expression.
+    pub args: Map<str, str> = Map.new()
+    pub key: str = ""
+    pub expect: str = ""
+    pub expr: str = ""
+    pub r#type: str = ""
+    pub arms: Vec<Arm> = []
+    /// Of a join: the step it joins.
+    pub branch: str = ""
+    /// Of flow, foreach and loop: the flow that it runs.
+    pub body: str = ""
+    pub max_items: u32 = 0
+    /// 0: as many at once as the flow may, 1: one after the other.
+    pub concurrency: u32 = 0
+    pub mode: Option<ForeachMode> = .None
+    pub until: str = ""
+    pub delay_ms: u64 = 0
+    pub after: Vec<str> = []
+    /// `<branch>.<arm>`
+    pub when: Vec<str> = []
+    pub guard: str = ""
+    pub timeout_ms: u64 = 0
+    pub retry: Option<RetryPolicy> = .None
+    /// None is the same as `Main`.
+    pub phase: Option<StepPhase> = .None
+}
+
+@derive(Eq, std.Json)
+pub struct InputDef {
+    pub name: str = ""
+    pub r#type: str = ""
+    pub required: bool = false
+    pub r#default: str = ""
+    pub description: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct OutputDef {
+    pub name: str = ""
+    pub expr: str = ""
+    pub description: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ParamDef {
+    pub name: str = ""
+    pub r#type: str = ""
+}
+
+/// A helper: an expression with a name and parameters.
+@derive(Eq, std.Json)
+pub struct FunctionDef {
+    pub name: str = ""
+    pub params: Vec<ParamDef> = []
+    pub result: str = ""
+    pub body: str = ""
+    pub description: str = ""
+}
+
+/// 0: the limit of the system.
+@derive(Eq, std.Json)
+pub struct Limits {
+    pub max_parallel: u32 = 0
+    pub run_timeout_ms: u64 = 0
+    pub max_foreach_items: u32 = 0
+    pub max_payload_bytes: u64 = 0
+    pub cel_cost_limit: u64 = 0
+}
+
+/// Where a step is drawn. Not in the text.
+@derive(std.Json)
+pub struct NodeLayout {
+    pub step: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// A flow inside the document of another.
+@derive(std.Json)
+pub struct SubFlow {
+    pub name: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    /// Written in place, as `try`, `each` or `loop`.
+    pub inline: bool = false
+    pub node: Option<str> = .None
+    pub inputs: Vec<InputDef> = []
+    pub outputs: Vec<OutputDef> = []
+    pub functions: Vec<FunctionDef> = []
+    pub steps: Vec<Step> = []
+    pub limits: Option<Limits> = .None
+    pub on_failure: Option<FailureMode> = .None
+    pub inflight: Option<InflightMode> = .None
+    pub layout: Vec<NodeLayout> = []
+}
+
+/// The document. The stored row has more: `revision`, `status`, `last_plan`, `author`, `sid`, `created_at` and `updated_at`.
+@derive(std.Json)
+pub struct Flow {
+    pub name: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub folder: str = ""
+    pub tags: Vec<str> = []
+    pub dsl_version: u32 = 0
+    pub inputs: Vec<InputDef> = []
+    pub outputs: Vec<OutputDef> = []
+    pub functions: Vec<FunctionDef> = []
+    pub node: Option<str> = .None
+    pub steps: Vec<Step> = []
+    pub limits: Option<Limits> = .None
+    pub on_failure: Option<FailureMode> = .None
+    pub inflight: Option<InflightMode> = .None
+    pub layout: Vec<NodeLayout> = []
+    pub subflows: Option<Vec<SubFlow>> = .None
+    /// Set by the server and not in the text. Kept here because `print` looks at it: a sealed flow shows its loops as flows of their own.
+    pub sealed: bool = false
+}
+
+priv fn same_args(a: Map<str, str>, b: Map<str, str>) -> bool {
+    if a.len() != b.len() { return false }
+    let ks = a.keys_view()
+    let vs = a.values_view()
+    for i in 0..ks.len() {
+        let .Some(v) = b.get_view(ks[i]) else { return false }
+        if v != vs[i] { return false }
+    }
+    true
+}
+
+/// Equal in every field. The order of the arguments does not count.
+pub fn Step.same(a: Step, b: Step) -> bool {
+    a.id == b.id && a.kind == b.kind && a.label == b.label && a.description == b.description && a.call == b.call && a.node == b.node && same_args(a.args, b.args) && a.key == b.key && a.expect == b.expect && a.expr == b.expr && a.r#type == b.r#type && a.arms == b.arms && a.branch == b.branch && a.body == b.body && a.max_items == b.max_items && a.concurrency == b.concurrency && a.mode == b.mode && a.until == b.until && a.delay_ms == b.delay_ms && a.after == b.after && a.when == b.when && a.guard == b.guard && a.timeout_ms == b.timeout_ms && a.retry == b.retry && a.phase == b.phase
+}
+
+priv fn same_steps(a: Vec<Step>, b: Vec<Step>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !a[i].same(b[i]) { return false } }
+    true
+}
+
+/// Equal but for the drawing.
+pub fn SubFlow.same(a: SubFlow, b: SubFlow) -> bool {
+    a.name == b.name && a.title == b.title && a.description == b.description && a.inline == b.inline && a.node == b.node && a.inputs == b.inputs && a.outputs == b.outputs && a.functions == b.functions && same_steps(a.steps, b.steps) && a.limits == b.limits && a.on_failure == b.on_failure && a.inflight == b.inflight
+}
+
+priv fn same_subs(a: Option<Vec<SubFlow>>, b: Option<Vec<SubFlow>>) -> bool {
+    let .Some(x) = a else { return b is .None }
+    let .Some(y) = b else { return false }
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if !x[i].same(y[i]) { return false } }
+    true
+}
+
+/// Equal but for the drawing.
+pub fn Flow.same(a: Flow, b: Flow) -> bool {
+    a.name == b.name && a.title == b.title && a.description == b.description && a.folder == b.folder && a.tags == b.tags && a.dsl_version == b.dsl_version && a.inputs == b.inputs && a.outputs == b.outputs && a.functions == b.functions && a.node == b.node && same_steps(a.steps, b.steps) && a.limits == b.limits && a.on_failure == b.on_failure && a.inflight == b.inflight && same_subs(a.subflows, b.subflows) && a.sealed == b.sealed
+}
+
+/// A sub-flow as the flow that it prints as.
+pub fn sub_as_flow(s: SubFlow) -> Flow {
+    Flow { name: s.name.clone(), title: s.title.clone(), description: s.description.clone(), node: s.node.clone(), inputs: s.inputs.clone(), outputs: s.outputs.clone(), functions: s.functions.clone(), steps: s.steps.clone(), limits: s.limits.clone(), on_failure: s.on_failure, inflight: s.inflight, layout: s.layout.clone() }
+}
+
+/// Every expression of a step, to read.
+pub fn step_exprs(s: Step) -> Vec<str> {
+    let out = s.args.values()
+    out.push(s.expr.clone())
+    out.push(s.key.clone())
+    out.push(s.expect.clone())
+    out.push(s.guard.clone())
+    out.push(s.until.clone())
+    for a in s.arms { out.push(a.expr.clone()) }
+    out
+}
+
+/// Every expression of a step, to change: the same ones in the same order.
+pub fn each_step_expr(mut s: Step, f: (mut str) -> ()) {
+    s.args.for_each_mut { k, v => f(mut v) }
+    f(mut s.expr)
+    f(mut s.key)
+    f(mut s.expect)
+    f(mut s.guard)
+    f(mut s.until)
+    for a in mut s.arms { f(mut a.expr) }
+}
+
+/// Every expression of the steps and the outputs of a flow, to change.
+priv fn each_flow_expr(mut d: Flow, f: (mut str) -> ()) {
+    for s in mut d.steps { each_step_expr(mut s, f) }
+    for o in mut d.outputs { f(mut o.expr) }
+}
+
+/// Every expression of the steps and the outputs of a flow, to read.
+priv fn flow_exprs(d: Flow) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.steps { for e in step_exprs(s) { out.push(e.clone()) } }
+    for o in d.outputs { out.push(o.expr.clone()) }
+    out
+}

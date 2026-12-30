@@ -1,0 +1,80 @@
+/// The files of the log: one control file, and one database file for each day.
+///
+/// `<days>/2026-12-30.s0.sqlite` holds the lines and occurrences of that day, so a day that is too old
+/// goes away as a file. The control file holds what is known about all days: which days there are, the
+/// sources, the newest value of each dict and the last number.
+namespace event_log
+
+/// Where the log of this service is.
+pub struct Files {
+    pub control: str
+    /// The folder with a file for each day.
+    pub days: str
+    /// The folder where programs write a text file while this service is down. Cleaned along.
+    pub fallback: str
+}
+
+pub fn day_file(days: str, date: str) -> str { "$days/$date.s0.sqlite" }
+
+/// The file with the two that SQLite makes next to it.
+priv fn parts_of(file: str) -> Vec<str> { [file.clone(), "$file-wal", "$file-shm"] }
+
+priv fn size_at(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { _ => 0 } }
+
+pub fn day_bytes(days: str, date: str) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    for p in parts_of(day_file(days, date)) { sum += size_at(p) }
+    sum
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Makes the folders and the control file when they are not there.
+pub fn make_files(files: Files) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(files.days)?
+    provide { sql.sqlite.Open(files.control, trusted: true) } { store.make_tables()? }
+}
+
+/// All days, the newest first, each with the size its files have now.
+pub fn day_list(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let days = known_days(files)?
+    for i in 0..days.len() { days[i].bytes = day_bytes(files.days, days[i].date) }
+    days
+}
+
+priv fn known_days(files: Files) -> Vec<DayInfo> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } {
+        let days = [d.clone() for (_, d) in all_of<DayInfo>(DAY, "")?]
+        days.sort_by(|a, b| std.text.cmp(b.date, a.date))
+        days
+    }
+}
+
+/// Removes the files of one day. What it says is what was there.
+pub fn drop_files(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+    if day_number(date) is .None { fail store.refused("invalid UTC date '$date' (expected YYYY-MM-DD)") }
+    let out = DayDropResult { date: date.clone() }
+    out.rows = forget_day(files, date)?
+    for p in parts_of(day_file(files.days, date)) {
+        if !is_file(p) { continue }
+        out.bytes += size_at(p)
+        let gone = try { std.sys.Fs.remove(p)?; true } catch { _ => false }
+        if gone { out.files += 1 }
+    }
+    out
+}
+
+/// Takes the day out of the control file, and says how many lines it had.
+priv fn forget_day(files: Files, date: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } {
+        let rows = if look<DayInfo>(DAY, date)? is .Some(d) { d.rows } else { 0 }
+        remove(DAY, date)?
+        rows
+    }
+}
+
+/// The usual places: a folder next to the database `file` of the service, with its name and `_log`.
+pub fn files_beside(file: str) -> Files {
+    let base = if file.ends_with(".sqlite") { file[0..file.len() - 7].clone() } else { file.clone() }
+    Files { control: "${base}_log/control.sqlite", days: "${base}_log/days", fallback: "${base}_log/texts" }
+}

@@ -1,0 +1,97 @@
+/// What the running log holds in memory: the newest lines, those not on disk yet, and the counters.
+namespace event_log
+
+/// The memory for the log when nobody says how much, in MiB.
+pub const USUAL_MEMORY: u64 = 8
+/// So many lines are written at once; whoever brings more waits until they are on disk.
+priv const MOST_WAITING: u64 = 8192
+
+pub struct State {
+    pub last: u64
+    pub known: Known
+    pub ring: Ring
+    pub counters: Counters
+    pub followers: Followers
+    /// Not on disk yet, and how many bytes are the most before lines are dropped.
+    pub waiting: Vec<LogEntry>
+    pub most_waiting: u64
+}
+
+/// A line and the tenant it is of.
+pub struct Sent { pub ctx: u32, pub entry: LogEntryIn }
+
+pub fn State.new(move known: Known, last: u64, memory: u64) -> State {
+    let bytes = std.num.clamp(memory, 4, 4096) * 1048576
+    State { last, known, ring: Ring.new(bytes * 35 / 100), counters: Counters.none(), followers: Followers.none(), waiting: [], most_waiting: bytes * 25 / 100 }
+}
+
+pub fn State.next_seq(mut s: State) -> u64 {
+    s.last += 1
+    s.last
+}
+
+pub fn State.told(s: State, now: i64) -> IngestStats {
+    let out = s.counters.told(now)
+    out.ring_bytes = s.ring.used()
+    out.ring_seq_min = s.ring.oldest()
+    out
+}
+
+/// Takes lines in: each gets its number, and is in memory when this is done. What is wrong is counted
+/// and left out. When too much waits for the disk, `debug` lines and then `info` and `notice` go first.
+pub fn State.take(mut s: State, sent: Vec<Sent>, actor: str, node: str, now: i64) -> (LogInsertResult, Vec<News>) {
+    let out = LogInsertResult {}
+    let entries: Vec<LogEntry> = []
+    let bytes: u64 = 0
+    let full = s.counters.stats.queue_bytes >= s.most_waiting
+    for x in sent {
+        let src = x.entry.src.clone()
+        let bad = if !valid_src(src) { "src" } else if dict_fault(x.entry.dict_name, x.entry.dict).len() > 0 { "dict" } else { "" }
+        if bad.len() > 0 {
+            out.refused += 1
+            s.counters.reject("$bad:${sample(src)}")
+            continue
+        }
+        if full && rank(x.entry.level) == 0 { s.counters.stats.dropped_debug += 1; continue }
+        if full && rank(x.entry.level) <= 2 { s.counters.stats.dropped_info += 1; continue }
+        let e = entry_of(x, s.next_seq(), actor, node, now)
+        bytes += size_of(e)
+        s.known.add(e)
+        entries.push(e)
+    }
+    if entries.len() == 0 { return (out, []) }
+    out.accepted = entries.len().to_u32()
+    out.first_seq = entries[0].seq
+    s.counters.came_in(entries.len(), now)
+    s.ring.add(entries, bytes)
+    s.counters.stats.queue_bytes += bytes
+    let news = s.followers.of_logs(entries)
+    for e in entries { s.waiting.push(e.clone()) }
+    (out, news)
+}
+
+priv fn entry_of(x: Sent, seq: u64, actor: str, node: str, now: i64) -> LogEntry {
+    let m = message_of(x.entry.message)
+    let tags = (x.entry.tags ?? []).clone()
+    add_run_tags(mut tags)
+    if m.was is .Some(n) { tags.push("truncated:$n") }
+    LogEntry {
+        seq, at: x.entry.at ?? rpcbin.Time { secs: now }, src: x.entry.src.clone(), level: x.entry.level, ctx: x.ctx, tags, message: m.text.clone(),
+        dict_name: (x.entry.dict_name ?? "").clone(), dict: (x.entry.dict ?? Map.new()).clone(), actor: actor.clone(), node: node.clone(),
+    }
+}
+
+/// Whether so many lines wait that they must be written first.
+pub fn State.must_write(s: State) -> bool { s.waiting.len() >= MOST_WAITING }
+
+/// The lines that must be written now, their bytes, and the last number given to a line or event.
+pub fn State.start_write(mut s: State) -> (Vec<LogEntry>, u64, u64) {
+    let entries = s.waiting.clone()
+    s.waiting = []
+    (entries, s.counters.stats.queue_bytes, s.last)
+}
+
+pub fn State.end_write(mut s: State, written: u64, bytes: u64) {
+    s.counters.stats.written += written
+    s.counters.stats.queue_bytes -= bytes
+}

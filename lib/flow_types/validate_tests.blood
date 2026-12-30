@@ -1,0 +1,38 @@
+namespace flow_types
+
+priv fn js(s: str) -> std.json.Value { std.json.decode<std.json.Value>(s) catch { _ => .Str { value: "bad JSON in a test: $s" } } }
+
+test "null is the answer of a method without one" {
+    let g = TypeGraph.with_builtins()
+    assert validate_value(g, .Null, TypeRef.void()) == []
+    assert validate_value(g, .Null, TypeRef.of("null")) == []
+    assert validate_value(g, .Null, TypeRef.string()).len() == 1
+}
+
+test "records, lists and limits" {
+    let g = TypeGraph.with_builtins()
+    let fields: Vec<Field> = [Field.new("pid", TypeRef.of("u32"), true), Field.new("tag", TypeRef.string().or_null(), false)]
+    g.insert(TypeDef.new("s/d/P", "P", .Record { fields, closed: true }))
+    let l = g.list_of(TypeRef.of("s/d/P"))
+    assert validate_value(g, js("[{\"pid\": 3}, {\"pid\": 4, \"tag\": null}]"), l) == []
+    let e = validate_value(g, js("[{\"pid\": -1, \"x\": 1}, {}]"), l)
+    let all: Vec<str> = [v.text() for v in e]
+    assert all == ["/0/pid: -1 out of range 0..4294967295", "/0/x: field not allowed", "/1/pid: required field missing"]
+    assert !only_constraints(e)
+}
+
+test "a pattern that does not fit is only a limit" {
+    let g = TypeGraph.with_builtins()
+    g.insert(TypeDef { id: "s/d/Sid", name: "Sid", kind: .String, constraints: Constraints { pattern: .Some("^[0-9a-z]{4,6}$$") } })
+    g.insert(TypeDef.new("s/d/S", "S", .Record { fields: [Field.new("sid", TypeRef.of("s/d/Sid"), true)], closed: false }))
+    let t = TypeRef.of("s/d/S")
+    let e = validate_value(g, js("{\"sid\": \"forge_server\"}"), t)
+    assert only_constraints(e)
+    assert e[0].text() == "/sid: 'forge_server' does not match /^[0-9a-z]{4,6}$$/"
+    assert !only_constraints(validate_value(g, js("{}"), t))
+}
+
+test "canonical JSON has sorted keys and one form of a number" {
+    assert canonical(js("{\"b\":1.0,\"a\":[1e3,-0,18446744073709551615,18446744073709551616],\"b\":2}")).encode()
+        == "{\"a\":[1000.0,-0.0,18446744073709551615,1.8446744073709552e+19],\"b\":2}"
+}

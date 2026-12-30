@@ -1,0 +1,57 @@
+/// Times (`500ms 5s 2m 1h`, a bare number is ms) and sizes (`512b 4kb 1mb 2gb`, a bare number is bytes).
+namespace flow_lang
+
+priv fn with_unit(s: str, units: [(str, i64)]) -> Option<i64> {
+    let b: [u8] = s
+    let e: u64 = 0
+    while e < b.len() && is_digit(b[e]) { e += 1 }
+    if e == 0 { return .None }
+    let .Some(n) = whole(s[0..e]) else { return .None }
+    for u in units {
+        if s[e..] != u.0 { continue }
+        if n > std.i64.MAX / u.1 { return .None }
+        return .Some(n * u.1)
+    }
+    .None
+}
+
+/// The milliseconds of a time.
+pub fn duration(s: str) -> Option<i64> { with_unit(s, [("", 1), ("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)]) }
+
+/// The bytes of a size.
+pub fn size(s: str) -> Option<i64> { with_unit(s, [("", 1), ("b", 1), ("kb", 1024), ("mb", 1_048_576), ("gb", 1_073_741_824)]) }
+
+priv fn largest(n: i64, units: [(str, i64)], plain: str) -> str {
+    if n <= 0 { return "$n" }
+    for u in units { if n % u.1 == 0 { return "${n / u.1}${u.0}" } }
+    "$n$plain"
+}
+
+/// A time in the largest unit that is exact.
+pub fn fmt_duration(ms: i64) -> str { largest(ms, [("h", 3_600_000), ("m", 60_000), ("s", 1000)], "ms") }
+
+/// A size in the largest unit that is exact.
+pub fn fmt_size(b: i64) -> str { largest(b, [("gb", 1_073_741_824), ("mb", 1_048_576), ("kb", 1024)], "b") }
+
+/// A number, a time or a size.
+priv fn is_number_word(s: str) -> bool { duration(s) is .Some(_) || size(s) is .Some(_) }
+
+test "units there and back" {
+    assert duration("500ms") == .Some(500)
+    assert duration("5s") == .Some(5000)
+    assert duration("2m") == .Some(120_000)
+    assert duration("1h") == .Some(3_600_000)
+    assert duration("250") == .Some(250)
+    assert duration("5x") == .None
+    assert duration("") == .None
+    assert duration("9223372036854775807h") == .None
+    assert size("1mb") == .Some(1_048_576)
+    assert size("3") == .Some(3)
+    let times: Vec<i64> = [1, 999, 1000, 1500, 60_000, 90_000, 3_600_000, 7_200_000]
+    for ms in times { assert duration(fmt_duration(ms)) == .Some(ms) }
+    assert fmt_duration(30_000) == "30s"
+    assert fmt_duration(600_000) == "10m"
+    let sizes: Vec<i64> = [1, 1024, 1536, 1_048_576, 3_221_225_472]
+    for b in sizes { assert size(fmt_size(b)) == .Some(b) }
+    assert fmt_size(1_048_576) == "1mb"
+}

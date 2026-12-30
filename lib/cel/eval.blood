@@ -1,0 +1,416 @@
+/// Computes an expression over JSON values. Ints stay ints and doubles stay doubles. Every node costs one,
+/// a loop pays for each round, and at the limit it stops with `CEL_COST`.
+namespace cel
+
+/// A value, or a field that is not there.
+@derive(Eq)
+pub enum Out {
+    Val { value: std.json.Value },
+    Absent { what: str },
+}
+
+/// The values that an expression reads, by name. They are brought in order once, so that many
+/// expressions can read them.
+pub struct Values { priv v: std.json.Value }
+
+/// From a JSON object of name to value.
+pub fn Values.of(v: std.json.Value) -> Values { Values { v: flow_types.canonical(v) } }
+
+pub fn Values.empty() -> Values { Values { v: std.json.object().finish() } }
+
+/// A name in a loop, a helper or `cel.bind`. The value was made here, or it stands among the values of
+/// the caller and `place` is the way to it: then nothing is copied.
+priv struct Binding { priv name: str, priv made: std.json.Value, priv place: Option<Vec<u64>> }
+
+pub struct Evaluator {
+    priv scope: Vec<Binding>,
+    priv cost: u64,
+    priv max_cost: u64,
+    priv hints: Map<u64, Hint>,
+    priv functions: Vec<CompiledFunction>,
+    /// Helpers that were parsed before.
+    priv parsed: Map<str, Node>,
+    priv depth: u32,
+}
+
+pub fn Evaluator.new(max_cost: u64) -> Evaluator {
+    Evaluator { scope: [], cost: 0, max_cost, hints: Map.new(), functions: [], parsed: Map.new(), depth: 0 }
+}
+
+pub fn Evaluator.cost(e: Evaluator) -> u64 { e.cost }
+
+/// Computes `n` over the values.
+pub fn Evaluator.run(mut e: Evaluator, values: Values, n: Node) -> Out fails { CelError } { eval(mut e, values.v, n)? }
+
+priv fn rt(off: u64, message: str) -> CelError { CelError.new("CEL_RUNTIME", off, message) }
+
+priv fn at_node(off: u64, w: Wrong) -> CelError { rt(off, w.why) }
+
+priv fn val(move value: std.json.Value) -> Out { .Val { value } }
+
+priv fn tick(mut e: Evaluator, off: u64, n: u64) fails { CelError } {
+    e.cost = e.cost.saturating_add(n)
+    if e.cost > e.max_cost { fail CelError.new("CEL_COST", off, "evaluation cost exceeded ${e.max_cost}") }
+}
+
+priv fn bind(mut e: Evaluator, name: str, move value: std.json.Value) {
+    e.scope.push(Binding { name: name.clone(), made: value, place: .None })
+}
+
+/// The value at the end of a way through the values of the caller.
+priv fn follow(v: std.json.Value, place: Vec<u64>, from: u64) -> Option<view std.json.Value> {
+    if from == place.len() { return .Some(v) }
+    match v {
+        .Object { values, .. } => follow(values.get(place[from]), place, from + 1),
+        .List { items } => follow(items.get(place[from]), place, from + 1),
+        _ => .None,
+    }
+}
+
+/// The innermost binding of a name.
+priv fn binding_at(e: Evaluator, name: str) -> Option<u64> {
+    let i = e.scope.len()
+    while i > 0 {
+        i -= 1
+        if e.scope[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The value at a path such as `row.owner.name`, where it stands. `.None` when it is no path, or when
+/// something is not there: the plain way then gives the error.
+priv fn peek(e: Evaluator, g: std.json.Value, n: Node) -> Option<view std.json.Value> {
+    match n.e {
+        .Ident { name } => {
+            if binding_at(e, name) is .Some(i) {
+                if e.scope[i].place is .Some(place) { return follow(g, place, 0) }
+                return .Some(e.scope[i].made)
+            }
+            view_field(g, name)
+        },
+        .Select { operand, field } | .OptSelect { operand, field } => {
+            let .Some(o) = peek(e, g, operand.view()) else { return .None }
+            view_field(o, field)
+        },
+        _ => .None,
+    }
+}
+
+priv fn view_field(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(i) = key_at(v, key) else { return .None }
+    if v is .Object { values, .. } { return .Some(values.get(i)) }
+    .None
+}
+
+/// How many nodes a path has.
+priv fn path_nodes(n: Node) -> u64 {
+    match n.e {
+        .Select { operand, .. } => path_nodes(operand.view()) + 1,
+        .OptSelect { operand, .. } => path_nodes(operand.view()) + 1,
+        _ => 1,
+    }
+}
+
+/// The way to the value of a path, when it stands among those of the caller.
+priv fn place_of(e: Evaluator, g: std.json.Value, n: Node) -> Option<Vec<u64>> {
+    match n.e {
+        .Ident { name } => {
+            if binding_at(e, name) is .Some(i) { return e.scope[i].place.clone() }
+            if key_at(g, name) is .Some(i) { let way: Vec<u64> = [i]; return .Some(way) }
+            .None
+        },
+        .Select { operand, field } | .OptSelect { operand, field } => {
+            let .Some(way) = place_of(e, g, operand.view()) else { return .None }
+            let .Some(o) = follow(g, way, 0) else { return .None }
+            let .Some(i) = key_at(o, field) else { return .None }
+            way.push(i)
+            .Some(way)
+        },
+        _ => .None,
+    }
+}
+
+/// Computes to a value. Here an absent one is an error.
+priv fn value(mut e: Evaluator, g: std.json.Value, n: Node) -> std.json.Value fails { CelError } {
+    match eval(mut e, g, n)? {
+        .Val { value } => value,
+        .Absent { what } => fail rt(n.off, "$what is absent"),
+    }
+}
+
+priv fn bool_value(mut e: Evaluator, g: std.json.Value, n: Node, what: str) -> bool fails { CelError } {
+    let v = value(mut e, g, n)?
+    v.as_bool() ?? fail rt(n.off, "$what is not bool")
+}
+
+priv fn literal_value(l: Lit, off: u64) -> std.json.Value fails { CelError } {
+    match l {
+        .Int { value } => v_int(value),
+        .Double { value } => v_double(value) catch { w => fail at_node(off, w) },
+        .Str { value } => v_text(value),
+        .Bool { value } => v_bool(value),
+        .Null => .Null,
+    }
+}
+
+priv fn eval(mut e: Evaluator, g: std.json.Value, n: Node) -> Out fails { CelError } {
+    tick(mut e, n.off, 1)?
+    match n.e {
+        .Lit { lit } => val(literal_value(lit, n.off)?),
+        .Ident { name } => {
+            if peek(e, g, n) is .Some(v) { return val(v.to_owned()) }
+            fail rt(n.off, "'$name' is not bound")
+        },
+        .Select { operand, field } => {
+            if read_path(mut e, g, n)? is .Some(v) { return val(v) }
+            let o = value(mut e, g, operand.view())?
+            if field_of(o, field) is .Some(v) { return val(v) }
+            if o is .Object { .. } { return .Absent { what: "field '$field'" } }
+            fail rt(n.off, "cannot select '$field' on ${kind_of(o)}")
+        },
+        .OptSelect { operand, field } => {
+            if read_path(mut e, g, n)? is .Some(v) { return val(v) }
+            match eval(mut e, g, operand.view())? {
+                .Absent { what } => .Absent { what: what.clone() },
+                .Val { value: o } => {
+                    if o is .Null { return .Absent { what: "null" } }
+                    if field_of(o, field) is .Some(v) { return val(v) }
+                    if o is .Object { .. } { return .Absent { what: "field '$field'" } }
+                    fail rt(n.off, "cannot select '$field' on ${kind_of(o)}")
+                },
+            }
+        },
+        .Has { operand, field } => {
+            let seen: Option<bool> = if peek(e, g, operand.view()) is .Some(o) { .Some(has_key(o, field)) } else { .None }
+            if seen is .Some(there) {
+                tick(mut e, n.off, path_nodes(operand.view()))?
+                return val(v_bool(there))
+            }
+            let o = value(mut e, g, operand.view())?
+            val(v_bool(has_key(o, field)))
+        },
+        .Index { operand, index } => eval_index(mut e, g, n.off, operand.view(), index.view())?,
+        .OptIndex { operand, index } => eval_opt_index(mut e, g, n.off, operand.view(), index.view())?,
+        .Bind { bound, init, body } => {
+            let v = value(mut e, g, init.view())?
+            bind(mut e, bound, v)
+            let r = eval(mut e, g, body.view())?
+            e.scope.truncate(e.scope.len() - 1)
+            r
+        },
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for x in items { out.push(value(mut e, g, x)?) }
+            val(v_list(out))
+        },
+        .Map { entries } => {
+            let m: Map<str, std.json.Value> = Map.new()
+            for x in entries {
+                let k = value(mut e, g, x.key)?
+                let .Some(key) = k.as_str() else { fail rt(n.off, "map key must be string, got ${kind_of(k)}") }
+                // A value that is absent leaves its field out.
+                match eval(mut e, g, x.value)? {
+                    .Val { value: v } => m.insert(key, v.clone()),
+                    .Absent { .. } => {},
+                }
+            }
+            val(v_object(m))
+        },
+        .Unary { op, e: inner } => {
+            let v = value(mut e, g, inner.view())?
+            if e.hints.lookup(n.off) == .Some(Hint.Dur) {
+                return val(negated_length(v) catch { w => fail at_node(n.off, w) })
+            }
+            val(eval_unary(op, v, n.off)?)
+        },
+        .Binary { op, l, r } => val(eval_binary(mut e, g, n.off, op, l.view(), r.view())?),
+        .Cond { c, t, f } => {
+            let on = value(mut e, g, c.view())?
+            let .Some(b) = on.as_bool() else { fail rt(c.view().off, "condition is ${kind_of(on)}") }
+            if b { eval(mut e, g, t.view())? } else { eval(mut e, g, f.view())? }
+        },
+        .Call { target, func, args } => eval_call(mut e, g, n.off, target, func, args)?,
+        .Comprehension { kind, range, bound, body } => match kind {
+            .CountBy => val(count_by(mut e, g, n.off, range.view(), bound, body.view())?),
+            .SortBy => val(sort_by(mut e, g, n.off, range.view(), bound, body.view())?),
+            _ => val(eval_loop(mut e, g, kind, range.view(), bound, body.view())?),
+        },
+        .Comprehension2 { kind, range, var1, var2, filter, body } =>
+            val(eval_loop2(mut e, g, kind, range.view(), var1, var2, filter, body.view())?),
+        .Fold { range, acc, bound, init, step } => {
+            let items = list_of_range(mut e, g, range.view())?
+            let a = value(mut e, g, init.view())?
+            items.reverse()
+            while items.try_pop() is .Some(it) {
+                bind(mut e, acc, a)
+                bind(mut e, bound, it)
+                a = value(mut e, g, step.view())?
+                e.scope.truncate(e.scope.len() - 2)
+            }
+            val(a)
+        },
+    }
+}
+
+/// A field where it stands: what holds it is not copied.
+priv fn read_path(mut e: Evaluator, g: std.json.Value, n: Node) -> Option<std.json.Value> fails { CelError } {
+    let found: Option<std.json.Value> = if peek(e, g, n) is .Some(v) { .Some(v.to_owned()) } else { .None }
+    if found is .Some(_) { tick(mut e, n.off, path_nodes(n) - 1)? }
+    found
+}
+
+priv fn eval_index(mut e: Evaluator, g: std.json.Value, off: u64, operand: Node, index: Node) -> Out fails { CelError } {
+    let o: std.json.Value = .Null
+    let i: std.json.Value = .Null
+    if peek(e, g, operand) is .Some(_) {
+        i = value(mut e, g, index)?
+        let found: Option<std.json.Value> = if peek(e, g, operand) is .Some(v) { entry_of(v, i) } else { .None }
+        if found is .Some(v) {
+            tick(mut e, off, path_nodes(operand))?
+            return val(v.clone())
+        }
+        o = value(mut e, g, operand)?
+    } else {
+        o = value(mut e, g, operand)?
+        i = value(mut e, g, index)?
+    }
+    if entry_of(o, i) is .Some(v) { return val(v) }
+    if o is .Object { .. } { if i is .Str { value: key } { return .Absent { what: "key '$key'" } } }
+    let has_places = o is .List { .. } || o is .Str { .. }
+    if has_places && i is .Number { .. } {
+        let .Some(k) = flow_types.int_of_json(i) else { fail rt(off, "index is not an int") }
+        if o is .Str { value: s } {
+            let cs = flow_types.chars_of(s)
+            if k >= 0 && k.to_u64() < cs.len() { return val(v_text(std.text.from_scalar(cs[k.to_u64()]))) }
+        }
+        fail rt(off, "index $k out of range (size ${size_of(o) ?? 0})")
+    }
+    fail rt(off, "cannot index ${kind_of(o)}")
+}
+
+/// The item of a list at an int, or the value of an object at a text.
+priv fn entry_of(o: std.json.Value, i: std.json.Value) -> Option<std.json.Value> {
+    if i is .Str { value: key } { return field_of(o, key) }
+    if flow_types.int_of_json(i) is .Some(k) { return item_of(o, k) }
+    .None
+}
+
+priv fn eval_opt_index(mut e: Evaluator, g: std.json.Value, off: u64, operand: Node, index: Node) -> Out fails { CelError } {
+    match eval(mut e, g, operand)? {
+        .Absent { what } => .Absent { what: what.clone() },
+        .Val { value: o } => {
+            let i = value(mut e, g, index)?
+            if entry_of(o, i) is .Some(v) { return val(v) }
+            if o is .Null { return .Absent { what: "null" } }
+            if o is .Object { .. } { if i is .Str { value: key } { return .Absent { what: "key '$key'" } } }
+            if o is .List { .. } { if i is .Number { value: k } { return .Absent { what: "index ${k.text}" } } }
+            fail rt(off, "cannot index ${kind_of(o)}")
+        },
+    }
+}
+
+priv fn eval_unary(op: UnOp, v: std.json.Value, off: u64) -> std.json.Value fails { CelError } {
+    if op == UnOp.Not { if v is .Bool { value } { return v_bool(!value) } }
+    if op == UnOp.Neg && v is .Number { .. } {
+        if flow_types.int_of_json(v) is .Some(i) {
+            if i == std.i64.MIN { fail rt(off, "integer overflow") }
+            return v_int(-i)
+        }
+        return v_double(-double_of(v)) catch { w => fail at_node(off, w) }
+    }
+    fail rt(off, "${op.name()} on ${kind_of(v)}")
+}
+
+priv fn eval_binary(mut e: Evaluator, g: std.json.Value, off: u64, op: BinOp, l: Node, r: Node) -> std.json.Value fails { CelError } {
+    if op == BinOp.And || op == BinOp.Or {
+        let stop = op == BinOp.Or
+        let a = value(mut e, g, l)?
+        if a.as_bool() == .Some(stop) { return a }
+        let b = value(mut e, g, r)?
+        if a.as_bool() is .Some(_) { if b.as_bool() is .Some(y) { return v_bool(y) } }
+        fail rt(off, "logical operands must be bool")
+    }
+    let hint = e.hints.lookup(off)
+    if (op == BinOp.Eq || op == BinOp.Ne) && hint is .None {
+        let same: Option<bool> = .None
+        if peek(e, g, l) is .Some(a) { if peek(e, g, r) is .Some(b) { same = .Some(equal(a, b)) } }
+        if same is .Some(s) {
+            tick(mut e, off, path_nodes(l) + path_nodes(r))?
+            return v_bool(s == (op == BinOp.Eq))
+        }
+    }
+    let a = value(mut e, g, l)?
+    if op == BinOp.In && hint is .None {
+        let found: Option<bool> = if peek(e, g, r) is .Some(b) { .Some(is_member(a, b, off)?) } else { .None }
+        if found is .Some(f) {
+            tick(mut e, off, path_nodes(r))?
+            return v_bool(f)
+        }
+    }
+    let b = value(mut e, g, r)?
+    if hint is .Some(h) { return time_binary(op, h, a, b) catch { w => fail at_node(off, w) } }
+    match op {
+        .Eq => v_bool(equal(a, b)),
+        .Ne => v_bool(!equal(a, b)),
+        .In => v_bool(is_member(a, b, off)?),
+        .Lt | .Le | .Gt | .Ge => {
+            let .Some(o) = order_of(a, b) else { fail rt(off, "cannot order ${kind_of(a)} and ${kind_of(b)}") }
+            v_bool(match op {
+                .Lt => o == Ordering.Less,
+                .Le => o != Ordering.Greater,
+                .Gt => o == Ordering.Greater,
+                _ => o != Ordering.Less,
+            })
+        },
+        _ => arith(op, a, b, off)?,
+    }
+}
+
+/// `a in b`.
+priv fn is_member(a: std.json.Value, b: std.json.Value, off: u64) -> bool fails { CelError } {
+    match b {
+        .List { items } => holds(items, a),
+        .Object { .. } => if a.as_str_view() is .Some(k) { has_key(b, k) } else { false },
+        .Str { value } => if a.as_str_view() is .Some(t) { value.contains(t) } else { fail rt(off, "only text can be in text") },
+        _ => fail rt(off, "'in' needs a list, map or text"),
+    }
+}
+
+priv fn arith(op: BinOp, a: std.json.Value, b: std.json.Value, off: u64) -> std.json.Value fails { CelError } {
+    match (a, b) {
+        (.Number { .. }, .Number { .. }) => {
+            if flow_types.int_of_json(a) is .Some(i) { if flow_types.int_of_json(b) is .Some(j) { return v_int(int_arith(op, i, j, off)?) } }
+            let x = double_of(a)
+            let y = double_of(b)
+            let z = match op {
+                .Add => x + y,
+                .Sub => x - y,
+                .Mul => x * y,
+                .Div => x / y,
+                _ => fail rt(off, "unsupported double operator"),
+            }
+            v_double(z) catch { w => fail at_node(off, w) }
+        },
+        (.Str { value: x }, .Str { value: y }) if op == BinOp.Add => v_text("$x$y"),
+        (.List { items: x }, .List { items: y }) if op == BinOp.Add => {
+            let out = std.slice.to_vec(x.view_of())
+            for i in 0..y.len() { out.push(y.get(i).clone()) }
+            v_list(out)
+        },
+        _ => fail rt(off, "${op.name()} on ${kind_of(a)} and ${kind_of(b)}"),
+    }
+}
+
+priv fn int_arith(op: BinOp, i: i64, j: i64, off: u64) -> i64 fails { CelError } {
+    if j == 0 && op == BinOp.Div { fail rt(off, "division by zero") }
+    if j == 0 && op == BinOp.Rem { fail rt(off, "modulo by zero") }
+    try {
+        match op {
+            .Add => i.checked_add(j)?,
+            .Sub => i.checked_sub(j)?,
+            .Mul => i.checked_mul(j)?,
+            .Div => i.checked_div(j)?,
+            _ => i.checked_rem(j)?,
+        }
+    } catch { _ => fail rt(off, "integer overflow") }
+}

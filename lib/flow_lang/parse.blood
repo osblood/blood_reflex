@@ -1,0 +1,103 @@
+/// From text to flow. Each line at the left side is an item, a deeper line belongs to the step above it. After an error the parser goes on, so that all errors are found at once.
+///
+/// The work: `parts.blood` cuts the document in flows and blocks, `parser.blood` reads the lines of one of them, and `blocks.blood` and `after.blood` put the blocks in their place.
+namespace flow_lang
+
+/// A flow and where its parts are in the text.
+pub struct Parsed {
+    pub flow: Flow
+    pub map: SourceMap
+}
+
+/// The text that is read, with its lines. Nobody changes it.
+priv struct Doc {
+    text: str
+    x: Lexed
+    comments: Vec<Comment>
+}
+
+/// Where a name that is set in a block comes from.
+@derive(Copy, Eq)
+priv enum Export {
+    /// A step of the block itself.
+    Direct,
+    /// A block inside it: its number.
+    Nested { sub: u64 },
+}
+
+/// What the parts of one document share.
+priv struct Whole {
+    errors: Vec<LangError> = []
+    map: Map<str, Span> = Map.new()
+    /// The flows inside the document, in the order of their first line. None: still being read, or refused.
+    subs: Vec<Option<SubFlow>> = []
+    /// For each block, by its number: the names that it sets.
+    exports: Map<u64, Map<str, Export>> = Map.new()
+    /// Names that a name that we make up may not have.
+    taken: Set<str> = Set.new()
+    /// The helpers of the first flow: every flow may call them.
+    doc_helpers: Set<str> = Set.new()
+    /// The helpers around the block that is being read.
+    around_helpers: Set<str> = Set.new()
+}
+
+priv fn fault(mut w: Whole, l: Line, path: str, message: str) {
+    w.errors.push(LangError { span: Span { start: l.start, end: l.end }, path: path.clone(), message: message.clone() })
+}
+
+/// A name that nobody has yet: `base`, or `base_2`, `base_3`, …
+priv fn fresh(mut w: Whole, base: str) -> str {
+    let name = base.clone()
+    let n: u64 = 2
+    while w.taken.contains(name) {
+        name = "${base}_$n"
+        n += 1
+    }
+    let _ = w.taken.insert(name.clone())
+    name
+}
+
+/// A flow that was read, as a flow inside the document.
+priv fn sub_of(d: Flow, inline: bool) -> SubFlow {
+    SubFlow { name: d.name.clone(), title: d.title.clone(), description: d.description.clone(), inline, node: d.node.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(), functions: d.functions.clone(), steps: d.steps.clone(), limits: d.limits.clone(), on_failure: d.on_failure, inflight: d.inflight }
+}
+
+/// The names of all steps and flows of the document.
+priv fn taken_names(x: Lexed) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for l in x.lines {
+        if l.blank || l.indent > 0 { continue }
+        let t = line_text(x, l)
+        match item_kind(t) {
+            .Step => { let _ = out.insert(first_name(t)) },
+            .Flow => if name_after(t, ident_end(t, 0)) is .Some(n) { let _ = out.insert(n.clone()) },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Reads a text. When it is not right, every error that can be found.
+pub fn parse(text: str) -> Parsed fails { Refused } {
+    let x = lex(text)
+    let comments: Vec<Comment> = []
+    for l in x.lines { for c in l.comments { comments.push(c.clone()) } }
+    let w = Whole { errors: x.errors.clone(), taken: taken_names(x) }
+    let doc = Doc { text: text.clone(), x, comments }
+    let parts = sections_of(doc.x)
+    w.doc_helpers = names_of(doc.x, parts[0]).helpers.clone()
+    let none: Set<str> = Set.new()
+    let flow = read_part(mut w, doc, parts[0], .Main, "", none, false).flow
+    for i in 1..parts.len() {
+        let k = w.subs.len()
+        w.subs.push(.None)
+        let d = read_part(mut w, doc, parts[i], .Sub, "/subflows/$k", none, false).flow
+        w.subs[k] = .Some(sub_of(d, false))
+    }
+    if w.subs.len() > 0 { flow.subflows = .Some([s.clone() ?? SubFlow {} for s in w.subs]) }
+    if w.errors.len() > 0 {
+        w.errors.sort_by { a, b => if a.span.start == b.span.start { a.span.end.cmp(b.span.end) } else { a.span.start.cmp(b.span.start) } }
+        fail Refused { errors: w.errors.clone() }
+    }
+    Parsed { flow, map: SourceMap { spans: w.map.clone() } }
+}

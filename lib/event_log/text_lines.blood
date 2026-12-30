@@ -1,0 +1,52 @@
+/// The two forms of the ingest socket that need no library: a line of text, `WARN hero_db.kvs disk is
+/// slow`, and a line of JSON.
+namespace event_log
+
+/// `LEVEL src message`; `.None` when it is not that.
+pub fn read_text_line(line: str) -> Option<LogEntryIn> {
+    let s = line.trim_start()
+    while s.ends_with("\n") || s.ends_with("\r") { s = s[0..s.len() - 1].clone() }
+    let (word, rest) = first_word(s)
+    let (src, message) = first_word(rest)
+    if word.len() == 0 || src.trim().len() == 0 { return .None }
+    let level: LogLevel = match std.text.ascii_upper_str(word) {
+        "DEBUG" | "DBG" => .Debug,
+        "INFO" | "INF" => .Info,
+        "NOTICE" | "NTC" => .Notice,
+        "WARN" | "WARNING" | "WRN" => .Warning,
+        "CRIT" | "CRITICAL" | "CRT" => .Critical,
+        "ERR" | "ERROR" => .Error,
+        _ => return .None,
+    }
+    .Some(LogEntryIn { src: src.trim(), level, message: message.trim_start() })
+}
+
+/// What stands before the first white space, and what stands behind that one sign.
+priv fn first_word(s: str) -> (str, str) {
+    for i in 0..s.len() { if std.text.is_ascii_space(s.byte(i)) { return (s[0..i].clone(), s[i + 1..].clone()) } }
+    (s.clone(), "")
+}
+
+/// A line of JSON: a line of the log, and whose it is.
+@derive(std.Json)
+pub struct JsonLine {
+    pub src: str
+    pub level: LogLevel
+    pub message: str
+    pub at: Option<rpcbin.Time> = .None
+    pub ctx: u32 = 0
+    pub tags: Option<Vec<str>> = .None
+    pub dict_name: Option<str> = .None
+    pub dict: Option<Map<str, str>> = .None
+    pub actor: Option<str> = .None
+    pub node: Option<str> = .None
+}
+
+pub fn read_json_line(line: str) -> Option<JsonLine> {
+    let x = try { std.json.decode<JsonLine>(line)? } catch { _ => return .None }
+    .Some(x)
+}
+
+pub fn JsonLine.sent(j: JsonLine) -> Sent {
+    Sent { ctx: j.ctx, entry: LogEntryIn { src: j.src.clone(), level: j.level, message: j.message.clone(), at: j.at, tags: j.tags.clone(), dict_name: j.dict_name.clone(), dict: j.dict.clone() } }
+}

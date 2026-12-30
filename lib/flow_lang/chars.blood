@@ -1,0 +1,202 @@
+/// Small steps through text: spaces, words and names. A space is what Unicode calls so, unless the name says `ascii`.
+namespace flow_lang
+
+priv fn is_low(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_letter(c: u8) -> bool { is_low(c) || (c >= 'A' && c <= 'Z') }
+
+priv fn is_id_start(c: u8) -> bool { is_letter(c) || c == '_' }
+
+priv fn is_id(c: u8) -> bool { is_id_start(c) || is_digit(c) }
+
+priv fn is_ascii_ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+
+/// The byte at `i`, and 0 behind the end.
+priv fn byte_at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+
+/// Is `part` what stands at `at`?
+priv fn stands(b: [u8], at: u64, part: str) -> bool {
+    let p: [u8] = part
+    if at + p.len() > b.len() { return false }
+    for i in 0..p.len() { if b[at + i] != p[i] { return false } }
+    true
+}
+
+/// The first `part` in `from..to`.
+priv fn seek(b: [u8], from_: u64, to: u64, part: str) -> Option<u64> {
+    let i = from_
+    while i + part.len() <= to {
+        if stands(b, i, part) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// How many bytes the space at `i` has. 0: it is no space.
+priv fn space_len(b: [u8], i: u64) -> u64 {
+    let c = byte_at(b, i)
+    if c == ' ' || (c >= 9 && c <= 13) { return 1 }
+    if c < 0xC2 { return 0 }
+    let d = byte_at(b, i + 1)
+    if c == 0xC2 { return if d == 0x85 || d == 0xA0 { 2 } else { 0 } }
+    let e = byte_at(b, i + 2)
+    let wide = (c == 0xE1 && d == 0x9A && e == 0x80) || (c == 0xE2 && d == 0x80 && ((e >= 0x80 && e <= 0x8A) || e == 0xA8 || e == 0xA9 || e == 0xAF)) || (c == 0xE2 && d == 0x81 && e == 0x9F) || (c == 0xE3 && d == 0x80 && e == 0x80)
+    if wide { 3 } else { 0 }
+}
+
+/// The first place in `from..to` that is no space.
+priv fn after_space(b: [u8], from_: u64, to: u64) -> u64 {
+    let i = from_
+    while i < to {
+        let n = space_len(b, i)
+        if n == 0 { break }
+        i += n
+    }
+    if i > to { to } else { i }
+}
+
+/// Where the spaces at the end of `from..to` start.
+priv fn before_space(b: [u8], from_: u64, to: u64) -> u64 {
+    let i = to
+    while i > from_ {
+        let k = i - 1
+        while k > from_ && b[k] & 0xC0 == 0x80 { k -= 1 }
+        let n = space_len(b, k)
+        if n == 0 || k + n != i { break }
+        i = k
+    }
+    i
+}
+
+/// `from..to` without the spaces around it.
+priv fn trim(b: [u8], from_: u64, to: u64) -> Span {
+    let a = after_space(b, from_, to)
+    if a >= to { return Span { start: from_, end: from_ } }
+    Span { start: a, end: before_space(b, a, to) }
+}
+
+priv fn piece(s: str, at: Span) -> str { s[at.start..at.end].clone() }
+
+priv fn trimmed(s: str) -> str { piece(s, trim(s, 0, s.len())) }
+
+/// Nothing but spaces.
+priv fn is_blank(b: [u8], from_: u64, to: u64) -> bool { after_space(b, from_, to) == to }
+
+/// The first space in `from..to`, or `to`.
+priv fn find_space(b: [u8], from_: u64, to: u64) -> u64 {
+    let i = from_
+    while i < to && space_len(b, i) == 0 { i += 1 }
+    i
+}
+
+priv fn has_space(s: str) -> bool { find_space(s, 0, s.len()) < s.len() }
+
+/// The words between the spaces.
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while true {
+        i = after_space(s, i, s.len())
+        if i >= s.len() { break }
+        let e = find_space(s, i, s.len())
+        out.push(s[i..e].clone())
+        i = e
+    }
+    out
+}
+
+/// The end of the name that starts at `i`: `i` when there is none.
+priv fn ident_end(b: [u8], i: u64) -> u64 {
+    if !is_id_start(byte_at(b, i)) { return i }
+    let j = i + 1
+    while j < b.len() && is_id(b[j]) { j += 1 }
+    j
+}
+
+priv fn skip_ascii_ws(b: [u8], from_: u64) -> u64 {
+    let i = from_
+    while i < b.len() && is_ascii_ws(b[i]) { i += 1 }
+    i
+}
+
+/// Does `w` stand at `at`, with a space or the end behind it?
+priv fn word_at(b: [u8], at: u64, w: str) -> bool {
+    let e = at + w.len()
+    stands(b, at, w) && (e >= b.len() || is_ascii_ws(b[e]))
+}
+
+/// How many spaces stand at `i`: only ' '.
+priv fn blanks(b: [u8], from_: u64, to: u64) -> u64 {
+    let i = from_
+    while i < to && b[i] == ' ' { i += 1 }
+    i - from_
+}
+
+/// The next character after byte `i`.
+pub fn next_char(t: str, i: u64) -> u64 {
+    let b: [u8] = t
+    let j = i + 1
+    while j < b.len() && b[j] & 0xC0 == 0x80 { j += 1 }
+    j
+}
+
+/// How many characters.
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) { if c & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+/// A whole number, as Rust reads one: a sign may stand before it.
+priv fn whole(s: str) -> Option<i64> {
+    let b: [u8] = s
+    let at: u64 = if byte_at(b, 0) == '-' || byte_at(b, 0) == '+' { 1 } else { 0 }
+    if at >= b.len() { return .None }
+    for i in at..b.len() { if !is_digit(b[i]) { return .None } }
+    let n = std.num.parse_i64(s) catch { _ => return .None }
+    .Some(n)
+}
+
+/// A whole number that fits a field of 32 bits.
+priv fn small(s: str) -> Option<u32> {
+    let .Some(n) = whole(s) else { return .None }
+    if n < 0 || n > 4294967295 { return .None }
+    .Some(n.to_u32())
+}
+
+/// `base_2`, `base_3`, …: is the part behind `base_` a number from 2?
+priv fn counted(s: str, base: str) -> bool {
+    if !s.starts_with("${base}_") { return false }
+    let n = small(s[base.len() + 1..].clone())
+    n is .Some(k) && k >= 2
+}
+
+/// The names of a set, sorted by their bytes.
+priv fn sorted(s: Set<str>) -> Vec<str> {
+    let v = s.items()
+    v.sort()
+    v
+}
+
+priv fn sorted_keys<V>(m: Map<str, V>) -> Vec<str> {
+    let v = m.keys()
+    v.sort()
+    v
+}
+
+priv fn set_of(v: Vec<str>) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for x in v { let _ = s.insert(x.clone()) }
+    s
+}
+
+priv fn add_all(mut s: Set<str>, more: Set<str>) {
+    for x in more.items_view() { let _ = s.insert(x.clone()) }
+}
+
+/// The parts between the commas, without the spaces around them.
+priv fn comma_list(s: str) -> Vec<str> { [trimmed(x) for x in s.split(",")] }
+
+priv fn no_line_end(s: str) -> bool { !s.contains("\n") }

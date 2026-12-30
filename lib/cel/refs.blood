@@ -1,0 +1,134 @@
+/// What an expression reads from outside itself, and how large it is.
+namespace cel
+
+/// A name that is not bound in the expression, and the first field that is taken of it:
+/// `err.stop.message` gives `err` and `stop`.
+@derive(Eq)
+pub struct Reference { pub root: str, pub field: Option<str>, pub off: u64 }
+
+/// All of them, in the order of the source.
+pub fn references(n: Node) -> Vec<Reference> {
+    let out: Vec<Reference> = []
+    let bound: Vec<str> = []
+    refs(n, mut bound, mut out)
+    out
+}
+
+/// The same for a source that perhaps has wrong types: it is only parsed.
+pub fn parse_refs(source: str) -> Vec<Reference> fails { CelError } { references(parse(source, 64)?) }
+
+priv fn refs_field(operand: Node, field: str, mut bound: Vec<str>, mut out: Vec<Reference>) {
+    if operand.e is .Ident { name } && !bound.contains(name) {
+        out.push(Reference { root: name.clone(), field: .Some(field.clone()), off: operand.off })
+    } else { refs(operand, mut bound, mut out) }
+}
+
+priv fn refs(n: Node, mut bound: Vec<str>, mut out: Vec<Reference>) {
+    match n.e {
+        .Lit { .. } => {},
+        .Ident { name } => if !bound.contains(name) {
+            out.push(Reference { root: name.clone(), field: .None, off: n.off })
+        },
+        .Select { operand, field } => refs_field(operand.view(), field, mut bound, mut out),
+        .Has { operand, field } => refs_field(operand.view(), field, mut bound, mut out),
+        .OptSelect { operand, field } => refs_field(operand.view(), field, mut bound, mut out),
+        .Index { operand, index } => {
+            refs(operand.view(), mut bound, mut out)
+            refs(index.view(), mut bound, mut out)
+        },
+        .OptIndex { operand, index } => {
+            refs(operand.view(), mut bound, mut out)
+            refs(index.view(), mut bound, mut out)
+        },
+        .Call { target, args, .. } => {
+            if target is .Some(t) { refs(t.view(), mut bound, mut out) }
+            for a in args { refs(a, mut bound, mut out) }
+        },
+        .List { items } => for x in items { refs(x, mut bound, mut out) },
+        .Map { entries } => for x in entries {
+            refs(x.key, mut bound, mut out)
+            refs(x.value, mut bound, mut out)
+        },
+        .Unary { e, .. } => refs(e.view(), mut bound, mut out),
+        .Binary { l, r, .. } => {
+            refs(l.view(), mut bound, mut out)
+            refs(r.view(), mut bound, mut out)
+        },
+        .Cond { c, t, f } => {
+            refs(c.view(), mut bound, mut out)
+            refs(t.view(), mut bound, mut out)
+            refs(f.view(), mut bound, mut out)
+        },
+        .Comprehension { range, bound: x, body, .. } => {
+            refs(range.view(), mut bound, mut out)
+            let k = bound.len()
+            bound.push(x.clone())
+            refs(body.view(), mut bound, mut out)
+            bound.truncate(k)
+        },
+        .Bind { bound: x, init, body } => {
+            refs(init.view(), mut bound, mut out)
+            let k = bound.len()
+            bound.push(x.clone())
+            refs(body.view(), mut bound, mut out)
+            bound.truncate(k)
+        },
+        .Comprehension2 { range, var1, var2, filter, body, .. } => {
+            refs(range.view(), mut bound, mut out)
+            let k = bound.len()
+            bound.push(var1.clone())
+            bound.push(var2.clone())
+            if filter is .Some(p) { refs(p.view(), mut bound, mut out) }
+            refs(body.view(), mut bound, mut out)
+            bound.truncate(k)
+        },
+        .Fold { range, acc, bound: x, init, step } => {
+            refs(range.view(), mut bound, mut out)
+            refs(init.view(), mut bound, mut out)
+            let k = bound.len()
+            bound.push(acc.clone())
+            bound.push(x.clone())
+            refs(step.view(), mut bound, mut out)
+            bound.truncate(k)
+        },
+    }
+}
+
+/// How many nodes it has: computing it costs at least this.
+pub fn size(n: Node) -> u64 {
+    let inside: u64 = match n.e {
+        .Lit { .. } | .Ident { .. } => 0,
+        .Select { operand, .. } => size(operand.view()),
+        .Has { operand, .. } => size(operand.view()),
+        .OptSelect { operand, .. } => size(operand.view()),
+        .Index { operand, index } => size(operand.view()) + size(index.view()),
+        .OptIndex { operand, index } => size(operand.view()) + size(index.view()),
+        .Call { target, args, .. } => {
+            let s: u64 = if target is .Some(t) { size(t.view()) } else { 0 }
+            for a in args { s += size(a) }
+            s
+        },
+        .List { items } => {
+            let s: u64 = 0
+            for x in items { s += size(x) }
+            s
+        },
+        .Map { entries } => {
+            let s: u64 = 0
+            for x in entries { s += size(x.key) + size(x.value) }
+            s
+        },
+        .Unary { e, .. } => size(e.view()),
+        .Binary { l, r, .. } => size(l.view()) + size(r.view()),
+        .Cond { c, t, f } => size(c.view()) + size(t.view()) + size(f.view()),
+        .Comprehension { range, body, .. } => size(range.view()) + size(body.view()),
+        .Bind { init, body, .. } => size(init.view()) + size(body.view()),
+        .Comprehension2 { range, filter, body, .. } => {
+            let s = size(range.view()) + size(body.view())
+            if filter is .Some(p) { s += size(p.view()) }
+            s
+        },
+        .Fold { range, init, step, .. } => size(range.view()) + size(init.view()) + size(step.view()),
+    }
+    1 + inside
+}

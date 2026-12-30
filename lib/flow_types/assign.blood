@@ -1,0 +1,188 @@
+/// May a value of one type go where another is asked for? Only when every value of the first fits.
+namespace flow_types
+
+@derive(Copy, Eq)
+pub enum IncompatKind {
+    Mismatch,
+    /// The value may be null and the target may not.
+    Nullable,
+    /// The field may be left out and the target needs it.
+    Optional,
+    /// The range, length or pattern is not within that of the target.
+    ConstraintWider,
+    /// Two names over the same type.
+    Nominal,
+    UnknownType,
+    /// Nobody can say, so it is refused.
+    Undecidable,
+    /// One variant of a union does not fit.
+    Union,
+}
+
+/// The code of the diagnostic for it.
+pub fn IncompatKind.code(k: IncompatKind) -> str {
+    match k {
+        .Mismatch | .UnknownType => "TYPE_MISMATCH",
+        .Nullable => "NULLABLE_VALUE",
+        .Optional => "OPTIONAL_VALUE",
+        .ConstraintWider | .Undecidable => "CONSTRAINT_WIDER",
+        .Nominal => "NOMINAL_MISMATCH",
+        .Union => "UNHANDLED_UNION",
+    }
+}
+
+@derive(Eq)
+pub struct Incompat {
+    pub kind: IncompatKind,
+    /// The fields down to where it does not fit.
+    pub path: Vec<str>,
+    pub detail: str,
+}
+
+/// The pairs that are being compared: a type that contains itself fits while nothing speaks against it.
+priv struct Pair { priv s: str, priv t: str }
+
+priv fn no(kind: IncompatKind, path: Vec<str>, detail: str) -> Incompat {
+    Incompat { kind, path: path.clone(), detail: detail.clone() }
+}
+
+/// Fails when a value of type `source` might not fit `target`.
+pub fn assignable(g: TypeGraph, source: TypeRef, target: TypeRef) fails { Incompat } {
+    let path: Vec<str> = []
+    let seen: Vec<Pair> = []
+    fits(g, source, target, mut path, mut seen)?
+}
+
+pub fn is_assignable(g: TypeGraph, source: TypeRef, target: TypeRef) -> bool {
+    try { assignable(g, source, target)?; true } catch { Incompat { .. } => false }
+}
+
+priv fn fits(g: TypeGraph, s: TypeRef, t: TypeRef, mut path: Vec<str>, mut seen: Vec<Pair>) fails { Incompat } {
+    if s.nullable && !t.nullable { fail no(.Nullable, path, "source may be null") }
+    if s.id == t.id { return }
+    if seen.any({ p => p.s == s.id && p.t == t.id }) { return }
+    seen.push(Pair { s: s.id.clone(), t: t.id.clone() })
+    let .Some(sd) = g.get(s.id) else { fail no(.UnknownType, path, s.id) }
+    let .Some(td) = g.get(t.id) else { fail no(.UnknownType, path, t.id) }
+    if sd.kind is .Null {
+        if t.nullable { return }
+        fail no(.Nullable, path, "value is null")
+    }
+    if td.kind is .Void { return }
+    // A name over a type fits where that type fits. Into a name only the name itself goes.
+    let named_target = td.kind is .Nominal { .. }
+    if !named_target { if sd.kind is .Nominal { base } {
+        fits(g, TypeRef { id: base.id.clone(), nullable: s.nullable }, t, mut path, mut seen)?
+        return
+    } }
+    let source_union = sd.kind is .Union { .. }
+    if !source_union { constraints_within(sd.constraints, td.constraints, path)? }
+    if named_target || sd.kind is .Nominal { .. } { fail no(.Nominal, path, "${sd.name} is not ${td.name}") }
+    kinds_fit(g, s, t, sd, td, mut path, mut seen)?
+}
+
+priv fn kinds_fit(g: TypeGraph, s: TypeRef, t: TypeRef, sd: TypeDef, td: TypeDef, mut path: Vec<str>, mut seen: Vec<Pair>) fails { Incompat } {
+    match (sd.kind, td.kind) {
+        (.Bool, .Bool) | (.Int, .Int) | (.Number, .Number) | (.String, .String) | (.Void, .Void) => {},
+        // JSON knows no difference: a whole number arrives as it is.
+        (.Int, .Number) => {},
+        (.Enum { values: sv }, .Enum { values: tv }) => for v in sv {
+            if !tv.contains(v) { fail no(.Mismatch, path, "enum value '$v' not accepted") }
+        },
+        (.Enum { .. }, .String) => {},
+        (.List { elem: a }, .List { elem: b }) => fits(g, a, b, mut path, mut seen)?,
+        (.Map { value: a }, .Map { value: b }) => fits(g, a, b, mut path, mut seen)?,
+        (.Tuple { slots: a }, .Tuple { slots: b }) => {
+            if a.len() != b.len() { fail no(.Mismatch, path, "${a.len()} slots, expected ${b.len()}") }
+            for i in 0..a.len() {
+                path.push("$i")
+                fits(g, a[i], b[i], mut path, mut seen)?
+                path.truncate(path.len() - 1)
+            }
+        },
+        (.Record { fields: sf, .. }, .Record { fields: tf, closed }) => records_fit(g, sf, tf, closed, mut path, mut seen)?,
+        (.Union { variants, .. }, _) => for v in variants {
+            let each = TypeRef { id: v.id.clone(), nullable: v.nullable || s.nullable }
+            fits(g, each, t, mut path, mut seen) catch {
+                Incompat { path: at, detail, .. } => fail no(.Union, at, "variant ${v.id} not accepted: $detail"),
+            }
+        },
+        (_, .Union { variants, .. }) => {
+            for v in variants {
+                let p = path.clone()
+                let tried: Vec<Pair> = [Pair { s: x.s.clone(), t: x.t.clone() } for x in seen]
+                let good = try { fits(g, s, v, mut p, mut tried)?; true } catch { Incompat { .. } => false }
+                if good { return }
+            }
+            fail no(.Union, path, "no union variant accepts the source")
+        },
+        _ => fail no(.Mismatch, path, "${sd.name} is not ${td.name}"),
+    }
+}
+
+priv fn field_at(fs: Vec<Field>, name: str) -> Option<u64> {
+    for i in 0..fs.len() { if fs[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn records_fit(g: TypeGraph, sf: Vec<Field>, tf: Vec<Field>, closed: bool, mut path: Vec<str>, mut seen: Vec<Pair>) fails { Incompat } {
+    for f in tf {
+        path.push(f.name.clone())
+        if field_at(sf, f.name) is .Some(i) {
+            if f.required && !sf[i].required { fail no(.Optional, path, "field is optional in source") }
+            fits(g, sf[i].ty, f.ty, mut path, mut seen)?
+        } else if f.required { fail no(.Mismatch, path, "required field missing in source") }
+        path.truncate(path.len() - 1)
+    }
+    if !closed { return }
+    for x in sf {
+        if field_at(tf, x.name) is .None { fail no(.Mismatch, path, "field '${x.name}' not accepted by closed target") }
+    }
+}
+
+priv fn lower<T: std.Ord>(s: Option<T>, t: Option<T>) -> bool {
+    let .Some(b) = t else { return true }
+    let .Some(a) = s else { return false }
+    a >= b
+}
+
+priv fn upper<T: std.Ord>(s: Option<T>, t: Option<T>) -> bool {
+    let .Some(b) = t else { return true }
+    let .Some(a) = s else { return false }
+    a <= b
+}
+
+priv fn lower_num(s: Option<f64>, t: Option<f64>) -> bool {
+    let .Some(b) = t else { return true }
+    let .Some(a) = s else { return false }
+    a >= b
+}
+
+priv fn upper_num(s: Option<f64>, t: Option<f64>) -> bool {
+    let .Some(b) = t else { return true }
+    let .Some(a) = s else { return false }
+    a <= b
+}
+
+priv fn constraints_within(s: Constraints, t: Constraints, path: Vec<str>) fails { Incompat } {
+    // `^[a-z]{1,5}$` says by itself that the text has 1 to 5 characters. The tighter bound counts.
+    let min_len = s.min_len
+    let max_len = s.max_len
+    if s.pattern is .Some(p) { if pattern_len(p) is .Some(r) {
+        min_len = .Some(if min_len is .Some(m) { std.num.max(m, r.min) } else { r.min })
+        if r.max is .Some(hi) { max_len = .Some(if max_len is .Some(m) { std.num.min(m, hi) } else { hi }) }
+    } }
+    let ok = lower(s.min_int, t.min_int) && upper(s.max_int, t.max_int)
+        && lower_num(s.min_num, t.min_num) && upper_num(s.max_num, t.max_num)
+        && lower(min_len, t.min_len) && upper(max_len, t.max_len)
+        && lower(s.min_items, t.min_items) && upper(s.max_items, t.max_items)
+    if !ok { fail no(.ConstraintWider, path, "source range not inside target range") }
+    // A text without a pattern may go into one with a pattern: no step of a flow could prove it, and the
+    // service checks the value itself. Only two patterns are compared. The same for a format.
+    if s.pattern is .Some(sp) { if t.pattern is .Some(tp) {
+        if !pattern_within(sp, tp) { fail no(.Undecidable, path, "cannot prove pattern containment") }
+    } }
+    if s.format is .Some(sf) { if t.format is .Some(tf) {
+        if sf != tf { fail no(.ConstraintWider, path, "format not guaranteed") }
+    } }
+}

@@ -1,0 +1,59 @@
+/// The colours of a text for an editor. `tokens` gives each piece its class (`tk-…`), `highlight` writes HTML with them. A text that is half written is fine, and no sign of it gets lost.
+namespace flow_lang
+
+/// A piece of the text and its class. No class: "".
+@derive(Eq)
+pub struct Token {
+    pub start: u64
+    pub end: u64
+    pub class: str
+}
+
+priv fn put(mut out: Vec<Token>, start: u64, end: u64, class: str) { if end > start { out.push(Token { start, end, class: class.clone() }) } }
+
+/// Does a character start at `i`, or the text end there?
+priv fn is_boundary(b: [u8], i: u64) -> bool { i == b.len() || (i < b.len() && (b[i] & 192) != 128) }
+
+priv fn may_stand(b: [u8], t: Token, at: u64) -> bool { t.start >= at && t.end >= t.start && is_boundary(b, t.start) && is_boundary(b, t.end) }
+
+/// The pieces with a class, in order. None covers another.
+pub fn tokens(text: str) -> Vec<Token> {
+    let x = lex(text)
+    let c = Paint { text: text.clone(), clean: x.clean.clone(), known: names_of(x, x.lines) }
+    for l in x.lines {
+        for k in l.comments { put(mut c.out, k.start, k.end, "tk-comment") }
+        if !l.blank { paint_line(mut c, l, x.blocks) }
+    }
+    for k in x.blocks { paint_block(mut c, k) }
+    // At one place the longest one first.
+    c.out.sort_by { a, b => if a.start == b.start { b.end.cmp(a.end) } else { a.start.cmp(b.start) } }
+    let out: Vec<Token> = []
+    let at: u64 = 0
+    for t in c.out {
+        if t.end == t.start || !may_stand(text, t, at) { continue }
+        at = t.end
+        out.push(t.clone())
+    }
+    out
+}
+
+/// `&`, `<` and `>` as HTML has them.
+pub fn esc(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// The text as HTML, with a `span` for each token. The tokens are in order; one that does not fit is left out. At the end of a text that is empty or ends with a line end comes a space, so that the last line of an editor has a height.
+pub fn render(text: str, tokens: Vec<Token>) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() * 2)
+    let at: u64 = 0
+    for t in tokens {
+        if !may_stand(text, t, at) { continue }
+        out.push_str(esc(text[at..t.start].clone()))
+        out.push_str("<span class=\"${t.class}\">${esc(text[t.start..t.end].clone())}</span>")
+        at = t.end
+    }
+    out.push_str(esc(text[at..].clone()))
+    if text.is_empty() || text.ends_with("\n") { out.push_str(" ") }
+    out.to_str() ?? esc(text)
+}
+
+/// The text as HTML with its colours.
+pub fn highlight(text: str) -> str { render(text, tokens(text)) }

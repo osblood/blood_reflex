@@ -1,0 +1,92 @@
+/// What some of the golden texts become.
+namespace flow_lang
+
+test "the flagship is the flow of the corpus" {
+    let d = ok(golden("flagship"))
+    let want = corpus("restart_failed_jobs")
+    assert d.name == want.name && d.title == want.title
+    assert d.description.replace("\n", " ") == want.description
+    assert d.inputs == want.inputs
+    assert d.outputs[0].description == want.outputs[0].description
+    let list = d.steps[0].clone()
+    assert list.kind == .Call
+    assert list.call == "hero_proc/jobs/job_list"
+    assert arg(list, "filter") == "{'service': in.service}"
+    assert list.description == "every job of the service"
+    let first = want.steps[0].clone()
+    first.description = list.description.clone()
+    assert list.same(first)
+    assert d.steps[1].r#type == "[Job]"
+    assert d.steps[1].expr == "list.filter(j, j.status == 'failed')"
+    let fe = d.steps[3].clone()
+    assert fe.kind == .Foreach
+    assert fe.expr == "failed" && fe.body == "restart_one"
+    assert arg(fe, "job") == "item"
+    assert fe.mode == .Some(.Collect)
+    assert fe.when == ["route.some"]
+    assert ok(golden("restart_one")).same(corpus("restart_one"))
+}
+
+test "the parts of the intro" {
+    let d = ok(golden("intro"))
+    let report = step(d, "report")
+    assert arg(report, "prompt") == "'# Failed jobs on ' + string(in.service) + '\n\n**' + string(size(failed)) + '** failed, ' + string(size(restarted)) + ' restarted.'"
+    assert arg(report, "max_tokens") == "\"2000\""
+    // A comment between the arguments tells about the step.
+    assert report.description == "string given, int expected: converted"
+    assert d.steps[1].expr == "list.filter(j, j.status == 'failed' && j.attempts < 5)"
+    assert d.inputs[1].r#default == "50" && !d.inputs[1].required
+    assert d.inputs[0].description == "which service to inspect"
+    assert d.steps[2].arms[1].expr == ""
+    assert d.steps[4].kind == .Join && d.steps[4].branch == "route"
+}
+
+test "steps that run a flow, and loops" {
+    let d = ok(golden("flow_call"))
+    let r = d.steps[0].clone()
+    assert r.kind == .Flow && r.body == "restart_one"
+    assert arg(r, "job") == "in.job"
+    assert r.timeout_ms == 120000
+    assert r.retry is .Some(p) && p.max_attempts == 1
+    assert d.steps[1].kind == .Flow && d.steps[1].args.len() == 0
+    assert d.steps[2].expr == "restarted.job.status + ' / ' + string(ping.ok)"
+    assert d.outputs[0].expr == "msg"
+    let s = ok(golden("loop")).steps[0].clone()
+    assert s.kind == .Loop && s.body == "poll_job"
+    assert arg(s, "job") == "in.start"
+    assert s.until == "item.job.status == 'succeeded'"
+    assert s.max_items == 20 && s.delay_ms == 5000
+    // The call of a function is an expression.
+    assert ok("flow t\nx = size(in.y)\nz = string(x)\n").steps[0].kind == .Transform
+}
+
+test "headers and modifiers" {
+    let d = ok(golden("header"))
+    assert d.tags == ["ops", "sync"]
+    assert d.on_failure == .Some(.Continue)
+    assert d.limits is .Some(l) && l.run_timeout_ms == 600000 && l.max_payload_bytes == 1048576 && l.cel_cost_limit == 100000
+    let m = ok(golden("modifiers"))
+    let f = m.steps[0].clone()
+    assert f.label == "Fetch \"it\""
+    assert arg(f, "opts") == "{'a': 1, 'b': true, 'c': null}"
+    assert arg(f, "id") == "in.key_in"
+    assert f.key == "'k-' + in.key_in"
+    assert f.expect == "fetch.ok && !fetch.empty"
+    assert f.guard == "in.key_in != '' || in.force"
+    assert f.retry == .Some(RetryPolicy { max_attempts: 3, delay_ms: 1000, backoff: true, max_delay_ms: 30000 })
+    assert m.dsl_version == 1
+    assert m.steps[3].r#type == "int"
+}
+
+test "every form of an input" {
+    let d = ok(golden("inputs"))
+    let f: Map<str, InputDef> = Map.new()
+    for i in d.inputs { f.insert(i.name.clone(), i.clone()) }
+    let at = { n: str => f.get_cloned(n) ?? InputDef { name: "none" } }
+    assert at("service").required && at("service").r#type == "string"
+    assert at("dry_run").name == "dry_run" && !at("dry_run").required && at("dry_run").r#type == ""
+    assert !at("limit").required && at("limit").r#default == "50"
+    assert at("token").required
+    assert at("page").required && at("page").r#default == "1"
+    assert at("dry_run").description == "optional (required = false), type inferred"
+}

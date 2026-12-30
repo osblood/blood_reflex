@@ -1,0 +1,187 @@
+/// Reads a type from the text in a flow: `string`, `int?`, `[Job]`, `{string: int}`, `{a: int, b?: 'on' | 'off'}`.
+///
+/// `{string: T}` is a map, any other `{..}` a record that may have more fields than it names.
+/// Texts with `|` between them are an enum. The types that this makes are added to the graph.
+namespace flow_types
+
+@derive(Eq)
+pub enum TypeStrError {
+    Syntax { what: str },
+    Unknown { name: str },
+    /// More types have this short name.
+    Ambiguous { name: str, candidates: Vec<str> },
+}
+
+pub fn TypeStrError.message(e: TypeStrError) -> str {
+    match e {
+        .Syntax { what } => "invalid type string: $what",
+        .Unknown { name } => "unknown type '$name'",
+        .Ambiguous { name, candidates } => "type '$name' is ambiguous: ${std.text.join(candidates, ", ")}",
+    }
+}
+
+/// The start of the ids of records and enums that a type text declares. The `#` keeps them without a name.
+pub const TYPE_STRING_OWNER: str = "type"
+
+priv struct TyParser { priv c: Vec<u32>, priv i: u64 = 0 }
+
+/// A type, or the text of a literal: `a` puts all of these in one enum.
+priv struct Alt { priv r: TypeRef, priv lit: Option<str> }
+
+priv fn wrong(what: str) -> TypeStrError { .Syntax { what: what.clone() } }
+
+pub fn parse_type(mut g: TypeGraph, s: str) -> TypeRef fails { TypeStrError } {
+    let p = TyParser { c: chars_of(s) }
+    let r = read_type(mut p, mut g)?
+    blanks(mut p)
+    if p.i != p.c.len() { fail wrong("unexpected '${text_of_chars(p.c, p.i, p.c.len())}' in '$s'") }
+    r
+}
+
+/// The open record that a type text declares, with its fields in the order they were written.
+pub fn declared_record(mut g: TypeGraph, fields: Vec<Field>) -> TypeRef {
+    let body: Vec<str> = ["${field_name(f.name)}${if f.required { "" } else { "?" }}: ${ref_key(f.ty)}" for f in fields]
+    intern(mut g, "$TYPE_STRING_OWNER#{${std.text.join(body, ", ")}}", .Record { fields: fields.clone(), closed: false })
+}
+
+/// The enum that a type text declares.
+pub fn declared_enum(mut g: TypeGraph, values: Vec<str>) -> TypeRef {
+    let body: Vec<str> = [literal(v) for v in values]
+    intern(mut g, "$TYPE_STRING_OWNER#${std.text.join(body, " | ")}", .Enum { values: values.clone() })
+}
+
+priv fn blanks(mut p: TyParser) {
+    while p.i < p.c.len() && std.text.is_whitespace(std.text.Char(p.c[p.i])) { p.i += 1 }
+}
+
+priv fn peek(mut p: TyParser) -> u32 {
+    blanks(mut p)
+    at(p.c, p.i)
+}
+
+priv fn eat(mut p: TyParser, c: u32) -> bool {
+    if peek(mut p) != c { return false }
+    p.i += 1
+    true
+}
+
+priv fn read_type(mut p: TyParser, mut g: TypeGraph) -> TypeRef fails { TypeStrError } {
+    let first = read_alt(mut p, mut g)?
+    let nullable = first.r.nullable
+    let values: Vec<str> = []
+    if peek(mut p) != '|' && first.lit is .None { return first.r.clone() }
+    add_literal(first, mut values)?
+    while eat(mut p, '|') {
+        let more = read_alt(mut p, mut g)?
+        if more.r.nullable { nullable = true }
+        add_literal(more, mut values)?
+    }
+    let r = declared_enum(mut g, values)
+    r.nullable = nullable
+    r
+}
+
+priv fn add_literal(a: Alt, mut values: Vec<str>) fails { TypeStrError } {
+    let .Some(v) = a.lit else { fail wrong("'|' joins string literals only, as in 'a' | 'b'") }
+    if !values.contains(v) { values.push(v.clone()) }
+}
+
+priv fn is_quote(c: u32) -> bool { c == '\'' || c == '"' }
+
+priv fn read_alt(mut p: TyParser, mut g: TypeGraph) -> Alt fails { TypeStrError } {
+    let a = Alt { r: TypeRef.void(), lit: .None }
+    if is_quote(peek(mut p)) { a.lit = .Some(read_literal(mut p)?) } else { a.r = read_prim(mut p, mut g)? }
+    if eat(mut p, '?') { a.r.nullable = true }
+    a
+}
+
+priv fn read_literal(mut p: TyParser) -> str fails { TypeStrError } {
+    let quote = peek(mut p)
+    p.i += 1
+    let start = p.i
+    while p.i < p.c.len() && p.c[p.i] != quote { p.i += 1 }
+    if p.i == p.c.len() { fail wrong("missing closing ${std.text.from_scalar(quote)}") }
+    let v = text_of_chars(p.c, start, p.i)
+    p.i += 1
+    v
+}
+
+priv fn read_prim(mut p: TyParser, mut g: TypeGraph) -> TypeRef fails { TypeStrError } {
+    if eat(mut p, '[') {
+        let e = read_type(mut p, mut g)?
+        if !eat(mut p, ']') { fail wrong("missing ']'") }
+        return g.list_of(e)
+    }
+    if eat(mut p, '(') {
+        let r = read_type(mut p, mut g)?
+        if !eat(mut p, ')') { fail wrong("missing ')'") }
+        return r
+    }
+    if eat(mut p, '{') { return read_braces(mut p, mut g)? }
+    let n = read_name(mut p)
+    if n.len() == 0 { fail wrong("expected a type name") }
+    resolve_name(g, n)?
+}
+
+priv fn read_braces(mut p: TyParser, mut g: TypeGraph) -> TypeRef fails { TypeStrError } {
+    let start = p.i
+    let k = read_name(mut p)
+    if (k == "string" || k == "str") && eat(mut p, ':') {
+        let v = read_type(mut p, mut g)?
+        if !eat(mut p, '}') { fail wrong("missing '}' in map type") }
+        return g.map_of(v)
+    }
+    p.i = start
+    let fields: Vec<Field> = []
+    while !eat(mut p, '}') {
+        let name = if is_quote(peek(mut p)) { read_literal(mut p)? } else { read_word(mut p) }
+        if name.len() == 0 { fail wrong("expected a field name in record type ({name: type, …})") }
+        let required = !eat(mut p, '?')
+        if !eat(mut p, ':') { fail wrong("missing ':' after field '$name' in record type") }
+        let ty = read_type(mut p, mut g)?
+        if fields.any({ f => f.name == name }) { fail wrong("field '$name' is given twice in record type") }
+        fields.push(Field.new(name, ty, required))
+        if eat(mut p, ',') { continue }
+        if eat(mut p, '}') { break }
+        fail wrong("expected ',' or '}' in record type")
+    }
+    declared_record(mut g, fields)
+}
+
+priv fn read_word(mut p: TyParser) -> str {
+    blanks(mut p)
+    let start = p.i
+    while p.i < p.c.len() && name_char(p.c[p.i]) { p.i += 1 }
+    text_of_chars(p.c, start, p.i)
+}
+
+priv fn read_name(mut p: TyParser) -> str {
+    blanks(mut p)
+    let start = p.i
+    while p.i < p.c.len() {
+        let c = p.c[p.i]
+        if !name_char(c) && c != '/' && c != '#' && c != '.' { break }
+        p.i += 1
+    }
+    text_of_chars(p.c, start, p.i)
+}
+
+/// A name alone: a builtin or another word for it, a whole id, or a short name that only one type has.
+pub fn resolve_name(g: TypeGraph, n: str) -> TypeRef fails { TypeStrError } {
+    match n {
+        "str" | "string" => return TypeRef.string(),
+        "int" | "i64" => return TypeRef.int(),
+        "number" | "float" | "double" | "f64" | "f32" => return TypeRef.number(),
+        "bool" | "boolean" => return TypeRef.bool(),
+        "void" | "u32" | "i32" | "u64" | "u16" | "u8" | "i16" | "i8" | "timestamp" | "duration" => return TypeRef.of(n),
+        _ => {},
+    }
+    if n.contains("/") {
+        if g.contains(n) { return TypeRef.of(n) }
+        fail .Unknown { name: n.clone() }
+    }
+    let c = g.resolve_short(n)
+    if c.len() == 0 { fail .Unknown { name: n.clone() } }
+    if c.len() > 1 { fail .Ambiguous { name: n.clone(), candidates: c } }
+    TypeRef.of(c[0])
+}

@@ -1,0 +1,211 @@
+/// Methods of texts, lists and records. The checker has seen the types of the arguments.
+namespace cel
+
+/// Is it a method of this file, for this value?
+priv fn has_method(func: str, v: std.json.Value, args: u64) -> bool {
+    match v {
+        .Str { .. } => match func {
+            "charAt" | "indexOf" | "lastIndexOf" | "replace" | "substring" | "format" | "reverse" | "count" | "slice" => true,
+            _ => false,
+        },
+        .List { .. } => match func {
+            "indexOf" => args == 1,
+            "reverse" | "count" | "slice" | "flatten" | "distinct" | "sort" => true,
+            _ => false,
+        },
+        .Object { .. } => func == "merge",
+        _ => false,
+    }
+}
+
+priv fn run_method(func: str, v: std.json.Value, a: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    match v {
+        .Str { value } => text_method(func, value, a)?,
+        .List { items } => list_method(func, items, a)?,
+        .Object { keys, values } => {
+            if a.len() != 1 { fail wrong("merge() takes one record") }
+            let out: Map<str, std.json.Value> = Map.new()
+            for i in 0..keys.len() { out.insert(keys.get(i).clone(), values.get(i).clone()) }
+            if a[0] is .Object { keys: more, values: new } {
+                for i in 0..more.len() { out.insert(more.get(i).clone(), new.get(i).clone()) }
+            } else { fail wrong("merge() takes one record") }
+            v_object(out)
+        },
+        _ => fail wrong("$func() does not apply to ${kind_of(v)}"),
+    }
+}
+
+/// From where to where, cut to the length: the first ten of a shorter list are all of it.
+priv fn cut(start: i64, end: i64, len: u64, what: str) -> (u64, u64) fails { Wrong } {
+    if start < 0 || end < start { fail wrong("$what($start, $end) is out of range for size $len") }
+    (std.num.min(start.to_u64(), len), std.num.min(end.to_u64(), len))
+}
+
+/// The first place at or after `from` where `sub` is in `cs`, or -1.
+priv fn chars_find(cs: Vec<u32>, sub: Vec<u32>, from: u64) -> i64 {
+    let i = from
+    while i + sub.len() <= cs.len() {
+        if chars_match(cs, sub, i) { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+priv fn chars_match(cs: Vec<u32>, sub: Vec<u32>, at: u64) -> bool {
+    for k in 0..sub.len() { if cs[at + k] != sub[k] { return false } }
+    true
+}
+
+priv fn text_method(func: str, s: str, a: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    match func {
+        "charAt" => {
+            let i = int_arg(a[0])?
+            let cs = flow_types.chars_of(s)
+            if i < 0 || i.to_u64() > cs.len() { fail wrong("charAt($i) is out of range for size ${cs.len()}") }
+            let at = i.to_u64()
+            v_text(if at == cs.len() { "" } else { std.text.from_scalar(cs[at]) })
+        },
+        "indexOf" => {
+            let sub = flow_types.chars_of(text_arg(a[0])?)
+            let cs = flow_types.chars_of(s)
+            let from: i64 = if a.len() > 1 { int_arg(a[1])? } else { 0 }
+            if from < 0 || from.to_u64() > cs.len() { fail wrong("indexOf start $from is out of range") }
+            v_int(chars_find(cs, sub, from.to_u64()))
+        },
+        "lastIndexOf" => {
+            let sub = flow_types.chars_of(text_arg(a[0])?)
+            let cs = flow_types.chars_of(s)
+            if sub.len() > cs.len() { return v_int(-1) }
+            let i = cs.len() - sub.len() + 1
+            while i > 0 {
+                i -= 1
+                if chars_match(cs, sub, i) { return v_int(i.to_i64()) }
+            }
+            v_int(-1)
+        },
+        "replace" => {
+            let from = text_arg(a[0])?
+            let to = text_arg(a[1])?
+            let n: i64 = if a.len() > 2 { int_arg(a[2])? } else { -1 }
+            v_text(replace_some(s, from, to, if n < 0 { std.u64.MAX } else { n.to_u64() }))
+        },
+        "substring" | "slice" => {
+            let cs = flow_types.chars_of(s)
+            let start = int_arg(a[0])?
+            let end = if a.len() > 1 { int_arg(a[1])? } else { cs.len().to_i64() }
+            let (i, j) = cut(start, end, cs.len(), func)?
+            v_text(flow_types.text_of_chars(cs, i, j))
+        },
+        "format" => {
+            if a[0] is .List { items } { return v_text(format_with(s, items)?) }
+            fail wrong("format() takes a list, got ${kind_of(a[0])}")
+        },
+        "reverse" => {
+            let cs = flow_types.chars_of(s)
+            cs.reverse()
+            v_text(flow_types.text_of_chars(cs, 0, cs.len()))
+        },
+        "count" => {
+            let sub = text_arg(a[0])?
+            if sub.len() == 0 { return v_int(std.text.char_count(s).to_i64() + 1) }
+            v_int(std.text.count(s, sub).to_i64())
+        },
+        _ => fail wrong("$func() does not apply to string"),
+    }
+}
+
+priv fn list_method(func: str, xs: buf<std.json.Value>, a: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    let out: Vec<std.json.Value> = []
+    match func {
+        "indexOf" => {
+            for i in 0..xs.len() { if equal(xs.get(i), a[0]) { return v_int(i.to_i64()) } }
+            return v_int(-1)
+        },
+        "count" => {
+            let n: i64 = 0
+            for i in 0..xs.len() { if equal(xs.get(i), a[0]) { n += 1 } }
+            return v_int(n)
+        },
+        "reverse" => for i in 0..xs.len() { out.push(xs.get(xs.len() - 1 - i).clone()) },
+        "slice" => {
+            let (from, to) = cut(int_arg(a[0])?, int_arg(a[1])?, xs.len(), "slice")?
+            for i in from..to { out.push(xs.get(i).clone()) }
+        },
+        "flatten" => for i in 0..xs.len() {
+            if xs.get(i) is .List { items } { for k in 0..items.len() { out.push(items.get(k).clone()) } }
+            else { fail wrong("flatten() found ${kind_of(xs.get(i))}") }
+        },
+        "distinct" => for i in 0..xs.len() {
+            if !out.any({ y => equal(xs.get(i), y) }) { out.push(xs.get(i).clone()) }
+        },
+        "sort" => {
+            let keys: Vec<std.json.Value> = []
+            for i in 0..xs.len() { keys.push(xs.get(i).clone()) }
+            for i in sorted_places(keys)? { out.push(xs.get(i).clone()) }
+        },
+        _ => fail wrong("$func() does not apply to list"),
+    }
+    v_list(out)
+}
+
+/// The places of the keys from the smallest to the largest. Equal ones stay as they stood.
+priv fn sorted_places(keys: Vec<std.json.Value>) -> Vec<u64> fails { Wrong } {
+    for i in 1..keys.len() {
+        if order_of(keys[0], keys[i]) is .None { fail wrong("cannot order ${kind_of(keys[0])} and ${kind_of(keys[i])}") }
+    }
+    let places: Vec<u64> = [i for i in 0..keys.len()]
+    places.sort_by { a, b => order_of(keys[a], keys[b]) ?? Ordering.Equal }
+    places
+}
+
+/// The level of a line of a log: `warn`, `error`, `info`, `debug`, `trace` or nothing.
+///
+/// It is read where a level stands and never in the message. Colours are dropped, words with a digit
+/// (a time, a date, a thread) are skipped, and the first other word is the level or there is none.
+pub fn log_level(line: str) -> str {
+    let plain = ""
+    let cs = flow_types.chars_of(line)
+    let i: u64 = 0
+    while i < cs.len() {
+        if cs[i] != 0x1b { plain.push_scalar(cs[i]); i += 1; continue }
+        i += 1
+        if i < cs.len() && cs[i] == '[' {
+            i += 1
+            while i < cs.len() && !((cs[i] >= 'a' && cs[i] <= 'z') || (cs[i] >= 'A' && cs[i] <= 'Z')) { i += 1 }
+            i += 1
+        }
+    }
+    let words = std.text.split_whitespace(plain)
+    for k in 0..std.num.min(words.len(), 4) {
+        let w = without_edges(words[k], "[]()<>{}:|,;-")
+        if w.starts_with("level=") { w = w[6..].clone() } else if w.starts_with("lvl=") { w = w[4..].clone() }
+        let low = std.text.ascii_lower_str(without_edges(w, "\""))
+        if low == "" { continue }
+        match low {
+            "warn" | "warning" | "wrn" => return "warn",
+            "error" | "err" | "fatal" | "crit" | "critical" | "panic" => return "error",
+            "info" | "inf" | "notice" => return "info",
+            "debug" | "dbg" => return "debug",
+            "trace" | "trc" => return "trace",
+            _ => {},
+        }
+        let dated = false
+        for b in 0..low.len() { if digit(low.byte(b)) { dated = true } }
+        if !dated { return "" }
+    }
+    ""
+}
+
+/// Without the characters of `cut` at both ends.
+priv fn without_edges(s: str, cut: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && has_byte(cut, s.byte(from)) { from += 1 }
+    while to > from && has_byte(cut, s.byte(to - 1)) { to -= 1 }
+    s[from..to].clone()
+}
+
+priv fn has_byte(s: str, c: u8) -> bool {
+    for i in 0..s.len() { if s.byte(i) == c { return true } }
+    false
+}

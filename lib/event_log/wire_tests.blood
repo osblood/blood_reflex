@@ -1,0 +1,134 @@
+/// Tests of what comes in on the ingest socket.
+namespace event_log
+
+priv fn body_of(frame: Vec<u8>) -> Vec<u8> { frame[5..].to_vec() }
+
+priv fn full_line() -> Sent {
+    let dict: Map<str, str> = Map.new()
+    dict.insert("k", "v")
+    Sent { ctx: 9, entry: LogEntryIn { src: "a.b", level: .Critical, message: "é long", at: .Some(rpcbin.Time { secs: -5 }), tags: .Some(["x:1", ""]), dict_name: .Some("d"), dict: .Some(dict) } }
+}
+
+test "the bytes of a frame" {
+    // Written by hand from the rules in ingest_wire.rs.
+    let s = Sent { ctx: 1, entry: LogEntryIn { src: "a", level: .Error, message: "hi" } }
+    assert logs_frame([s]) == [0, 0, 0, 33, 2, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 97, 0, 0, 0, 2, 104, 105, 0, 0, 0, 0, 0, 0]
+    assert ack_frame(258) == [0, 0, 0, 9, 9, 0, 0, 0, 0, 0, 0, 1, 2]
+    assert flush_frame() == [0, 0, 0, 1, 8]
+}
+
+test "each frame is read as it was written" {
+    let lines: Vec<Sent> = [full_line(), Sent { ctx: 0, entry: LogEntryIn { src: "a", level: .Debug } }]
+    let back = read_logs(body_of(logs_frame(lines)))?
+    assert [x.ctx for x in back] == [9, 0]
+    assert [std.json.encode(x.entry) for x in back] == [std.json.encode(x.entry) for x in lines]
+    let one: Vec<LogEntry> = [LogEntry { seq: 77, at: rpcbin.Time { secs: 1798632000 }, src: "a", level: .Notice, ctx: 2, tags: ["t"], message: "m", dict_name: "d", dict: full_line().entry.dict ?? Map.new(), actor: "me", node: "n" }]
+    assert std.json.encode(read_batch(body_of(batch_frame(one)))?) == std.json.encode(one)
+    let ev = EventRaise { kind: .Recovery, src: "a", title: "t", severity: .Some(.P4Low), message: .Some("m"), tags: .Some(["t"]), fingerprint: .Some("f"), node: .Some("n"), at: .Some(rpcbin.Time { secs: 3 }) }
+    let (ctx, got) = read_event(body_of(event_frame(4, ev)))?
+    assert ctx == 4 && std.json.encode(got) == std.json.encode(ev)
+    let p = WatchdogPingArgs { name: "w", detail: full_line().entry.dict }
+    assert std.json.encode(read_ping(body_of(ping_frame(p)))?) == std.json.encode(p)
+    let s = Sub { stream: SUB_LOGS, level_min: .None, after: 1 << 40, src: "a", tags: ["x"] }
+    assert read_sub(body_of(sub_frame(s)))? == s
+    let h = Hello { name: "hero_db", ctx: 3, pid: 12 }
+    assert read_hello(body_of(hello_frame(h)))? == h
+    assert read_number(body_of(lagged_frame(5)))? == 5
+}
+
+test "a frame that ends too early or says something unknown" {
+    let whole = body_of(logs_frame([full_line()]))
+    for n in 0..whole.len() {
+        let bad = try { let _ = read_logs(whole[0..n].to_vec())?; "" } catch { BadFrame { what } => what }
+        assert bad == "truncated frame"
+    }
+    whole[4] = 6
+    let bad = try { let _ = read_logs(whole)?; "" } catch { BadFrame { what } => what }
+    assert bad == "invalid LogLevel byte 6"
+    let bad = try { let _ = read_logs([0, 1, 134, 161])?; "" } catch { BadFrame { what } => what }
+    assert bad == "batch count 100001 exceeds limit"
+}
+
+priv fn read(s: str) -> str { if read_text_line(s) is .Some(e) { "${store.word(e.level)}|${e.src}|${e.message}" } else { "-" } }
+
+test "lines of text" {
+    assert read("WARN hero_db.kvs disk is slow\r\n") == "warning|hero_db.kvs|disk is slow"
+    assert read("  err a") == "error|a|"
+    assert read("Crt a   b  c") == "critical|a|b  c"
+    assert read("ntc a b\n\n") == "notice|a|b"
+    for bad in ["", "\n", "HELLO a b", "INFO", "INFO ", "INFO  a b"] { assert read(bad) == "-" }
+}
+
+priv fn told(h: Heard) -> str {
+    match h {
+        .Lines { sent, actor, node } => {
+            let all = [("${s.ctx}:${s.entry.src}:${s.entry.message}") for s in sent]
+            "lines ${std.text.join(all, ",")} by $actor $node"
+        }
+        .Event { ctx, event, actor } => "event $ctx ${event.title} by $actor",
+        .Ping { ping, actor } => "ping ${ping.name} by $actor",
+        .Bad { what } => "bad $what",
+        .Flush => "flush",
+        .Follow { sub } => "follow ${sub.src} ${sub.after}",
+        .Bye { answer } => "bye ${answer.len()}",
+        .More => "more",
+    }
+}
+
+/// All that is heard when the bytes come `size` at a time and the other side then closes.
+priv fn all_told(bytes: Vec<u8>, size: u64) -> Vec<str> {
+    let t = Talk.with(.Some(1000))
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + size, bytes.len())
+        t.hear(bytes[at..end].to_vec())
+        at = end
+        loop {
+            let h = told(t.next())
+            if h == "more" { break }
+            out.push(h.clone())
+            if h.starts_with("bye") { return out }
+        }
+    }
+    loop {
+        let h = told(t.last())
+        if h.starts_with("bye") { return out }
+        out.push(h)
+    }
+}
+
+test "a connection of text" {
+    let text = std.bytes.of_str("INFO a hello\n\nWARN b.c x\nnonsense here\nDEBUG d last")
+    let want = ["lines 0:a:hello by uid:1000/text ", "bad text:", "lines 0:b.c:x by uid:1000/text ", "bad text:nonsense here", "lines 0:d:last by uid:1000/text "]
+    assert all_told(text, 1000) == want
+    assert all_told(text, 1) == want
+}
+
+test "a connection of json" {
+    let text = std.bytes.of_str("{\"src\":\"a\",\"level\":\"info\",\"message\":\"m\",\"more\":1}\n\n{\"src\":\"b\",\"level\":\"error\",\"message\":\"n\",\"ctx\":4,\"actor\":\"me\",\"node\":\"x\",\"tags\":null}\n{\"src\":\"b\",\"level\":\"loud\",\"message\":\"n\"}\n{\"src\":\"b\",\"level\":\"info\"}\n")
+    assert all_told(text, 7) == ["lines 0:a:m by uid:1000/json ", "lines 4:b:n by me x", "bad json", "bad json"]
+}
+
+test "a connection of frames" {
+    let all: Vec<u8> = [PROTO_VERSION]
+    all.append_copy(logs_frame([full_line()]))
+    all.append_copy(hello_frame(Hello { name: "hero_db", ctx: 3, pid: 12 }))
+    all.append_copy(logs_frame([full_line(), Sent { ctx: 0, entry: LogEntryIn { src: "z", level: .Info } }]))
+    all.append_copy(event_frame(0, EventRaise { kind: .Error, src: "a", title: "t" }))
+    all.append_copy(ping_frame(WatchdogPingArgs { name: "w" }))
+    all.append_copy([0, 0, 0, 2, 3, 9])
+    all.append_copy([0, 0, 0, 1, 77])
+    all.append_copy(flush_frame())
+    all.append_copy(sub_frame(Sub { stream: SUB_LOGS, level_min: .None, after: 4, src: "a", tags: [] }))
+    let want = ["lines 9:a.b:é long by uid:1000/raw ", "lines 9:a.b:é long,3:z: by uid:1000/hero_db ", "event 3 t by uid:1000/hero_db", "ping w by uid:1000/hero_db", "bad event", "bad kind:77", "flush", "follow a 4"]
+    assert all_told(all, 100000) == want
+    assert all_told(all, 1) == want
+}
+
+test "who does not speak one of the forms is turned away" {
+    assert all_told(std.bytes.of_str("GET /heroservice.json HTTP/1.1\r\n\r\n"), 1000) == ["bye ${NOT_FOUND.len()}"]
+    assert all_told([2, 3, 4], 10) == ["bye 0"]
+    assert all_told([1, 0, 0, 0, 0], 10) == ["bye 0"]
+    assert all_told([1, 0, 64, 0, 1, 2], 10) == ["bye 0"]
+}

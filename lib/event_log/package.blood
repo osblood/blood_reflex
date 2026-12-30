@@ -1,5 +1,10 @@
 /// The log of a Hero: lines and events kept in files, asked and cleaned.
 Package {
     name: "event_log"
-    deps: []
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } },
+        Dep { name: "store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+    ]
 }

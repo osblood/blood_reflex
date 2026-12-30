@@ -1,0 +1,141 @@
+/// Does a JSON value fit a type? Used for the inputs of a run and for every answer of a service.
+namespace flow_types
+
+@derive(Eq)
+pub struct Violation {
+    /// The place in the value: `/items/3/pid`.
+    pub path: str,
+    pub message: str,
+    /// The value has the right shape, and only a length, a pattern or a count is wrong.
+    pub constraint: bool,
+}
+
+pub fn Violation.text(v: Violation) -> str { "${if v.path.len() == 0 { "/" } else { v.path }}: ${v.message}" }
+
+/// Nothing but limits is broken: who reads the fields gets what the type says.
+pub fn only_constraints(vs: Vec<Violation>) -> bool { vs.len() > 0 && vs.all { v => v.constraint } }
+
+/// All that does not fit, up to 50. An empty list: it fits.
+pub fn validate_value(g: TypeGraph, v: std.json.Value, t: TypeRef) -> Vec<Violation> {
+    let out: Vec<Violation> = []
+    look(g, v, t, "", mut out, 0)
+    out
+}
+
+priv fn report(mut out: Vec<Violation>, path: str, message: str, constraint: bool) {
+    if out.len() < 50 { out.push(Violation { path: path.clone(), message: message.clone(), constraint }) }
+}
+
+priv fn wrong_type(mut out: Vec<Violation>, path: str, wanted: str, v: std.json.Value) {
+    report(mut out, path, "expected $wanted, got ${json_kind(v)}", false)
+}
+
+/// The word for what a JSON value is.
+pub fn json_kind(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "bool",
+        .Number { .. } => if int_of_json(v) is .Some(_) || uint_of_json(v) is .Some(_) { "int" } else { "number" },
+        .Str { .. } => "string",
+        .List { .. } => "list",
+        .Object { .. } => "object",
+    }
+}
+
+priv fn look(g: TypeGraph, v: std.json.Value, t: TypeRef, path: str, mut out: Vec<Violation>, depth: u32) {
+    if depth > 64 {
+        report(mut out, path, "value nested too deeply", false)
+        return
+    }
+    let found = g.get(t.id)
+    if v is .Null {
+        // A method without an answer gives null.
+        let empty = if found is .Some(d) { d.kind is .Void || d.kind is .Null } else { false }
+        if !t.nullable && !empty { report(mut out, path, "null is not allowed", false) }
+        return
+    }
+    let .Some(d) = found else {
+        report(mut out, path, "unknown type ${t.id}", false)
+        return
+    }
+    match d.kind {
+        .Bool => if v.as_bool() is .None { wrong_type(mut out, path, "bool", v) },
+        .Int => if int_of_json(v) is .Some(i) { ints(i, d.constraints, path, mut out) } else { wrong_type(mut out, path, "int", v) },
+        .Number => if double_of_json(v) is .Some(f) {
+            let low = if d.constraints.min_num is .Some(m) { f < m } else { false }
+            let high = if d.constraints.max_num is .Some(m) { f > m } else { false }
+            if low || high { report(mut out, path, "${show_f64(f)} out of range", false) }
+        } else { wrong_type(mut out, path, "number", v) },
+        .String => if v.as_str_view() is .Some(s) { texts(s, d.constraints, path, mut out) } else { wrong_type(mut out, path, "string", v) },
+        .Void => {},
+        .Null => report(mut out, path, "expected null", false),
+        .Enum { values } => if v.as_str_view() is .Some(s) {
+            if !values.any({ x => x == s }) { report(mut out, path, "'$s' is not one of ${std.text.join(values, "|")}", false) }
+        } else { wrong_type(mut out, path, "enum string", v) },
+        .Record { fields, closed } => look_record(g, v, fields, closed, path, mut out, depth),
+        .List { elem } => if v is .List { items } {
+            let n = items.len()
+            let low = if d.constraints.min_items is .Some(m) { n < m.to_u64() } else { false }
+            let high = if d.constraints.max_items is .Some(m) { n > m.to_u64() } else { false }
+            if low || high { report(mut out, path, "$n items out of range", true) }
+            for i in 0..items.len() { look(g, items.get(i), elem, "$path/$i", mut out, depth + 1) }
+        } else { wrong_type(mut out, path, "list", v) },
+        .Tuple { slots } => if v is .List { items } {
+            if items.len() != slots.len() { report(mut out, path, "${items.len()} items, expected ${slots.len()}", true) }
+            else { for i in 0..slots.len() { look(g, items.get(i), slots[i], "$path/$i", mut out, depth + 1) } }
+        } else { wrong_type(mut out, path, "list", v) },
+        .Map { value } => if v is .Object { keys, values } {
+            for i in key_order(v) { look(g, values.get(i), value, "$path/${keys.get(i)}", mut out, depth + 1) }
+        } else { wrong_type(mut out, path, "object", v) },
+        .Union { variants, discriminator } => {
+            for each in variants {
+                let tried: Vec<Violation> = []
+                look(g, v, each, path, mut tried, depth + 1)
+                if tried.len() == 0 { return }
+            }
+            let why = "value matches no union variant"
+            if discriminator is .Some(tag) {
+                if v.get_view(tag) is .Some(x) { if x.as_str_view() is .Some(s) { why = "no variant for $tag = '$s'" } }
+            }
+            report(mut out, path, why, false)
+        },
+        .Nominal { base } => {
+            let before = out.len()
+            look(g, v, base, path, mut out, depth + 1)
+            if out.len() == before {
+                if v.as_str_view() is .Some(s) { texts(s, d.constraints, path, mut out) }
+                else if int_of_json(v) is .Some(i) { ints(i, d.constraints, path, mut out) }
+            }
+        },
+    }
+}
+
+priv fn look_record(g: TypeGraph, v: std.json.Value, fields: Vec<Field>, closed: bool, path: str, mut out: Vec<Violation>, depth: u32) {
+    if v is .Object { keys, .. } {
+        for f in fields {
+            if v.get_view(f.name) is .Some(x) { look(g, x, f.ty, "$path/${f.name}", mut out, depth + 1) }
+            else if f.required { report(mut out, "$path/${f.name}", "required field missing", false) }
+        }
+        if !closed { return }
+        for i in key_order(v) {
+            let k = keys.get(i)
+            if field_at(fields, k) is .None { report(mut out, "$path/$k", "field not allowed", false) }
+        }
+    } else { wrong_type(mut out, path, "object", v) }
+}
+
+priv fn ints(i: i64, c: Constraints, path: str, mut out: Vec<Violation>) {
+    let low = if c.min_int is .Some(m) { i < m } else { false }
+    let high = if c.max_int is .Some(m) { i > m } else { false }
+    if low || high { report(mut out, path, "$i out of range ${int_end(c.min_int)}..${int_end(c.max_int)}", false) }
+}
+
+priv fn texts(s: str, c: Constraints, path: str, mut out: Vec<Violation>) {
+    let n = std.text.char_count(s)
+    let low = if c.min_len is .Some(m) { n < m.to_u64() } else { false }
+    let high = if c.max_len is .Some(m) { n > m.to_u64() } else { false }
+    if low || high { report(mut out, path, "length $n out of range", true) }
+    let .Some(p) = c.pattern else { return }
+    let fits = text_matches(p, s) catch { BadPattern { .. } => { report(mut out, path, "pattern /$p/ cannot be evaluated", false); return } }
+    if !fits { report(mut out, path, "'$s' does not match /$p/", true) }
+}

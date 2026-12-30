@@ -1,0 +1,27 @@
+/// Writes one expression: as short as it can be, when that reads back as what is kept. Else as it is kept.
+namespace flow_lang
+
+/// A long text as a `"""` block, when that is exact.
+priv fn show_block(p: Known, stored: str, owner: u64, bare: bool) -> Option<str> {
+    let .Some(t) = read_chain(stored) else { return .None }
+    let shown: Vec<Piece> = []
+    for x in t.pieces {
+        match x {
+            .Words(l) => shown.push(.Words(l.clone())),
+            .Sum(e) => shown.push(.Sum(sugar_out(if bare { bare_out(e, p.steps) } else { e.clone() }))),
+        }
+    }
+    let text = text_of(shown)
+    // A line that would end the block.
+    for l in text.split("\n") { if stands(l, after_space(l, 0, l.len()), "\"\"\"") { return .None } }
+    let back = store_block(t.tag, text, if bare { .Some(p.steps.clone()) } else { .None })
+    if back is .Ok(s) && s == stored { .Some(render_block(t.tag, text, owner + 4)) } else { .None }
+}
+
+/// `owner`: the indent of the line it stands on. `bare`: an input is written without its `in.`.
+priv fn show_expr(p: Known, stored: str, owner: u64, bare: bool) -> str {
+    if show_block(p, stored, owner, bare) is .Some(s) { return s.clone() }
+    let short = layout(sugar_out(if bare { bare_out(stored, p.steps) } else { stored.clone() }), owner)
+    let back = store_plain(short, owner, if bare { .Some(p.steps.clone()) } else { .None })
+    if back is .Ok(s) && s == stored { short } else { layout(stored, owner) }
+}

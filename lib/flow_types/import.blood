@@ -1,0 +1,382 @@
+/// JSON Schema to types: only the part that is written down here.
+///
+/// Known: `type` (also a list of types), `nullable`, `enum` and `const` of texts, `properties`, `required`,
+/// `additionalProperties`, `items`, `oneOf`, `anyOf`, `allOf` whose members agree, a local `$ref`, bounds,
+/// `pattern`, `format`, `x-nominal`, and `prefixItems` of a fixed length. All else is refused with its
+/// place: a type is never made wider than its schema.
+namespace flow_types
+
+/// A part of a schema that is not known here.
+@derive(Eq)
+pub struct Unsupported { pub pointer: str, pub feature: str }
+
+pub fn Unsupported.message(e: Unsupported) -> str { "${e.feature} at ${e.pointer}" }
+
+priv const REJECTED: [str; 12] = [
+    "not", "if", "then", "else", "patternProperties", "dependencies", "dependentRequired",
+    "dependentSchemas", "unevaluatedProperties", "unevaluatedItems", "propertyNames", "contains",
+]
+
+/// Reads the schemas of one document. A named type gets the id `<prefix>/<Name>`, with the prefix
+/// `<service>/<domain>`.
+pub struct Importer {
+    priv prefix: str,
+    priv components: std.json.Value,
+    priv in_progress: Set<str>,
+    /// The named types that were read or found again.
+    pub touched: Set<str>,
+}
+
+/// `components` is `components.schemas` of the document, or `definitions`, or null.
+pub fn Importer.new(prefix: str, components: std.json.Value) -> Importer {
+    Importer { prefix: prefix.clone(), components: canonical(components), in_progress: Set.new(), touched: Set.new() }
+}
+
+/// Reads one schema into `g`. `owner` is the start of the ids of types that have no name.
+pub fn Importer.import(mut im: Importer, mut g: TypeGraph, owner: str, schema: std.json.Value) -> TypeRef fails { Unsupported } {
+    read_schema(mut im, mut g, owner, canonical(schema), "")?
+}
+
+/// Reads one schema with the types that it brings along in `components.schemas`, `definitions` or `$defs`.
+pub fn import_schema(mut g: TypeGraph, owner: str, schema: std.json.Value) -> TypeRef fails { Unsupported } {
+    let hash = owner.find("#") catch { NotFound { .. } => owner.len() }
+    let slash = std.text.rfind(owner[..hash], "/") catch { NotFound { .. } => 0 }
+    let im = Importer.new(owner[..slash].clone(), own_components(schema))
+    im.import(mut g, owner, schema)?
+}
+
+priv fn own_components(s: std.json.Value) -> std.json.Value {
+    if s.get_view("components") is .Some(c) { if c.get_view("schemas") is .Some(x) { return x.to_owned() } }
+    if s.get_view("definitions") is .Some(x) { return x.to_owned() }
+    if s.get_view("$$defs") is .Some(x) { return x.to_owned() }
+    .Null
+}
+
+priv fn unsupported(ptr: str, feature: str) -> Unsupported {
+    Unsupported { pointer: if ptr.len() == 0 { "/" } else { ptr.clone() }, feature: feature.clone() }
+}
+
+priv fn or_nullable(move r: TypeRef, nullable: bool) -> TypeRef {
+    if nullable { r.nullable = true }
+    r
+}
+
+/// The member as text, when it is one.
+priv fn str_of(o: std.json.Value, key: str) -> Option<str> {
+    if o.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+priv fn description_of(s: std.json.Value) -> str { str_of(s, "description") ?? "" }
+
+priv fn is_list(v: std.json.Value) -> bool { v is .List { .. } }
+priv fn is_object(v: std.json.Value) -> bool { v is .Object { .. } }
+
+/// The member as a list, when it is one.
+priv fn items_of(o: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    if o.get_view(key) is .Some(x) { if x is .List { items } { return .Some(std.slice.to_vec(items.view_of())) } }
+    .None
+}
+
+/// The same object without some keys.
+priv fn without(o: std.json.Value, a: str, b: str) -> std.json.Value {
+    let out = std.json.object()
+    if o is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != a && keys.get(i) != b { out.push(keys.get(i), values.get(i).clone()) } }
+    }
+    out.finish()
+}
+
+/// The same object with another `type`.
+priv fn with_type(o: std.json.Value, ty: str) -> std.json.Value {
+    let out = std.json.object()
+    if o is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == "type" { out.push("type", text(ty)) } else { out.push(keys.get(i), values.get(i).clone()) }
+        }
+    }
+    out.finish()
+}
+
+/// The name of a type without a name: the last part of its owner.
+priv fn short_owner(owner: str) -> str { last_part(owner).replace("#", ".") }
+
+/// Adds a type of its own to the graph.
+priv fn put(mut g: TypeGraph, owner: str, move kind: TypeKind, constraints: Constraints, s: std.json.Value) -> TypeRef {
+    g.insert(TypeDef { id: owner.clone(), name: short_owner(owner), kind, constraints: constraints.clone(), description: description_of(s) })
+    TypeRef.of(owner)
+}
+
+priv fn named(mut im: Importer, mut g: TypeGraph, name: str, ptr: str) -> TypeRef fails { Unsupported } {
+    let id = "${im.prefix}/$name"
+    im.touched.insert(id.clone())
+    if g.contains(id) || im.in_progress.contains(id) { return TypeRef.of(id) }
+    let schema: std.json.Value = .Null
+    if im.components.get_view(name) is .Some(x) { schema = x.to_owned() } else { fail unsupported(ptr, "unresolved $$ref '$name'") }
+    im.in_progress.insert(id.clone())
+    let r = define(mut im, mut g, id, name, schema, "/components/schemas/$name") catch {
+        e => { im.in_progress.remove(id); fail e },
+    }
+    im.in_progress.remove(id)
+    // The name points at something that is itself still being read: it gets a row, so that the id is there.
+    if !g.contains(id) {
+        g.insert(TypeDef {
+            id: id.clone(), name: name.clone(), kind: .Union { variants: [r.clone()], discriminator: .None },
+            description: description_of(schema),
+        })
+    }
+    TypeRef { id, nullable: r.nullable }
+}
+
+/// Reads a schema so that its type is found at `id`.
+priv fn define(mut im: Importer, mut g: TypeGraph, id: str, name: str, schema: std.json.Value, ptr: str) -> TypeRef fails { Unsupported } {
+    let r = read_schema(mut im, mut g, id, schema, ptr)?
+    if r.id == id { return r }
+    // It is a builtin, a `$ref` or a list: the name gets a copy of that row.
+    let .Some(d) = g.get(r.id) else { return r }
+    let own: TypeDef = d.to_owned()
+    own.id = id.clone()
+    own.name = name.clone()
+    if own.description.len() == 0 { own.description = description_of(schema) }
+    g.insert(own)
+    TypeRef { id: id.clone(), nullable: r.nullable }
+}
+
+priv fn local_ref(r: str) -> Option<str> {
+    if r.starts_with("#/components/schemas/") { return .Some(r[21..].clone()) }
+    if r.starts_with("#/definitions/") { return .Some(r[14..].clone()) }
+    if r.starts_with("#/$$defs/") { return .Some(r[8..].clone()) }
+    .None
+}
+
+priv fn read_schema(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, ptr: str) -> TypeRef fails { Unsupported } {
+    if !is_object(o) {
+        if o is .Bool { value } { if value { fail unsupported(ptr, "untyped schema (true)") } }
+        fail unsupported(ptr, "schema is not an object")
+    }
+    for k in REJECTED { if o.get_view(k) is .Some(_) { fail unsupported("$ptr/$k", "'$k'") } }
+    let nullable = if o.get_view("nullable") is .Some(x) { x.as_bool() ?? false } else { false }
+
+    if str_of(o, "$$ref") is .Some(r) {
+        let .Some(name) = local_ref(r) else { fail unsupported(ptr, "non-local $$ref '$r'") }
+        return or_nullable(named(mut im, mut g, name, ptr)?, nullable)
+    }
+    if str_of(o, "x-nominal") is .Some(nominal) {
+        let id = "${im.prefix}/$nominal"
+        let base = read_schema(mut im, mut g, "$id#base", without(o, "x-nominal", "nullable"), ptr)?
+        g.insert(TypeDef { id: id.clone(), name: nominal.clone(), kind: .Nominal { base: base.non_null() }, description: description_of(o) })
+        im.touched.insert(id.clone())
+        return TypeRef { id, nullable: nullable || base.nullable }
+    }
+    if items_of(o, "oneOf") is .Some(vs) { return read_union(mut im, mut g, owner, o, vs, "$ptr/oneOf", nullable)? }
+    if items_of(o, "anyOf") is .Some(vs) { return read_union(mut im, mut g, owner, o, vs, "$ptr/anyOf", nullable)? }
+    if items_of(o, "allOf") is .Some(all) { return read_all_of(mut im, mut g, owner, o, all, "$ptr/allOf", nullable)? }
+    if o.get_view("const") is .Some(c) {
+        let .Some(v) = c.as_str() else { fail unsupported(ptr, "non-string const") }
+        return or_nullable(put(mut g, owner, .Enum { values: [v] }, Constraints {}, o), nullable)
+    }
+    if items_of(o, "enum") is .Some(vs) {
+        let values: Vec<str> = []
+        for v in vs {
+            if v is .Null { nullable = true; continue }
+            values.push(v.as_str() ?? fail unsupported(ptr, "enum of non-strings"))
+        }
+        return or_nullable(put(mut g, owner, .Enum { values }, Constraints {}, o), nullable)
+    }
+    read_typed(mut im, mut g, owner, o, ptr, nullable)?
+}
+
+/// A schema with a `type`, or one whose other keys say what it is.
+priv fn read_typed(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, ptr: str, flag: bool) -> TypeRef fails { Unsupported } {
+    let nullable = flag
+    let ty = ""
+    if str_of(o, "type") is .Some(t) { ty = t } else if items_of(o, "type") is .Some(ts) {
+        let names: Vec<str> = []
+        for t in ts {
+            if t.as_str() is .Some(n) { if n == "null" { nullable = true } else { names.push(n) } }
+        }
+        if names.len() == 0 { fail unsupported(ptr, "empty 'type' array") }
+        // More types are a union: each has the other keys too.
+        if names.len() > 1 {
+            let variants: Vec<std.json.Value> = [with_type(o, n) for n in names]
+            return read_union(mut im, mut g, owner, o, variants, "$ptr/type", nullable)?
+        }
+        ty = names[0].clone()
+    } else if o.get_view("type") is .Some(_) { fail unsupported(ptr, "invalid 'type'") }
+    else if o.get_view("properties") is .Some(_) { ty = "object" }
+    else if o.get_view("items") is .Some(_) { ty = "array" }
+    else { fail unsupported(ptr, "untyped schema (any)") }
+
+    let r = match ty {
+        "boolean" => TypeRef.bool(),
+        "integer" => read_scalar(mut g, owner, o, .Int),
+        "number" => read_scalar(mut g, owner, o, .Number),
+        "string" => read_scalar(mut g, owner, o, .String),
+        "null" => TypeRef.void(),
+        "array" => read_array(mut im, mut g, owner, o, ptr)?,
+        "object" => read_object(mut im, mut g, owner, o, ptr)?,
+        _ => fail unsupported(ptr, "type '$ty'"),
+    }
+    or_nullable(r, nullable)
+}
+
+/// The builtin with just these bounds. Every generated schema has them.
+priv fn sized_int(c: Constraints) -> Option<str> {
+    if c.pattern is .Some(_) || c.format is .Some(_) { return .None }
+    let .Some(lo) = c.min_int else { return .None }
+    let .Some(hi) = c.max_int else { return if lo == 0 { .Some("u64") } else { .None } }
+    if lo == 0 {
+        if hi == 4294967295 { return .Some("u32") }
+        if hi == 65535 { return .Some("u16") }
+        if hi == 255 { return .Some("u8") }
+    }
+    if lo == -32768 && hi == 32767 { return .Some("i16") }
+    if lo == -128 && hi == 127 { return .Some("i8") }
+    if lo == -2147483648 && hi == 2147483647 { return .Some("i32") }
+    .None
+}
+
+priv fn read_scalar(mut g: TypeGraph, owner: str, o: std.json.Value, move kind: TypeKind) -> TypeRef {
+    let c = constraints_of(o)
+    if c.is_empty() { return TypeRef.of(kind.name()) }
+    if kind is .Int { if sized_int(c) is .Some(id) { return TypeRef.of(id) } }
+    put(mut g, owner, kind, c, o)
+}
+
+priv fn read_array(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, ptr: str) -> TypeRef fails { Unsupported } {
+    if o.get_view("prefixItems") is .Some(_) { return read_tuple(mut im, mut g, owner, o, ptr)? }
+    let .Some(items) = o.get_view("items") else { fail unsupported(ptr, "array without 'items'") }
+    if is_list(items) { fail unsupported(ptr, "tuple 'items'") }
+    let elem = read_schema(mut im, mut g, "$owner[]", items, "$ptr/items")?
+    let all = constraints_of(o)
+    let c = Constraints { min_items: all.min_items, max_items: all.max_items }
+    if c.is_empty() { return g.list_of(elem) }
+    put(mut g, owner, .List { elem }, c, o)
+}
+
+priv fn read_tuple(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, ptr: str) -> TypeRef fails { Unsupported } {
+    let slots = items_of(o, "prefixItems") ?? []
+    if slots.len() == 0 { fail unsupported("$ptr/prefixItems", "'prefixItems' that is not a list of schemas") }
+    let n = slots.len()
+    let exact = true
+    for k in ["minItems", "maxItems"] {
+        let bound: Option<u64> = if o.get_view(k) is .Some(x) { uint_of_json(x) } else { .None }
+        if bound != .Some(n) { exact = false }
+    }
+    if o.get_view("items") is .Some(x) { if x.as_bool() != .Some(false) { exact = false } }
+    if !exact { fail unsupported("$ptr/prefixItems", "'prefixItems' without minItems and maxItems of $n") }
+    let refs: Vec<TypeRef> = []
+    for i in 0..n { refs.push(read_schema(mut im, mut g, "$owner[$i]", slots[i], "$ptr/prefixItems/$i")?) }
+    g.tuple_of(refs)
+}
+
+priv fn read_object(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, ptr: str) -> TypeRef fails { Unsupported } {
+    let props: std.json.Value = .Null
+    if o.get_view("properties") is .Some(p) { if is_object(p) { props = p.to_owned() } }
+    let closed = false
+    if o.get_view("additionalProperties") is .Some(ap) {
+        if is_object(ap) {
+            let none = if props is .Object { keys, .. } { keys.len() == 0 } else { true }
+            if !none { fail unsupported("$ptr/additionalProperties", "additionalProperties schema alongside properties") }
+            let v = read_schema(mut im, mut g, "$owner{}", ap, "$ptr/additionalProperties")?
+            return g.map_of(v)
+        }
+        closed = ap.as_bool() == .Some(false)
+    }
+    let required: Set<str> = Set.new()
+    for r in items_of(o, "required") ?? [] { if r.as_str() is .Some(n) { required.insert(n) } }
+    let fields: Vec<Field> = []
+    if props is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            let fs = values.get(i)
+            let ty = read_schema(mut im, mut g, "$owner.$name", fs, "$ptr/properties/$name")?
+            fields.push(Field {
+                name: name.clone(), ty, required: required.contains(name), description: description_of(fs),
+                default: if fs.get_view("default") is .Some(d) { d.encode() } else { "" },
+            })
+        }
+    }
+    put(mut g, owner, .Record { fields, closed }, Constraints {}, o)
+}
+
+/// `{type: null}`, perhaps with a description.
+priv fn is_null_schema(v: std.json.Value) -> bool {
+    if v is .Object { keys, .. } { return keys.len() <= 2 && str_of(v, "type") == .Some("null") }
+    false
+}
+
+priv fn read_union(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, vs: Vec<std.json.Value>, ptr: str, flag: bool) -> TypeRef fails { Unsupported } {
+    let nullable = flag
+    let variants: Vec<TypeRef> = []
+    for i in 0..vs.len() {
+        if is_null_schema(vs[i]) { nullable = true; continue }
+        variants.push(read_schema(mut im, mut g, "$owner|$i", vs[i], "$ptr/$i")?)
+    }
+    if variants.len() == 0 { return TypeRef.null() }
+    if variants.len() == 1 { return or_nullable(variants[0].clone(), nullable) }
+    let discriminator: Option<str> = if o.get_view("discriminator") is .Some(d) { str_of(d, "propertyName") } else { .None }
+    or_nullable(put(mut g, owner, .Union { variants, discriminator }, Constraints {}, o), nullable)
+}
+
+/// One record of the fields of all members. Two members may have the same field when it has one type.
+priv fn read_all_of(mut im: Importer, mut g: TypeGraph, owner: str, o: std.json.Value, all: Vec<std.json.Value>, ptr: str, nullable: bool) -> TypeRef fails { Unsupported } {
+    if all.len() == 1 { return or_nullable(read_schema(mut im, mut g, owner, all[0], "$ptr/0")?, nullable) }
+    let merged: Vec<Field> = []
+    let any_closed = false
+    for i in 0..all.len() {
+        let r = read_schema(mut im, mut g, "$owner&$i", all[i], "$ptr/$i")?
+        let .Some(kind) = g.kind(r) else { fail unsupported(ptr, "allOf member unresolved") }
+        if kind is .Record { fields, closed } {
+            if closed { any_closed = true }
+            for f in fields {
+                let k: u64 = 0
+                while k < merged.len() && merged[k].name != f.name { k += 1 }
+                if k == merged.len() { merged.push(f.clone()); continue }
+                if merged[k].ty != f.ty { fail unsupported("$ptr/$i/properties/${f.name}", "conflicting allOf") }
+                if f.required { merged[k].required = true }
+            }
+        } else { fail unsupported(ptr, "allOf of non-object members") }
+    }
+    or_nullable(put(mut g, owner, .Record { fields: merged, closed: any_closed }, Constraints {}, o), nullable)
+}
+
+/// A double as an int as Rust's `as` does it: cut off, and the nearest int when it is out of range.
+pub fn int_of_f64(x: f64) -> i64 {
+    if x.is_nan() { return 0 }
+    if x >= 9223372036854775808.0 { return std.i64.MAX }
+    if x <= -9223372036854775808.0 { return std.i64.MIN }
+    x.trunc().to_i64()
+}
+
+priv fn bound_int(o: std.json.Value, key: str) -> Option<i64> {
+    let .Some(x) = o.get_view(key) else { return .None }
+    if int_of_json(x) is .Some(n) { return .Some(n) }
+    if double_of_json(x) is .Some(f) { return .Some(int_of_f64(f)) }
+    .None
+}
+
+priv fn bound_num(o: std.json.Value, key: str) -> Option<f64> {
+    if o.get_view(key) is .Some(x) { double_of_json(x) } else { .None }
+}
+
+priv fn bound_u32(o: std.json.Value, key: str) -> Option<u32> {
+    let .Some(x) = o.get_view(key) else { return .None }
+    let .Some(n) = uint_of_json(x) else { return .None }
+    .Some(std.num.min(n, 4294967295).to_u32())
+}
+
+priv fn constraints_of(o: std.json.Value) -> Constraints {
+    let whole = str_of(o, "type") == .Some("integer")
+    Constraints {
+        min_int: if whole { bound_int(o, "minimum") } else { .None },
+        max_int: if whole { bound_int(o, "maximum") } else { .None },
+        min_num: if whole { .None } else { bound_num(o, "minimum") },
+        max_num: if whole { .None } else { bound_num(o, "maximum") },
+        min_len: bound_u32(o, "minLength"),
+        max_len: bound_u32(o, "maxLength"),
+        min_items: bound_u32(o, "minItems"),
+        max_items: bound_u32(o, "maxItems"),
+        pattern: str_of(o, "pattern"),
+        format: str_of(o, "format"),
+    }
+}

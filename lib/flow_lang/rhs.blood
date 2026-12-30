@@ -1,0 +1,182 @@
+/// What a step is, from what stands behind its `=`. Only the form of the text counts: nothing is looked up but the names of the document.
+namespace flow_lang
+
+/// The names that a document gives.
+priv struct Names {
+    steps: Set<str> = Set.new()
+    inputs: Set<str> = Set.new()
+    /// Of the `fn` lines.
+    helpers: Set<str> = Set.new()
+}
+
+/// The kinds, with where their parts are.
+priv enum Rhs {
+    Branch,
+    Join { branch: Span },
+    Each { list: Span, body: Span, args: Span },
+    Validate { expr: Span, ty: Span },
+    Loop { body: Span, args: Span, until: Span },
+    Call { callee: Span, args: Span },
+    Flow { body: Span, args: Span },
+    Transform,
+}
+
+priv fn refuse(s: str, message: str) -> Result<Rhs, Bad> { .Err(Bad { start: 0, end: s.len(), message: message.clone() }) }
+
+priv fn read_join(s: str) -> Result<Rhs, Bad> {
+    let a = skip_ascii_ws(s, 4)
+    let e = ident_end(s, a)
+    if e > a && is_blank(s, e, s.len()) { return .Ok(.Join { branch: Span { start: a, end: e } }) }
+    refuse(s, "join names the branch it joins: join <branch>")
+}
+
+/// The first `->` outside brackets.
+priv fn find_arrow(s: str, from_: u64) -> Option<u64> {
+    let x = scan(s)
+    let b: [u8] = s
+    for k in from_..b.len() { if b[k] == '-' && byte_at(b, k + 1) == '>' && is_top(x, k) { return .Some(k) } }
+    .None
+}
+
+priv fn read_each(s: str) -> Result<Rhs, Bad> {
+    let usage = "each <list> -> <body>(arg=…)"
+    let .Some(k) = find_arrow(s, 4) else { return refuse(s, usage) }
+    let list = trim(s, 4, k)
+    let a = skip_ascii_ws(s, k + 2)
+    let e = ident_end(s, a)
+    if list.start == list.end || e == a || byte_at(s, e) != '(' { return refuse(s, usage) }
+    let .Some(close) = matching(s, e) else { return refuse(s, usage) }
+    if !is_blank(s, close + 1, s.len()) { return refuse(s, usage) }
+    .Ok(.Each { list, body: Span { start: a, end: e }, args: Span { start: e + 1, end: close } })
+}
+
+priv fn read_validate(s: str) -> Result<Rhs, Bad> {
+    let at = word_positions(s, "as")
+    if at.len() > 0 {
+        let k = at[at.len() - 1]
+        let expr = trim(s, 8, k)
+        let ty = trim(s, k + 2, s.len())
+        if expr.start < expr.end && ty.start < ty.end { return .Ok(.Validate { expr, ty }) }
+    }
+    refuse(s, "validate <value> as <type>")
+}
+
+priv fn read_loop(s: str) -> Result<Rhs, Bad> {
+    let usage = "loop <body>(state=…) until <condition>"
+    let a = skip_ascii_ws(s, 4)
+    let e = ident_end(s, a)
+    if e == a || byte_at(s, e) != '(' { return refuse(s, usage) }
+    let .Some(close) = matching(s, e) else { return refuse(s, usage) }
+    let rest = skip_ascii_ws(s, close + 1)
+    if !word_at(s, rest, "until") { return refuse(s, usage) }
+    let until = trim(s, rest + 5, s.len())
+    if until.start == until.end { return refuse(s, usage) }
+    .Ok(.Loop { body: Span { start: a, end: e }, args: Span { start: e + 1, end: close }, until })
+}
+
+/// `a(…)`, `a.b.c(…)` or `a/b/c(…)`: a name, and brackets up to the end.
+priv struct Callee {
+    first: str = ""
+    last: str = ""
+    parts: u64 = 0
+    dots: bool = false
+    slashes: bool = false
+    /// Where the bracket opens.
+    open: u64 = 0
+    close: u64 = 0
+}
+
+priv fn read_callee(s: str) -> Option<Callee> {
+    let b: [u8] = s
+    let c = Callee {}
+    let i: u64 = 0
+    while true {
+        let e = ident_end(b, i)
+        if e == i { return .None }
+        c.last = s[i..e].clone()
+        if c.parts == 0 { c.first = c.last.clone() }
+        c.parts += 1
+        let sep = byte_at(b, e)
+        i = e + 1
+        if sep == '.' { c.dots = true } else if sep == '/' { c.slashes = true } else if sep == '(' {
+            c.open = e
+            break
+        } else { return .None }
+    }
+    let .Some(close) = matching(s, c.open) else { return .None }
+    c.close = close
+    if close + 1 == b.len() { .Some(c) } else { .None }
+}
+
+/// What a step is. `s` has no spaces around it.
+priv fn classify(s: str, names: Names) -> Result<Rhs, Bad> {
+    if word_at(s, 0, "branch") { return if s == "branch" { .Ok(.Branch) } else { refuse(s, "branch takes no value: put its arms on the indented lines below") } }
+    if word_at(s, 0, "join") { return read_join(s) }
+    if word_at(s, 0, "each") { return read_each(s) }
+    if word_at(s, 0, "validate") { return read_validate(s) }
+    if word_at(s, 0, "loop") { return read_loop(s) }
+    let .Some(c) = read_callee(s) else { return .Ok(.Transform) }
+    let args = Span { start: c.open + 1, end: c.close }
+    let list = read_args(s, args.start, args.end)
+    let named = list.count { a => a.named }
+    let all_named = named == list.len()
+    let callee = Span { start: 0, end: c.open }
+    let must_name = "method arguments must be named: ${piece(s, callee)}(name=…)"
+    if c.slashes {
+        // The path of a call as it is kept. Without arguments it can also be a division by what a function gives.
+        if c.dots { return .Ok(.Transform) }
+        let call = if list.len() == 0 { !cel.is_function(c.last) && !names.helpers.contains(c.last) } else { all_named }
+        if call { return .Ok(.Call { callee, args }) }
+        return if named > 0 { refuse(s, must_name) } else { .Ok(.Transform) }
+    }
+    let first = c.first.clone()
+    if c.parts == 3 && !names.steps.contains(first) && !names.inputs.contains(first) && !is_scope(first) { return if all_named { .Ok(.Call { callee, args }) } else { refuse(s, must_name) } }
+    if c.parts != 1 { return .Ok(.Transform) }
+    // A helper takes its arguments by place, and hides a flow of the same name.
+    if names.helpers.contains(first) { return if named > 0 { refuse(s, "'$first' is a helper of this flow: its arguments are positional, $first(a, b); to call a flow of that name, rename the helper") } else { .Ok(.Transform) } }
+    if is_reserved(first) { return .Ok(.Transform) }
+    if list.len() == 0 { return if cel.is_function(first) { .Ok(.Transform) } else { .Ok(.Flow { body: callee, args }) } }
+    if all_named { return .Ok(.Flow { body: callee, args }) }
+    if named > 0 { refuse(s, "arguments of a flow call must be named: $first(name=…)") } else { .Ok(.Transform) }
+}
+
+/// The inside of brackets that stand around all of `s`.
+priv fn enclosed(s: str) -> Option<Span> {
+    if byte_at(s, 0) != '(' { return .None }
+    let .Some(close) = matching(s, 0) else { return .None }
+    if close + 1 == s.len() { .Some(Span { start: 1, end: close }) } else { .None }
+}
+
+/// An expression in brackets that without them would be another kind of step, `(foo())`: what is kept is the inside, without one pair of brackets. `(a + b)` stays as it is.
+priv fn paren_transform(s: str, names: Names) -> Option<Span> {
+    let .Some(e) = enclosed(s) else { return .None }
+    let inner = trim(s, e.start, e.end)
+    let core = piece(s, inner)
+    while enclosed(core) is .Some(x) { core = piece(core, trim(core, x.start, x.end)) }
+    if classify(core, names) is .Ok(Rhs.Transform) { .None } else { .Some(inner) }
+}
+
+/// Is `shown` read back as an expression, and as exactly this one?
+priv fn reads_as_transform(shown: str, names: Names) -> bool { classify(shown, names) is .Ok(Rhs.Transform) && paren_transform(shown, names) is .None }
+
+priv fn kind_of(s: str) -> str {
+    let names = Names { steps: set_of(["list", "failed"]), inputs: set_of(["cfg"]), helpers: set_of(["double_it", "today"]) }
+    let .Ok(r) = classify(s, names) else { return "refused" }
+    match r {
+        .Branch => "branch",
+        .Join { .. } => "join",
+        .Each { .. } => "each",
+        .Validate { .. } => "validate",
+        .Loop { .. } => "loop",
+        .Call { .. } => "call",
+        .Flow { .. } => "flow",
+        .Transform => "transform",
+    }
+}
+
+test "what a step is" {
+    let cases: Vec<(str, str)> = [("hero_proc.jobs.job_list(limit=5)", "call"), ("list.filter(j, j.ok)", "transform"), ("cfg.name.size()", "transform"), ("restart_one(job=item)", "flow"), ("restart_one()", "flow"), ("size(failed)", "transform"), ("a.b.c(1)", "refused"), ("each failed -> restart_one(job=item)", "each"), ("validate x as int", "validate"), ("loop p(job=s) until item.job.ok", "loop"), ("join route", "join"), ("branch", "branch"), ("double_it(v=1)", "refused"), ("each failed -> double_it(v=item)", "each")]
+    for c in cases { assert kind_of(c.0) == c.1 }
+    let sums: Vec<str> = ["math.sum(failed)", "lists.range(n)", "sets.contains(a, b)", "cel.bind(x, 1, x + 1)", "math.greatest(1, 2)", "failed.transformList(i, x, x)", "failed.reduce(acc, x, 0, acc + x)", "double_it(n)", "double_it(n, 2)", "today()", "timestamp('2026-10-10T12:00:00Z')", "a.?b", "x/today()"]
+    for s in sums { assert kind_of(s) == "transform" }
+}

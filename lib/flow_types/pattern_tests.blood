@@ -1,0 +1,38 @@
+namespace flow_types
+
+test "a class with an end lies within one without" {
+    assert pattern_within("^[a-z0-9]{1,5}$$", "^[a-z0-9]+$$")
+    assert pattern_within("^[a-z]{3}$$", "^[a-z0-9]+$$")
+    assert pattern_within("^eur$$", "^[a-z0-9]+$$")
+    assert pattern_within("^[a-c][x-z]?$$", "^[a-z]{1,2}$$")
+    assert pattern_within("^[0-9a-z]+$$", "^[a-z0-9]+$$")
+    assert pattern_len("^[a-z0-9]{1,5}$$") == .Some(LenRange { min: 1, max: .Some(5) })
+    assert pattern_len("^[a-z]+\\.x$$") == .Some(LenRange { min: 3, max: .None })
+}
+
+test "a wider or unknown pattern is not within" {
+    assert !pattern_within("^[A-Z]{1,5}$$", "^[a-z0-9]+$$")
+    assert !pattern_within("^[a-z]*$$", "^[a-z]+$$")
+    assert !pattern_within("[a-z]+", "^[a-z]+$$")
+    assert !pattern_within("^[a-z]+", "^[a-z]+$$")
+    assert !pattern_within("^\\w+$$", "^[a-z]+$$")
+    assert !pattern_within("^[^0-9]+$$", "^[a-z]+$$")
+    assert !pattern_within("^.{1,5}$$", "^[a-z]+$$")
+    assert !pattern_within("^[a-z]{1,9}$$", "^[a-z]{1,5}$$")
+    assert !pattern_within("^(a|b)$$", "^[a-z]+$$")
+    assert pattern_within("^\\w+$$", "^\\w+$$")
+    assert pattern_len("^[a-z]+|x$$") == .None
+}
+
+test "patterns are read as in Rust" {
+    assert text_matches("^\\d+$$", "٣")?
+    assert text_matches("^\\w+$$", "grün")?
+    assert text_matches("(?i)^HE", "hello")?
+    assert text_matches("^.$$", "ü")?
+    assert !text_matches("^a$$", "a\n")?
+    assert !text_matches("^.$$", "\n")?
+    for bad in ["(?=a)", "(?!a)b", "(?<!a)b", "(", "a{2,1}", "[z-a]", "*a", "(a)\\1"] {
+        assert (try text_matches(bad, "a")).is_err()
+    }
+    assert text_matches("[(?=]", "=")?
+}

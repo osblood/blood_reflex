@@ -1,0 +1,102 @@
+/// The `flow` line and the ones below it: folder, tags, node, version, limits; and `on fail` and `finally`.
+namespace flow_lang
+
+priv fn flow_line(mut p: Parser, a: u64, t: str, desc: str) {
+    if p.header {
+        err(mut p, a, a + t.len(), "/name", "only one flow line per document")
+        return
+    }
+    p.header = true
+    let n0 = after_space(t, ident_end(t, 0), t.len())
+    let n1 = find_space(t, n0, t.len())
+    // Any word: whether it is a good name is for the check of the flow.
+    p.flow.name = t[n0..n1].clone()
+    mark(mut p, "/name", a + n0, a + n1)
+    mark(mut p, "", a, a + t.len())
+    let at = trim(t, n1, t.len())
+    if at.start < at.end {
+        let rest = piece(t, at)
+        let title = header_string(rest)
+        if title is .Some(s) && is_blank(rest, s.end, rest.len()) {
+            p.flow.title = s.text.clone()
+            mark(mut p, "/title", a + at.start, a + at.start + s.end)
+        } else { err(mut p, a + at.start, a + at.end, "/title", "the title is a \"quoted string\"") }
+    }
+    p.flow.description = desc.clone()
+}
+
+priv fn rank(p: Option<StepPhase>) -> u64 {
+    match p {
+        .Some(StepPhase.Fail) => 1,
+        .Some(StepPhase.Finally) => 2,
+        _ => 0,
+    }
+}
+
+/// `on fail` or `finally`: all steps below it are of that phase. They come in this order, each once.
+priv fn section_line(mut p: Parser, a: u64, t: str) {
+    let new = section_of(t)
+    if rank(new) > rank(p.phase) {
+        p.phase = new
+        return
+    }
+    let said = std.text.join(words(t), " ")
+    let end = a + before_space(t, 0, t.len())
+    err(mut p, a, end, "", if rank(new) == rank(p.phase) { "'$said' is given twice" } else { "'$said' must come before 'finally': main steps, then on fail, then finally" })
+}
+
+/// One line below the `flow` line. Gives what is wrong with it.
+priv fn put_header(mut d: Flow, w: str, rest: str) -> Option<str> {
+    match w {
+        "folder" => d.folder = rest.clone(),
+        "node" => {
+            d.node = if rest.is_empty() { .None } else { .Some(rest.clone()) }
+            if rest.is_empty() || has_space(rest) { return .Some("node <name>: the default node of the flow's calls") }
+        },
+        "tags" => {
+            let tags = comma_list(rest)
+            d.tags = tags.filter { x => !x.is_empty() }
+            if !rest.is_empty() && !tags.all({ x => is_ident(x) }) { return .Some("tags a, b: each tag matches [a-z][a-z0-9_]*") }
+        },
+        "version" => {
+            let .Some(n) = small(rest) else { return .Some("version takes a number: version 1") }
+            d.dsl_version = n
+        },
+        "on_failure" => match rest {
+            "fail_fast" => d.on_failure = .Some(.FailFast),
+            "continue" => d.on_failure = .Some(.Continue),
+            _ => return .Some("on_failure fail_fast | continue"),
+        },
+        "inflight" => match rest {
+            "let_finish" => d.inflight = .Some(.LetFinish),
+            "abandon" => d.inflight = .Some(.Abandon),
+            _ => return .Some("inflight let_finish | abandon"),
+        },
+        "limits" => match parse_limits(rest) {
+            .Ok(l) => d.limits = .Some(l.clone()),
+            .Err(m) => {
+                d.limits = .Some(Limits {})
+                return .Some(m.clone())
+            },
+        },
+        _ => (),
+    }
+    .None
+}
+
+priv fn header_line(mut p: Parser, a: u64, t: str) {
+    let w = first_name(t)
+    let end = a + before_space(t, 0, t.len())
+    if !p.seen_header.insert(w.clone()) {
+        err(mut p, a, end, "/$w", "'$w' is given twice")
+        return
+    }
+    let path = if w == "version" { "/dsl_version" } else { "/$w" }
+    if p.part == .Sub && (w == "folder" || w == "tags" || w == "version") {
+        err(mut p, a, end, path, "'$w' belongs to the document's first flow, not to a sub-flow")
+        return
+    }
+    mark(mut p, path, a, end)
+    let rest = piece(t, trim(t, w.len(), t.len()))
+    if put_header(mut p.flow, w, rest) is .Some(m) { err(mut p, a, end, path, m) }
+}

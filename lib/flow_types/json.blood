@@ -1,0 +1,102 @@
+/// Types as JSON, with the keys in the order of the Rust structs: hashes are made of this text.
+namespace flow_types
+
+
+priv fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+priv fn flag(b: bool) -> std.json.Value { .Bool { value: b } }
+
+priv fn opt_text(s: Option<str>) -> std.json.Value { if s is .Some(x) { text(x) } else { .Null } }
+priv fn opt_int(n: Option<i64>) -> std.json.Value { if n is .Some(x) { std.json.Value.from_i64(x) } else { .Null } }
+priv fn opt_num(n: Option<f64>) -> std.json.Value { if n is .Some(x) { std.json.Value.from_f64(x) } else { .Null } }
+priv fn opt_u32(n: Option<u32>) -> std.json.Value { if n is .Some(x) { std.json.Value.from_u64(x.to_u64()) } else { .Null } }
+
+/// A list of JSON values.
+pub fn json_list(items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in items { out.push(x.clone()) }
+    .List { items: out }
+}
+
+/// `{key: value}`.
+priv fn single(key: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, value)
+    o.finish()
+}
+
+pub fn TypeRef.to_json(r: TypeRef) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(r.id))
+    o.push("nullable", flag(r.nullable))
+    o.finish()
+}
+
+pub fn Constraints.to_json(c: Constraints) -> std.json.Value {
+    let o = std.json.object()
+    o.push("min_int", opt_int(c.min_int))
+    o.push("max_int", opt_int(c.max_int))
+    o.push("min_num", opt_num(c.min_num))
+    o.push("max_num", opt_num(c.max_num))
+    o.push("min_len", opt_u32(c.min_len))
+    o.push("max_len", opt_u32(c.max_len))
+    o.push("min_items", opt_u32(c.min_items))
+    o.push("max_items", opt_u32(c.max_items))
+    o.push("pattern", opt_text(c.pattern))
+    o.push("format", opt_text(c.format))
+    o.finish()
+}
+
+pub fn Field.to_json(f: Field) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", text(f.name))
+    o.push("ty", f.ty.to_json())
+    o.push("required", flag(f.required))
+    o.push("description", text(f.description))
+    o.push("default", text(f.default))
+    o.finish()
+}
+
+pub fn TypeKind.to_json(k: TypeKind) -> std.json.Value {
+    match k {
+        .Bool => text("Bool"),
+        .Int => text("Int"),
+        .Number => text("Number"),
+        .String => text("String"),
+        .Void => text("Void"),
+        .Null => text("Null"),
+        .Enum { values } => single("Enum", json_list([text(v) for v in values])),
+        .Record { fields, closed } => {
+            let o = std.json.object()
+            o.push("fields", json_list([f.to_json() for f in fields]))
+            o.push("closed", flag(closed))
+            single("Record", o.finish())
+        },
+        .List { elem } => single("List", elem.to_json()),
+        .Tuple { slots } => single("Tuple", json_list([s.to_json() for s in slots])),
+        .Map { value } => single("Map", value.to_json()),
+        .Union { variants, discriminator } => {
+            let o = std.json.object()
+            o.push("variants", json_list([v.to_json() for v in variants]))
+            o.push("discriminator", opt_text(discriminator))
+            single("Union", o.finish())
+        },
+        .Nominal { base } => single("Nominal", base.to_json()),
+    }
+}
+
+pub fn TypeDef.to_json(d: TypeDef) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(d.id))
+    o.push("name", text(d.name))
+    o.push("kind", d.kind.to_json())
+    o.push("constraints", d.constraints.to_json())
+    o.push("description", text(d.description))
+    o.finish()
+}
+
+/// `{"defs": {id: type}}`, in order of id.
+pub fn TypeGraph.to_json(g: TypeGraph) -> std.json.Value {
+    let o = std.json.object()
+    for id in g.ids() { if g.get(id) is .Some(d) { o.push(id, d.to_json()) } }
+    single("defs", o.finish())
+}

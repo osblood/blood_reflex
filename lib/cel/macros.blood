@@ -1,0 +1,92 @@
+/// Calls that are not functions: the loops (`xs.filter(x, ..)`, `m.transformMap(k, v, ..)`),
+/// `xs.reduce(..)` and `cel.bind(..)`. Their first arguments are names of variables.
+namespace cel
+
+/// With one variable: `xs.map(x, e)`.
+priv fn one_variable(name: str) -> Option<Macro> {
+    match name {
+        "filter" => .Some(.Filter),
+        "map" => .Some(.Map),
+        "all" => .Some(.All),
+        "exists" => .Some(.Exists),
+        "exists_one" | "existsOne" => .Some(.ExistsOne),
+        "sortBy" => .Some(.SortBy),
+        "countBy" => .Some(.CountBy),
+        _ => .None,
+    }
+}
+
+/// With two variables: `xs.all(i, x, e)`.
+priv fn two_variables(name: str) -> Option<Macro> {
+    match name {
+        "all" => .Some(.All),
+        "exists" => .Some(.Exists),
+        "exists_one" | "existsOne" => .Some(.ExistsOne),
+        "transformList" => .Some(.TransformList),
+        "transformMap" => .Some(.TransformMap),
+        "transformMapEntry" => .Some(.TransformMapEntry),
+        _ => .None,
+    }
+}
+
+priv fn var_name(n: Node, name: str, at: u64) -> str fails { CelError } {
+    if n.e is .Ident { name: v } { return v.clone() }
+    fail syntax(at, "$name() needs variable names first")
+}
+
+/// Takes the last argument off. The caller has counted them.
+priv fn last(mut args: Vec<Node>, at: u64) -> Node fails { CelError } {
+    args.pop() catch { NotFound { .. } => fail syntax(at, "missing argument") }
+}
+
+/// `target.name(args)`.
+priv fn method(move target: Node, name: str, move args: Vec<Node>, at: u64) -> Node fails { CelError } {
+    let n = args.len()
+    // `xs.map(x, p, e)` is `xs.filter(x, p).map(x, e)`.
+    if name == "map" && n == 3 {
+        let bound = var_name(args[0], name, at)?
+        let body = last(mut args, at)?
+        let keep = last(mut args, at)?
+        let kept = node(.Comprehension { kind: .Filter, range: Box.new(target), bound: bound.clone(), body: Box.new(keep) }, at)
+        return node(.Comprehension { kind: .Map, range: Box.new(kept), bound, body: Box.new(body) }, at)
+    }
+    let transform = name == "transformList" || name == "transformMap" || name == "transformMapEntry"
+    if two_variables(name) is .Some(kind) && (n == 3 || (transform && n == 4)) {
+        let var1 = var_name(args[0], name, at)?
+        let var2 = var_name(args[1], name, at)?
+        let body = last(mut args, at)?
+        let filter: Option<Box<Node>> = .None
+        if n == 4 { filter = .Some(Box.new(last(mut args, at)?)) }
+        if var1 == var2 { fail syntax(at, "$name() needs two different variables") }
+        return node(.Comprehension2 { kind, range: Box.new(target), var1, var2, filter, body: Box.new(body) }, at)
+    }
+    if transform { fail syntax(at, "$name() takes (var1, var2, [filter,] expression)") }
+    if name == "reduce" { return reduce(target, args, at)? }
+    if one_variable(name) is .Some(kind) {
+        if n != 2 { fail syntax(at, "$name() takes (var, expression)") }
+        let bound = var_name(args[0], name, at)?
+        let body = last(mut args, at)?
+        return node(.Comprehension { kind, range: Box.new(target), bound, body: Box.new(body) }, at)
+    }
+    node(.Call { target: .Some(Box.new(target)), func: name.clone(), args }, at)
+}
+
+priv fn reduce(move target: Node, move args: Vec<Node>, at: u64) -> Node fails { CelError } {
+    if args.len() != 4 { fail syntax(at, "reduce() takes (acc, var, init, step)") }
+    let acc = var_name(args[0], "reduce", at)?
+    let bound = var_name(args[1], "reduce", at)?
+    if acc == bound { fail syntax(at, "reduce() needs two different variables") }
+    let body = last(mut args, at)?
+    let init = last(mut args, at)?
+    node(.Fold { range: Box.new(target), acc, bound, init: Box.new(init), step: Box.new(body) }, at)
+}
+
+/// `ns.f(args)`: `cel.bind` is no function, the others are.
+priv fn namespaced(func: str, move args: Vec<Node>, at: u64) -> Node fails { CelError } {
+    if func != "cel.bind" { return node(.Call { target: .None, func: func.clone(), args }, at) }
+    if args.len() != 3 { fail syntax(at, "cel.bind() takes (var, init, body)") }
+    let bound = var_name(args[0], "cel.bind", at)?
+    let body = last(mut args, at)?
+    let init = last(mut args, at)?
+    node(.Bind { bound, init: Box.new(init), body: Box.new(body) }, at)
+}

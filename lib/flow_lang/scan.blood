@@ -1,0 +1,152 @@
+/// What of an expression is code, and how deep it is in brackets. All cuts in an expression are made with this.
+namespace flow_lang
+
+priv struct Scan {
+    /// For each byte: it is code, and not in a string or a text block.
+    code: Vec<bool>
+    /// For each byte: how many brackets are open before it.
+    depth: Vec<u32>
+}
+
+/// What is wrong with a piece of the text, and where in it.
+priv struct Bad {
+    start: u64
+    end: u64
+    message: str
+}
+
+priv fn hide(mut x: Scan, i: u64, d: u32) {
+    if i >= x.code.len() { return }
+    x.code[i] = false
+    x.depth[i] = d
+}
+
+/// The end of the string that starts at `from`.
+priv fn hide_string(mut x: Scan, b: [u8], from_: u64, d: u32) -> u64 {
+    hide(mut x, from_, d)
+    let i = from_ + 1
+    while i < b.len() {
+        hide(mut x, i, d)
+        if b[i] == '\\' {
+            hide(mut x, i + 1, d)
+            i += 2
+            continue
+        }
+        i += 1
+        if b[i - 1] == b[from_] { break }
+    }
+    i
+}
+
+priv fn scan(s: str) -> Scan {
+    let b: [u8] = s
+    let x = Scan { code: Vec.filled(b.len(), true), depth: Vec.filled(b.len(), 0) }
+    let d: u32 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        x.depth[i] = d
+        let c = b[i]
+        if c == '"' && stands(b, i, "\"\"\"") {
+            let ignored: Vec<LangError> = []
+            let next = scan_block(s, i, mut ignored).next
+            for k in i..next { hide(mut x, k, d) }
+            i = if next > i { next } else { i + 1 }
+            continue
+        }
+        if c == '\'' || c == '"' {
+            i = hide_string(mut x, b, i, d)
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' { d += 1 }
+        if (c == ')' || c == ']' || c == '}') && d > 0 { d -= 1 }
+        i += 1
+    }
+    x
+}
+
+priv fn is_top(x: Scan, i: u64) -> bool { x.code[i] && x.depth[i] == 0 }
+
+/// The bracket that closes the one at `open`.
+priv fn matching(s: str, open: u64) -> Option<u64> { closing(s, scan(s), open) }
+
+priv fn closing(s: str, x: Scan, open: u64) -> Option<u64> {
+    let b: [u8] = s
+    if open >= b.len() || !x.code[open] { return .None }
+    let d = x.depth[open] + 1
+    for k in open + 1..b.len() {
+        if x.code[k] && x.depth[k] == d && (b[k] == ')' || b[k] == ']' || b[k] == '}') { return .Some(k) }
+    }
+    .None
+}
+
+/// `from..to` cut at each comma that is as deep as its start.
+priv fn split_top(s: str, from_: u64, to: u64) -> Vec<Span> {
+    let x = scan(s)
+    let b: [u8] = s
+    let base: u32 = if from_ < b.len() { x.depth[from_] } else { 0 }
+    let out: Vec<Span> = []
+    let start = from_
+    for k in from_..std.num.min(to, b.len()) {
+        if b[k] == ',' && x.code[k] && x.depth[k] == base {
+            out.push(Span { start, end: k })
+            start = k + 1
+        }
+    }
+    out.push(Span { start, end: to })
+    out
+}
+
+/// The same, without an empty last piece: a comma may stand at the end.
+priv fn split_list(s: str, from_: u64, to: u64) -> Vec<Span> {
+    let out = split_top(s, from_, to)
+    let last = out[out.len() - 1]
+    if is_blank(s, last.start, last.end) { let _ = out.try_pop() }
+    out
+}
+
+/// Where the word `w` stands on its own, outside brackets.
+priv fn word_positions(s: str, w: str) -> Vec<u64> {
+    let x = scan(s)
+    let b: [u8] = s
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if x.code[i] && is_id_start(b[i]) && (i == 0 || !is_id(b[i - 1])) {
+            let e = ident_end(b, i)
+            if x.depth[i] == 0 && e - i == w.len() && stands(b, i, w) { out.push(i) }
+            i = e
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+/// The first `=` outside brackets from `from` on, that is not the start of `==`.
+priv fn find_equals(s: str, from_: u64) -> Option<u64> {
+    let x = scan(s)
+    let b: [u8] = s
+    for k in from_..b.len() { if b[k] == '=' && is_top(x, k) && byte_at(b, k + 1) != '=' { return .Some(k) } }
+    .None
+}
+
+/// A named argument: its name, and its value without spaces around it.
+@derive(Copy)
+priv struct Arg {
+    /// False: it has no name, and `value` is all of it.
+    named: bool
+    name: Span
+    value: Span
+}
+
+priv fn read_arg(s: str, at: Span) -> Arg {
+    let b: [u8] = s
+    let st = skip_ascii_ws(b, at.start)
+    let e = ident_end(b, st)
+    let eq = skip_ascii_ws(b, e)
+    if e == st || e > at.end || eq >= at.end || b[eq] != '=' || byte_at(b, eq + 1) == '=' { return Arg { named: false, name: Span {}, value: trim(b, at.start, at.end) } }
+    Arg { named: true, name: Span { start: st, end: e }, value: trim(b, eq + 1, at.end) }
+}
+
+/// The arguments in `from..to`: what stands between the brackets.
+priv fn read_args(s: str, from_: u64, to: u64) -> Vec<Arg> { [read_arg(s, x) for x in split_list(s, from_, to)] }

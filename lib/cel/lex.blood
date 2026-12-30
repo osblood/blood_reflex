@@ -1,0 +1,204 @@
+/// The words of an expression, each with the byte offset where it begins.
+namespace cel
+
+@derive(Eq)
+priv enum Tok {
+    Int { value: i64 },
+    Double { value: f64 },
+    Str { text: str },
+    Ident { text: str },
+    Sym { text: str },
+    Eof,
+}
+
+priv struct Token { priv tok: Tok, priv off: u64 }
+
+/// The long ones first: `<=` before `<`.
+priv const SYMS: [str; 24] = [
+    "==", "!=", "<=", ">=", "&&", "||", "(", ")", "[", "]", "{", "}", ".", ",", ":", "?", "!", "-",
+    "+", "*", "/", "%", "<", ">",
+]
+
+priv fn syntax(off: u64, message: str) -> CelError { CelError.new("CEL_SYNTAX", off, message) }
+
+/// A word as Rust prints it: messages that name a word look the same.
+priv fn Tok.shown(t: Tok) -> str {
+    match t {
+        .Int { value } => "Int($value)",
+        .Double { value } => "Double(${debug_f64(value)})",
+        .Str { text } => "Str(${debug_text(text)})",
+        .Ident { text } => "Ident(${debug_text(text)})",
+        .Sym { text } => "Sym(${debug_text(text)})",
+        .Eof => "Eof",
+    }
+}
+
+priv fn tok_shown(t: Tok) -> str { t.shown() }
+
+priv fn debug_f64(x: f64) -> str {
+    let s = ""
+    s.push_f64_shortest(x)
+    s
+}
+
+/// Text in quotes, with what cannot be seen written as `\u{..}`.
+priv fn debug_text(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == 0 { out.push("\\0") }
+        else if hidden(c) {
+            out.push("\\u{")
+            out.push(hex(c.to_u64()))
+            out.push("}")
+        } else { out.push_scalar(c) }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn hex(x: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(x, 1, .Lower)
+    b.to_str() ?? ""
+}
+
+/// Controls, blanks other than the space, and marks without a width.
+priv fn hidden(c: u32) -> bool {
+    c < 32 || (c >= 0x7f && c <= 0xa0) || c == 0xad || c == 0x1680 || (c >= 0x2000 && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202f) || (c >= 0x205f && c <= 0x206f) || c == 0x3000 || c == 0xfeff
+        || (c >= 0xe000 && c <= 0xf8ff) || (c >= 0x300 && c <= 0x36f)
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn digits_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && digit(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn lex(src: str) -> Vec<Token> fails { CelError } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    let n = src.len()
+    while i < n {
+        let c = src.byte(i)
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 { i += 1; continue }
+        let start = i
+        if digit(c) {
+            let after_minus = out.len() > 0 && out[out.len() - 1].tok == Tok.Sym { text: "-" }
+            let (tok, end) = lex_number(src, start, after_minus)?
+            out.push(Token { tok, off: start })
+            i = end
+        } else if c == '\'' || c == '"' {
+            let (text, end) = lex_string(src, start)?
+            out.push(Token { tok: .Str { text }, off: start })
+            i = end
+        } else if letter(c) {
+            while i < n && (letter(src.byte(i)) || digit(src.byte(i))) { i += 1 }
+            out.push(Token { tok: .Ident { text: src[start..i].clone() }, off: start })
+        } else {
+            let sym = lex_sym(src, start)?
+            i += sym.len()
+            out.push(Token { tok: .Sym { text: sym }, off: start })
+        }
+    }
+    out.push(Token { tok: .Eof, off: n })
+    out
+}
+
+/// The number at `start`, and where it ends. A `u` behind it is read and means nothing.
+priv fn lex_number(s: str, start: u64, after_minus: bool) -> (Tok, u64) fails { CelError } {
+    let n = s.len()
+    let i = digits_end(s, start)
+    let double = false
+    if i + 1 < n && s.byte(i) == '.' && digit(s.byte(i + 1)) {
+        double = true
+        i = digits_end(s, i + 1)
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        double = true
+        i += 1
+        if i < n && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+        i = digits_end(s, i)
+    }
+    let text = s[start..i].clone()
+    if i < n && s.byte(i) == 'u' { i += 1 }
+    if double {
+        let value = std.num.parse_f64(text) catch { std.Malformed { .. } => fail syntax(start, "bad number") }
+        return (.Double { value }, i)
+    }
+    // `-9223372036854775808` only fits with its minus: the parser turns the sign of this one again.
+    if after_minus && text == "9223372036854775808" { return (.Int { value: std.i64.MIN }, i) }
+    let value = std.text.parse_i64(text) catch {
+        std.Malformed { .. } => fail syntax(start, "integer literal out of range"),
+        std.Overflow { .. } => fail syntax(start, "integer literal out of range"),
+    }
+    (.Int { value }, i)
+}
+
+/// The text in quotes at `start`, and where it ends.
+priv fn lex_string(s: str, start: u64) -> (str, u64) fails { CelError } {
+    let quote = s.byte(start)
+    let n = s.len()
+    let i = start + 1
+    let piece = i
+    let text = ""
+    while true {
+        if i >= n { fail syntax(start, "unterminated string") }
+        let c = s.byte(i)
+        if c == quote { break }
+        if c != '\\' { i += 1; continue }
+        text.push(s[piece..i])
+        i += 1
+        if i >= n { fail syntax(start, "bad escape") }
+        let e = s.byte(i)
+        if e == 'u' || e == 'U' {
+            let width: u64 = if e == 'u' { 4 } else { 8 }
+            let .Some(c) = hex_char(s, i + 1, width) else { fail syntax(i, "bad unicode escape") }
+            text.push_scalar(c)
+            i += 1 + width
+        } else {
+            if e == 'n' { text.push("\n") }
+            else if e == 't' { text.push("\t") }
+            else if e == 'r' { text.push("\r") }
+            else if e == '\\' { text.push("\\") }
+            else if e == '\'' { text.push("'") }
+            else if e == '"' { text.push("\"") }
+            else { fail syntax(i, "unknown escape") }
+            i += 1
+        }
+        piece = i
+    }
+    text.push(s[piece..i])
+    (text, i + 1)
+}
+
+/// The character of `width` hex digits. As in Rust, a `+` may stand before them and counts.
+priv fn hex_char(s: str, from: u64, width: u64) -> Option<u32> {
+    if from + width > s.len() { return .None }
+    let at = from
+    if s.byte(at) == '+' { at += 1 }
+    let value: u64 = 0
+    for i in at..from + width {
+        let .Some(d) = std.enc.hex_nibble(s.byte(i)) else { return .None }
+        value = value * 16 + d.to_u64()
+    }
+    if value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) { return .None }
+    .Some(value.to_u32())
+}
+
+priv fn lex_sym(s: str, at: u64) -> str fails { CelError } {
+    for x in SYMS { if s.matches_at(at, x) { return x.clone() } }
+    let c = std.text.scalar_at(s, at)
+    let ch = std.text.from_scalar(c)
+    let hint = if std.text.is_alphabetic(std.text.Char(c)) { " (text belongs in quotes: 'like this')" } else { "" }
+    fail syntax(at, "unexpected character '$ch'$hint")
+}

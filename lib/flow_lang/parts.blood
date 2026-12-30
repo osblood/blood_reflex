@@ -1,0 +1,175 @@
+/// Cuts a document in its flows, and a flow in its blocks. Every block becomes a flow of its own inside the document, and then the lines around it are read.
+namespace flow_lang
+
+/// The lines of the first flow, and of each later one. The comment above a `flow` line goes with it.
+priv fn sections_of(x: Lexed) -> Vec<Vec<Line>> {
+    let out: Vec<Vec<Line>> = []
+    let from_: u64 = 0
+    let seen = false
+    let depth: u64 = 0
+    for k in 0..x.lines.len() {
+        let l = x.lines[k]
+        if l.blank || l.indent > 0 { continue }
+        let t = line_text(x, l)
+        if block_line(t) is .Some(b) {
+            if opens(b) { depth += 1 } else if depth > 0 { depth -= 1 }
+            continue
+        }
+        if depth > 0 || item_kind(t) != .Flow { continue }
+        if seen {
+            let c = k
+            while c > 0 && x.lines[c - 1].blank && x.lines[c - 1].comments.len() > 0 { c -= 1 }
+            out.push(x.lines.slice(from_, c))
+            from_ = c
+        }
+        seen = true
+    }
+    out.push(x.lines.slice(from_, x.lines.len()))
+    out
+}
+
+/// A block: its first line, what is in it, and its last line.
+priv struct Block {
+    line: Line
+    kind: BlockLine
+    inner: Vec<Line>
+    close: Line
+}
+
+priv struct Split {
+    /// The lines that are in no block, and the first and last lines of the blocks.
+    own: Vec<Line> = []
+    blocks: Vec<Block> = []
+}
+
+/// The last line of a block that does not fit its first line.
+priv fn misfit(top: BlockLine, close: BlockLine) -> Option<str> {
+    let looped = top is .Loop
+    if close is .End { return if looped { .Some("this 'end' closes a 'loop': a loop ends with 'until <condition>'") } else { .None } }
+    if looped { .None } else { .Some("this 'until' closes a 'try' or an 'each': those end with 'end'") }
+}
+
+/// Finds the blocks at this level. The indented lines right behind the first line are modifiers of the block, and stay outside it.
+priv fn split_blocks(mut w: Whole, x: Lexed, lines: Vec<Line>, prefix: str) -> Split {
+    let out = Split {}
+    let stack: Vec<BlockLine> = []
+    let inner: Vec<Line> = []
+    let open: Option<(Line, BlockLine)> = .None
+    let mods = false
+    for l in lines {
+        let word = if l.blank || l.indent > 0 { Option<BlockLine>.None } else { block_line(line_text(x, l)) }
+        if stack.len() == 0 {
+            if word is .Some(b) && !opens(b) {
+                fault(mut w, l, prefix, if b is .End { "'end' without a 'try' or 'each' above it" } else { "'until' without a 'loop' above it" })
+                continue
+            }
+            out.own.push(l.clone())
+            if word is .Some(b) {
+                stack.push(b)
+                open = .Some((l.clone(), b))
+                mods = true
+            }
+            continue
+        }
+        if mods && !l.blank && l.indent > 0 {
+            out.own.push(l.clone())
+            continue
+        }
+        mods = false
+        if word is .Some(b) {
+            if opens(b) { stack.push(b) } else {
+                if misfit(stack[stack.len() - 1], b) is .Some(m) { fault(mut w, l, prefix, m) }
+                let _ = stack.try_pop()
+                if stack.len() == 0 && open is .Some(o) {
+                    out.blocks.push(Block { line: o.0.clone(), kind: o.1, inner, close: l.clone() })
+                    inner = []
+                    open = .None
+                    out.own.push(l.clone())
+                    continue
+                }
+            }
+        }
+        inner.push(l.clone())
+    }
+    if open is .Some(o) { fault(mut w, o.0, prefix, if o.1 is .Loop { "this 'loop' has no 'until <condition>'" } else if o.1 is .Each { .. } { "this 'each' has no 'end'" } else { "this 'try' has no 'end'" }) }
+    out
+}
+
+/// A part that was read: a flow, and for a block the names that it sets.
+priv struct Read {
+    flow: Flow
+    exports: Map<str, Export>
+}
+
+/// Names that are set in a loop body only, and the line of that loop.
+priv struct Local {
+    names: Set<str>
+    line: Line
+}
+
+/// What is known of the blocks of one part.
+priv struct Around {
+    /// The step of each block, by where its first line starts.
+    infos: Map<u64, Info> = Map.new()
+    /// For each name that a `try` sets: that block.
+    owner: Map<str, str> = Map.new()
+    /// For each `try`: its number.
+    child: Map<str, u64> = Map.new()
+    locals: Vec<Local> = []
+    /// The names that this part sets itself.
+    outer: Names
+    /// The names that a block in it can read.
+    seen: Set<str>
+    /// The number of the block that is read now, and where its errors belong.
+    sub: u64 = 0
+    prefix: str
+}
+
+/// Reads one flow, or the inside of one block: first the blocks in it, then its own lines. `visible`: what a block in it may read from outside. `value`: it ends with a `value` line.
+priv fn read_part(mut w: Whole, doc: Doc, lines: Vec<Line>, part: Part, prefix: str, visible: Set<str>, value: bool) -> Read {
+    let cut = split_blocks(mut w, doc.x, lines, prefix)
+    let outer = names_of(doc.x, cut.own)
+    let a = Around { outer, seen: visible.clone(), prefix: prefix.clone() }
+    add_all(mut a.seen, a.outer.steps)
+    add_all(mut a.seen, a.outer.inputs)
+    // A block sees the helpers of what is around it, and those of this part.
+    let around: Set<str> = match part {
+        .Main => Set.new(),
+        .Sub => w.doc_helpers.clone(),
+        .Block => w.around_helpers.clone(),
+    }
+    let inside = around.clone()
+    add_all(mut inside, a.outer.helpers)
+    let saved = std.mem.replace(mut w.around_helpers, inside)
+    for b in cut.blocks {
+        a.sub = w.subs.len()
+        w.subs.push(.None)
+        match b.kind {
+            .Try => read_try(mut w, doc, b, mut a),
+            .Each { collect, list, index, bound } => read_each_block(mut w, doc, b, mut a, collect, list, index, bound),
+            .Loop => read_loop_block(mut w, doc, b, mut a),
+            _ => (),
+        }
+    }
+    w.around_helpers = saved
+    let names = a.outer.clone()
+    for i in a.infos.values_view() { let _ = names.steps.insert(step_id(i)) }
+    for x in sorted_keys(a.owner) {
+        let by = a.owner.get_cloned(x) ?? ""
+        if names.steps.contains(x) { fault(mut w, cut.blocks[0].line, prefix, "'$x' is assigned inside the try block '$by' and outside it") }
+        let _ = names.steps.insert(x.clone())
+    }
+    add_all(mut names.helpers, around)
+    let p = Parser { part, blocks: a.infos.clone(), names, header: part == .Block, value_ok: value }
+    run(mut p, doc, cut.own)
+    for e in p.errors { w.errors.push(LangError { span: e.span, path: if e.path.is_empty() { "" } else { "$prefix${e.path}" }, message: e.message.clone() }) }
+    p.map.for_each { k, v => w.map.insert("$prefix$k", v) }
+    finish_part(mut w, a, mut p)
+    let exports: Map<str, Export> = Map.new()
+    for x in a.owner.keys_view() {
+        let by = a.owner.get_cloned(x) ?? ""
+        if a.child.get_cloned(by) is .Some(k) { exports.insert(x.clone(), .Nested(k)) }
+    }
+    for s in p.flow.steps { exports.insert(s.id.clone(), .Direct) }
+    Read { flow: p.flow.clone(), exports }
+}

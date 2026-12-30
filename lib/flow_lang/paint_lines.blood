@@ -1,0 +1,209 @@
+/// The colours of a line, by what the line is.
+namespace flow_lang
+
+priv fn paint_line(mut c: Paint, l: Line, blocks: Vec<TextBlock>) {
+    let v = lexemes(c.clean, l.start, l.end, blocks)
+    if v.len() == 0 { return }
+    if l.indent > 0 {
+        paint_below(mut c, v)
+        return
+    }
+    let first = said(c, v, 0)
+    let rest = v.slice(1, v.len())
+    match item_kind(c.clean[l.start..l.end].clone()) {
+        .Flow => {
+            paint(mut c, v[0], "tk-kw")
+            for x in rest { paint(mut c, x, if x.kind == .Ident { "tk-def" } else if x.kind == .Str { "tk-str" } else { "" }) }
+        },
+        .Header => {
+            paint(mut c, v[0], "tk-kw")
+            for x in rest { paint(mut c, x, header_class(c, first, x)) }
+        },
+        .Block if first == "each" => paint_each(mut c, v),
+        .Block if first == "until" => paint_word(mut c, v),
+        .Block => for x in v { paint(mut c, x, "tk-kw") },
+        .Section => for x in v { paint(mut c, x, "tk-kw") },
+        .Value => paint_word(mut c, v),
+        .Input => paint_field(mut c, v, true),
+        .Output => paint_field(mut c, v, false),
+        .Function => paint_function(mut c, v),
+        .Step => paint_step(mut c, v),
+        .Unknown => paint_expr(mut c, v, false),
+    }
+}
+
+/// A word, and an expression behind it.
+priv fn paint_word(mut c: Paint, v: Vec<Lexeme>) {
+    paint(mut c, v[0], "tk-kw")
+    paint_expr(mut c, v.slice(1, v.len()), false)
+}
+
+priv fn header_class(c: Paint, first: str, x: Lexeme) -> str {
+    if first == "folder" || first == "tags" { return if c.clean[x.start..x.end] == "," { "tk-punct" } else { "tk-str" } }
+    if first == "node" { return "tk-str" }
+    match x.kind {
+        .Num => "tk-num",
+        .Ident => "tk-kw",
+        .Punct => "tk-punct",
+        _ => "",
+    }
+}
+
+/// `each <list> as [i, ]x`
+priv fn paint_each(mut c: Paint, v: Vec<Lexeme>) {
+    let .Some(p) = find_last(c, v, "as") else {
+        paint_word(mut c, v)
+        return
+    }
+    if p == 0 { return }
+    paint_word(mut c, v.slice(0, p))
+    paint(mut c, v[p], "tk-kw")
+    for x in v.slice(p + 1, v.len()) { paint(mut c, x, if x.kind == .Ident { "tk-def" } else { "tk-punct" }) }
+}
+
+/// A type: all from `a` up to `b` in one colour.
+priv fn paint_type(mut c: Paint, v: Vec<Lexeme>, a: u64, b: u64) { if a < b { put(mut c.out, v[a].start, v[b - 1].end, "tk-type") } }
+
+/// `input` or `output`.
+priv fn paint_field(mut c: Paint, v: Vec<Lexeme>, input: bool) {
+    let n = v.len()
+    paint(mut c, v[0], "tk-kw")
+    if is_name(v, 1) { paint(mut c, v[1], if input { "tk-input" } else { "tk-def" }) }
+    let eq = find_said(c, v, 0, "=")
+    let colon = find_said(c, v, 0, ":")
+    let stop = eq ?? n
+    if colon is .Some(k) && k < stop {
+        paint(mut c, v[k], "tk-punct")
+        let end = stop
+        if stop > k + 1 && eq is .None && said(c, v, stop - 1) == "required" {
+            paint(mut c, v[stop - 1], "tk-kw")
+            end = stop - 1
+        }
+        paint_type(mut c, v, k + 1, end)
+    }
+    if eq is .Some(e) {
+        paint(mut c, v[e], "tk-punct")
+        let end = n
+        if n > e + 1 && said(c, v, n - 1) == "required" {
+            paint(mut c, v[n - 1], "tk-kw")
+            end = n - 1
+        }
+        paint_expr(mut c, v.slice(e + 1, end), false)
+    } else if input && colon is .None && said(c, v, n - 1) == "required" { paint(mut c, v[n - 1], "tk-kw") }
+}
+
+/// Where the brackets close that open from `from` on. The end when they do not.
+priv fn find_close(c: Paint, v: Vec<Lexeme>, from_: u64) -> u64 {
+    let depth: i64 = 0
+    for k in from_..v.len() {
+        let t = turn(said(c, v, k))
+        depth += t
+        if t < 0 && depth == 0 { return k }
+    }
+    v.len()
+}
+
+/// The parameters of a helper, up to `close`. Gives their names.
+priv fn paint_params(mut c: Paint, v: Vec<Lexeme>, close: u64) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let k: u64 = 3
+    while k < close {
+        let e = k
+        let depth: i64 = 0
+        while e < close && !(depth == 0 && said(c, v, e) == ",") {
+            depth += turn(said(c, v, e))
+            e += 1
+        }
+        if is_name(v, k) {
+            paint(mut c, v[k], "tk-scope")
+            let _ = out.insert(said(c, v, k))
+        }
+        if k + 1 < e && said(c, v, k + 1) == ":" {
+            paint(mut c, v[k + 1], "tk-punct")
+            paint_type(mut c, v, k + 2, e)
+        }
+        if e < close { paint(mut c, v[e], "tk-punct") }
+        k = e + 1
+    }
+    out
+}
+
+/// `fn f(a: type) -> type = body`
+priv fn paint_function(mut c: Paint, v: Vec<Lexeme>) {
+    let n = v.len()
+    paint(mut c, v[0], "tk-kw")
+    if is_name(v, 1) { paint(mut c, v[1], "tk-def") }
+    let close = find_close(c, v, 2)
+    let params = paint_params(mut c, v, close)
+    if n > 2 { paint(mut c, v[2], "tk-punct") }
+    if close < n { paint(mut c, v[close], "tk-punct") }
+    let eq = find_said(c, v, close, "=")
+    let stop = eq ?? n
+    if find_said(c, v, close, "->") is .Some(a) && a < stop {
+        paint(mut c, v[a], "tk-punct")
+        paint_type(mut c, v, a + 1, stop)
+    }
+    if eq is .Some(e) {
+        paint(mut c, v[e], "tk-punct")
+        c.params = params
+        paint_expr(mut c, v.slice(e + 1, n), false)
+        c.params = Set.new()
+    }
+}
+
+/// `name[: type] = …`
+priv fn paint_step(mut c: Paint, v: Vec<Lexeme>) {
+    let n = v.len()
+    paint(mut c, v[0], "tk-def")
+    let eq = find_said(c, v, 0, "=") ?? n
+    if said(c, v, 1) == ":" {
+        paint(mut c, v[1], "tk-punct")
+        paint_type(mut c, v, 2, eq)
+    }
+    if eq == n { return }
+    paint(mut c, v[eq], "tk-punct")
+    let rest = v.slice(eq + 1, n)
+    let first = said(c, rest, 0)
+    let as_ = find_last(c, rest, "as")
+    if first == "each" && as_ is .Some(_) && find_said(c, rest, 0, "->") is .None {
+        paint_each(mut c, rest)
+        return
+    }
+    if first == "validate" && as_ is .Some(p) {
+        paint_expr(mut c, rest.slice(0, p + 1), true)
+        paint_type(mut c, rest, p + 1, rest.len())
+        return
+    }
+    paint_expr(mut c, rest, true)
+}
+
+/// A line below a step: an arm or a modifier.
+priv fn paint_below(mut c: Paint, v: Vec<Lexeme>) {
+    let first = said(c, v, 0)
+    if is_name(v, 0) && said(c, v, 1) == ":" {
+        paint(mut c, v[0], "tk-key")
+        paint(mut c, v[1], "tk-punct")
+        paint_expr(mut c, v.slice(2, v.len()), false)
+        return
+    }
+    if !is_name(v, 0) || !has_word(MODIFIERS, first) {
+        paint_expr(mut c, v, false)
+        return
+    }
+    if first == "key" || first == "expect" || first == "guard" {
+        paint_word(mut c, v)
+        return
+    }
+    paint(mut c, v[0], "tk-kw")
+    let steps = first == "after" || first == "when"
+    for k in 1..v.len() {
+        let class = match v[k].kind {
+            .Punct => "tk-punct",
+            .Ident => if steps { if k > 1 && said(c, v, k - 1) == "." { "" } else { "tk-ref" } } else if first == "node" { "" } else { "tk-kw" },
+            .Str => if steps { "" } else { "tk-str" },
+            .Num => if steps { "" } else { "tk-num" },
+            .Op => "",
+        }
+        paint(mut c, v[k], class)
+    }
+}

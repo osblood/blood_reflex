@@ -1,0 +1,87 @@
+/// Who follows the log live. Each question that is followed has a topic of its own, and every line is
+/// published on the topics it belongs to; those who ask the same share one.
+///
+/// The library of the protocol does not say when a follower leaves, so a topic stays known until there
+/// are many newer ones.
+namespace event_log
+
+/// The topics known at once: two for each stream that a server can have.
+priv const MOST_TOPICS: u64 = 1024
+/// A follower with a number hears the older lines after this time: first the stream must be open.
+priv const REPLAY_NS: u64 = 300000000
+
+/// Which lines a follower wants.
+pub struct Wanted { pub src: str = "", pub level_min: Option<LogLevel> = .None, pub tags: Vec<str> = [], pub after: u64 = 0 }
+
+priv struct LogTopic {
+    priv name: str
+    priv wanted: Wanted
+    /// When its older lines go out, on the clock that never jumps; 0: they are out.
+    priv replay_at: u64
+}
+
+pub struct Followers { priv logs: Vec<LogTopic>, priv events: Vec<str>, priv made: u64 }
+
+/// One event of a stream that must be published.
+pub struct News { pub topic: str, pub name: str, pub json: str }
+
+pub fn Followers.none() -> Followers { Followers { logs: [], events: [], made: 0 } }
+
+/// The topic to follow for these lines.
+pub fn Followers.add_log(mut f: Followers, w: Wanted, now: u64) -> str {
+    // No comma and no zero byte is in a source; a tag can have both, so its length stands before it.
+    let name = "logging:${w.src}:${if w.level_min is .Some(l) { rank(l) } else { 0 }}"
+    for t in w.tags { name.push(":${t.len()}:$t") }
+    if w.after > 0 {
+        f.made += 1
+        name.push("#${f.made}")
+    } else if f.logs.any(|t| t.name == name) { return name }
+    if f.logs.len() >= MOST_TOPICS { let _ = f.logs.try_remove(0) }
+    f.logs.push(LogTopic { name: name.clone(), wanted: w.clone(), replay_at: if w.after > 0 { now + REPLAY_NS } else { 0 } })
+    name
+}
+
+/// The topic for the events of the sources under `src`.
+pub fn Followers.add_event(mut f: Followers, src: str) -> str {
+    if !f.events.contains(src) {
+        if f.events.len() >= MOST_TOPICS { let _ = f.events.try_remove(0) }
+        f.events.push(src.clone())
+    }
+    "eventmgt:$src"
+}
+
+priv fn Wanted.has(w: Wanted, e: LogEntry) -> bool {
+    e.seq > w.after && src_under(e.src, w.src) && has_tags(e.tags, w.tags) && if w.level_min is .Some(l) { rank(e.level) >= rank(l) } else { true }
+}
+
+priv fn LogTopic.news(t: LogTopic, entries: Vec<LogEntry>, mut out: Vec<News>) {
+    let mine = [e.clone() for e in entries if t.wanted.has(e)]
+    if mine.len() > 0 { out.push(News { topic: t.name.clone(), name: "log.batch", json: std.json.encode(mine) }) }
+}
+
+/// What the followers hear of new lines.
+pub fn Followers.of_logs(f: Followers, entries: Vec<LogEntry>) -> Vec<News> {
+    let out: Vec<News> = []
+    for t in f.logs { if t.replay_at == 0 { t.news(entries, mut out) } }
+    out
+}
+
+/// What the followers hear who asked for older lines, once their time is there.
+pub fn Followers.replays(mut f: Followers, ring: Ring, now: u64) -> Vec<News> {
+    let out: Vec<News> = []
+    for i in 0..f.logs.len() {
+        if f.logs[i].replay_at == 0 || now < f.logs[i].replay_at { continue }
+        f.logs[i].replay_at = 0
+        let had = ring.since(f.logs[i].wanted.after)
+        if had.first > 0 && f.logs[i].wanted.after + 1 < had.first {
+            out.push(News { topic: f.logs[i].name.clone(), name: "log.lagged", json: "{\"missed_up_to\":${had.first - 1}}" })
+        }
+        f.logs[i].news(had.entries, mut out)
+    }
+    out
+}
+
+/// What the followers hear of an event of `src`; `.None`: of what all of them hear.
+pub fn Followers.of_event(f: Followers, src: Option<str>, name: str, json: str) -> Vec<News> {
+    [News { topic: "eventmgt:$t", name: name.clone(), json: json.clone() } for t in f.events if if src is .Some(s) { src_under(s, t) } else { true }]
+}

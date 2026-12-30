@@ -1,0 +1,206 @@
+/// All types together. They name each other by id, so a type may contain itself.
+///
+/// A clone copies everything. The Rust one shares a frozen part between clones: that is faster
+/// and cannot be seen from outside, so there is no `freeze` here.
+namespace flow_types
+
+pub struct TypeGraph {
+    priv defs: Map<str, TypeDef>,
+    /// Ids by name, and by the last part of the id.
+    priv short: Map<str, Vec<str>>,
+}
+
+priv const BUILTINS: [str; 15] = [
+    "bool", "int", "number", "string", "void", "null", "u32", "i32", "u64", "u16", "u8", "i16", "i8",
+    "timestamp", "duration",
+]
+
+pub fn TypeGraph.new() -> TypeGraph { TypeGraph { defs: Map.new(), short: Map.new() } }
+
+priv fn sized(mut g: TypeGraph, id: str, min: i64, max: Option<i64>) {
+    g.insert(TypeDef { id: id.clone(), name: id.clone(), kind: .Int, constraints: Constraints { min_int: .Some(min), max_int: max } })
+}
+
+priv fn time_type(mut g: TypeGraph, id: str, format: str) {
+    let constraints = Constraints { format: .Some(format.clone()) }
+    g.insert(TypeDef { id: id.clone(), name: id.clone(), kind: .Nominal { base: TypeRef.string() }, constraints })
+}
+
+/// A graph that has the builtin types.
+pub fn TypeGraph.with_builtins() -> TypeGraph {
+    let g = TypeGraph.new()
+    g.insert(TypeDef.new("bool", "bool", .Bool))
+    g.insert(TypeDef.new("int", "int", .Int))
+    g.insert(TypeDef.new("number", "number", .Number))
+    g.insert(TypeDef.new("string", "string", .String))
+    g.insert(TypeDef.new("void", "void", .Void))
+    g.insert(TypeDef.new("null", "null", .Null))
+    sized(mut g, "u32", 0, .Some(4294967295))
+    sized(mut g, "i32", -2147483648, .Some(2147483647))
+    sized(mut g, "u64", 0, .None)
+    sized(mut g, "u16", 0, .Some(65535))
+    sized(mut g, "u8", 0, .Some(255))
+    sized(mut g, "i16", -32768, .Some(32767))
+    sized(mut g, "i8", -128, .Some(127))
+    time_type(mut g, "timestamp", "date-time")
+    time_type(mut g, "duration", "duration")
+    g
+}
+
+pub fn is_builtin(id: str) -> bool {
+    for b in BUILTINS { if b == id { return true } }
+    false
+}
+
+/// The part of an id behind the last `/`.
+pub fn last_part(id: str) -> str {
+    let at = std.text.rfind(id, "/") catch { NotFound { .. } => return id.clone() }
+    id[at + 1..].clone()
+}
+
+/// The names that a type can be found by. None for a builtin or a type without a name.
+priv fn names_of(d: TypeDef) -> Vec<str> {
+    if d.id.contains("#") || is_builtin(d.id) { return [] }
+    let out: Vec<str> = [d.name.clone()]
+    let tail = last_part(d.id)
+    if tail != d.name { out.push(tail) }
+    out
+}
+
+pub fn TypeGraph.insert(mut g: TypeGraph, move d: TypeDef) {
+    let _ = g.remove(d.id)
+    for n in names_of(d) { g.short.push_entry(n.clone(), d.id.clone()) }
+    g.defs.insert(d.id.clone(), d)
+}
+
+pub fn TypeGraph.remove(mut g: TypeGraph, id: str) -> Option<TypeDef> {
+    let old = g.defs.remove(id)
+    if old is .Some(d) {
+        for n in names_of(d) {
+            let ids = g.short.take_or_default(n)
+            ids.retain { x => x != id }
+            if ids.len() > 0 { g.short.insert(n.clone(), ids) }
+        }
+    }
+    old
+}
+
+pub fn TypeGraph.get(g: TypeGraph, id: str) -> Option<view TypeDef> { g.defs.get_view_str(id) }
+pub fn TypeGraph.contains(g: TypeGraph, id: str) -> bool { g.defs.contains_str(id) }
+pub fn TypeGraph.len(g: TypeGraph) -> u64 { g.defs.len() }
+pub fn TypeGraph.is_empty(g: TypeGraph) -> bool { g.defs.len() == 0 }
+
+/// The ids of all types, in order.
+pub fn TypeGraph.ids(g: TypeGraph) -> Vec<str> {
+    let ids = g.defs.keys()
+    ids.sort()
+    ids
+}
+
+/// Takes over all types of another graph. Where both have one, the other wins.
+pub fn TypeGraph.extend(mut g: TypeGraph, other: TypeGraph) {
+    for d in other.defs.values_view() { g.insert(d.clone()) }
+}
+
+impl std.Eq for TypeGraph {
+    fn eq(a: TypeGraph, b: TypeGraph) -> bool {
+        if a.defs.len() != b.defs.len() { return false }
+        for d in a.defs.values_view() {
+            let .Some(o) = b.get(d.id) else { return false }
+            if o != d { return false }
+        }
+        true
+    }
+}
+
+/// The type below the names: that of `ProcessId` is a text.
+pub fn TypeGraph.structural(g: TypeGraph, r: TypeRef) -> Option<view TypeDef> {
+    let id = r.id.clone()
+    for _ in 0..17u64 {
+        let .Some(d) = g.get(id) else { return .None }
+        if d.kind is .Nominal { base } { id = base.id.clone() } else { return g.get(id) }
+    }
+    .None
+}
+
+/// The kind below the names.
+pub fn TypeGraph.kind(g: TypeGraph, r: TypeRef) -> Option<TypeKind> {
+    if g.structural(r) is .Some(d) { .Some(d.kind.clone()) } else { .None }
+}
+
+pub fn TypeGraph.list_elem(g: TypeGraph, r: TypeRef) -> Option<TypeRef> {
+    if g.structural(r) is .Some(d) { if d.kind is .List { elem } { return .Some(elem.clone()) } }
+    .None
+}
+
+/// Adds a type whose id is its own text, when it is not there yet.
+priv fn intern(mut g: TypeGraph, id: str, move kind: TypeKind) -> TypeRef {
+    if !g.contains(id) { g.insert(TypeDef.new(id, id, kind)) }
+    TypeRef.of(id)
+}
+
+pub fn TypeGraph.list_of(mut g: TypeGraph, elem: TypeRef) -> TypeRef {
+    intern(mut g, "[${ref_key(elem)}]", .List { elem: elem.clone() })
+}
+
+pub fn TypeGraph.tuple_of(mut g: TypeGraph, slots: Vec<TypeRef>) -> TypeRef {
+    let keys: Vec<str> = [ref_key(s) for s in slots]
+    intern(mut g, "(${std.text.join(keys, ", ")})", .Tuple { slots: slots.clone() })
+}
+
+pub fn TypeGraph.map_of(mut g: TypeGraph, value: TypeRef) -> TypeRef {
+    intern(mut g, "{string: ${ref_key(value)}}", .Map { value: value.clone() })
+}
+
+/// A closed record without a name: the type of `{'a': 1}` in an expression.
+pub fn TypeGraph.record_of(mut g: TypeGraph, fields: Vec<Field>) -> TypeRef {
+    let fs = fields.clone()
+    fs.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let body: Vec<str> = ["${f.name}${if f.required { "" } else { "?" }}: ${ref_key(f.ty)}" for f in fs]
+    intern(mut g, "{${std.text.join(body, ", ")}}", .Record { fields: fs, closed: true })
+}
+
+/// The named types with this name, or with this last part of the id.
+pub fn TypeGraph.resolve_short(g: TypeGraph, short: str) -> Vec<str> {
+    let ids = g.short.lookup_str(short) ?? []
+    ids.sort()
+    ids.dedup()
+    ids
+}
+
+/// All types that can be reached from `root`, and itself, in order of id.
+pub fn TypeGraph.closure(g: TypeGraph, root: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let todo: Vec<str> = [root.clone()]
+    while todo.try_pop() is .Some(id) {
+        if !seen.insert(id.clone()) { continue }
+        if g.get(id) is .Some(d) { for r in children(d.kind) { todo.push(r.id.clone()) } }
+    }
+    let out = seen.items()
+    out.sort()
+    out
+}
+
+/// Changes when any type changes that these refer to: 32 hex digits, the same as in Rust.
+pub fn TypeGraph.closure_hash(g: TypeGraph, roots: Vec<TypeRef>) -> str {
+    let ids: Set<str> = Set.new()
+    let text = std.bytes.Bytes.new()
+    for r in roots {
+        for id in g.closure(r.id) { ids.insert(id.clone()) }
+        text.push_str(ref_key(r))
+        text.push_str("\n")
+    }
+    let sorted = ids.items()
+    sorted.sort()
+    for id in sorted {
+        if g.get(id) is .Some(d) { text.push_str(d.to_json().encode()) } else { text.push_str(id) }
+        text.push_str("\n")
+    }
+    let sum: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(text.view_of(), mut sum)
+    let half = std.slice.to_vec(sum[0..16])
+    std.text.to_hex(half)
+}
+
+/// The id, with a `?` when it may be null.
+pub fn ref_key(r: TypeRef) -> str { if r.nullable { "${r.id}?" } else { r.id.clone() } }

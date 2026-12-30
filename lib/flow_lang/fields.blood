@@ -1,0 +1,143 @@
+/// Inputs, outputs and helpers: `input x: type = default`, `output y = expression`, `fn f(a: type) -> type = expression`.
+namespace flow_lang
+
+priv const INPUT_FORM: str = "input <name>[?] [: type] [= default]"
+priv const OUTPUT_FORM: str = "output <name> [= expression]"
+priv const FN_FORM: str = "fn <name>(<param>: <type>, …) -> <type> = <expression>"
+
+/// Without the word `required` at its end, and whether that was there.
+priv fn strip_required(s: str) -> (str, bool) {
+    let n = before_space(s, 0, s.len())
+    if n >= 8 && stands(s, n - 8, "required") {
+        let k = before_space(s, 0, n - 8)
+        if n == 8 || k < n - 8 { return (s[0..k].clone(), true) }
+    }
+    (s[0..n].clone(), false)
+}
+
+priv fn good_name(n: str) -> bool { is_ident(n) && !is_reserved(n) }
+
+priv fn input_line(mut p: Parser, doc: Doc, a: u64, t: str, desc: str) {
+    let path = "/inputs/${p.flow.inputs.len()}"
+    let end = a + before_space(t, 0, t.len())
+    let n0 = after_space(t, 5, t.len())
+    let n1 = ident_end(t, n0)
+    let name = t[n0..n1].clone()
+    if n1 == n0 {
+        err(mut p, a, end, path, INPUT_FORM)
+        return
+    }
+    if !good_name(name) { err(mut p, a + n0, a + n1, "$path/name", "'$name' is not a valid input name") }
+    mark(mut p, path, a, end)
+    mark(mut p, "/inputs/$name", a, end)
+    mark(mut p, "$path/name", a + n0, a + n1)
+    let optional = byte_at(t, n1) == '?'
+    let i = if optional { n1 + 1 } else { n1 }
+    let inp = InputDef { name, required: !optional, description: desc.clone() }
+    let eq = find_equals(t, i)
+    let stop = eq ?? t.len()
+    let rest = piece(t, trim(t, i, stop))
+    let required = false
+    if rest.starts_with(":") {
+        let r = if eq is .None { strip_required(rest[1..]) } else { (rest[1..].clone(), false) }
+        required = r.1
+        inp.r#type = trimmed(r.0)
+        if inp.r#type.is_empty() { err(mut p, a + i, end, "$path/type", "expected a type after ':'") }
+        mark(mut p, "$path/type", a + i, a + stop)
+    } else if !rest.is_empty() {
+        let r = strip_required(rest)
+        if r.1 && r.0.is_empty() { required = true } else { err(mut p, a + i, end, path, "input <name>[?] [: type] [= default] [required]") }
+    }
+    if eq is .Some(k) {
+        let r = strip_required(t[k + 1..])
+        if r.1 { required = true }
+        inp.r#default = read_expr(mut p, doc, a + k + 1, a + k + 1 + r.0.len(), "$path/default", false)
+        inp.required = false
+    }
+    if required { inp.required = true }
+    p.flow.inputs.push(inp)
+}
+
+priv fn output_line(mut p: Parser, doc: Doc, a: u64, t: str, desc: str) {
+    let path = "/outputs/${p.flow.outputs.len()}"
+    let end = a + before_space(t, 0, t.len())
+    let n0 = after_space(t, 6, t.len())
+    let n1 = ident_end(t, n0)
+    let name = t[n0..n1].clone()
+    if !good_name(name) {
+        err(mut p, a + n0, end, path, OUTPUT_FORM)
+        return
+    }
+    mark(mut p, path, a, end)
+    mark(mut p, "/outputs/$name", a, end)
+    let next = after_space(t, n1, t.len())
+    if next < t.len() && t.byte(next) != '=' {
+        err(mut p, a + n1, end, path, OUTPUT_FORM)
+        return
+    }
+    // `output x` is `output x = x`.
+    let at = if next == t.len() { Span { start: a + n0, end: a + n1 } } else { Span { start: a + next + 1, end: a + t.len() } }
+    let expr = read_expr(mut p, doc, at.start, at.end, "$path/expr", true)
+    p.flow.outputs.push(OutputDef { name, expr, description: desc.clone() })
+}
+
+/// One parameter of a helper, in `at`.
+priv fn read_param(mut p: Parser, a: u64, t: str, at: Span, path: str, mut f: FunctionDef) {
+    let x = at.start
+    let y = at.end
+    let pp = "$path/params/${f.params.len()}"
+    let e = ident_end(t, x)
+    let name = t[x..e].clone()
+    let rest = piece(t, trim(t, e, y))
+    let ty = if rest.starts_with(":") { trimmed(rest[1..]) } else { "" }
+    if ty.is_empty() && !rest.is_empty() {
+        err(mut p, a + x, a + y, pp, "a parameter is <name>: <type>")
+        return
+    }
+    if !good_name(name) { err(mut p, a + x, a + std.num.min(std.num.max(e, x + 1), y), "$pp/name", "'$name' is not a valid parameter name") } else if f.params.any({ q => q.name == name }) { err(mut p, a + x, a + e, "$pp/name", "parameter '$name' is given twice") }
+    mark(mut p, pp, a + x, a + y)
+    f.params.push(ParamDef { name, r#type: ty })
+}
+
+/// A helper. Its body sees its parameters only, so names in it stay as they are.
+priv fn function_line(mut p: Parser, doc: Doc, a: u64, t: str, desc: str) {
+    let path = "/functions/${p.flow.functions.len()}"
+    let end = a + before_space(t, 0, t.len())
+    let n0 = after_space(t, 2, t.len())
+    let n1 = ident_end(t, n0)
+    let name = t[n0..n1].clone()
+    if n1 == n0 || byte_at(t, n1) != '(' {
+        err(mut p, a, end, path, FN_FORM)
+        return
+    }
+    if !good_name(name) { err(mut p, a + n0, a + n1, "$path/name", "'$name' is not a valid helper name") }
+    if p.flow.functions.any({ f => f.name == name }) { err(mut p, a + n0, a + n1, "$path/name", "helper '$name' is declared twice") }
+    let .Some(close) = matching(t, n1) else {
+        err(mut p, a, end, path, FN_FORM)
+        return
+    }
+    mark(mut p, path, a, end)
+    mark(mut p, "/functions/$name", a, end)
+    mark(mut p, "$path/name", a + n0, a + n1)
+    let f = FunctionDef { name, description: desc.clone() }
+    let none = is_blank(t, n1 + 1, close)
+    let pieces = split_top(t, n1 + 1, close)
+    if pieces.len() > 1 && is_blank(t, pieces[pieces.len() - 1].start, close) { let _ = pieces.try_pop() }
+    for x in pieces {
+        let at = trim(t, x.start, x.end)
+        if at.start < at.end { read_param(mut p, a, t, at, path, mut f) } else if !none { err(mut p, a + at.start, a + at.end, "$path/params", "expected a parameter") }
+    }
+    let .Some(eq) = find_equals(t, close + 1) else {
+        err(mut p, a, end, "$path/body", FN_FORM)
+        p.flow.functions.push(f)
+        return
+    }
+    let head = piece(t, trim(t, close + 1, eq))
+    if head.starts_with("->") {
+        f.result = trimmed(head[2..])
+        if f.result.is_empty() { err(mut p, a + close + 1, a + eq, "$path/result", "expected a type after '->'") }
+        mark(mut p, "$path/result", a + close + 1, a + eq)
+    } else if !head.is_empty() { err(mut p, a + close + 1, a + eq, path, FN_FORM) }
+    f.body = read_expr(mut p, doc, a + eq + 1, a + t.len(), "$path/body", false)
+    p.flow.functions.push(f)
+}

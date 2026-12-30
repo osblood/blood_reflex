@@ -1,0 +1,129 @@
+/// Checks the operators with two sides, also with time on them.
+namespace cel
+
+priv fn chk_binary(mut c: Checker, off: u64, op: BinOp, l: Node, r: Node, f: Facts) -> Ty fails { Unfit } {
+    match op {
+        .And | .Or => {
+            let a = attempt(mut c, l, some_bool(), f)
+            let b = attempt(mut c, r, some_bool(), both(f, facts_of(l, op == BinOp.And)))
+            let lt = a ?? fail Unfit {}
+            let rt = b ?? fail Unfit {}
+            need(mut c, lt, l.off, "operand")?
+            need(mut c, rt, r.off, "operand")?
+            let good = true
+            fit(mut c, lt.r, flow_types.TypeRef.bool(), l.off) catch { Unfit {} => { good = false } }
+            fit(mut c, rt.r, flow_types.TypeRef.bool(), r.off) catch { Unfit {} => { good = false } }
+            if !good { fail Unfit {} }
+            return t_bool()
+        },
+        .Eq | .Ne => return chk_equal(mut c, off, op, l, r, f)?,
+        _ => {},
+    }
+    let a = attempt(mut c, l, .None, f)
+    let b = attempt(mut c, r, .None, f)
+    let lt = a ?? fail Unfit {}
+    need(mut c, lt, l.off, "left operand")?
+    let rt = b ?? fail Unfit {}
+    need(mut c, rt, r.off, "right operand")?
+    if op == BinOp.In {
+        if is_time(rt.r) { return time_operator(mut c, off, op, lt.r, rt.r)? }
+        return chk_in(mut c, off, lt.r, rt.r)?
+    }
+    if is_time(lt.r) || is_time(rt.r) { return time_operator(mut c, off, op, lt.r, rt.r)? }
+    let order = op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge
+    match (kind(c, lt.r), kind(c, rt.r)) {
+        (.Some(.Int), .Some(.Int)) => return if order { t_bool() } else { t_int() },
+        (.Some(.Number), .Some(.Number)) if op != BinOp.Rem => return if order { t_bool() } else { t_number() },
+        (.Some(.String), .Some(.String)) => {
+            if order { return t_bool() }
+            if op == BinOp.Add { return t_text() }
+        },
+        (.Some(.List { elem: x }), .Some(.List { elem: y })) => if op == BinOp.Add {
+            let e = unify(mut c, ty(x), ty(y), off)?
+            return Ty { r: c.g.list_of(e.r) }
+        },
+        _ => {},
+    }
+    fail mixed(mut c, off, op, lt, rt)
+}
+
+priv fn mixed(mut c: Checker, off: u64, op: BinOp, a: Ty, b: Ty) -> Unfit {
+    let hint = match (kind(c, a.r), kind(c, b.r)) {
+        (.Some(.Int), .Some(.Number)) | (.Some(.Number), .Some(.Int)) => "; no implicit int/double conversion, use double() or int()",
+        _ => "",
+    }
+    refuse(mut c, "CEL_TYPE", off, "operator ${op.name()} does not apply to ${shown_ty(c, a)} and ${shown_ty(c, b)}$hint")
+}
+
+/// A text or one of an enum.
+priv fn is_texty(k: Option<flow_types.TypeKind>) -> bool {
+    match k { .Some(.String) | .Some(.Enum { .. }) => true, _ => false }
+}
+
+priv fn chk_equal(mut c: Checker, off: u64, op: BinOp, l: Node, r: Node, f: Facts) -> Ty fails { Unfit } {
+    if is_null_literal(l) || is_null_literal(r) {
+        let other = if is_null_literal(l) { r } else { l }
+        let t = chk(mut c, other, .None, f)?
+        if t.optional { need(mut c, t, other.off, "compared value")? }
+        return t_bool()
+    }
+    let lt = needed(mut c, l, .None, f, "left operand")?
+    if is_time(lt.r) {
+        let rt = needed(mut c, r, .None, f, "right operand")?
+        return time_operator(mut c, off, op, lt.r, rt.r)?
+    }
+    // A text next to an enum must be one of its values.
+    let rt = needed(mut c, r, .Some(lt.r.clone()), f, "right operand")?
+    if is_time(rt.r) { return time_operator(mut c, off, op, lt.r, rt.r)? }
+    let lk = kind(c, lt.r)
+    let rk = kind(c, rt.r)
+    if rk is .Some(.Enum { values }) { if text_literal(l) is .Some(s) {
+        if !values.contains(s) { fail refuse(mut c, "LITERAL_INVALID", l.off, "'$s' is not one of ${std.text.join(values, " | ")}") }
+        return t_bool()
+    } }
+    let plain = match (lk, rk) {
+        (.Some(.Int), .Some(.Int)) | (.Some(.Number), .Some(.Number)) | (.Some(.String), .Some(.String)) => true,
+        (.Some(.Enum { .. }), .Some(.String)) | (.Some(.String), .Some(.Enum { .. })) => true,
+        _ => false,
+    }
+    if !plain && !either_fits(c, lt.r, rt.r) {
+        fail refuse(mut c, "CEL_TYPE", off, "cannot compare ${shown(c, lt.r)} with ${shown(c, rt.r)}")
+    }
+    t_bool()
+}
+
+priv fn chk_in(mut c: Checker, off: u64, a: flow_types.TypeRef, b: flow_types.TypeRef) -> Ty fails { Unfit } {
+    let texty = is_texty(kind(c, a))
+    match kind(c, b) {
+        .Some(.List { elem }) => if !either_fits(c, a, elem) { fail refuse(mut c, "CEL_TYPE", off, "${shown(c, a)} can never be in ${shown(c, b)}") },
+        .Some(.Map { .. }) => if !texty { fail refuse(mut c, "CEL_TYPE", off, "map keys are strings") },
+        .Some(.String) | .Some(.Enum { .. }) => if !texty { fail refuse(mut c, "CEL_TYPE", off, "only text can be in text, not ${shown(c, a)}") },
+        _ => fail refuse(mut c, "CEL_TYPE", off, "'in' needs a list or map, got ${shown(c, b)}"),
+    }
+    t_bool()
+}
+
+/// `+`, `-` and comparisons with a moment or a length of time.
+priv fn time_operator(mut c: Checker, off: u64, op: BinOp, a: flow_types.TypeRef, b: flow_types.TypeRef) -> Ty fails { Unfit } {
+    let hint: Option<Hint> = match (time_kind(a), time_kind(b)) {
+        (.Some(.Ts), .Some(.Ts)) => .Some(.TsTs),
+        (.Some(.Ts), .Some(.Dur)) => .Some(.TsDur),
+        (.Some(.Dur), .Some(.Ts)) => .Some(.DurTs),
+        (.Some(.Dur), .Some(.Dur)) => .Some(.DurDur),
+        _ => .None,
+    }
+    if hint is .Some(h) {
+        let t: Option<flow_types.TypeRef> = match (op, h) {
+            (.Add, .TsDur) | (.Add, .DurTs) | (.Sub, .TsDur) => .Some(flow_types.TypeRef.timestamp()),
+            (.Add, .DurDur) | (.Sub, .DurDur) | (.Sub, .TsTs) => .Some(flow_types.TypeRef.duration()),
+            (.Eq, _) | (.Ne, _) | (.Lt, _) | (.Le, _) | (.Gt, _) | (.Ge, _) =>
+                if h == Hint.TsTs || h == Hint.DurDur { .Some(flow_types.TypeRef.bool()) } else { .None },
+            _ => .None,
+        }
+        if t is .Some(r) {
+            c.hints.insert(off, h)
+            return Ty { r: r.clone() }
+        }
+    }
+    fail refuse(mut c, "CEL_TYPE", off, "operator ${op.name()} does not apply to ${shown(c, a)} and ${shown(c, b)}; text becomes a time with timestamp('…') or duration('…')")
+}

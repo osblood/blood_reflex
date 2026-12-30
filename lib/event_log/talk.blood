@@ -1,0 +1,165 @@
+/// One connection of the ingest socket, without the socket: bytes go in, and what they mean comes out.
+///
+/// The first byte says which form it speaks: 1 is the binary one, `{` is a line of JSON each time, and
+/// another letter is lines of text. A web request is turned away: hero_router looks at every socket.
+namespace event_log
+
+/// The longest line of text. Rust has no limit here; without one a sender could fill the memory.
+priv const MOST_IN_LINE: u64 = 4194304
+priv const NOT_FOUND: str = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+priv enum Form { New, Binary, Json, Text, Over }
+
+pub struct Talk {
+    priv form: Form
+    priv bytes: Vec<u8>
+    /// What stands before this is read.
+    priv at: u64
+    /// `uid:1000`, or empty when the system does not say who it is.
+    priv user: str
+    priv ctx: u32
+    priv actor: str
+}
+
+pub enum Heard {
+    Lines { sent: Vec<Sent>, actor: str, node: str }
+    Event { ctx: u32, event: EventRaise, actor: str }
+    Ping { ping: WatchdogPingArgs, actor: str }
+    /// Something that cannot be read, and what it was.
+    Bad { what: str }
+    /// It wants to know the last number.
+    Flush
+    /// From now on it only listens.
+    Follow { sub: Sub }
+    /// It gets this, and then the connection is closed.
+    Bye { answer: str }
+    /// All is read: wait for more.
+    More
+}
+
+pub fn Talk.with(uid: Option<u32>) -> Talk {
+    Talk { form: .New, bytes: [], at: 0, user: if uid is .Some(u) { "uid:$u" } else { "" }, ctx: 0, actor: "" }
+}
+
+priv fn Talk.name(t: Talk, form: str) -> str { if t.user.len() > 0 { "${t.user}/$form" } else { "local/$form" } }
+
+pub fn Talk.hear(mut t: Talk, bytes: Vec<u8>) {
+    // What is read is thrown away here, so a connection that stays open does not grow.
+    if t.at > 0 {
+        t.bytes = t.bytes[t.at..].to_vec()
+        t.at = 0
+    }
+    t.bytes.append_copy(bytes)
+    if t.form is .New && t.bytes.len() > 0 { t.start() }
+}
+
+priv fn Talk.start(mut t: Talk) {
+    let first = t.bytes[0]
+    if is_web(t.bytes) { t.form = .Over; return }
+    if first == PROTO_VERSION {
+        t.form = .Binary
+        t.at = 1
+        t.actor = t.name("raw")
+    } else if first == '{' {
+        t.form = .Json
+        t.actor = t.name("json")
+    } else if first >= 0x20 && first <= 0x7e {
+        t.form = .Text
+        t.actor = t.name("text")
+    } else {
+        t.form = .Over
+        t.bytes = []
+    }
+}
+
+/// No level of a line of text is a method of the web.
+priv fn is_web(bytes: Vec<u8>) -> bool {
+    for m in ["GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "PATCH "] {
+        if bytes.len() < m.len() { continue }
+        let same = true
+        for i in 0..m.len() { if bytes[i] != m.byte(i) { same = false } }
+        if same { return true }
+    }
+    false
+}
+
+/// The next thing it says.
+pub fn Talk.next(mut t: Talk) -> Heard {
+    match t.form {
+        .New => .More,
+        .Over => Heard.Bye { answer: if t.bytes.len() > 0 { NOT_FOUND } else { "" } },
+        .Binary => t.next_frame(),
+        .Json | .Text => t.next_line(false),
+    }
+}
+
+/// The last thing it says, when it has closed its side: a line without an end counts too.
+pub fn Talk.last(mut t: Talk) -> Heard {
+    match t.form { .Json | .Text => t.next_line(true), .New | .Binary | .Over => Heard.Bye { answer: "" } }
+}
+
+priv fn Talk.next_line(mut t: Talk, last: bool) -> Heard {
+    loop {
+        let end = t.at
+        while end < t.bytes.len() && t.bytes[end] != '\n' { end += 1 }
+        if end == t.bytes.len() {
+            if last && t.at == end || end - t.at > MOST_IN_LINE { return Heard.Bye { answer: "" } }
+            if !last { return .More }
+        } else { end += 1 }
+        let line = try { std.text.from_utf8_slice(t.bytes[t.at..end])? } catch { _ => return Heard.Bye { answer: "" } }
+        t.at = end
+        if t.form is .Text {
+            let .Some(entry) = read_text_line(line) else { return Heard.Bad { what: "text:${sample(line.trim())}" } }
+            return Heard.Lines { sent: [Sent { ctx: 0, entry }], actor: t.actor.clone(), node: "" }
+        }
+        if line.trim().len() == 0 { continue }
+        let .Some(j) = read_json_line(line.trim()) else { return Heard.Bad { what: "json" } }
+        return Heard.Lines { sent: [j.sent()], actor: (j.actor ?? t.actor).clone(), node: (j.node ?? "").clone() }
+    }
+}
+
+priv fn Talk.next_frame(mut t: Talk) -> Heard {
+    loop {
+        let have = t.bytes.len() - t.at
+        if have < 4 { return .More }
+        let size: u64 = 0
+        for i in 0u64..4 { size = size << 8 | t.bytes[t.at + i].to_u64() }
+        if size == 0 || size > MAX_FRAME_BYTES { return Heard.Bye { answer: "" } }
+        if have < 4 + size { return .More }
+        let kind = t.bytes[t.at + 4]
+        let body = t.bytes[t.at + 5..t.at + 4 + size].to_vec()
+        t.at += 4 + size
+        if kind == KIND_HELLO { t.greet(body) } else { return t.heard(kind, body) }
+    }
+}
+
+/// A greeting that cannot be read changes nothing.
+priv fn Talk.greet(mut t: Talk, body: Vec<u8>) {
+    let h = try { read_hello(body)? } catch { _ => return }
+    let name = if h.name.len() == 0 { "raw" } else { h.name.clone() }
+    t.ctx = h.ctx
+    t.actor = if t.user.len() > 0 { "${t.user}/$name" } else { "pid:${h.pid}/$name" }
+}
+
+priv fn Talk.heard(t: Talk, kind: u8, body: Vec<u8>) -> Heard {
+    let actor = t.actor.clone()
+    if kind == KIND_LOGS {
+        let sent = try { read_logs(body)? } catch { _ => return Heard.Bad { what: "binary" } }
+        for i in 0..sent.len() { if sent[i].ctx == 0 { sent[i].ctx = t.ctx } }
+        return Heard.Lines { sent, actor, node: "" }
+    }
+    if kind == KIND_EVENT {
+        let (ctx, event) = try { read_event(body)? } catch { _ => return Heard.Bad { what: "event" } }
+        return Heard.Event { ctx: if ctx == 0 { t.ctx } else { ctx }, event, actor }
+    }
+    if kind == KIND_PING {
+        let ping = try { read_ping(body)? } catch { _ => return Heard.Bad { what: "ping" } }
+        return Heard.Ping { ping, actor }
+    }
+    if kind == KIND_FLUSH { return .Flush }
+    if kind == KIND_SUB {
+        let sub = try { read_sub(body)? } catch { _ => return Heard.Bye { answer: "" } }
+        return if sub.stream == SUB_LOGS { Heard.Follow { sub } } else { Heard.Bye { answer: "" } }
+    }
+    Heard.Bad { what: "kind:$kind" }
+}

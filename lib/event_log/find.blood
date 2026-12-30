@@ -1,0 +1,199 @@
+/// Finds lines in the files of the days.
+///
+/// The best of the lists that point at lines is taken: a dict, else the first tag, else the source,
+/// else the level, else the tenant, else all lines of a day. Each line that it points at is then held
+/// against the whole question. After 100000 of them the answer is `partial`.
+namespace event_log
+
+priv const MOST_LOOKED_AT: u64 = 100000
+/// How many are read at once.
+priv const PART: u64 = 500
+
+/// Who asks: their tenant, and whether they may see the others.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Reader { pub ctx: u32, pub admin: bool }
+
+/// The tenant whose lines are asked; `.None`: of all.
+priv fn asked_ctx(q: LogQuery, who: Reader) -> Option<u32> fails { rpcbin.Fault } {
+    match q.ctx {
+        .Some(c) => {
+            if c != who.ctx && !who.admin { fail internal("permission denied: cannot query another tenant ctx") }
+            .Some(c)
+        }
+        .None => if who.admin { .None } else { .Some(who.ctx) }
+    }
+}
+
+/// Whether `e` is what is asked, for the lines of tenant `ctx` or of all.
+pub fn fits(e: LogEntry, q: LogQuery, ctx: Option<u32>) -> bool {
+    if ctx is .Some(c) && e.ctx != c { return false }
+    if q.src is .Some(s) && !src_under(e.src, s) { return false }
+    if q.level_min is .Some(l) && rank(e.level) < rank(l) { return false }
+    if q.tags is .Some(t) && !has_tags(e.tags, t) { return false }
+    if q.contains is .Some(c) && c.len() > 0 && !e.message.contains(c) { return false }
+    if q.dict_name is .Some(d) && d.len() > 0 && e.dict_name != d { return false }
+    in_time(e.at, q.r#from, q.to)
+}
+
+pub fn in_time(at: rpcbin.Time, since: Option<rpcbin.Time>, to: Option<rpcbin.Time>) -> bool {
+    if since is .Some(t) && at.secs < t.secs { return false }
+    if to is .Some(t) && at.secs > t.secs { return false }
+    true
+}
+
+/// The days that can hold something between two moments, in the order of `days`.
+pub fn days_between(days: Vec<DayInfo>, since: Option<rpcbin.Time>, to: Option<rpcbin.Time>, now: i64) -> Vec<DayInfo> {
+    let first = if since is .Some(t) { date_of(t.secs, now) } else { "" }
+    let last = if to is .Some(t) { date_of(t.secs, now) } else { "" }
+    [d.clone() for d in days if !(std.text.cmp(d.date, first) == .Less) && (last == "" || !(std.text.cmp(d.date, last) == .Greater))]
+}
+
+/// A question while it is answered.
+priv struct Finding { priv q: LogQuery, priv ctx: Option<u32>, priv up: bool, priv limit: u64, priv page: LogPage }
+
+/// Whether there is no need to look further.
+priv fn Finding.done(f: Finding) -> bool { f.page.partial || f.page.entries.len() >= f.limit }
+
+/// Counts one more that is looked at; false when that was too many.
+priv fn Finding.count(mut f: Finding) -> bool {
+    f.page.scanned += 1
+    f.page.partial = f.page.scanned > MOST_LOOKED_AT
+    !f.page.partial
+}
+
+priv fn Finding.on_page(f: Finding, seq: u64) -> bool {
+    if f.q.before_seq is .Some(b) && seq >= b { return false }
+    if f.q.after_seq is .Some(a) && seq <= a { return false }
+    true
+}
+
+priv fn Finding.take(mut f: Finding, e: LogEntry) { if fits(e, f.q, f.ctx) { f.page.entries.push(e.clone()) } }
+
+priv fn Finding.take_seq(mut f: Finding, seq: u64) needs { sql.Db } fails { sql.Error } {
+    if f.on_page(seq) && look<LogEntry>(ENTRY, seq_key(seq))? is .Some(e) { f.take(e) }
+}
+
+/// The lines that a list points at. `src`: only those of keys that lie under it.
+priv fn Finding.by_list(mut f: Finding, table: str, prefix: str, src: str) needs { sql.Db } fails { sql.Error } {
+    let walk = Walk.over(table, prefix, f.up)
+    loop {
+        let keys = walk.keys(PART)?
+        if keys.len() == 0 { return }
+        for k in keys {
+            if !f.count() { return }
+            if src.len() > 0 && !src_under(k[0..k.len() - 21].clone(), src) { continue }
+            f.take_seq(seq_in(k))?
+            if f.done() { return }
+        }
+    }
+}
+
+/// The lines of level `least` and higher. Each level has a list of its own, so they are sorted first.
+priv fn Finding.by_level(mut f: Finding, least: u64) needs { sql.Db } fails { sql.Error } {
+    let seqs: Vec<u64> = []
+    for r in least..rank(.Error) + 1 {
+        let walk = Walk.over(ENTRY_WARN, "$r:", f.up)
+        for k in walk.keys(MOST_LOOKED_AT + 1)? { seqs.push(seq_in(k)) }
+    }
+    seqs.sort_u64()
+    if !f.up { seqs.reverse() }
+    for s in seqs {
+        if !f.count() { return }
+        f.take_seq(s)?
+        if f.done() { return }
+    }
+}
+
+priv fn Finding.by_all(mut f: Finding) needs { sql.Db } fails { sql.Error } {
+    let walk = Walk.over(ENTRY, "", f.up)
+    loop {
+        let rows = walk.rows(PART)?
+        if rows.len() == 0 { return }
+        for (key, bytes) in rows {
+            if !f.count() { return }
+            if !f.on_page(seq_in(key)) { continue }
+            let e = try { store.row_of<LogEntry>(bytes)? } catch { _ => continue }
+            f.take(e)
+            if f.done() { return }
+        }
+    }
+}
+
+priv fn Finding.in_day(mut f: Finding, path: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, trusted: true) } { f.in_best()? }
+}
+
+priv fn Finding.in_best(mut f: Finding) needs { sql.Db } fails { sql.Error } {
+    let dict = (f.q.dict_name ?? "").clone()
+    let tags = (f.q.tags ?? []).clone()
+    let src = (f.q.src ?? "").clone()
+    if dict.len() > 0 { f.by_list(DICT, "$dict\u{0}", "")?; return }
+    if tags.len() > 0 && tags[0].len() > 0 { f.by_list(ENTRY_TAG, "${tags[0]}\u{0}", "")?; return }
+    if src.len() > 0 { f.by_list(ENTRY_SRC, src, src)?; return }
+    if f.q.level_min is .Some(l) && rank(l) >= rank(.Warning) { f.by_level(rank(l))?; return }
+    if f.ctx is .Some(c) && c > 0 { f.by_list(ENTRY_CTX, "${padded(c.to_u64(), 10)}\u{0}", "")?; return }
+    f.by_all()?
+}
+
+/// One page of lines: the newest first, or the oldest first when the question has only `after_seq`.
+pub fn find(files: Files, q: LogQuery, who: Reader, now: i64) -> LogPage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+    let ctx = asked_ctx(q, who)?
+    let up = q.after_seq is .Some(_) && q.before_seq is .None
+    let f = Finding { q: q.clone(), ctx, up, limit: std.num.clamp(q.limit ?? 200, 1, 2000).to_u64(), page: LogPage {} }
+    let days = days_between(day_list(files)?, q.r#from, q.to, now)
+    if up { days.reverse() }
+    for d in days {
+        if q.before_seq is .Some(b) && d.seq_min >= b { continue }
+        if q.after_seq is .Some(a) && d.seq_max <= a { continue }
+        let path = day_file(files.days, d.date)
+        if !is_file(path) { continue }
+        f.page.days_read += 1
+        f.in_day(path)?
+        if f.done() { break }
+    }
+    let page = f.page.clone()
+    page.entries.sort_by_key(|e| e.seq)
+    if !up { page.entries.reverse() }
+    if page.entries.len() >= f.limit { page.next_before = page.entries[page.entries.len() - 1].seq }
+    page
+}
+
+/// How many lines there are. Pages do not matter here: `before_seq` and `after_seq` are not looked at.
+pub fn count(files: Files, q: LogQuery, who: Reader, now: i64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, rpcbin.Fault } {
+    let ctx = asked_ctx(q, who)?
+    let sum: u64 = 0
+    for d in days_between(day_list(files)?, q.r#from, q.to, now) {
+        let path = day_file(files.days, d.date)
+        if is_file(path) { sum += count_in(path, q, ctx)? }
+    }
+    sum
+}
+
+priv fn count_in(path: str, q: LogQuery, ctx: Option<u32>) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, trusted: true) } {
+        let sum: u64 = 0
+        let walk = Walk.over(ENTRY, "", true)
+        loop {
+            let rows = walk.rows(PART)?
+            if rows.len() == 0 { return sum }
+            for (_, bytes) in rows {
+                let e = try { store.row_of<LogEntry>(bytes)? } catch { _ => continue }
+                if fits(e, q, ctx) { sum += 1 }
+            }
+        }
+    }
+}
+
+/// The line with this number.
+pub fn get(files: Files, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    for d in day_list(files)? {
+        let path = day_file(files.days, d.date)
+        if seq < d.seq_min || seq > d.seq_max || !is_file(path) { continue }
+        if get_in(path, seq)? is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+priv fn get_in(path: str, seq: u64) -> Option<LogEntry> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, trusted: true) } { look<LogEntry>(ENTRY, seq_key(seq))? }
+}

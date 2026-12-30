@@ -1,0 +1,192 @@
+/// Does every text that fits one pattern fit another? In general nobody can say. This knows one shape:
+/// `^..$` with pieces that are a character or a class (`[a-z0-9_]`), each perhaps repeated
+/// (`* + ? {n} {n,} {n,m}`). Any other pattern is only within itself.
+namespace flow_types
+
+@derive(Eq, Copy)
+priv struct Span { priv lo: u32, priv hi: u32 }
+
+/// Characters, repeated `min` to `max` times. No `max`: without end.
+priv struct Piece { priv class: Vec<Span>, priv min: u32, priv max: Option<u32> }
+
+/// How long a text can be, in characters.
+@derive(Eq, Copy)
+pub struct LenRange { pub min: u32, pub max: Option<u32> }
+
+pub fn pattern_within(s: str, t: str) -> bool {
+    if s == t { return true }
+    let .Some(sp) = parse_pattern(s) else { return false }
+    let .Some(tp) = parse_pattern(t) else { return false }
+    if piecewise(sp, tp) { return true }
+    if tp.len() != 1 { return false }
+    for p in sp { if !class_within(p.class, tp[0].class) { return false } }
+    let total = total_len(sp)
+    total.min >= tp[0].min && upper_within(total.max, tp[0].max)
+}
+
+/// How long a text is that fits `p`: `^[a-z]{1,5}$` gives 1 to 5. `.None` for another shape.
+pub fn pattern_len(p: str) -> Option<LenRange> {
+    if parse_pattern(p) is .Some(ps) { .Some(total_len(ps)) } else { .None }
+}
+
+priv fn piecewise(sp: Vec<Piece>, tp: Vec<Piece>) -> bool {
+    if sp.len() != tp.len() { return false }
+    for i in 0..sp.len() {
+        if !class_within(sp[i].class, tp[i].class) || sp[i].min < tp[i].min || !upper_within(sp[i].max, tp[i].max) { return false }
+    }
+    true
+}
+
+priv fn plus(a: u32, b: u32) -> u32 { if a > std.u32.MAX - b { std.u32.MAX } else { a + b } }
+
+priv fn total_len(ps: Vec<Piece>) -> LenRange {
+    let min: u32 = 0
+    let max: Option<u32> = .Some(0)
+    for p in ps {
+        min = plus(min, p.min)
+        max = if max is .Some(a) && p.max is .Some(b) { .Some(plus(a, b)) } else { .None }
+    }
+    LenRange { min, max }
+}
+
+priv fn upper_within(s: Option<u32>, t: Option<u32>) -> bool {
+    let .Some(b) = t else { return true }
+    let .Some(a) = s else { return false }
+    a <= b
+}
+
+/// Each part of `s` lies in one part of `t`, when what touches in `t` is taken together.
+priv fn class_within(s: Vec<Span>, t: Vec<Span>) -> bool {
+    let ts = t.clone()
+    ts.sort_by { a, b => match a.lo.cmp(b.lo) { .Equal => a.hi.cmp(b.hi), o => o } }
+    let merged: Vec<Span> = []
+    for r in ts {
+        let k = merged.len()
+        if k > 0 && r.lo <= plus(merged[k - 1].hi, 1) {
+            if r.hi > merged[k - 1].hi { merged[k - 1].hi = r.hi }
+        } else { merged.push(r) }
+    }
+    s.all { a => merged.any { b => b.lo <= a.lo && a.hi <= b.hi } }
+}
+
+pub fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() { let x: u32 = c; out.push(x) }
+    out
+}
+
+/// The text of the characters from `from` up to `to`.
+pub fn text_of_chars(cs: Vec<u32>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push_scalar(cs[i]) }
+    out
+}
+
+priv fn at(cs: Vec<u32>, i: u64) -> u32 { if i < cs.len() { cs[i] } else { std.u32.MAX } }
+
+/// It means something of its own outside a class.
+priv fn special(c: u32) -> bool {
+    match c {
+        '.' | '(' | ')' | '|' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '^' | '$' | '\\' => true,
+        _ => false,
+    }
+}
+
+/// `\.` is a dot. `\d` is no plain character.
+priv fn escapable(c: u32) -> bool {
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+priv fn parse_pattern(p: str) -> Option<Vec<Piece>> {
+    let cs = chars_of(p)
+    if at(cs, 0) != '^' { return .None }
+    let i: u64 = 1
+    let out: Vec<Piece> = []
+    while i < cs.len() {
+        let c = cs[i]
+        if c == '$' && i + 1 == cs.len() { return .Some(out) }
+        let class: Vec<Span> = []
+        if c == '[' {
+            let .Some(end) = read_class(cs, i + 1, mut class) else { return .None }
+            i = end
+        } else if c == '\\' {
+            let e = at(cs, i + 1)
+            if !escapable(e) { return .None }
+            class.push(Span { lo: e, hi: e })
+            i += 2
+        } else if special(c) { return .None } else {
+            class.push(Span { lo: c, hi: c })
+            i += 1
+        }
+        let .Some(q) = read_quant(cs, i) else { return .None }
+        i = q.next
+        out.push(Piece { class, min: q.min, max: q.max })
+    }
+    .None
+}
+
+priv struct ClassChar { priv c: u32, priv next: u64 }
+
+priv fn class_char(cs: Vec<u32>, i: u64) -> Option<ClassChar> {
+    if i >= cs.len() { return .None }
+    let c = cs[i]
+    if c == '\\' {
+        let e = at(cs, i + 1)
+        return if escapable(e) { .Some(ClassChar { c: e, next: i + 2 }) } else { .None }
+    }
+    // A class in a class, and `&&` or `~~`.
+    if c == '[' || c == '&' || c == '~' { return .None }
+    .Some(ClassChar { c, next: i + 1 })
+}
+
+/// Reads behind the `[`. Gives the place behind the `]`.
+priv fn read_class(cs: Vec<u32>, from: u64, mut out: Vec<Span>) -> Option<u64> {
+    let i = from
+    if at(cs, i) == '^' { return .None }
+    while true {
+        if at(cs, i) == ']' { return if out.len() == 0 { .None } else { .Some(i + 1) } }
+        let .Some(lo) = class_char(cs, i) else { return .None }
+        i = lo.next
+        if at(cs, i) == '-' && i + 1 < cs.len() && cs[i + 1] != ']' {
+            if lo.c == '-' { return .None }
+            let .Some(hi) = class_char(cs, i + 1) else { return .None }
+            if hi.c < lo.c || hi.c == '-' { return .None }
+            i = hi.next
+            out.push(Span { lo: lo.c, hi: hi.c })
+        } else { out.push(Span { lo: lo.c, hi: lo.c }) }
+    }
+    .None
+}
+
+priv struct Quant { priv min: u32, priv max: Option<u32>, priv next: u64 }
+
+priv fn small(s: str) -> Option<u32> {
+    let n = std.text.parse_u64(if s.starts_with("+") { s[1..] } else { s }) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if n > 4294967295 { .None } else { .Some(n.to_u32()) }
+}
+
+/// `*`, `{2,3}` and the like, or once. The lazy forms are not known.
+priv fn read_quant(cs: Vec<u32>, i: u64) -> Option<Quant> {
+    let q = Quant { min: 1, max: .Some(1), next: i }
+    let c = at(cs, i)
+    if c == '*' { q = Quant { min: 0, max: .None, next: i + 1 } }
+    else if c == '+' { q = Quant { min: 1, max: .None, next: i + 1 } }
+    else if c == '?' { q = Quant { min: 0, max: .Some(1), next: i + 1 } }
+    else if c == '{' {
+        let close = i
+        while at(cs, close) != '}' { if close >= cs.len() { return .None }; close += 1 }
+        let inner = text_of_chars(cs, i + 1, close)
+        let comma = inner.find(",") catch { NotFound { .. } => inner.len() }
+        let .Some(a) = small(inner[..comma]) else { return .None }
+        q = Quant { min: a, max: .Some(a), next: close + 1 }
+        if comma < inner.len() {
+            if comma + 1 == inner.len() { q.max = .None } else {
+                let .Some(b) = small(inner[comma + 1..]) else { return .None }
+                if b < a { return .None }
+                q.max = .Some(b)
+            }
+        }
+    } else { return .Some(q) }
+    let after = at(cs, q.next)
+    if after == '?' || after == '+' { .None } else { .Some(q) }
+}

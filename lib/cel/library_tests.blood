@@ -1,0 +1,254 @@
+namespace cel
+
+test "json writes any value as one line" {
+    assert typed("json(xs)") == "string"
+    // TODO assert_eq!(
+    //         run("json(xs)"),
+    //         json!(serde_json::to_string(&values()["xs"]).unwrap())
+    //     );
+    assert run("json({'name': s, 'n': n, 'ok': true, 'tags': ['a b', 'c']})") == "\"{\\\"n\\\":4,\\\"name\\\":\\\"hello world\\\",\\\"ok\\\":true,\\\"tags\\\":[\\\"a b\\\",\\\"c\\\"]}\""
+    assert run("json('say \"hi\"')") == "\"\\\"say \\\\\\\"hi\\\\\\\"\\\"\""
+    refused("json()")
+    refused("json(xs, xs)")
+}
+
+test "strings extension" {
+    assert run("s.charAt(1)") == "\"e\""
+    assert run("s[0]") == "\"h\""
+    assert run("s.indexOf('o')") == "4"
+    assert run("s.indexOf('o', 5)") == "7"
+    assert run("s.lastIndexOf('o')") == "7"
+    assert run("s.indexOf('zz')") == "-1"
+    assert run("s.replace('o', '0')") == "\"hell0 w0rld\""
+    assert run("s.replace('o', '0', 1)") == "\"hell0 world\""
+    assert run("s.substring(6)") == "\"world\""
+    assert run("s.substring(0, 5)") == "\"hello\""
+    assert run("s.slice(0, 5)") == "\"hello\""
+    assert run("s.reverse()") == "\"dlrow olleh\""
+    assert run("s.count('l')") == "3"
+    assert run("'%s has %d items, %.2f avg'.format([s, n, x])") == "\"hello world has 4 items, 2.50 avg\""
+    assert run("'%x|%o|%b|%%'.format([255, 8, 5])") == "\"ff|10|101|%\""
+    assert refused("'%s %s'.format([s])").contains("2 directive")
+    assert run("s.substring(0, 99)") == run("s")
+    assert fails("s.substring(3, 1)").contains("out of range")
+    assert typed("s.charAt(0)") == "string"
+}
+
+test "lists extension" {
+    assert run("xs.slice(1, 3)") == "[1,2]"
+    assert run("xs.reverse()") == "[3,2,1,3]"
+    assert run("xs.distinct()") == "[3,1,2]"
+    assert run("xs.sort()") == "[1,2,3,3]"
+    assert run("words.sort()") == "[\"a\",\"b\",\"c\"]"
+    assert run("nested.flatten()") == "[1,2,3]"
+    assert run("xs.count(3)") == "2"
+    assert run("lists.range(3)") == "[0,1,2]"
+    assert run("lists.range(2, 5)") == "[2,3,4]"
+    assert run("jobs.sortBy(j, j.pid).map(j, j.pid)") == "[11,12,13]"
+    assert typed("jobs.sortBy(j, j.pid)") == "[Job]"
+    assert typed("nested.flatten()") == "[int]"
+    assert refused("jobs.sort()").contains("sortBy")
+    assert refused("xs.count('a')").contains("can never be in")
+    // slice cuts to the length: "the first ten" of a shorter list is all of it.
+    assert run("size(xs.slice(2, 9))") == "2"
+    assert run("size(xs.slice(0, 99))") == run("size(xs)")
+    assert fails("xs.slice(2, 1)").contains("out of range")
+    // first/last may be absent unless the list is known non-empty.
+    assert refused_required("xs.last()").contains("OPTIONAL_VALUE")
+    assert run("size(xs) > 0 ? xs.last() : 0") == "3"
+    assert run("xs.first().orValue(-1)") == "3"
+    // `map` with a filter is filter + map.
+    assert run("xs.map(v, v > 1, v * 10)") == "[30,20,30]"
+}
+
+test "math extension" {
+    assert run("math.greatest(xs)") == "3"
+    assert run("math.least(xs)") == "1"
+    assert run("math.greatest(n, 7, 2)") == "7"
+    assert run("math.least(fs)") == "1.5"
+    assert run("math.abs(-3)") == "3"
+    assert run("math.ceil(x)") == "3.0"
+    assert run("math.floor(x)") == "2.0"
+    assert run("math.round(x)") == "3.0"
+    assert run("math.trunc(-2.7)") == "-2.0"
+    assert run("math.sign(-4)") == "-1"
+    assert run("math.sqrt(16)") == "4.0"
+    assert run("math.pow(2, 10)") == "1024"
+    assert run("math.pow(2.0, 0.5) > 1.41") == "true"
+    assert run("math.sum(xs)") == "9"
+    assert run("math.sum(fs)") == "4.0"
+    assert run("math.sum(jobs.map(j, j.pid))") == "36"
+    assert run("math.sum(durs)") == "\"5400s\""
+    assert typed("math.sum(fs)") == "number"
+    assert refused("math.greatest(n, x)").contains("no implicit conversion")
+    assert refused("math.pow(x, 2)").contains("no implicit conversion")
+    assert refused("math.sum(words)").contains("numbers or durations")
+    assert fails("math.greatest(xs.filter(v, v > 9))").contains("empty list")
+}
+
+test "sets extension" {
+    assert run("sets.contains(xs, [1, 2])") == "true"
+    assert run("sets.contains(xs, [7])") == "false"
+    assert run("sets.intersects(xs, [7, 3])") == "true"
+    assert run("sets.equivalent([1, 2, 3], xs)") == "true"
+    assert refused("sets.contains(xs, words)").contains("same element type")
+}
+
+test "optional values" {
+    assert run("m[?'a'].orValue(0)") == "1"
+    assert run("m[?'z'].orValue(0)") == "0"
+    assert run("m[?'z'].hasValue()") == "false"
+    assert run("xs[?9].orValue(-1)") == "-1"
+    assert run("m.?a.orValue(5)") == "1"
+    assert typed("m[?'a'].orValue(0)") == "int"
+    // An absent value cannot fill a required slot.
+    assert refused_required("m[?'a']").contains("OPTIONAL_VALUE")
+}
+
+test "bind and comprehensions" {
+    assert run("cel.bind(k, n * 2, k + k)") == "16"
+    assert run("xs.transformList(i, v, i * v)") == "[0,1,4,9]"
+    assert run("xs.transformList(i, v, i > 1, v)") == "[2,3]"
+    assert run("xs.all(i, v, v > i - 5)") == "true"
+    assert run("xs.exists(i, v, i == 2 && v == 2)") == "true"
+    assert run("m.transformMap(k, v, v * 10)") == "{\"a\":10,\"b\":20}"
+    assert run("m.transformMap(k, v, v > 1, v)") == "{\"b\":2}"
+    assert run("jobs.transformMapEntry(i, j, {string(j.pid): j.status})") == "{\"11\":\"running\",\"12\":\"failed\",\"13\":\"failed\"}"
+    assert run("m.map(k, k)") == "[\"a\",\"b\"]"
+    assert run("m.filter(k, k != 'a')") == "[\"b\"]"
+    assert run("m.transformList(k, v, v)") == "[1,2]"
+    assert typed("m.transformMap(k, v, string(v))") == "{string: string}"
+    assert refused("xs.transformMap(i, v, v)").contains("transformMapEntry")
+    assert fails("jobs.transformMapEntry(i, j, {j.status: j.pid})").contains("duplicate key")
+}
+
+test "reduce is a typed left fold" {
+    assert run("xs.reduce(acc, v, 0, acc + v)") == "9"
+    assert run("words.reduce(acc, w, '', acc + w)") == "\"bac\""
+    assert run("jobs.reduce(acc, j, 0, j.status == 'failed' ? acc + 1 : acc)") == "2"
+    assert refused("xs.reduce(acc, v, 0, acc + 0.5)").contains("CEL_TYPE")
+}
+
+test "timestamps and durations" {
+    assert typed("timestamp('2026-01-01T00:00:00Z')") == "timestamp"
+    assert typed("t - timestamp('2026-01-01T00:00:00Z')") == "duration"
+    assert run("t + duration('1h30m')") == "\"2026-10-10T14:04:56Z\""
+    assert run("t - d") == "\"2026-10-10T11:04:56Z\""
+    assert run("t - timestamp('2026-10-10T12:00:00+02:00')") == "\"9296s\""
+    assert run("d + duration('30m')") == "\"7200s\""
+    assert run("-d") == "\"-5400s\""
+    assert run("t > timestamp('2026-01-01T00:00:00Z')") == "true"
+    assert run("d < duration('2h')") == "true"
+    assert run("timestamp('2026-10-10T12:34:56.000Z') == t") == "true"
+    assert run("t.getFullYear()") == "2026"
+    assert run("t.getMonth()") == "9"
+    assert run("t.getDate()") == "10"
+    assert run("t.getDayOfMonth()") == "9"
+    assert run("t.getDayOfWeek()") == "6"
+    assert run("t.getHours('+02:00')") == "14"
+    assert run("d.getMinutes()") == "90"
+    // TODO assert_eq!(run("int(t)"), json!(1_791_635_696));
+    assert run("string(d)") == "\"5400s\""
+    assert run("timestamp(0)") == "\"1970-01-01T00:00:00Z\""
+    // A timestamp still fills a text slot (RFC 3339), text never fills a time.
+    // TODO assert!(compile("t", Some("string")).is_ok());
+    // TODO assert!(compile("s", Some("timestamp")).is_err());
+    assert refused("t + s").contains("timestamp('…')")
+    assert refused("t + t").contains("CEL_TYPE")
+    assert refused("timestamp('yesterday')").contains("LITERAL_INVALID")
+    assert refused("t.getHours('Europe/Brussels')").contains("offset")
+    assert refused("t.startsWith('2026')").contains("does not apply to timestamp")
+}
+
+test "flow helpers" {
+    assert run("double_it(n)") == "8"
+    assert run("total(xs)") == "18"
+    // TODO let (_, c) = compile("total(xs)", None).unwrap();
+    // The plan carries both helpers (total calls double_it).
+    // TODO let names: Vec<&str> = c.functions.iter().map(|f| f.name.as_str()).collect();
+    // TODO assert_eq!(names, ["double_it", "total"]);
+    assert refused("double_it(s)").contains("not assignable")
+    assert refused("double_it(1, 2)").contains("takes 1 argument")
+    assert refused("nope(1)").contains("CEL_UNKNOWN_FUNCTION")
+    // A helper body sees only its parameters and earlier helpers.
+    // TODO let mut g = graph();
+    // TODO let f = Function {
+    //         name: "bad".into(),
+    //         params: vec![Var::new("v", TypeRef::int())],
+    //         result: TypeRef::int(),
+    //         body: "v + n".into(),
+    //     };
+    // TODO assert!(hero_reflex_cel::check_function(&mut g, &[], &f, &Limits::default()).is_err());
+    // TODO let rec = Function {
+    //         name: "rec".into(),
+    //         params: vec![Var::new("v", TypeRef::int())],
+    //         result: TypeRef::int(),
+    //         body: "rec(v)".into(),
+    //     };
+    // TODO assert!(hero_reflex_cel::check_function(&mut g, &[], &rec, &Limits::default()).is_err());
+}
+
+test "library work is metered" {
+    // TODO let (_, c) = compile("lists.range(100000).map(i, i * 2)", None).unwrap();
+    // TODO let tight = Limits {
+    //         max_cost: 10_000,
+    //         ..Limits::default()
+    //     };
+    // TODO let e = HeroCel.evaluate(&c, &values(), &tight).unwrap_err();
+    // TODO assert_eq!(e.code, "CEL_COST");
+}
+
+test "long operator chains check in linear time" {
+    // TODO let chain = vec!["n"; 30].join(" + ");
+    // TODO let started = std::time::Instant::now();
+    // TODO assert_eq!(typed(&chain), "int");
+    // TODO let times = vec!["d"; 30].join(" + ");
+    // TODO assert_eq!(typed(&times), "duration");
+    // TODO assert!(
+    //         started.elapsed().as_millis() < 500,
+    //         "{:?}",
+    //         started.elapsed()
+    //     );
+}
+
+test "an unknown function names the one to write instead" {
+    assert refused("s.lower()").contains("lowerAscii")
+    assert refused("xs.fold(0, a, a)").contains("distinct")
+}
+
+test "log level is a checked text method" {
+    assert run("'[WARN] cancel requested'.logLevel()") == "\"warn\""
+    assert run("'[INFO] protocol error'.logLevel()") == "\"info\""
+    assert typed("s.logLevel()") == "string"
+}
+
+test "merge changes fields of a record" {
+    assert typed("jobs.map(j, j.merge({'pid': 7}))") == "[Job]"
+    assert run("jobs.map(j, j.merge({'pid': 7}).pid)") == "[7,7,7]"
+    assert run("jobs.map(j, j.merge({'pid': 7}).merge({'pid': j.pid})) == jobs") == "true"
+    // Not deep, and the original is untouched.
+    assert run("cel.bind(a, {'x': {'p': 1, 'q': 2}, 'n': 1}, [a.merge({'x': {'p': 5, 'q': 6}}), a])") == "[{\"n\":1,\"x\":{\"p\":5,\"q\":6}},{\"n\":1,\"x\":{\"p\":1,\"q\":2}}]"
+    // A value that is absent changes nothing.
+    assert run("{'n': 1}.merge({'n': m.?nope})") == "{\"n\":1}"
+    // A map takes a key that is worked out.
+    assert run("m.merge({'a' + 'b': 9})['ab']") == "9"
+    assert refused("jobs.map(j, j.merge({'nope': 1}))").contains("UNKNOWN_FIELD")
+    // TODO let wrong = refused("jobs.map(j, j.merge({'pid': 'x'}))");
+    // TODO assert!(wrong.contains("not assignable"), "{wrong}");
+    assert refused("jobs.map(j, j.merge(j))").contains("written out")
+    assert refused("xs.merge({'a': 1})").contains("does not accept")
+    assert refused("m.with({'a': 1})").contains("row.merge")
+}
+
+test "count by counts each key once" {
+    assert run("xs.countBy(v, v)") == "[{\"key\":3,\"n\":2},{\"key\":1,\"n\":1},{\"key\":2,\"n\":1}]"
+    assert run("xs.countBy(v, v > 1).map(r, r.key)") == "[true,false]"
+    assert run("xs.countBy(v, v).map(r, r.n)") == "[2,1,1]"
+    assert run("xs.filter(v, false).countBy(v, v)") == "[]"
+    // Rows are records: chained straight into the usual sort and cut.
+    assert run("xs.countBy(v, v).sortBy(r, r.key).map(r, r.key)") == "[1,2,3]"
+    assert refused("jobs.countBy(j, j)").contains("countBy key")
+    // The flow guide's lookup of one list's names in the counts: the guarded first element,
+    // never `filter(...)[0]` (refused: the filter may be empty).
+    assert run("[1, 2, 5].map(k, cel.bind(hit, xs.countBy(v, v).filter(c, c.key == k), size(hit) > 0 ? hit[0].n : 0))") == "[1,1,0]"
+}

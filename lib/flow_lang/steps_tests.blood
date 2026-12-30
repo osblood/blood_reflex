@@ -1,0 +1,134 @@
+/// Steps with all their fields, phases, and where the parts are in the text.
+namespace flow_lang
+
+priv fn full_flow() -> Flow {
+    let s = Step { id: "s", kind: .Foreach, label: "L", description: "d", expr: "in.a", body: "b", max_items: 7, concurrency: 2, mode: .Some(.FailFast), after: ["v"], when: ["br.x"], guard: "true", timeout_ms: 1234, retry: .Some(RetryPolicy { max_attempts: 1, delay_ms: 5 }), args: args_of([("item_arg", "item")]) }
+    let v = Step { id: "v", kind: .Validate, expr: "in.b", r#type: "int?" }
+    let br = Step { id: "br", kind: .Branch, arms: [Arm { name: "x", expr: "in.b == 1" }, Arm { name: "y" }] }
+    let j = Step { id: "j", kind: .Join, branch: "br", r#type: "string", arms: [Arm { name: "x", expr: "'a'" }, Arm { name: "y", expr: "'b\nc'" }] }
+    let l = Step { id: "lp", kind: .Loop, body: "poll", until: "item.n > 3 && index < 9", max_items: 10, delay_ms: 3600000, args: args_of([("n", "0")]) }
+    let c = Step { id: "c", kind: .Call, call: "svc/d/m", node: "n1", key: "in.a", expect: "c.ok", retry: .Some(RetryPolicy { max_attempts: 4, backoff: true, max_delay_ms: 60000 }), args: args_of([("p", "'a really long value that pushes the argument list past the line width limit of one hundred columns'"), ("q", "{'x': 1}")]) }
+    Flow { name: "all", title: "All \"fields\"\\", description: "line one\n\n  indented", folder: "a/b", tags: ["x", "y"], dsl_version: 1, on_failure: .Some(.FailFast), inflight: .Some(.LetFinish), limits: .Some(Limits {}), inputs: [InputDef { name: "a", r#type: "{string: int}", required: true, r#default: "{'k': 1}", description: "multi\nline" }, InputDef { name: "b" }], steps: [s, v, br, j, l, c] }
+}
+
+test "every field comes back" { assert round_trip(full_flow()).contains("    p='a really") }
+
+test "calls and flows stay what they are" {
+    let d = flow_with([call("a", "x/y", []), call("b", "x/y", [("k", "1")]), call("c", "s/d/m/n", [("k", "1")]), call("list", "list/jobs/get", [("id", "1")]), call("e", "list/jobs/get", []), call("f", "hero_proc/jobs/job_list", [])])
+    let t = round_trip(d)
+    assert t.contains("a = x/y()")
+    // `list` is a step: with dots it would be an expression.
+    assert t.contains("list = list/jobs/get(id=1)")
+    assert t.contains("f = hero_proc.jobs.job_list()")
+    let _ = round_trip(flow_with([Step { id: "restart_one", kind: .Flow, body: "restart_one", args: args_of([("job", "1")]) }, Step { id: "h", kind: .Flow, body: "restart_one" }]))
+}
+
+test "the parts of the text" {
+    let t = "flow d\n\ninput s: string\n\nx = svc.dom.m(a=s, b=2)\n    guard s != ''\n\noutput o = x\n"
+    let m = parse(t)?.map
+    let at = { p: str => if m.spans.get_cloned(p) is .Some(s) { piece(t, s) } else { "NONE" } }
+    assert at("/name") == "d"
+    assert at("/inputs/0") == "input s: string" && at("/inputs/s") == "input s: string"
+    assert at("/steps/0/args/a") == "s" && at("/steps/0/call") == "svc.dom.m"
+    assert at("/steps/0/guard") == "s != ''"
+    assert at("/steps/0").starts_with("x = svc") && at("/steps/0").ends_with("guard s != ''")
+    assert at("/outputs/0/expr") == "x"
+    assert m.find("/steps/0/args/a/deep") is .Some(s) && piece(t, s) == "s"
+}
+
+priv const FAIL_PATH: str = r#"flow deploy_site
+node gw_amsterdam
+
+vm = tf.vm.vm_create(name=name)
+
+dns = dns.records.record_set(name=name, ip=vm.ip)
+    node gw_brussels
+
+check = probe_site(url=dns.url)
+    node local
+
+on fail
+undo_vm = tf.vm.vm_delete(id=vm.id)
+
+finally
+unlock = hero_db.locks.lock_release(name=name)
+
+output url = dns.url
+"#
+
+test "a node for the flow, and steps that clean up" {
+    // In Rust the example prints `ip` before `name`: arguments are sorted.
+    let d = ok(FAIL_PATH)
+    assert d.node == .Some("gw_amsterdam")
+    assert step(d, "vm").phase is .None && step(d, "dns").phase is .None
+    assert step(d, "undo_vm").phase == .Some(.Fail) && step(d, "unlock").phase == .Some(.Finally)
+    assert step(d, "dns").node == "gw_brussels" && step(d, "check").node == "local"
+    assert step(d, "check").kind == .Flow
+    assert arg(step(d, "undo_vm"), "id") == "vm.id"
+    assert round_trip(d) == FAIL_PATH.replace("name=name, ip=vm.ip", "ip=vm.ip, name=name")
+    let h = highlight(FAIL_PATH)
+    assert plain(h) == "$FAIL_PATH "
+    for w in ["<span class=\"tk-kw\">finally</span>", "<span class=\"tk-kw\">on</span>", "<span class=\"tk-str\">gw_amsterdam</span>"] { assert h.contains(w) }
+}
+
+test "a node for an each and a loop" {
+    let d = ok("flow x\n\nall = each items -> body(v=item)\n    node gw_a\n\nsettle = loop poll(job=j) until item.job.done\n    max 5\n    node gw_b\n")
+    assert d.steps[0].node == "gw_a" && d.steps[1].node == "gw_b"
+    let _ = round_trip(d)
+}
+
+test "phases are printed together" {
+    let mk = { id: str, e: str, p: StepPhase => Step { id: id.clone(), kind: .Transform, expr: e.clone(), phase: .Some(p) } }
+    let d = flow_with([mk("z", "2", .Finally), mk("a", "1", .Main), mk("f", "a + 1", .Fail), transform("b", "a + 2")])
+    let t = print(d)
+    let back = ok(t)
+    assert ids(back.steps) == "a b f z"
+    assert back.steps[0].phase is .None && back.steps[1].phase is .None
+    assert back.steps[2].phase == .Some(.Fail) && back.steps[3].phase == .Some(.Finally)
+    assert print(back) == t
+}
+
+test "phases with a fault" {
+    assert refuses("flow x\n\nfinally\na = 1\n\non fail\nb = 2\n", "must come before 'finally'", "")
+    assert refuses("flow x\n\non fail\na = 1\n\non fail\nb = 2\n", "'on fail' is given twice", "")
+    assert refuses("flow x\n\n# cleanup\non fail\na = 1\n", "comments on a section line are not kept", "")
+    assert refuses("flow x\nnode a b\n", "node <name>", "/node")
+    // Steps can have these names.
+    let d = ok("flow x\n\non = 1\nfinally = on + 1\n")
+    assert d.steps.len() == 2 && d.steps.all({ s => s.phase is .None })
+}
+
+test "types of records and of fixed words" {
+    let d = ok(TYPED_SHAPES)
+    assert d.inputs[0].r#type == "{limit: int, label?: string}" && d.inputs[1].r#type == "'fast' | 'slow'"
+    assert d.functions[0].params[0].r#type == "{limit: int, label?: string}" && d.functions[0].params[1].r#type == "'fast' | 'slow'"
+    assert step(d, "done").r#type == "'succeeded' | 'failed'"
+    assert step(d, "summary").r#type == "{sid: string, n: int, note?: string}"
+    let _ = round_trip(d)
+}
+
+priv const TYPED_SHAPES: str = r#"flow typed_shapes
+
+input opts: {limit: int, label?: string}
+input mode: 'fast' | 'slow' = 'fast'
+input states: ['failed' | 'stopped']
+
+fn pick(o: {limit: int, label?: string}, m: 'fast' | 'slow') -> int = m == 'fast' ? o.limit : o.limit * 2
+
+job = hero_proc.jobs.job_get(sid='0001')
+
+done = validate job.status as 'succeeded' | 'failed'
+
+n: int = pick(opts, mode)
+
+summary: {sid: string, n: int, note?: string} = {sid=job.sid, n=n}
+
+wanted: 'failed' | 'stopped' = size(states) > 0 ? states[0] : 'failed'
+
+list = hero_proc.jobs.job_list(filter={service='x', status=wanted})
+
+output n
+output summary
+output done
+output count = size(list)
+"#

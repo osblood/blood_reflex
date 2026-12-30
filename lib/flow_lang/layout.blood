@@ -1,0 +1,80 @@
+/// Expressions of more than one line. They are kept without the indent of the line they start on, and written with it. A line end outside brackets is written as `\` and a line end. Both ways are exact, so what is printed reads back the same.
+namespace flow_lang
+
+/// For each line: does it start inside a string?
+priv fn starts_in_string(s: str, x: Scan) -> Vec<bool> {
+    let b: [u8] = s
+    let out: Vec<bool> = [false]
+    for k in 0..b.len() { if b[k] == '\n' { out.push(!x.code[k]) } }
+    out
+}
+
+/// Without the `\` that joins two lines.
+priv fn drop_joins(raw: str) -> str {
+    let x = scan(raw)
+    let b: [u8] = raw
+    let cuts: Vec<Cut> = []
+    for k in 0..b.len() { if b[k] == '\\' && x.code[k] && byte_at(b, k + 1) == '\n' { cuts.push(Cut { start: k, end: k + 1, put: "" }) } }
+    cut_all(raw, move cuts)
+}
+
+/// From what is written to what is kept. `owner`: the indent of the line it starts on.
+priv fn dedent(raw: str, owner: u64) -> str {
+    if no_line_end(raw) { return raw.clone() }
+    let s = drop_joins(raw)
+    let inside = starts_in_string(s, scan(s))
+    let lines = s.split("\n")
+    let common: Option<u64> = .None
+    for k in 1..lines.len() {
+        let l = lines[k]
+        if inside[k] || is_blank(l, 0, l.len()) { continue }
+        let n = blanks(l, 0, l.len())
+        common = .Some(if common is .Some(c) { std.num.min(c, n) } else { n })
+    }
+    let cut = std.num.min(common ?? owner, owner)
+    for k in 1..lines.len() {
+        if inside[k] { continue }
+        let n = std.num.min(cut, blanks(lines[k], 0, lines[k].len()))
+        if n > 0 { lines[k] = lines[k][n..].clone() }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// From what is kept to what is written.
+priv fn layout(s: str, owner: u64) -> str {
+    if no_line_end(s) { return s.clone() }
+    let x = scan(s)
+    let inside = starts_in_string(s, x)
+    let pad = std.text.repeat(" ", owner)
+    let out = ""
+    let at: u64 = 0
+    let lines = s.split("\n")
+    for k in 0..lines.len() {
+        let l = lines[k]
+        if k > 0 {
+            // At `at - 1` is the line end of the line before.
+            if is_top(x, at - 1) { out.push("\\") }
+            out.push("\n")
+            if !inside[k] && !l.is_empty() { out.push(pad) }
+        }
+        out.push(l)
+        at += l.len() + 1
+    }
+    out
+}
+
+test "more than one line, there and back" {
+    assert "".split("\n").len() == 1 && "a\n".split("\n").len() == 2
+    // Under a step (owner 4): its own common indent goes.
+    assert dedent("{\n        a=1,\n    }", 4) == "{\n    a=1,\n}"
+    // Less indented than the line it starts on.
+    assert dedent("a &&\n  b", 4) == "a &&\nb"
+    // At the left side the indent stays.
+    assert dedent("(in.x +\n  in.y)", 0) == "(in.x +\n  in.y)"
+    assert dedent("a +\\\n    b", 0) == "a +\n    b"
+    let all: Vec<str> = ["{\n    a=1,\n}", "(in.x +\n  in.y)", "in.x +\n  in.y", "a +  \n\n   \n  b  ", "'a\n  b'", "[\n'x\n  y',\n    2]", "f(é,\n  'q\\'\n')"]
+    let owners: Vec<u64> = [0, 4, 8]
+    for s in all { for o in owners { assert dedent(layout(s, o), o) == s } }
+    assert layout("a +\n  b", 4) == "a +\\\n      b"
+    assert layout("[\n1]", 4) == "[\n    1]"
+}

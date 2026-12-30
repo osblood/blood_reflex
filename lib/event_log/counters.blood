@@ -1,0 +1,42 @@
+/// The counters of the log that `stats` tells: what came in, what was dropped and why, and how fast.
+namespace event_log
+
+/// So many different reasons are remembered.
+priv const MOST_REJECTS: u64 = 32
+priv const RATE_SECS: u64 = 10
+
+/// How many lines came in one second.
+priv struct Second { priv at: i64, priv count: u64 }
+
+pub struct Counters {
+    pub stats: IngestStats
+    /// The last ten seconds, each at its last digit.
+    priv seconds: Vec<Second>
+}
+
+pub fn Counters.none() -> Counters { Counters { stats: IngestStats {}, seconds: [Second { at: -1, count: 0 } for _ in 0..RATE_SECS] } }
+
+/// Counts something that is no good. `what` says what to fix; what is told again moves to the end.
+pub fn Counters.reject(mut c: Counters, what: str) {
+    c.stats.dropped_invalid += 1
+    let had: u64 = 0
+    let others: Vec<IngestReject> = []
+    for r in c.stats.rejects { if r.what == what { had = r.count } else { others.push(r.clone()) } }
+    if others.len() >= MOST_REJECTS { let _ = others.try_remove(0) }
+    others.push(IngestReject { what: what.clone(), count: had + 1 })
+    c.stats.rejects = others
+}
+
+pub fn Counters.came_in(mut c: Counters, count: u64, now: i64) {
+    c.stats.received += count
+    let i = std.num.max(now, 0).to_u64() % RATE_SECS
+    if c.seconds[i].at == now { c.seconds[i].count += count } else { c.seconds[i] = Second { at: now, count } }
+}
+
+pub fn Counters.told(c: Counters, now: i64) -> IngestStats {
+    let out = c.stats.clone()
+    let sum: u64 = 0
+    for s in c.seconds { if s.at >= 0 && now >= s.at && now - s.at < RATE_SECS.to_i64() { sum += s.count } }
+    out.records_per_s = sum / RATE_SECS
+    out
+}

@@ -1,0 +1,110 @@
+/// After the lines of a part are read: names that a block or a loop sets are read through its step.
+namespace flow_lang
+
+priv fn finish_part(mut w: Whole, a: Around, mut p: Parser) {
+    more_inputs(mut w, p.extra)
+    let used = route(mut p.flow, a.owner)
+    for by in sorted_keys(used) {
+        let .Some(k) = a.child.get_cloned(by) else { continue }
+        for x in sorted(used.get_cloned(by) ?? Set.new()) { give_out(mut w, k, x) }
+    }
+    read_loops(mut p.flow, a, p.map)
+    refuse_locals(mut w, a, p)
+}
+
+/// What a stop test reads from outside is an input of the loop body too.
+priv fn more_inputs(mut w: Whole, all: Vec<Extra>) {
+    for x in all {
+        let .Some(sd) = w.subs[x.sub].clone() else { continue }
+        // The names of the loop come first and keep their order.
+        let n = sd.outputs.len()
+        let rest = sd.inputs.slice(n, sd.inputs.len())
+        for d in input_defs(x.names) { rest.push(d.clone()) }
+        rest.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        sd.inputs.truncate(n)
+        sd.inputs.append_move(move rest)
+        w.subs[x.sub] = .Some(sd)
+    }
+}
+
+/// A name `x` that a `try` sets is read as `<block>.x`. Gives for each block the names that are read.
+priv fn route(mut d: Flow, owner: Map<str, str>) -> Map<str, Set<str>> {
+    let used: Map<str, Set<str>> = Map.new()
+    if owner.len() == 0 { return used }
+    each_flow_expr(mut d) { e =>
+        edit_refs(mut e) { r, _ =>
+            if owner.get_cloned(r.root) is .Some(by) {
+                let names = used.get_cloned(by) ?? Set.new()
+                let _ = names.insert(r.root.clone())
+                used.insert(by.clone(), names)
+                .Some(Cut { start: r.off, end: r.off, put: "$by." })
+            } else { .None }
+        }
+    }
+    for s in mut d.steps { rename_order(mut s, owner) }
+    used
+}
+
+/// Block `k` gives out `x`. When `x` comes from a block inside it, that one does so too.
+priv fn give_out(mut w: Whole, k: u64, x: str) {
+    let .Some(names) = w.exports.get_cloned(k) else { return }
+    let .Some(from_) = names.get_cloned(x) else { return }
+    let .Some(sd) = w.subs[k].clone() else { return }
+    if sd.outputs.any({ o => o.name == x }) { return }
+    let expr = x.clone()
+    let inner: Option<u64> = .None
+    if from_ is .Nested(c) {
+        inner = .Some(c)
+        if w.subs[c].clone() is .Some(s) { expr = "${s.name}.$x" }
+    }
+    sd.outputs.push(OutputDef { name: x.clone(), expr })
+    sd.outputs.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    w.subs[k] = .Some(sd)
+    if inner is .Some(c) { give_out(mut w, c, x) }
+}
+
+priv fn place(map: Map<str, Span>, path: str) -> Span { map.get_cloned(path) ?? Span {} }
+
+/// Behind a loop its names are read as `<loop>.<name>`.
+priv fn read_loops(mut d: Flow, a: Around, map: Map<str, Span>) {
+    let loops: Vec<LoopInfo> = []
+    for i in a.infos.values_view() { if i is .Loop(l) { loops.push(l.clone()) } }
+    if loops.len() == 0 { return }
+    // The last one first.
+    loops.sort_by { x, y => y.until_at.cmp(x.until_at) }
+    for i in 0..d.steps.len() {
+        let pos = place(map, "/steps/$i").start
+        each_step_expr(mut d.steps[i]) { e => through_loop(mut e, loops, pos) }
+    }
+    for i in 0..d.outputs.len() { through_loop(mut d.outputs[i].expr, loops, place(map, "/outputs/$i").start) }
+}
+
+priv fn through_loop(mut e: str, loops: Vec<LoopInfo>, pos: u64) {
+    edit_refs(mut e) { r, all =>
+        let input = r.root == "in"
+        let name = if input { r.field.clone() ?? "" } else { r.root.clone() }
+        let hit: Option<Cut> = .None
+        if !input || (r.field is .Some(_) && says_field(r, all, name)) {
+            for l in loops {
+                if hit is .None && l.until_at < pos && l.state.contains(name) { hit = .Some(Cut { start: r.off, end: if input { r.off + 3 } else { r.off }, put: "${l.id}." }) }
+            }
+        }
+        hit
+    }
+}
+
+/// A name that a loop body sets cannot be read behind the loop.
+priv fn refuse_locals(mut w: Whole, a: Around, p: Parser) {
+    if a.locals.len() == 0 { return }
+    let declared = set_of([i.name.clone() for i in p.flow.inputs])
+    let all: Vec<(str, Span)> = []
+    for i in 0..p.flow.steps.len() { for e in step_exprs(p.flow.steps[i]) { all.push((e.clone(), place(p.map, "/steps/$i"))) } }
+    for i in 0..p.flow.outputs.len() { all.push((p.flow.outputs[i].expr.clone(), place(p.map, "/outputs/$i"))) }
+    for x in all {
+        for r in refs_in(x.0) {
+            let f = r.field.clone() ?? ""
+            if r.root != "in" || f.is_empty() || declared.contains(f) || !a.locals.any({ l => l.names.contains(f) }) { continue }
+            w.errors.push(LangError { span: x.1, path: a.prefix.clone(), message: "'$f' is set inside a loop body above: a name set in a loop body is not visible after the loop (collect it with xs = each …, or make it loop state)" })
+        }
+    }
+}

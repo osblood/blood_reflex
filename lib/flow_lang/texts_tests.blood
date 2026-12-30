@@ -1,0 +1,116 @@
+/// What the tests share, and the tests over whole texts.
+namespace flow_lang
+
+/// The errors, one on a line, as the service gives them.
+priv fn error_lines(text: str, errors: Vec<LangError>) -> str {
+    let out: Vec<str> = []
+    for e in errors {
+        let at = line_col(text, e.span.start)
+        let path = if e.path.is_empty() { "/" } else { e.path.clone() }
+        out.push("$path: ${e.message} @${at.0}:${at.1}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The flow of a text that must be right.
+priv fn ok(text: str) -> Flow {
+    let p = parse(text) catch { Refused { errors } => Parsed { flow: Flow { name: "REFUSED: ${error_lines(text, errors)}" }, map: SourceMap { spans: Map.new() } } }
+    assert !p.flow.name.starts_with("REFUSED")
+    p.flow.clone()
+}
+
+priv fn errs(text: str) -> Vec<LangError> {
+    let _ = parse(text) catch { Refused { errors } => return errors.clone() }
+    []
+}
+
+/// The text of the first error at `path` that has `part` in its message.
+priv fn wrong_at(text: str, part: str, path: str) -> Option<str> {
+    for e in errs(text) { if e.message.contains(part) && e.path == path { return .Some(piece(text, e.span)) } }
+    .None
+}
+
+priv fn refuses(text: str, part: str, path: str) -> bool { wrong_at(text, part, path) is .Some(_) }
+
+/// Prints a flow. What is printed must read back as this flow, and print the same again.
+priv fn round_trip(d: Flow) -> str {
+    let t = print(d)
+    let back = ok(t)
+    for i in 0..std.num.min(back.steps.len(), d.steps.len()) { assert std.json.encode(back.steps[i]) == std.json.encode(d.steps[i]) || back.steps[i].same(d.steps[i]) }
+    assert back.same(d)
+    assert print(back) == t
+    t
+}
+
+priv fn flow_with(steps: Vec<Step>) -> Flow { Flow { name: "d", steps: steps.clone() } }
+
+priv fn transform(id: str, e: str) -> Step { Step { id: id.clone(), kind: .Transform, expr: e.clone() } }
+
+priv fn args_of(all: Vec<(str, str)>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for a in all { out.insert(a.0.clone(), a.1.clone()) }
+    out
+}
+
+priv fn call(id: str, path: str, args: Vec<(str, str)>) -> Step { Step { id: id.clone(), kind: .Call, call: path.clone(), args: args_of(args) } }
+
+priv fn step(d: Flow, id: str) -> Step {
+    for s in d.steps { if s.id == id { return s.clone() } }
+    assert id == "a step of the flow"
+    Step {}
+}
+
+priv fn sub(d: Flow, name: str) -> SubFlow {
+    for s in d.subflows.clone() ?? [] { if s.name == name { return s.clone() } }
+    assert name == "a flow in the flow"
+    SubFlow {}
+}
+
+priv fn arg(s: Step, name: str) -> str { s.args.get_cloned(name) ?? "NONE" }
+
+priv fn ids(steps: Vec<Step>) -> str { std.text.join([s.id.clone() for s in steps], " ") }
+
+priv fn sub_names(d: Flow) -> str { std.text.join([s.name.clone() for s in d.subflows.clone() ?? []], " ") }
+
+priv fn input_names(s: SubFlow) -> str { std.text.join([i.name.clone() for i in s.inputs], " ") }
+
+priv fn outs(all: Vec<OutputDef>) -> str { std.text.join(["${o.name}=${o.expr}" for o in all], " ") }
+
+/// One of the texts of `golden_texts`.
+priv fn golden(name: str) -> str {
+    for g in golden_texts() { if g.0 == name { return g.1.clone() } }
+    assert name == "a golden text"
+    ""
+}
+
+/// One of the flows of `corpus_texts`.
+priv fn corpus(name: str) -> Flow {
+    for c in corpus_texts() { if c.0 == name { return std.json.decode<Flow>(c.1) catch { _ => Flow {} } } }
+    assert name == "a corpus flow"
+    Flow {}
+}
+
+test "texts are printed as in Rust" {
+    let all = golden_texts()
+    assert all.len() == 17
+    for g in all {
+        assert round_trip(ok(g.1)) == g.2
+        assert print(ok(g.2)) == g.2
+    }
+}
+
+test "flows as data are printed as in Rust, and read back" {
+    let all = corpus_texts()
+    assert all.len() == 27
+    for c in all {
+        let d = std.json.decode<Flow>(c.1)?
+        assert d.steps.len() > 0
+        assert round_trip(d) == c.2
+    }
+}
+
+test "broken texts give the errors of Rust" {
+    let all = broken_texts()
+    assert all.len() == 176
+    for b in all { assert error_lines(b.0, errs(b.0)) == b.1 }
+}

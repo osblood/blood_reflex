@@ -1,0 +1,151 @@
+/// Which flows inside a document are written in place, as `try`, `each` or `loop`. Only those that the parser would make again exactly as they are.
+namespace flow_lang
+
+/// A step that is written as a `try` block, and the number of its flow.
+@derive(Copy)
+priv struct Try {
+    step: u64
+    sub: u64
+}
+
+/// An each or a loop that is written with its body in place.
+@derive(Copy)
+priv struct Looped {
+    step: u64
+    sub: u64
+    /// The step that collects the values of an each.
+    collect: Option<u64>
+}
+
+priv fn sub_named(w: Pages, name: str) -> Option<u64> {
+    for k in 0..w.subs.len() { if w.subs[k].name == name { return .Some(k) } }
+    .None
+}
+
+/// How many steps of the document run this flow.
+priv fn callers(w: Pages, name: str) -> u64 {
+    let n = w.d.steps.count { s => s.body == name }
+    for x in w.subs { n += x.steps.count { s => s.body == name } }
+    n
+}
+
+priv fn plain_input(i: InputDef) -> bool { i.r#type.is_empty() && i.required && i.r#default.is_empty() && i.description.is_empty() }
+
+/// A flow in place that one step runs, and that says nothing that a block cannot say.
+priv fn is_bare(w: Pages, sd: SubFlow, st: Step) -> bool {
+    sd.inline && callers(w, sd.name) == 1 && st.r#type.is_empty() && sd.title.is_empty() && sd.description.is_empty() && sd.node is .None && sd.limits is .None && sd.on_failure is .None && sd.inflight is .None && sd.functions.is_empty() && sd.inputs.all { i => plain_input(i) }
+}
+
+priv fn is_rising(names: Vec<str>) -> bool {
+    for i in 1..names.len() { if std.text.cmp(names[i - 1], names[i]) != .Less { return false } }
+    true
+}
+
+/// Has the flow the form of a `try` block? The names around it are not looked at.
+priv fn try_shape(w: Pages, sd: SubFlow, st: Step) -> bool {
+    if sd.steps.len() == 0 || st.kind != .Flow || st.id != sd.name || st.body != sd.name || !is_bare(w, sd, st) { return false }
+    let first = "${sd.steps[0].id}_block"
+    if sd.name != first && !counted(sd.name, first) { return false }
+    if !sd.steps.any({ s => rank(s.phase) > 0 }) { return false }
+    let names: Vec<str> = [i.name.clone() for i in sd.inputs]
+    is_rising(names) && names == sorted(reads_inputs(sub_as_flow(sd))) && sd.outputs.all({ o => o.description.is_empty() }) && is_rising([o.name.clone() for o in sd.outputs]) && st.args.len() == sd.inputs.len()
+}
+
+/// The names that a block gives, and for a name of a block in it: that block.
+priv fn gives(w: Pages, sec: Flow, depth: u64) -> Map<str, Option<str>> {
+    let out: Map<str, Option<str>> = Map.new()
+    for s in sec.steps { out.insert(s.id.clone(), .None) }
+    for t in tries_of(w, sec, depth) {
+        let name = w.subs[t.sub].name.clone()
+        for x in gives(w, sub_as_flow(w.subs[t.sub]), depth + 1).keys() { if !out.contains(x) { out.insert(x.clone(), .Some(name.clone())) } }
+    }
+    out
+}
+
+/// For each block that is written: which of its names are read. Read as a whole counts as "".
+priv fn read_fields(sec: Flow, blocks: Set<str>) -> Map<str, Set<str>> {
+    let out: Map<str, Set<str>> = Map.new()
+    if blocks.len() == 0 { return out }
+    for e in flow_exprs(sec) {
+        for r in refs_in(e) {
+            if !blocks.contains(r.root) { continue }
+            let names = out.get_cloned(r.root) ?? Set.new()
+            let _ = names.insert(r.field.clone() ?? "")
+            out.insert(r.root.clone(), names)
+        }
+    }
+    out
+}
+
+/// Would the parser give the block the same inputs and outputs? `e`: what it gives. `names`: all names here.
+priv fn try_fits(sd: SubFlow, st: Step, e: Map<str, Option<str>>, names: Set<str>, read: Set<str>) -> bool {
+    for i in sd.inputs { if st.args.get_cloned(i.name) != .Some(if names.contains(i.name) { i.name.clone() } else { "in.${i.name}" }) { return false } }
+    if sorted(set_of([o.name.clone() for o in sd.outputs])) != sorted(read) { return false }
+    for o in sd.outputs {
+        let .Some(from_) = e.get_cloned(o.name) else { return false }
+        let want = if from_ is .Some(c) { "$c.${o.name}" } else { o.name.clone() }
+        if o.expr != want { return false }
+    }
+    true
+}
+
+priv fn try_names(w: Pages, all: Vec<Try>) -> Set<str> { set_of([w.subs[t.sub].name.clone() for t in all]) }
+
+/// The steps that are written as `try` blocks. One that does not fit can make another one not fit, so this goes on until all do.
+priv fn tries_of(w: Pages, sec: Flow, depth: u64) -> Vec<Try> {
+    let cand: Vec<Try> = []
+    if depth > 16 { return cand }
+    for i in 0..sec.steps.len() {
+        if sub_named(w, sec.steps[i].body) is .Some(k) && try_shape(w, w.subs[k], sec.steps[i]) { cand.push(Try { step: i, sub: k }) }
+    }
+    while cand.len() > 0 {
+        let given: Vec<Map<str, Option<str>>> = [gives(w, sub_as_flow(w.subs[t.sub]), depth + 1) for t in cand]
+        let names = set_of([s.id.clone() for s in sec.steps])
+        for e in given { for x in e.keys() { if !names.insert(x.clone()) { return [] } } }
+        let shown = unroute(sec, try_names(w, cand))
+        let read = read_fields(sec, try_names(w, cand))
+        let keep: Vec<Try> = []
+        for n in 0..cand.len() {
+            let t = cand[n]
+            let sd = w.subs[t.sub].clone()
+            if try_fits(sd, shown.steps[t.step], given[n], names, read.get_cloned(sd.name) ?? Set.new()) { keep.push(t) }
+        }
+        if keep.len() == cand.len() { return cand }
+        cand = keep
+    }
+    cand
+}
+
+/// The step that collects the values of the each `st`.
+priv fn collector(sec: Flow, st: Step) -> Option<u64> {
+    for j in 0..sec.steps.len() {
+        let t = sec.steps[j].clone()
+        if t.same(Step { id: t.id.clone(), kind: .Transform, expr: collected(st.id), phase: st.phase }) { return .Some(j) }
+    }
+    .None
+}
+
+/// How many arguments are just this name.
+priv fn bound_to(st: Step, v: str) -> Vec<str> { sorted_keys(st.args).filter { k => st.args.get_cloned(k) == .Some(v.clone()) } }
+
+/// The each and loop steps with a body that can be in place. Whether the whole reads back the same is seen in `print`.
+priv fn loops_of(w: Pages, sec: Flow) -> Vec<Looped> {
+    let out: Vec<Looped> = []
+    if !w.loops { return out }
+    for i in 0..sec.steps.len() {
+        let st = sec.steps[i].clone()
+        if st.kind != .Foreach && st.kind != .Loop { continue }
+        let .Some(k) = sub_named(w, st.body) else { continue }
+        let sd = w.subs[k].clone()
+        if !is_bare(w, sd, st) { continue }
+        if st.kind == .Loop {
+            if sd.outputs.len() > 0 && !st.until.is_empty() && sd.outputs.all({ o => o.description.is_empty() }) { out.push(Looped { step: i, sub: k, collect: .None }) }
+            continue
+        }
+        if bound_to(st, "item").len() != 1 || bound_to(st, "index").len() > 1 { continue }
+        let collect = collector(sec, st)
+        let fits = if collect is .Some(_) { sd.outputs.len() == 1 && sd.outputs[0].name == "value" } else { sd.outputs.is_empty() }
+        if fits { out.push(Looped { step: i, sub: k, collect }) }
+    }
+    out
+}

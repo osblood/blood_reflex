@@ -1,0 +1,28 @@
+namespace flow_lang
+priv fn all_of(kind: str, names: Vec<str>, prefix: str, mut out: Set<str>) {
+    for n in names { if n.lower().contains(prefix.lower()) { let _ = out.insert("$kind:$n") } }
+}
+priv fn site_sig(text: str, l: u64, k: u64) -> str {
+    let s = site_at(text, l, k)
+    let p = s.prefix()
+    let out: Set<str> = Set.new()
+    match s {
+        .Statement { .. } => { all_of("statement", [x.clone() for x in STATEMENT_WORDS], p, mut out); all_of("header", [x.clone() for x in HEADER_WORDS], p, mut out) },
+        .Modifier { .. } => all_of("modifier", [x.clone() for x in MODIFIERS], p, mut out),
+        .CallService { .. } => { let d = declared(text); all_of("step kind", [x.clone() for x in RHS_WORDS], p, mut out); all_of("step", d.0, p, mut out); all_of("input", d.1, p, mut out) },
+        .Expr { steps, inputs, locals, .. } => {
+            all_of("loop variable", locals, p, mut out); all_of("step", steps, p, mut out); all_of("input", inputs, p, mut out)
+            all_of("scope", [x.clone() for x in SCOPE if !locals.contains(x)], p, mut out)
+        },
+        _ => (),
+    }
+    "${char_count(p)};${std.text.join(sorted(out), ",")}"
+}
+priv fn sites(text: str, all: Vec<(u64, u64, str)>) -> u64 {
+    let bad: u64 = 0
+    for c in all {
+        let got = site_sig(text, c.0, c.1)
+        if got != c.2 { let _ = dbg("SITE ${c.0}:${c.1}\n$text\n--- got\n$got\n--- want\n${c.2}\n====="); bad += 1 }
+    }
+    bad
+}

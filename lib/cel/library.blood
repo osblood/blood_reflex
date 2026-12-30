@@ -1,0 +1,197 @@
+/// Functions without a value in front: `math.*`, `lists.range`, `sets.*`, and what is computed with time.
+namespace cel
+
+priv fn whole_overflow() -> Wrong { wrong("integer overflow") }
+
+priv fn run_namespaced(func: str, a: Vec<std.json.Value>, hint: Option<Hint>) -> std.json.Value fails { Wrong } {
+    match func {
+        "math.greatest" | "math.least" => extreme(func, a)?,
+        "math.abs" => {
+            if flow_types.int_of_json(a[0]) is .Some(i) {
+                if i == std.i64.MIN { fail whole_overflow() }
+                return v_int(if i < 0 { -i } else { i })
+            }
+            let x = double_of(a[0])
+            v_double(if is_minus(x) { -x } else { x })?
+        },
+        "math.sign" => {
+            if flow_types.int_of_json(a[0]) is .Some(i) { return v_int(if i > 0 { 1 } else if i < 0 { -1 } else { 0 }) }
+            let x = double_of(a[0])
+            v_double(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 })?
+        },
+        "math.ceil" | "math.floor" | "math.round" | "math.trunc" => {
+            if is_int(a[0]) { return a[0].clone() }
+            let x = double_of(a[0])
+            v_double(match func { "math.ceil" => x.ceil(), "math.floor" => x.floor(), "math.round" => x.round(), _ => x.trunc() })?
+        },
+        "math.sqrt" => {
+            let x = double_of(a[0])
+            if x < 0.0 { fail wrong("math.sqrt() of a negative number") }
+            v_double(x.sqrt())?
+        },
+        "math.pow" => {
+            if flow_types.int_of_json(a[0]) is .Some(b) { if flow_types.int_of_json(a[1]) is .Some(e) { return v_int(int_pow(b, e)?) } }
+            v_double(double_of(a[0]).pow(double_of(a[1])))?
+        },
+        "math.sum" => {
+            if a[0] is .List { items } { return sum(items, hint)? }
+            fail wrong("math.sum() needs a list, got ${kind_of(a[0])}")
+        },
+        "lists.range" => {
+            let start: i64 = if a.len() == 2 { int_arg(a[0])? } else { 0 }
+            let end = int_arg(a[a.len() - 1])?
+            if end.saturating_sub(start) > 1000000 { fail wrong("lists.range() is limited to 1000000 items") }
+            let out: Vec<std.json.Value> = []
+            let i = start
+            while i < end { out.push(v_int(i)); i += 1 }
+            v_list(out)
+        },
+        "sets.contains" | "sets.intersects" | "sets.equivalent" => {
+            if a[0] is .List { items: x } { if a[1] is .List { items: y } {
+                return v_bool(match func {
+                    "sets.contains" => holds_all(x, y),
+                    "sets.intersects" => holds_any(x, y),
+                    _ => holds_all(x, y) && holds_all(y, x),
+                })
+            } }
+            fail wrong("$func() needs two lists")
+        },
+        _ => fail wrong("unknown function '$func'"),
+    }
+}
+
+priv fn holds(xs: buf<std.json.Value>, v: std.json.Value) -> bool {
+    for i in 0..xs.len() { if equal(v, xs.get(i)) { return true } }
+    false
+}
+
+priv fn holds_all(xs: buf<std.json.Value>, ys: buf<std.json.Value>) -> bool {
+    for i in 0..ys.len() { if !holds(xs, ys.get(i)) { return false } }
+    true
+}
+
+priv fn holds_any(xs: buf<std.json.Value>, ys: buf<std.json.Value>) -> bool {
+    for i in 0..ys.len() { if holds(xs, ys.get(i)) { return true } }
+    false
+}
+
+/// The largest or smallest of the arguments, or of one list.
+priv fn extreme(func: str, a: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    if a.len() == 1 { if a[0] is .List { items } { return extreme_of(func, std.slice.to_vec(items.view_of()))? } }
+    extreme_of(func, a)?
+}
+
+priv fn extreme_of(func: str, xs: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    if xs.len() == 0 { fail wrong("$func() of an empty list") }
+    let best: u64 = 0
+    let better: Ordering = if func == "math.greatest" { .Greater } else { .Less }
+    for i in 1..xs.len() {
+        let .Some(o) = order_of(xs[i], xs[best]) else { fail wrong("cannot order ${kind_of(xs[i])} and ${kind_of(xs[best])}") }
+        if o == better { best = i }
+    }
+    xs[best].clone()
+}
+
+priv fn int_pow(b: i64, e: i64) -> i64 fails { Wrong } {
+    if e < 0 { fail wrong("math.pow() of ints needs a non-negative exponent; use doubles") }
+    if e > 4294967295 { fail whole_overflow() }
+    if e == 0 || b == 1 { return 1 }
+    if b == 0 { return 0 }
+    if b == -1 { return if e % 2 == 0 { 1 } else { -1 } }
+    let r: i64 = 1
+    for _ in 0..e { r = r.checked_mul(b) catch { std.Overflow { .. } => fail whole_overflow() } }
+    r
+}
+
+priv fn sum(xs: buf<std.json.Value>, hint: Option<Hint>) -> std.json.Value fails { Wrong } {
+    if hint == .Some(Hint.Dur) {
+        let total = Time { secs: 0, nanos: 0 }
+        for i in 0..xs.len() { total = plus_time(total, parse_duration(text_arg(xs.get(i))?)?) }
+        return v_text(format_duration(check_length(total)?))
+    }
+    if hint == .Some(Hint.Num) {
+        // Rust begins at -0.0, so that is the sum of nothing.
+        let total: f64 = -0.0
+        for i in 0..xs.len() { total += double_of(xs.get(i)) }
+        return v_double(total)?
+    }
+    let total: i64 = 0
+    for i in 0..xs.len() {
+        let n = int_arg(xs.get(i))?
+        total = total.checked_add(n) catch { std.Overflow { .. } => fail whole_overflow() }
+    }
+    v_int(total)
+}
+
+/// `timestamp(text)`, `timestamp(seconds)` and `duration(text)`.
+priv fn make_time(func: str, v: std.json.Value) -> std.json.Value fails { Wrong } {
+    if func == "timestamp" {
+        if flow_types.int_of_json(v) is .Some(secs) { return v_text(format_timestamp(check_moment(Time { secs, nanos: 0 })?)) }
+        if v is .Str { value } { return v_text(format_timestamp(parse_timestamp(value)?)) }
+    } else if v is .Str { value } { return v_text(format_duration(parse_duration(value)?)) }
+    fail wrong("$func() does not apply to ${kind_of(v)}")
+}
+
+priv fn time_of(moment: bool, v: std.json.Value) -> Time fails { Wrong } {
+    let s = text_arg(v)?
+    if moment { parse_timestamp(s)? } else { parse_duration(s)? }
+}
+
+/// A method of a moment or a length of time.
+priv fn time_method(func: str, moment: bool, v: std.json.Value, a: Vec<std.json.Value>) -> std.json.Value fails { Wrong } {
+    let t = time_of(moment, v)?
+    if func == "string" { return v_text(if moment { format_timestamp(t) } else { format_duration(t) }) }
+    if !moment {
+        // Cut off towards zero, also below it.
+        let m = if t.secs < 0 { negated(t) } else { t }
+        let n = match func {
+            "getHours" => m.secs / 3600,
+            "getMinutes" => m.secs / 60,
+            "getSeconds" => m.secs,
+            "getMilliseconds" => m.secs * 1000 + m.nanos / 1000000,
+            _ => fail wrong("$func() does not apply to a duration"),
+        }
+        return v_int(if t.secs < 0 { -n } else { n })
+    }
+    if func == "int" { return v_int(t.secs) }
+    let p = parts(t, if a.len() > 0 { parse_offset(text_arg(a[0])?)? } else { 0 })
+    v_int(match func {
+        "getFullYear" => p.year,
+        "getMonth" => p.month - 1,
+        "getDate" => p.day,
+        "getDayOfMonth" => p.day - 1,
+        "getDayOfWeek" => p.weekday,
+        "getDayOfYear" => p.yearday,
+        "getHours" => p.hour,
+        "getMinutes" => p.minute,
+        "getSeconds" => p.second,
+        "getMilliseconds" => p.milli,
+        _ => fail wrong("$func() does not apply to a timestamp"),
+    })
+}
+
+/// `+`, `-` and comparisons with time on both sides.
+priv fn time_binary(op: BinOp, h: Hint, a: std.json.Value, b: std.json.Value) -> std.json.Value fails { Wrong } {
+    let x = time_of(h == Hint.TsTs || h == Hint.TsDur, a)?
+    let y = time_of(h == Hint.TsTs || h == Hint.DurTs, b)?
+    let moment = h == Hint.TsDur || h == Hint.DurTs
+    match op {
+        .Add if h != Hint.TsTs => time_text(moment, plus_time(x, y))?,
+        .Sub if h != Hint.DurTs => time_text(moment, plus_time(x, negated(y)))?,
+        .Eq => v_bool(x == y),
+        .Ne => v_bool(x != y),
+        .Lt => v_bool(before(x, y)),
+        .Le => v_bool(!before(y, x)),
+        .Gt => v_bool(before(y, x)),
+        .Ge => v_bool(!before(x, y)),
+        _ => fail wrong("${op.name()} does not apply here"),
+    }
+}
+
+priv fn time_text(moment: bool, t: Time) -> std.json.Value fails { Wrong } {
+    v_text(if moment { format_timestamp(check_moment(t)?) } else { format_duration(check_length(t)?) })
+}
+
+priv fn negated_length(v: std.json.Value) -> std.json.Value fails { Wrong } {
+    v_text(format_duration(check_length(negated(parse_duration(text_arg(v)?)?))?))
+}

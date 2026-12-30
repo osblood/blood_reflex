@@ -1,0 +1,92 @@
+namespace flow_types
+
+priv fn job_graph() -> TypeGraph {
+    let g = TypeGraph.with_builtins()
+    let fields: Vec<Field> = [Field.new("name", TypeRef.string(), true), Field.new("pid", TypeRef.of("u32"), false)]
+    g.insert(TypeDef.new("hero_proc/jobs/Job", "Job", .Record { fields, closed: false }))
+    g.insert(TypeDef.new("a/b/Dup", "Dup", .String))
+    g.insert(TypeDef.new("c/d/Dup", "Dup", .String))
+    g
+}
+
+/// The message for a type text that is wrong.
+priv fn why_not(s: str) -> str {
+    let g = job_graph()
+    try { parse_type(mut g, s)?; "" } catch { e => e.message() }
+}
+
+test "nested type texts" {
+    let g = job_graph()
+    let r = parse_type(mut g, "[Job?]?")?
+    assert r.nullable
+    assert render_ref(g, r) == "[Job?]?"
+    let m = parse_type(mut g, "{string: [int]}")?
+    assert render_ref(g, m) == "{string: [int]}"
+    assert parse_type(mut g, "str")? == TypeRef.string()
+}
+
+test "a short name is found, or the candidates are named" {
+    let g = job_graph()
+    assert parse_type(mut g, "Job")?.id == "hero_proc/jobs/Job"
+    assert why_not("Dup") == "type 'Dup' is ambiguous: a/b/Dup, c/d/Dup"
+    assert why_not("Nope") == "unknown type 'Nope'"
+    assert why_not("[int") == "invalid type string: missing ']'"
+}
+
+test "records and enums are written as they were read" {
+    let g = job_graph()
+    for s in [
+        "{a: int, b?: string}", "{b: [Job], a?: {string: int}}", "{}", "{inner: {x: int?, y?: 'on' | 'off'}}",
+        "'a' | 'b'", "'succeeded'", "('a' | 'b')?", "[('queued' | 'running')?]",
+        "{status?: ('a' | 'b')?, 'my-field': bool}", "{a: int}?", "[{a: int}]",
+    ] {
+        let r = parse_type(mut g, s)?
+        let back = render_ref(g, r)
+        assert back == s
+        assert parse_type(mut g, back)? == r
+    }
+    let r = parse_type(mut g, "{ a:int ,b ? : \"x\"|'y', }")?
+    assert render_ref(g, r) == "{a: int, b?: 'x' | 'y'}"
+    let n = parse_type(mut g, "'a' | 'b'?")?
+    assert n.nullable
+    assert render_ref(g, n) == "('a' | 'b')?"
+}
+
+test "the kinds of records and enums" {
+    let g = job_graph()
+    let r = parse_type(mut g, "{a: int, b?: Job}")?
+    let .Some(k) = g.kind(r) else { assert false; return }
+    assert k is .Record { fields, closed } && !closed && fields.len() == 2 && fields[0].name == "a" && fields[0].required
+        && fields[1].name == "b" && !fields[1].required && fields[1].ty.id == "hero_proc/jobs/Job"
+    let m = parse_type(mut g, "{string: int}")?
+    assert g.kind(m) == .Some(TypeKind.Map { value: TypeRef.int() })
+    let e = parse_type(mut g, "'b' | 'a' | 'b'")?
+    assert g.kind(e) == .Some(TypeKind.Enum { values: ["b", "a"] })
+    assert g.resolve_short("{a: int, b?: Job}").len() == 0
+    for bad in ["{a int}", "{a: int b: int}", "{a: int, a: string}", "'a' | int", "int | 'a'", "'open", "{a: Nope}", "('a' | 'b'"] {
+        assert why_not(bad) != ""
+    }
+}
+
+test "definitions are short" {
+    let g = job_graph()
+    assert render_def(g, "hero_proc/jobs/Job", false) == "Job = {name: string, pid?: u32}"
+    assert render_def(g, "a/b/Dup", false) == "a/b/Dup = string"
+    assert render_def(g, "u8", false) == "u8 = int<0..255>"
+}
+
+test "definitions with comments have a line for each field" {
+    let g = job_graph()
+    let a = Field { name: "a", ty: TypeRef.string(), required: true, description: "First.\nMore" }
+    let b = Field { name: "long", ty: TypeRef.int(), required: false }
+    g.insert(TypeDef { id: "s/d/R", name: "R", kind: .Record { fields: [a, b], closed: false }, description: "A row. \nmore" })
+    assert render_def(g, "s/d/R", true) == "# A row.\nR = {\n  a: string   # First.\n  long?: int\n  …\n}"
+}
+
+test "doubles are printed as Rust prints them" {
+    assert show_f64(1.0) == "1" && show_f64(0.5) == "0.5" && show_f64(-0.0) == "-0"
+    assert show_f64(1e21) == "1000000000000000000000"
+    assert show_f64(1.5e-7) == "0.00000015"
+    assert show_f64(123.456) == "123.456" && show_f64(100.0) == "100"
+    assert show_f64(1.2345e18) == "1234500000000000000"
+}

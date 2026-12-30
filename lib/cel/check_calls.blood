@@ -1,0 +1,197 @@
+/// Checks calls: helpers of the flow, functions, and methods of texts, lists, records and time.
+namespace cel
+
+priv fn chk_call(mut c: Checker, off: u64, target: Option<Box<Node>>, func: str, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    if target is .None {
+        for i in 0..c.functions.len() { if c.functions[i].name == func { return chk_helper(mut c, off, c.functions[i].clone(), args, f)? } }
+    }
+    if !is_function(func) {
+        let names = functions()
+        for d in c.functions { names.push(d.name.clone()) }
+        let hint = if instead_of(func) is .Some(h) { ": $h" } else { "" }
+        fail refuse(mut c, "CEL_UNKNOWN_FUNCTION", off, "unknown function '$func'$hint (available: ${std.text.join(names, ", ")})")
+    }
+    if func.contains(".") {
+        if target is .Some(_) { fail refuse(mut c, "CEL_TYPE", off, "$func() is not a method") }
+        return chk_library(mut c, off, func, args, f)?
+    }
+    match func {
+        "orValue" | "hasValue" => return chk_optional(mut c, off, target, func, args, f)?,
+        "text" => return chk_text(mut c, off, target, args, f)?,
+        "json" => {
+            if target is .Some(_) || args.len() != 1 { fail refuse(mut c, "CEL_TYPE", off, "json() takes one value") }
+            let _ = needed(mut c, args[0], .None, f, "argument")?
+            return t_text()
+        },
+        "merge" => return chk_merge(mut c, off, target, args, f)?,
+        "format" => if target is .Some(t) { if args.len() == 1 { return chk_format(mut c, off, t.view(), args[0], f)? } },
+        _ => {},
+    }
+    // `size(x)` is `x.size()`.
+    if target is .Some(t) { return chk_method(mut c, off, t.view(), func, args, 0, f)? }
+    if args.len() == 0 { fail refuse(mut c, "CEL_TYPE", off, "$func() needs an argument") }
+    chk_method(mut c, off, args[0], func, args, 1, f)?
+}
+
+/// A helper: each argument must fit its parameter.
+priv fn chk_helper(mut c: Checker, off: u64, d: Function, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    c.called.insert(d.name.clone())
+    if args.len() != d.params.len() {
+        fail refuse(mut c, "CEL_TYPE", off, "${d.name}() takes ${d.params.len()} argument(s), got ${args.len()}")
+    }
+    let good = true
+    for i in 0..args.len() { if !fits_slot(mut c, args[i], d.params[i].ty, f, "argument '${d.params[i].name}'") { good = false } }
+    if !good { fail Unfit {} }
+    ty(d.result)
+}
+
+priv fn chk_optional(mut c: Checker, off: u64, target: Option<Box<Node>>, func: str, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    let .Some(t) = target else { fail refuse(mut c, "CEL_TYPE", off, "$func() is a method: x.$func(…)") }
+    let r = chk(mut c, t.view(), .None, f)?
+    if func == "hasValue" {
+        if args.len() > 0 { fail refuse(mut c, "CEL_TYPE", off, "hasValue() takes no arguments") }
+        return t_bool()
+    }
+    if args.len() != 1 { fail refuse(mut c, "CEL_TYPE", off, "orValue() takes the default value") }
+    let d = needed(mut c, args[0], .Some(r.r.clone()), f, "default")?
+    let u = unify(mut c, ty(r.r), d, off)?
+    ty(u.r)
+}
+
+/// `text('json', s)` is `s`: the language stays in the expression.
+priv fn chk_text(mut c: Checker, off: u64, target: Option<Box<Node>>, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    if target is .Some(_) || args.len() != 2 { fail refuse(mut c, "CEL_TYPE", off, "text() takes (language, text)") }
+    if text_literal(args[0]) is .None { fail refuse(mut c, "CEL_TYPE", args[0].off, "text() language must be a literal") }
+    let t = needed(mut c, args[1], .None, f, "argument")?
+    if !is_texty(kind(c, t.r)) { fail refuse(mut c, "CEL_TYPE", args[1].off, "text() does not accept ${shown(c, t.r)}") }
+    t_text()
+}
+
+/// `row.merge({'done': true})` is the record with these fields changed.
+priv fn chk_merge(mut c: Checker, off: u64, target: Option<Box<Node>>, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    if target is .Some(t) { if args.len() == 1 {
+        let r = needed(mut c, t.view(), .None, f, "record")?
+        let good = match kind(c, r.r) { .Some(.Record { .. }) | .Some(.Map { .. }) => true, _ => false }
+        if !good { fail refuse(mut c, "CEL_TYPE", off, "merge() does not accept ${shown(c, r.r)}") }
+        if args[0].e is .Map { entries } { return chk_map(mut c, args[0].off, entries, .Some(r.r.clone()), true, f)? }
+        fail refuse(mut c, "CEL_TYPE", args[0].off, "merge() takes the changed fields written out: row.merge({'field': value})")
+    } }
+    fail refuse(mut c, "CEL_TYPE", off, "merge() is a method that takes one record: row.merge({'field': value})")
+}
+
+/// `'%s is %d'.format([a, b])`: here a list may have items of different types.
+priv fn chk_format(mut c: Checker, off: u64, t: Node, arg: Node, f: Facts) -> Ty fails { Unfit } {
+    let r = needed(mut c, t, .None, f, "format string")?
+    if is_time(r.r) || kind(c, r.r) != .Some(flow_types.TypeKind.String) { fail refuse(mut c, "CEL_TYPE", off, "format() is a method on text") }
+    if arg.e is .List { items } {
+        for x in items { let _ = needed(mut c, x, .None, f, "format argument")? }
+        if text_literal(t) is .Some(s) {
+            check_format(s, items.len()) catch { Wrong { why } => fail refuse(mut c, "CEL_TYPE", t.off, why) }
+        }
+        return t_text()
+    }
+    let x = needed(mut c, arg, .None, f, "format arguments")?
+    if list_parts(c, x.r) is .None { fail refuse(mut c, "CEL_TYPE", off, "format() takes a list: '%s is %d'.format([a, b])") }
+    t_text()
+}
+
+priv const TS_GETTERS: [str; 10] = [
+    "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek", "getDayOfYear", "getHours",
+    "getMinutes", "getSeconds", "getMilliseconds",
+]
+
+priv fn is_getter(func: str, moment: bool) -> bool {
+    for i in 0..10u64 { if TS_GETTERS[i] == func { return moment || i >= 6 } }
+    false
+}
+
+/// A method of a moment (`moment`) or of a length of time.
+priv fn chk_time_method(mut c: Checker, off: u64, func: str, moment: bool, r: flow_types.TypeRef, zone: Vec<Node>, from: u64, f: Facts) -> Ty fails { Unfit } {
+    let count = zone.len() - from
+    let good = if func == "string" { count == 0 } else if func == "int" { moment && count == 0 }
+        else { is_getter(func, moment) && count <= (if moment { 1u64 } else { 0u64 }) }
+    if !good {
+        let has = if moment { "string() int() getFullYear() getMonth() getDate() getDayOfMonth() getDayOfWeek() getDayOfYear() getHours() getMinutes() getSeconds() getMilliseconds()" }
+            else { "string() getHours() getMinutes() getSeconds() getMilliseconds()" }
+        fail refuse(mut c, "CEL_TYPE", off, "$func() does not apply to ${shown(c, r)}; it has $has")
+    }
+    if count == 1 {
+        let z = needed(mut c, zone[from], .None, f, "time zone")?
+        if kind(c, z.r) != .Some(flow_types.TypeKind.String) { fail refuse(mut c, "CEL_TYPE", zone[from].off, "the time zone is text, like '+02:00'") }
+        if text_literal(zone[from]) is .Some(s) {
+            let _ = parse_offset(s) catch { Wrong { why } => fail refuse(mut c, "CEL_TYPE", zone[from].off, why) }
+        }
+    }
+    c.hints.insert(off, if moment { .Ts } else { .Dur })
+    if func == "string" { t_text() } else { t_int() }
+}
+
+/// An int or a double, or neither.
+priv fn numeric(c: Checker, r: flow_types.TypeRef) -> Option<Ty> {
+    match kind(c, r) { .Some(.Int) => .Some(t_int()), .Some(.Number) => .Some(t_number()), _ => .None }
+}
+
+priv fn is_int_type(c: Checker, r: flow_types.TypeRef) -> bool { kind(c, r) == .Some(flow_types.TypeKind.Int) }
+
+priv fn takes(mut c: Checker, off: u64, func: str, good: bool, form: str) fails { Unfit } {
+    if !good { fail refuse(mut c, "CEL_TYPE", off, "$func() takes $form") }
+}
+
+/// `math.*`, `lists.range` and `sets.*`.
+priv fn chk_library(mut c: Checker, off: u64, func: str, args: Vec<Node>, f: Facts) -> Ty fails { Unfit } {
+    let a: Vec<flow_types.TypeRef> = []
+    for x in args {
+        let t = needed(mut c, x, .None, f, "argument")?
+        a.push(t.r.clone())
+    }
+    match func {
+        "math.greatest" | "math.least" => {
+            takes(mut c, off, func, a.len() > 0, "numbers, or one list of numbers")?
+            if a.len() == 1 { if list_parts(c, a[0]) is .Some(p) { a = [p.elem.clone()] } }
+            let first = numeric(c, a[0])
+            let same = first is .Some(_)
+            for x in a { if numeric(c, x) != first { same = false } }
+            if !same { fail refuse(mut c, "CEL_TYPE", off, "$func() needs all int or all double values; no implicit conversion") }
+            first ?? fail Unfit {}
+        },
+        "math.abs" | "math.ceil" | "math.floor" | "math.round" | "math.trunc" | "math.sign" => {
+            takes(mut c, off, func, a.len() == 1, "one number")?
+            numeric(c, a[0]) ?? fail refuse(mut c, "CEL_TYPE", off, "$func() needs a number, got ${shown(c, a[0])}")
+        },
+        "math.sqrt" => {
+            takes(mut c, off, func, a.len() == 1, "one number")?
+            if numeric(c, a[0]) is .None { fail refuse(mut c, "CEL_TYPE", off, "math.sqrt() needs a number") }
+            t_number()
+        },
+        "math.pow" => {
+            takes(mut c, off, func, a.len() == 2, "(base, exponent)")?
+            let t = numeric(c, a[0])
+            if t is .None || t != numeric(c, a[1]) { fail refuse(mut c, "CEL_TYPE", off, "math.pow() needs two ints or two doubles; no implicit conversion") }
+            t ?? fail Unfit {}
+        },
+        "math.sum" => {
+            takes(mut c, off, func, a.len() == 1, "one list")?
+            let .Some(p) = list_parts(c, a[0]) else { fail refuse(mut c, "CEL_TYPE", off, "math.sum() needs a list") }
+            if time_kind(p.elem) == .Some(Hint.Dur) {
+                c.hints.insert(off, .Dur)
+                return ty(flow_types.TypeRef.duration())
+            }
+            if is_int_type(c, p.elem) { return t_int() }
+            if numeric(c, p.elem) is .None { fail refuse(mut c, "CEL_TYPE", off, "math.sum() needs a list of numbers or durations, got ${shown(c, a[0])}") }
+            c.hints.insert(off, .Num)
+            t_number()
+        },
+        "lists.range" => {
+            let good = a.len() == 1 || a.len() == 2
+            for x in a { if !is_int_type(c, x) { good = false } }
+            takes(mut c, off, func, good, "(n) or (start, end) as ints")?
+            Ty { r: c.g.list_of(flow_types.TypeRef.int()) }
+        },
+        "sets.contains" | "sets.intersects" | "sets.equivalent" => {
+            takes(mut c, off, func, a.len() == 2, "two lists")?
+            if list_parts(c, a[0]) is .Some(x) { if list_parts(c, a[1]) is .Some(y) { if either_fits(c, x.elem, y.elem) { return t_bool() } } }
+            fail refuse(mut c, "CEL_TYPE", off, "$func() needs two lists of the same element type, got ${shown(c, a[0])} and ${shown(c, a[1])}")
+        },
+        _ => fail refuse(mut c, "CEL_UNKNOWN_FUNCTION", off, "unknown function '$func'"),
+    }
+}

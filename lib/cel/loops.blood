@@ -1,0 +1,161 @@
+/// The loops: `filter`, `map`, `all`, `exists`, `exists_one`, `sortBy`, `countBy`, and those with two names.
+namespace cel
+
+/// The items of a list. Anything else cannot be gone through.
+priv fn list_of_range(mut e: Evaluator, g: std.json.Value, range: Node) -> Vec<std.json.Value> fails { CelError } {
+    let v = value(mut e, g, range)?
+    if v is .List { items } { return std.slice.to_vec(items.view_of()) }
+    fail rt(range.off, "cannot iterate ${kind_of(v)}")
+}
+
+/// What one round of a loop says: go on, or the answer is known.
+priv struct Round { priv kind: Macro, priv out: Vec<std.json.Value>, priv count: u64, priv answer: Option<bool> }
+
+priv fn Round.take(mut r: Round, yes: bool) {
+    match r.kind {
+        .All => if !yes { r.answer = .Some(false) },
+        .Exists => if yes { r.answer = .Some(true) },
+        _ => if yes { r.count += 1 },
+    }
+}
+
+/// The result after the last round.
+priv fn Round.end(r: Round) -> std.json.Value {
+    match r.kind {
+        .Map | .Filter | .TransformList => v_list(r.out.clone()),
+        .All => v_bool(true),
+        .Exists => v_bool(false),
+        _ => v_bool(r.count == 1),
+    }
+}
+
+priv fn eval_loop(mut e: Evaluator, g: std.json.Value, kind: Macro, range: Node, bound: str, body: Node) -> std.json.Value fails { CelError } {
+    let r = Round { kind, out: [], count: 0, answer: .None }
+    if place_of(e, g, range) is .Some(way) {
+        let size: Option<u64> = .None
+        if follow(g, way, 0) is .Some(v) { if v is .List { items } { size = .Some(items.len()) } }
+        if size is .Some(n) {
+            tick(mut e, range.off, path_nodes(range))?
+            for i in 0..n {
+                let place = way.clone()
+                place.push(i)
+                e.scope.push(Binding { name: bound.clone(), made: .Null, place: .Some(place) })
+                one_round(mut e, g, body, mut r)?
+                e.scope.truncate(e.scope.len() - 1)
+                if r.answer is .Some(b) { return v_bool(b) }
+            }
+            return r.end()
+        }
+    }
+    let v = value(mut e, g, range)?
+    let items: Vec<std.json.Value> = match v {
+        .List { items } => std.slice.to_vec(items.view_of()),
+        // Of an object the keys.
+        .Object { keys, .. } => [v_text(keys.get(i)) for i in 0..keys.len()],
+        _ => fail rt(range.off, "cannot iterate ${kind_of(v)}"),
+    }
+    items.reverse()
+    while items.try_pop() is .Some(it) {
+        bind(mut e, bound, it)
+        one_round(mut e, g, body, mut r)?
+        e.scope.truncate(e.scope.len() - 1)
+        if r.answer is .Some(b) { return v_bool(b) }
+    }
+    r.end()
+}
+
+/// One round. The item is the last binding.
+priv fn one_round(mut e: Evaluator, g: std.json.Value, body: Node, mut r: Round) fails { CelError } {
+    let v = value(mut e, g, body)?
+    if r.kind == Macro.Map { r.out.push(v); return }
+    let .Some(yes) = v.as_bool() else { fail rt(body.off, "predicate is not bool") }
+    if r.kind != Macro.Filter { r.take(yes); return }
+    if !yes { return }
+    let last = e.scope.len() - 1
+    if e.scope[last].place is .Some(place) {
+        if follow(g, place, 0) is .Some(it) { r.out.push(it.to_owned()) }
+    } else { r.out.push(e.scope[last].made.clone()) }
+}
+
+/// The body for each item.
+priv fn keys_by(mut e: Evaluator, g: std.json.Value, items: Vec<std.json.Value>, bound: str, body: Node) -> Vec<std.json.Value> fails { CelError } {
+    let keys: Vec<std.json.Value> = []
+    for it in items {
+        bind(mut e, bound, it.clone())
+        keys.push(value(mut e, g, body)?)
+        e.scope.truncate(e.scope.len() - 1)
+    }
+    keys
+}
+
+priv fn sort_by(mut e: Evaluator, g: std.json.Value, off: u64, range: Node, bound: str, body: Node) -> std.json.Value fails { CelError } {
+    let items = list_of_range(mut e, g, range)?
+    let keys = keys_by(mut e, g, items, bound, body)?
+    tick(mut e, off, items.len())?
+    let places = sorted_places(keys) catch { w => fail at_node(off, w) }
+    v_list([items[i].clone() for i in places])
+}
+
+/// One row for each key, the largest count first, and equal ones in the order they were first seen.
+priv fn count_by(mut e: Evaluator, g: std.json.Value, off: u64, range: Node, bound: str, body: Node) -> std.json.Value fails { CelError } {
+    let items = list_of_range(mut e, g, range)?
+    let keys = keys_by(mut e, g, items, bound, body)?
+    let row_of: Map<str, u64> = Map.new()
+    let firsts: Vec<u64> = []
+    let counts: Vec<i64> = []
+    for i in 0..keys.len() {
+        let id = keys[i].encode()
+        if row_of.lookup(id) is .Some(k) { counts[k] += 1 } else {
+            row_of.insert(id, firsts.len())
+            firsts.push(i)
+            counts.push(1)
+        }
+    }
+    tick(mut e, off, items.len())?
+    let order: Vec<u64> = [i for i in 0..firsts.len()]
+    order.sort_by { a, b => counts[b].cmp(counts[a]) }
+    let rows: Vec<std.json.Value> = []
+    for k in order {
+        let o = std.json.object()
+        o.push("key", keys[firsts[k]].clone())
+        o.push("n", v_int(counts[k]))
+        rows.push(o.finish())
+    }
+    v_list(rows)
+}
+
+priv struct Pair { priv k: std.json.Value, priv v: std.json.Value }
+
+priv fn eval_loop2(mut e: Evaluator, g: std.json.Value, kind: Macro, range: Node, var1: str, var2: str, filter: Option<Box<Node>>, body: Node) -> std.json.Value fails { CelError } {
+    let v = value(mut e, g, range)?
+    let pairs: Vec<Pair> = match v {
+        .List { items } => [Pair { k: v_int(i.to_i64()), v: items.get(i).clone() } for i in 0..items.len()],
+        .Object { keys, values } => [Pair { k: v_text(keys.get(i)), v: values.get(i).clone() } for i in 0..keys.len()],
+        _ => fail rt(range.off, "cannot iterate ${kind_of(v)}"),
+    }
+    let r = Round { kind, out: [], count: 0, answer: .None }
+    let made: Map<str, std.json.Value> = Map.new()
+    for p in pairs {
+        bind(mut e, var1, p.k.clone())
+        bind(mut e, var2, p.v.clone())
+        let keep = if filter is .Some(f) { bool_value(mut e, g, f.view(), "filter")? } else { true }
+        if keep {
+            let x = value(mut e, g, body)?
+            match kind {
+                .TransformList => r.out.push(x),
+                .TransformMap => made.insert(p.k.as_str() ?? "", x),
+                .TransformMapEntry => if x is .Object { keys, values } {
+                    for i in 0..keys.len() {
+                        let key = keys.get(i)
+                        if made.contains_str(key) { fail rt(body.off, "duplicate key '$key'") }
+                        made.insert(key.clone(), values.get(i).clone())
+                    }
+                } else { fail rt(body.off, "transformMapEntry() needs a map entry") },
+                _ => r.take(x.as_bool() ?? fail rt(body.off, "predicate is not bool")),
+            }
+        }
+        e.scope.truncate(e.scope.len() - 2)
+        if r.answer is .Some(b) { return v_bool(b) }
+    }
+    if kind == Macro.TransformMap || kind == Macro.TransformMapEntry { v_object(made) } else { r.end() }
+}

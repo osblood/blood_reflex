@@ -1,0 +1,143 @@
+/// What a line at the left side is, from its first words. The parser, the colours and the completion all ask here.
+namespace flow_lang
+
+@derive(Copy, Eq)
+priv enum ItemKind {
+    Flow,
+    Header,
+    Input,
+    Output,
+    Function,
+    Step,
+    /// `on fail` and `finally`: the steps below it clean up.
+    Section,
+    /// `try`, `each … as x`, `loop`, `until …`, `end`: a flow that is written in place.
+    Block,
+    /// `value <expression>`: the last line of an each that collects.
+    Value,
+    Unknown,
+}
+
+/// A line that opens or closes a block.
+@derive(Copy)
+priv enum BlockLine {
+    Try,
+    End,
+    /// `[xs = ]each <list> as [i, ]v`
+    Each { collect: Option<Span>, list: Span, index: Option<Span>, bound: Span },
+    Loop,
+    Until { test_: Span },
+}
+
+priv fn opens(b: BlockLine) -> bool { b is .Try | .Each { .. } | .Loop }
+
+/// The name in `at`, without the spaces around it.
+priv fn name_in(s: str, at: Span) -> Option<Span> {
+    let p = trim(s, at.start, at.end)
+    if is_ident(s[p.start..p.end]) { .Some(p) } else { .None }
+}
+
+/// `[xs = ]each <list> as [i, ]v`
+priv fn each_line(s: str) -> Option<BlockLine> {
+    let b: [u8] = s
+    let collect: Option<Span> = .None
+    let r: u64 = 0
+    let e = ident_end(b, 0)
+    if e > 0 && !word_at(b, 0, "each") {
+        let eq = after_space(b, e, b.len())
+        if byte_at(b, eq) != '=' || byte_at(b, eq + 1) == '=' { return .None }
+        r = after_space(b, eq + 1, b.len())
+        collect = .Some(Span { start: 0, end: e })
+    }
+    if !word_at(b, r, "each") || find_arrow(s, r) is .Some(_) { return .None }
+    let at = word_positions(s[r..], "as")
+    if at.len() == 0 { return .None }
+    let k = r + at[at.len() - 1]
+    let list = trim(b, r + 4, k)
+    let names = trim(b, k + 2, b.len())
+    if list.start == list.end || names.start == names.end { return .None }
+    let parts = split_top(s, names.start, names.end)
+    if parts.len() > 2 { return .None }
+    let .Some(first) = name_in(s, parts[0]) else { return .None }
+    if parts.len() == 1 { return .Some(.Each { collect, list, index: .None, bound: first }) }
+    let .Some(second) = name_in(s, parts[1]) else { return .None }
+    .Some(.Each { collect, list, index: .Some(first), bound: second })
+}
+
+/// The block line that `t` is.
+priv fn block_line(t: str) -> Option<BlockLine> {
+    let n = before_space(t, 0, t.len())
+    let s = t[0..n].clone()
+    if s == "try" { return .Some(.Try) }
+    if s == "end" { return .Some(.End) }
+    if s == "loop" { return .Some(.Loop) }
+    if word_at(t, 0, "until") {
+        let c = trim(t, 5, std.num.max(n, 5))
+        return if c.start < c.end { .Some(.Until(c)) } else { .None }
+    }
+    each_line(s)
+}
+
+/// The phase that starts at `on fail` or `finally`.
+priv fn section_of(t: str) -> Option<StepPhase> {
+    if !(t.starts_with("on") || t.starts_with("finally")) { return .None }
+    let w = words(t)
+    if w.len() == 2 && w[0] == "on" && w[1] == "fail" { return .Some(.Fail) }
+    if w.len() == 1 && w[0] == "finally" { return .Some(.Finally) }
+    .None
+}
+
+/// What the line is. `t` starts at its first character, and has no comments.
+priv fn item_kind(t: str) -> ItemKind {
+    let b: [u8] = t
+    let e = ident_end(b, 0)
+    if e == 0 { return .Unknown }
+    let w = t[0..e].clone()
+    let next = after_space(b, e, b.len())
+    let sign = byte_at(b, next)
+    let assigns = (sign == '=' || sign == ':') && byte_at(b, next + 1) != sign
+    let spaced = e == b.len() || is_ascii_ws(b[e])
+    if section_of(t) is .Some(_) { return .Section }
+    if block_line(t) is .Some(k) {
+        // `xs = each … as x` is a step too: the list that it collects.
+        let step = k is .Each { collect, .. } && collect is .Some(_)
+        if !step { return .Block }
+    }
+    let plain = spaced && !assigns
+    if plain && w == "value" && next < b.len() { return .Value }
+    if plain && (w == "flow" || w == "dag") { return .Flow }
+    if spaced && w == "input" { return .Input }
+    if spaced && w == "output" { return .Output }
+    if plain && w == "fn" { return .Function }
+    if plain && has_word(HEADER_WORDS, w) { return .Header }
+    if assigns { .Step } else { .Unknown }
+}
+
+/// The name behind a first word of `len` bytes: `input x`, `fn f(…)`.
+priv fn name_after(t: str, len: u64) -> Option<str> {
+    let a = after_space(t, len, t.len())
+    let e = ident_end(t, a)
+    if e > a { .Some(t[a..e].clone()) } else { .None }
+}
+
+/// The name at the start of a line.
+priv fn first_name(t: str) -> str { t[0..ident_end(t, 0)].clone() }
+
+/// The text of a line, without comments.
+priv fn line_text(x: Lexed, l: Line) -> str { x.clean[l.start..l.end].clone() }
+
+/// The names that some lines give, before they are really read.
+priv fn names_of(x: Lexed, lines: Vec<Line>) -> Names {
+    let out = Names {}
+    for l in lines {
+        if l.blank || l.indent > 0 { continue }
+        let t = line_text(x, l)
+        match item_kind(t) {
+            .Step => { let _ = out.steps.insert(first_name(t)) },
+            .Input => if name_after(t, 5) is .Some(n) { let _ = out.inputs.insert(n.clone()) },
+            .Function => if name_after(t, 2) is .Some(n) { let _ = out.helpers.insert(n.clone()) },
+            _ => (),
+        }
+    }
+    out
+}

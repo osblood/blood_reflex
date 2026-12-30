@@ -1,0 +1,161 @@
+/// `'%s scored %.2f'.format([name, x])`: `%s %d %f %e %x %X %o %b %%`, as Rust writes them.
+namespace cel
+
+/// A piece of a format text: plain text, or a verb with its number of digits.
+priv enum Verb {
+    Plain { text: str },
+    Arg { verb: u32, digits: Option<u64> },
+}
+
+priv const BAD_PRECISION: str = "format: '.' needs a precision"
+
+priv fn verbs(f: str) -> Vec<Verb> fails { Wrong } {
+    let out: Vec<Verb> = []
+    let plain = ""
+    let cs = flow_types.chars_of(f)
+    let i: u64 = 0
+    while i < cs.len() {
+        if cs[i] != '%' { plain.push_scalar(cs[i]); i += 1; continue }
+        i += 1
+        if i < cs.len() && cs[i] == '%' { plain.push("%"); i += 1; continue }
+        let digits: Option<u64> = .None
+        if i < cs.len() && cs[i] == '.' {
+            i += 1
+            let start = i
+            while i < cs.len() && cs[i] >= '0' && cs[i] <= '9' { i += 1 }
+            let n = std.text.parse_u64(flow_types.text_of_chars(cs, start, i)) catch {
+                std.Malformed { .. } => fail wrong(BAD_PRECISION),
+                std.Overflow { .. } => fail wrong(BAD_PRECISION),
+            }
+            digits = .Some(n)
+        }
+        if i >= cs.len() { fail wrong("format string ends after '%'") }
+        let v = cs[i]
+        let shown = std.text.from_scalar(v)
+        if !"sdfexXob".contains(shown) { fail wrong("format verb '%$shown' is not supported (s d f e x X o b)") }
+        if digits is .Some(_) && v != 'f' && v != 'e' { fail wrong("format verb '%$shown' takes no precision") }
+        if plain.len() > 0 { out.push(.Plain { text: plain.clone() }); plain = "" }
+        out.push(.Arg { verb: v, digits })
+        i += 1
+    }
+    if plain.len() > 0 { out.push(.Plain { text: plain }) }
+    out
+}
+
+/// Fails when a format text does not ask for `n` values.
+priv fn check_format(f: str, n: u64) fails { Wrong } {
+    let want: u64 = 0
+    for v in verbs(f)? { if v is .Arg { .. } { want += 1 } }
+    if want != n { fail wrong("format string has $want directive(s) but $n argument(s)") }
+}
+
+priv fn int_arg(v: std.json.Value) -> i64 fails { Wrong } {
+    flow_types.int_of_json(v) ?? fail wrong("expected int, got ${kind_of(v)}")
+}
+
+priv fn text_arg(v: std.json.Value) -> str fails { Wrong } {
+    v.as_str() ?? fail wrong("expected text, got ${kind_of(v)}")
+}
+
+priv fn number_arg(v: std.json.Value, verb: str) -> f64 fails { Wrong } {
+    flow_types.double_of_json(v) ?? fail wrong("$verb needs a number, got ${kind_of(v)}")
+}
+
+priv fn format_with(f: str, args: buf<std.json.Value>) -> str fails { Wrong } {
+    let out = ""
+    let used: u64 = 0
+    for v in verbs(f)? {
+        match v {
+            .Plain { text } => out.push(text),
+            .Arg { verb, digits } => {
+                if used >= args.len() { fail wrong("format: too few arguments") }
+                let a = args.get(used)
+                used += 1
+                if verb == 's' { out.push(a.as_str() ?? a.encode()) }
+                else if verb == 'd' { out.push("${int_arg(a)?}") }
+                else if verb == 'f' { out.push(fixed(number_arg(a, "%f")?, digits ?? 6)?) }
+                else if verb == 'e' { out.push(scientific(number_arg(a, "%e")?, digits ?? 6)?) }
+                else if verb == 'x' { out.push(in_base(int_arg(a)?, 16, false)) }
+                else if verb == 'X' { out.push(in_base(int_arg(a)?, 16, true)) }
+                else if verb == 'o' { out.push(in_base(int_arg(a)?, 8, false)) }
+                else { out.push(in_base(int_arg(a)?, 2, false)) }
+            },
+        }
+    }
+    if used < args.len() { fail wrong("format: too many arguments") }
+    out
+}
+
+/// A double as an exact fraction. Not for its sign.
+priv struct Exact { priv num: std.bigint.BigInt, priv den: std.bigint.BigInt }
+
+priv fn exact(x: f64) -> Exact {
+    let bits = x.to_bits()
+    let power = (bits >> 52) & 0x7ff
+    let low = bits & 0xf_ffff_ffff_ffff
+    let m = std.bigint.BigInt.from_u64(if power == 0 { low } else { low | 0x10_0000_0000_0000 })
+    let e: i64 = if power == 0 { -1074 } else { power.to_i64() - 1075 }
+    if e >= 0 { Exact { num: m.shl(e.to_u64()), den: big(1) } } else { Exact { num: m, den: big(1).shl((-e).to_u64()) } }
+}
+
+/// The same times 10 to the power `p`.
+priv fn times_ten(x: Exact, p: i64) -> Exact {
+    if p >= 0 { Exact { num: x.num.mul(big(10).pow(p.to_u32())), den: x.den.clone() } }
+    else { Exact { num: x.num.clone(), den: x.den.mul(big(10).pow((-p).to_u32())) } }
+}
+
+/// The nearest whole number. Halfway it is the even one.
+priv fn rounded(x: Exact) -> std.bigint.BigInt {
+    let (q, r) = x.num.div_rem(x.den) catch { std.DivByZero { .. } => return big(0) }
+    let twice = r.add(r)
+    let odd = !q.is_zero() && q.trailing_zeros() == .Some(0)
+    if twice > x.den || (twice == x.den && odd) { q.add(big(1)) } else { q }
+}
+
+/// A double has at most 1074 digits behind the point: more are zeros.
+priv const MOST_DIGITS: u64 = 1100
+
+priv fn check_digits(digits: u64) fails { Wrong } {
+    if digits > 65535 { fail wrong("format: the precision is too large") }
+}
+
+priv fn is_minus(x: f64) -> bool { (x.to_bits() >> 63) == 1 }
+
+/// `{:.2}`: `3.14`.
+priv fn fixed(x: f64, digits: u64) -> str fails { Wrong } {
+    check_digits(digits)?
+    let d = std.num.min(digits, MOST_DIGITS)
+    let t = rounded(times_ten(exact(x), d.to_i64())).to_str()
+    if t.len() <= d { t = "${"0".repeat(d + 1 - t.len())}$t" }
+    let whole = t.len() - d
+    let sign = if is_minus(x) { "-" } else { "" }
+    if digits == 0 { return "$sign$t" }
+    "$sign${t[..whole]}.${t[whole..]}${"0".repeat(digits - d)}"
+}
+
+/// `{:.2e}`: `3.14e0`.
+priv fn scientific(x: f64, digits: u64) -> str fails { Wrong } {
+    check_digits(digits)?
+    let d = std.num.min(digits, MOST_DIGITS)
+    let v = exact(x)
+    let sign = if is_minus(x) { "-" } else { "" }
+    let power: i64 = 0
+    let t = "0".repeat(d + 1)
+    if !v.num.is_zero() {
+        // The power is guessed from the bits, and then made right.
+        power = ((v.num.bit_len().to_i64() - v.den.bit_len().to_i64()) * 30103) / 100000 + 1
+        while true {
+            let y = times_ten(v, -power)
+            if y.num < y.den { power -= 1 } else { break }
+        }
+        while true {
+            let y = times_ten(v, -power)
+            if y.num < y.den.mul(big(10)) { break }
+            power += 1
+        }
+        t = rounded(times_ten(v, d.to_i64() - power)).to_str()
+        if t.len() > d + 1 { power += 1; t = t[..d + 1].clone() }
+    }
+    if digits == 0 { return "$sign${t}e$power" }
+    "$sign${t[..1]}.${t[1..]}${"0".repeat(digits - d)}e$power"
+}

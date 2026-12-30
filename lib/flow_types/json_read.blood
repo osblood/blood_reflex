@@ -1,0 +1,108 @@
+/// Types back from the JSON of `json.blood`. A row with another shape gives a message.
+namespace flow_types
+
+/// A stored type that cannot be read.
+@derive(Eq)
+pub struct BadJson { pub what: str }
+
+priv fn bad(what: str) -> BadJson { BadJson { what: what.clone() } }
+
+/// The member `key`; its absence is an error.
+pub fn json_member(v: std.json.Value, key: str) -> std.json.Value fails { BadJson } {
+    let .Some(x) = v.get_view(key) else { fail bad("missing field `$key`") }
+    x.to_owned()
+}
+
+pub fn json_text(v: std.json.Value, key: str) -> str fails { BadJson } {
+    json_member(v, key)?.as_str() ?? fail bad("`$key` is not text")
+}
+
+pub fn json_flag(v: std.json.Value, key: str) -> bool fails { BadJson } {
+    json_member(v, key)?.as_bool() ?? fail bad("`$key` is not a bool")
+}
+
+pub fn json_items(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { BadJson } {
+    if v.get_view(key) is .Some(x) { if x is .List { items } { return std.slice.to_vec(items.view_of()) } }
+    fail bad("`$key` is not a list")
+}
+
+priv fn text_or(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn some_text(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+priv fn some_int(v: std.json.Value, key: str) -> Option<i64> { if v.get_view(key) is .Some(x) { x.as_i64() } else { .None } }
+priv fn some_num(v: std.json.Value, key: str) -> Option<f64> { if v.get_view(key) is .Some(x) { x.as_f64() } else { .None } }
+priv fn some_u32(v: std.json.Value, key: str) -> Option<u32> {
+    if v.get_view(key) is .Some(x) { if x.as_u64() is .Some(n) { return .Some(n.to_u32()) } }
+    .None
+}
+
+pub fn TypeRef.from_json(v: std.json.Value) -> TypeRef fails { BadJson } {
+    TypeRef { id: json_text(v, "id")?, nullable: json_flag(v, "nullable")? }
+}
+
+pub fn Constraints.from_json(v: std.json.Value) -> Constraints {
+    Constraints {
+        min_int: some_int(v, "min_int"), max_int: some_int(v, "max_int"),
+        min_num: some_num(v, "min_num"), max_num: some_num(v, "max_num"),
+        min_len: some_u32(v, "min_len"), max_len: some_u32(v, "max_len"),
+        min_items: some_u32(v, "min_items"), max_items: some_u32(v, "max_items"),
+        pattern: some_text(v, "pattern"), format: some_text(v, "format"),
+    }
+}
+
+pub fn Field.from_json(v: std.json.Value) -> Field fails { BadJson } {
+    Field {
+        name: json_text(v, "name")?, ty: TypeRef.from_json(json_member(v, "ty")?)?, required: json_flag(v, "required")?,
+        description: text_or(v, "description"), default: text_or(v, "default"),
+    }
+}
+
+priv fn refs_of(items: Vec<std.json.Value>) -> Vec<TypeRef> fails { BadJson } {
+    let out: Vec<TypeRef> = []
+    for x in items { out.push(TypeRef.from_json(x)?) }
+    out
+}
+
+pub fn TypeKind.from_json(v: std.json.Value) -> TypeKind fails { BadJson } {
+    if v is .Str { value } {
+        return match value {
+            "Bool" => .Bool, "Int" => .Int, "Number" => .Number, "String" => .String, "Void" => .Void, "Null" => .Null,
+            _ => fail bad("unknown kind `$value`"),
+        }
+    }
+    if v.get_view("Enum") is .Some(_) {
+        let values: Vec<str> = []
+        for x in json_items(v, "Enum")? { values.push(x.as_str() ?? fail bad("an enum value is not text")) }
+        return .Enum { values }
+    }
+    if v.get_view("Record") is .Some(r) {
+        let fields: Vec<Field> = []
+        for x in json_items(r, "fields")? { fields.push(Field.from_json(x)?) }
+        return .Record { fields, closed: json_flag(r, "closed")? }
+    }
+    if v.get_view("List") is .Some(x) { return .List { elem: TypeRef.from_json(x)? } }
+    if v.get_view("Tuple") is .Some(_) { return .Tuple { slots: refs_of(json_items(v, "Tuple")?)? } }
+    if v.get_view("Map") is .Some(x) { return .Map { value: TypeRef.from_json(x)? } }
+    if v.get_view("Union") is .Some(x) {
+        return .Union { variants: refs_of(json_items(x, "variants")?)?, discriminator: some_text(x, "discriminator") }
+    }
+    if v.get_view("Nominal") is .Some(x) { return .Nominal { base: TypeRef.from_json(x)? } }
+    fail bad("unknown kind")
+}
+
+pub fn TypeDef.from_json(v: std.json.Value) -> TypeDef fails { BadJson } {
+    TypeDef {
+        id: json_text(v, "id")?, name: json_text(v, "name")?, kind: TypeKind.from_json(json_member(v, "kind")?)?,
+        constraints: Constraints.from_json(json_member(v, "constraints")?), description: text_or(v, "description"),
+    }
+}
+
+pub fn TypeGraph.from_json(v: std.json.Value) -> TypeGraph fails { BadJson } {
+    let g = TypeGraph.new()
+    if json_member(v, "defs")? is .Object { values, .. } {
+        for i in 0..values.len() { g.insert(TypeDef.from_json(values.get(i))?) }
+    } else { fail bad("`defs` is not an object") }
+    g
+}

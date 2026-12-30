@@ -1,0 +1,116 @@
+/// Expressions for a flow: `compile` checks one against its variables and the type that is asked for,
+/// and `evaluate` computes it. Nothing here can reach a file, a clock or a network.
+namespace cel
+
+/// It is pinned in every plan.
+pub const ENGINE_VERSION: str = "hero_cel/0.2"
+
+pub fn version() -> str { ENGINE_VERSION }
+
+/// All that is wrong with an expression.
+@derive(Eq)
+pub struct CelErrors { pub errors: Vec<CelError> }
+
+/// Checks `source`. The types that it makes (lists, records) are added to `g`.
+pub fn compile(mut g: flow_types.TypeGraph, source: str, vars: Vec<Var>, expected: Expected, limits: Limits) -> Compiled fails { CelErrors } {
+    compile_guarded(mut g, source, vars, [], expected, limits, .None)?
+}
+
+/// The same with the helpers of the flow. Their own bodies are proven by `check_function`.
+pub fn compile_with(mut g: flow_types.TypeGraph, source: str, vars: Vec<Var>, functions: Vec<Function>, expected: Expected, limits: Limits) -> Compiled fails { CelErrors } {
+    compile_guarded(mut g, source, vars, functions, expected, limits, .None)?
+}
+
+/// The same with a condition that holds whenever the expression is computed, such as the guard of its step.
+pub fn compile_guarded(mut g: flow_types.TypeGraph, source: str, vars: Vec<Var>, functions: Vec<Function>, expected: Expected, limits: Limits, seed: Option<str>) -> Compiled fails { CelErrors } {
+    let n = parsed(source, limits)?
+    let c = checker_on(mut g, vars, functions)
+    if seed is .Some(s) { c.seed_facts(s) }
+    let t = c.check_top(n, expected.ty, expected.allow_absent)
+    std.mem.swap(mut g, mut c.g)
+    let cost = size(n).saturating_add(c.extra_cost)
+    let found = accepted(c.errors, t, cost, limits, "expression does not type-check")?
+    let refs: Vec<str> = []
+    for r in references(n) { if refs.len() == 0 || refs[refs.len() - 1] != r.root { refs.push(r.root.clone()) } }
+    let helpers = compile_functions(mut g, functions, c.called, limits)?
+    Compiled {
+        source: source.clone(), result: if expected.ty is .Some(w) { w.clone() } else { found.r.clone() },
+        optional: found.optional, static_cost: cost, refs, hints: c.hints.clone(), functions: helpers,
+    }
+}
+
+priv fn parsed(source: str, limits: Limits) -> Node fails { CelErrors } {
+    parse(source, limits.max_depth) catch { CelError { code, offset, message } => fail CelErrors { errors: [CelError { code, offset, message }] } }
+}
+
+/// A checker that has the graph. `g` is empty until the graph is put back.
+priv fn checker_on(mut g: flow_types.TypeGraph, vars: Vec<Var>, functions: Vec<Function>) -> Checker {
+    let c = Checker.new(std.mem.replace(mut g, flow_types.TypeGraph.new()), vars)
+    c.functions = functions.clone()
+    c
+}
+
+/// The type, when nothing is wrong and the cost is not too high.
+priv fn accepted(errors: Vec<CelError>, t: Option<Ty>, cost: u64, limits: Limits, otherwise: str) -> Ty fails { CelErrors } {
+    let all = errors.clone()
+    if cost > limits.max_cost { all.push(CelError.new("CEL_COST", 0, "static cost $cost exceeds ${limits.max_cost}")) }
+    if all.len() == 0 {
+        if t is .Some(x) { return x.clone() }
+        all.push(CelError.new("CEL_TYPE", 0, otherwise))
+    }
+    fail CelErrors { errors: all }
+}
+
+/// The helpers that are called, and those that they call, in the order in which they are declared.
+/// A helper calls only earlier ones, so one walk back finds them all.
+priv fn compile_functions(mut g: flow_types.TypeGraph, all: Vec<Function>, called: Set<str>, limits: Limits) -> Vec<CompiledFunction> fails { CelErrors } {
+    let needed_names = called.clone()
+    let out: Vec<CompiledFunction> = []
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if !needed_names.contains(all[i].name) { continue }
+        let before = std.slice.to_vec(all.view_of()[0..i])
+        let made = check_helper(mut g, before, all[i], limits)?
+        for name in made.calls { needed_names.insert(name.clone()) }
+        out.push(made.f.clone())
+    }
+    out.reverse()
+    out
+}
+
+priv struct Helper { priv f: CompiledFunction, priv calls: Vec<str> }
+
+/// Checks the body of a helper. `before` are the helpers that stand in front of it: it may call those
+/// and no other, so a helper never calls itself.
+pub fn check_function(mut g: flow_types.TypeGraph, before: Vec<Function>, f: Function, limits: Limits) -> CompiledFunction fails { CelErrors } {
+    let made = check_helper(mut g, before, f, limits)?
+    made.f
+}
+
+priv fn check_helper(mut g: flow_types.TypeGraph, before: Vec<Function>, f: Function, limits: Limits) -> Helper fails { CelErrors } {
+    let n = parsed(f.body, limits)?
+    let c = checker_on(mut g, f.params, before)
+    let t = c.check_top(n, .Some(f.result.clone()), false)
+    std.mem.swap(mut g, mut c.g)
+    let _ = accepted(c.errors, t, size(n).saturating_add(c.extra_cost), limits, "function body does not type-check")?
+    Helper {
+        f: CompiledFunction { name: f.name.clone(), params: [p.name.clone() for p in f.params], body: f.body.clone(), hints: c.hints.clone() },
+        calls: c.called.items(),
+    }
+}
+
+/// Computes an expression that was checked. `.None`: the result is absent, and the place allows that.
+pub fn evaluate(c: Compiled, values: Values, limits: Limits) -> Option<std.json.Value> fails { CelError } {
+    let n = parse(c.source, std.num.max(limits.max_depth, 64))?
+    let e = Evaluator.new(limits.max_cost)
+    e.hints = c.hints.clone()
+    e.functions = c.functions.clone()
+    match e.run(values, n)? {
+        .Val { value } => .Some(value.clone()),
+        .Absent { what } => {
+            if !c.optional { fail CelError.new("CEL_RUNTIME", 0, "$what is absent") }
+            .None
+        },
+    }
+}

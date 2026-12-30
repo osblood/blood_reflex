@@ -1,0 +1,132 @@
+/// The functions of the expressions, and helpers: how they are written and kept.
+namespace flow_lang
+
+/// A flow with the expression in every place where one can stand.
+priv fn library_flow(e: str) -> Flow {
+    let s = transform("s", e)
+    s.guard = e.clone()
+    let d = flow_with([call("list", "svc/dom/m", []), s, call("c", "svc/dom/m", [("a", e.clone())]), Step { id: "g", kind: .Flow, body: "other", args: args_of([("v", e.clone())]) }])
+    for n in ["xs", "m", "n", "t"] { d.inputs.push(InputDef { name: n.clone(), required: true }) }
+    d.functions = [FunctionDef { name: "double_it", params: [ParamDef { name: "v", r#type: "int" }], result: "int", body: "v * 2" }]
+    d.outputs = [OutputDef { name: "o", expr: e.clone() }]
+    d
+}
+
+/// Written, and kept.
+priv const FORMS: [(str, str); 33] = [
+    ("xs.?b", "in.xs.?b"),
+    ("m.?a.?b.orValue(0)", "in.m.?a.?b.orValue(0)"),
+    ("m[?'k'].orValue(0)", "in.m[?'k'].orValue(0)"),
+    ("m[?'k'].hasValue() and n > 0", "in.m[?'k'].hasValue() && in.n > 0"),
+    ("not m.?a.hasValue()", "!in.m.?a.hasValue()"),
+    ("cel.bind(v, xs, v.size() * 2)", "cel.bind(v, in.xs, v.size() * 2)"),
+    ("cel.bind(v, n, v + n)", "cel.bind(v, in.n, v + in.n)"),
+    ("xs.transformList(i, x, x * i)", "in.xs.transformList(i, x, x * i)"),
+    ("xs.transformList(i, x, i > n, x)", "in.xs.transformList(i, x, i > in.n, x)"),
+    ("m.transformMap(k, v, v + 1)", "in.m.transformMap(k, v, v + 1)"),
+    ("xs.transformMapEntry(i, x, {x: i})", "in.xs.transformMapEntry(i, x, {x: i})"),
+    ("xs.transformMapEntry(i, x, {key=i})", "in.xs.transformMapEntry(i, x, {'key': i})"),
+    ("xs.reduce(acc, x, n, acc + x)", "in.xs.reduce(acc, x, in.n, acc + x)"),
+    ("xs.sortBy(x, x.name)", "in.xs.sortBy(x, x.name)"),
+    ("xs.exists(i, x, i > 0 and x)", "in.xs.exists(i, x, i > 0 && x)"),
+    ("xs.existsOne(i, x, x == n)", "in.xs.existsOne(i, x, x == in.n)"),
+    ("xs.map(x, x > 0, x * 2)", "in.xs.map(x, x > 0, x * 2)"),
+    ("math.greatest(xs)", "math.greatest(in.xs)"),
+    ("math.least(1, n) + math.abs(n)", "math.least(1, in.n) + math.abs(in.n)"),
+    ("math.sum(xs) / size(xs)", "math.sum(in.xs) / size(in.xs)"),
+    ("math.pow(2.0, 3.0)", "math.pow(2.0, 3.0)"),
+    ("lists.range(3)", "lists.range(3)"),
+    ("lists.range(n, 10).reverse()", "lists.range(in.n, 10).reverse()"),
+    ("sets.contains(xs, [1]) or sets.intersects(xs, list)", "sets.contains(in.xs, [1]) || sets.intersects(in.xs, list)"),
+    ("timestamp('2026-10-10T12:00:00Z') + duration('1h')", "timestamp('2026-10-10T12:00:00Z') + duration('1h')"),
+    ("timestamp(t) - duration('90m') < timestamp(n)", "timestamp(in.t) - duration('90m') < timestamp(in.n)"),
+    ("timestamp(t).getHours('+02:00')", "timestamp(in.t).getHours('+02:00')"),
+    ("'%.2f'.format([n])", "'%.2f'.format([in.n])"),
+    ("'%s: %d'.format([t, n])", "'%s: %d'.format([in.t, in.n])"),
+    ("xs.first().orValue(0) + xs.last().orValue(0)", "in.xs.first().orValue(0) + in.xs.last().orValue(0)"),
+    ("t.lowerAscii().split(',').distinct().join('-')", "in.t.lowerAscii().split(',').distinct().join('-')"),
+    ("double_it(n) + double_it(size(xs))", "double_it(in.n) + double_it(size(in.xs))"),
+    ("n > 0 ? double_it(n) : null", "in.n > 0 ? double_it(in.n) : null"),
+]
+
+test "the functions of the library" {
+    for f in FORMS {
+        let _ = cel.parse(f.1, 64)?
+        let d = ok("flow d\ninput xs\ninput m\ninput n\ninput t\nfn double_it(v: int) -> int = v * 2\nlist = svc.dom.m()\ns = ${f.0}\n")
+        assert d.steps[1].kind == .Transform
+        assert d.steps[1].expr == f.1
+        assert round_trip(library_flow(f.1)).contains("s = ${f.0}\n")
+    }
+    for e in ["in.xs.?b", "list.?b", "cel.bind(x, 1, x + list)", "math.greatest([1, 2])"] { let _ = round_trip(library_flow(e)) }
+}
+
+test "the call of a helper is an expression" {
+    let d = ok("flow d\ninput n\ninput a\nfn double_it(v: int) -> int = v * 2\nfn today() -> timestamp = timestamp('2026-10-10T00:00:00Z')\nx1 = math.sum([n])\nx2 = lists.range(n)\nx3 = sets.contains(a, [1])\nx4 = cel.bind(v, n, v * v)\nx5 = double_it(n)\nx6 = today()\nx7 = double_it(double_it(1))\nx8 = other(v=1)\nx9 = each a -> double_it(v=item)\n")
+    for k in 0..7 { assert d.steps[k].kind == .Transform }
+    assert d.steps[4].expr == "double_it(in.n)" && d.steps[5].expr == "today()"
+    assert d.steps[7].kind == .Flow
+    // Behind `each` stands a flow, also when a helper has that name.
+    assert d.steps[8].kind == .Foreach && d.steps[8].body == "double_it"
+    assert round_trip(d).contains("x6 = today()\n")
+    assert ok("flow d\nx = today()\n").steps[0].kind == .Flow
+    assert refuses("flow d\nfn double_it(v: int) -> int = v * 2\nx = double_it(v=1)\n", "positional", "/steps/0")
+}
+
+test "a block in a flow sees the helpers of that flow" {
+    let d = ok("flow d\ninput n\nr = one(n=n)\ntry\ns = today()\non fail\nu = svc.d.undo(x=n)\nend\n\nflow one\ninput n\nfn today() -> timestamp = timestamp('2026-10-10T00:00:00Z')\ntry\nt = today()\ntry\nv = today()\non fail\nw = svc.d.undo(x=n)\nend\non fail\nu2 = svc.d.undo(x=n)\nend\n")
+    let all: Vec<Step> = []
+    for s in d.subflows.clone() ?? [] { for x in s.steps { all.push(x.clone()) } }
+    let f = flow_with(all)
+    // The first flow has no such helper.
+    assert step(f, "s").kind == .Flow
+    for id in ["t", "v"] { assert step(f, id).kind == .Transform && step(f, id).expr == "today()" }
+}
+
+test "what a helper is made of" {
+    let text = "flow d\n\n# Twice the value.\nfn double_it(v: int) -> int = v * 2\nfn pick(m: {string: int}, k: string) -> int = m[?k].orValue(0)  # an entry or 0\nfn untyped(a, b) = a + b\nfn none() = True and not False\nfn multi(a: int, b: {x: int, y?: string}) -> bool = (a > 0 and\n    b.x > a)\nfn rec(r: string) -> {name: string} = {name=r}\n\ninput n: int\nx = double_it(n)\n"
+    let d = ok(text)
+    let f = d.functions.clone()
+    assert f.len() == 6
+    assert f[0] == FunctionDef { name: "double_it", params: [ParamDef { name: "v", r#type: "int" }], result: "int", body: "v * 2", description: "Twice the value." }
+    assert f[1].params[0].r#type == "{string: int}" && f[1].body == "m[?k].orValue(0)" && f[1].description == "an entry or 0"
+    assert f[2].params[1] == ParamDef { name: "b" } && f[2].result == ""
+    assert f[3].body == "true && !false" && f[3].params.is_empty()
+    assert f[4].params[1].r#type == "{x: int, y?: string}" && f[4].body == "(a > 0 &&\n    b.x > a)"
+    assert f[5].body == "{'name': r}"
+    let t = round_trip(d)
+    assert t.contains("fn double_it(v: int) -> int = v * 2  ")
+    assert t.contains("fn untyped(a, b) = a + b\n")
+    assert t.contains("fn rec(r: string) -> {name: string} = {name=r}\n")
+    // Behind the inputs, before the steps.
+    let at = { w: str => seek(t, 0, t.len(), w) ?? 0 }
+    assert at("input n") > 0 && at("input n") < at("fn ") && at("fn ") < at("x = ")
+    let m = parse(text)?.map
+    assert m.find("/functions/1/body") is .Some(s) && piece(text, s) == "m[?k].orValue(0)"
+    assert m.spans.contains("/functions/pick")
+}
+
+test "helpers with a fault" {
+    let all: Vec<(str, str, str)> = [("fn 1x() = 1", "fn <name>(", "/functions/0"), ("fn f = 1", "fn <name>(", "/functions/0"), ("fn in() = 1", "not a valid helper name", "/functions/0/name"), ("fn f(a: int, a: int) = a", "given twice", "/functions/0/params/1/name"), ("fn f(a:) = a", "<name>: <type>", "/functions/0/params/0"), ("fn f(a b) = a", "<name>: <type>", "/functions/0/params/0"), ("fn f(A) = 1", "not a valid parameter name", "/functions/0/params/0/name"), ("fn f(a) -> = a", "after '->'", "/functions/0/result"), ("fn f(a) int = a", "fn <name>(", "/functions/0"), ("fn f(a) -> int", "fn <name>(", "/functions/0/body"), ("fn f(a) -> int =", "expected an expression", "/functions/0/body"), ("fn f() = 1\nfn f() = 2", "declared twice", "/functions/1/name"), ("fn = 1", "reserved word", "/steps/0/id")]
+    for c in all { assert refuses("flow d\n${c.0}\n", c.1, c.2) }
+}
+
+test "a helper with the name of a flow that is called" {
+    let d = flow_with([Step { id: "x", kind: .Flow, body: "h", args: args_of([("k", "1")]) }])
+    d.functions = [FunctionDef { name: "h", body: "1" }]
+    assert errs(print(d)).len() > 0
+    d.steps[0].kind = .Foreach
+    d.steps[0].expr = "[1]"
+    let _ = round_trip(d)
+}
+
+test "every form of the body of a helper" {
+    for body in ["v * 2", "v&&w", "(v +\n  w)", "v +\n  w", "cel.bind(x, v, x + w)", "'a\n' + string(v) + 'b'", "text('json', '{\"a\": 1}\n')", "{'k': v}", "in.x"] {
+        let d = flow_with([transform("s", "f(1, 2)")])
+        d.functions = [FunctionDef { name: "f", params: [ParamDef { name: "v", r#type: "int" }, ParamDef { name: "w", r#type: "[{a: int, b: string}]" }], result: "int", body: body.clone(), description: "line one\nline two" }, FunctionDef { name: "g", body: "f(1, 2)", description: "one line" }]
+        let _ = round_trip(d)
+    }
+}
+
+test "a flow with all of the library" {
+    let _ = round_trip(ok("flow lib_check\n\ninput xs: [int]\ninput m: {string: int}\ninput since: timestamp\n\nfn double_it(v: int) -> int = v * 2\nfn total(vs: [int]) -> int = vs.reduce(acc, v, 0, acc + double_it(v))\nfn pick(m: {string: int}, k: string) -> int = m[?k].orValue(0)\nfn epoch() -> timestamp = timestamp('2026-01-01T00:00:00Z')\nfn sized(s: string, kind: string) -> string = '%s (%s)'.format([s, kind])\n\na = total(xs) + math.greatest(xs)\nb = pick(m, 'k') + lists.range(3).size()\nc = since - epoch() > duration('1h') and sets.contains(xs, [1])\nd = cel.bind(t, double_it(a), t > 0 ? t : 0)\ne = xs.transformList(i, x, x > 0, x * i)\nf = '%d items, %.2f'.format([size(xs), 1.5])\ng = xs.first().orValue(0)\nh = epoch()\ni = sized('hello', 'big')\n\noutput a\noutput c\noutput f\n"))
+}

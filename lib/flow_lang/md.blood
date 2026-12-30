@@ -1,0 +1,82 @@
+/// The colours of Markdown, line by line. A sign that is not closed on its line is just text.
+namespace flow_lang
+
+/// A line that is one thing: a fence, code between fences, a heading or a rule. `fence`: we are between fences.
+priv fn md_line(text: str, start: u64, end: u64, mut fence: bool) -> Option<Token> {
+    let b: [u8] = text
+    let a = after_space(b, start, end)
+    if a + 3 <= end && (stands(b, a, "```") || stands(b, a, "~~~")) {
+        fence = !fence
+        return .Some(Token { start: a, end, class: "tk-md-fence" })
+    }
+    if fence { return .Some(Token { start, end, class: "tk-md-code" }) }
+    let h = a
+    while h < end && b[h] == '#' { h += 1 }
+    if h > a && h - a <= 6 && (h == end || b[h] == ' ') { return .Some(Token { start: a, end, class: "tk-md-h" }) }
+    let z = before_space(b, a, end)
+    if z < a + 3 || !(b[a] == '-' || b[a] == '*' || b[a] == '_') { return .None }
+    for i in a..z { if b[i] != b[a] { return .None } }
+    .Some(Token { start: a, end: z, class: "tk-md-punct" })
+}
+
+/// The sign of a list or a quote at `a`: how long it is.
+priv fn md_marker(b: [u8], a: u64, end: u64) -> Option<(u64, str)> {
+    for m in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] { if a + m.len() <= end && stands(b, a, m) { return .Some((m.len(), "tk-md-list")) } }
+    if a < end && b[a] == '>' { return .Some((1, "tk-md-quote")) }
+    let d = a
+    while d < end && is_digit(b[d]) { d += 1 }
+    if d > a && d + 2 <= end && stands(b, d, ". ") { .Some((d + 2 - a, "tk-md-list")) } else { .None }
+}
+
+/// The same sign once more, with something between the two.
+priv fn md_pair(b: [u8], i: u64, end: u64, sign: str, class: str) -> Option<(u64, str)> {
+    let n = sign.len()
+    if i + n <= end && seek(b, i + n, end, sign) is .Some(k) && k > i + n { .Some((k + n, class.clone())) } else { .None }
+}
+
+/// The piece with a colour that starts at `i`: where it ends.
+priv fn md_piece(text: str, i: u64, end: u64) -> Option<(u64, str)> {
+    let b: [u8] = text
+    if i + 3 <= end && stands(b, i, "\\{{") { return .Some((i + 3, "tk-md-punct")) }
+    let double = i + 2 <= end && b[i + 1] == b[i]
+    match b[i] {
+        '|' => .Some((i + 1, "tk-md-punct")),
+        '*' => if double { md_pair(b, i, end, "**", "tk-md-strong") } else { md_pair(b, i, end, "*", "tk-md-em") },
+        '_' => if double { md_pair(b, i, end, "__", "tk-md-strong") } else { md_pair(b, i, end, "_", "tk-md-em") },
+        '`' => if seek(b, i + 1, end, "`") is .Some(k) { .Some((k + 1, "tk-md-code")) } else { .None },
+        '[' => {
+            let .Some(k) = seek(b, i, end, "](") else { return .None }
+            if seek(b, k, end, ")") is .Some(z) { .Some((z + 1, "tk-md-link")) } else { .None }
+        },
+        '<' => {
+            let .Some(k) = seek(b, i + 1, end, ">") else { return .None }
+            let link = text[i + 1..k].contains(":") && !text[i + 1..k].contains(" ")
+            if link { .Some((k + 1, "tk-md-link")) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+/// The colours inside a line. `whole_line`: it starts at the start of the line, where a list or a quote has its sign.
+priv fn md_inline(text: str, start: u64, end: u64, whole_line: bool, mut out: Vec<Token>) {
+    let b: [u8] = text
+    let i = start
+    if whole_line {
+        let a = blanks(b, start, end)
+        if md_marker(b, start + a, end) is .Some(m) {
+            put(mut out, start, start + a, "tk-text")
+            i = start + a + m.0
+            put(mut out, start + a, i, m.1)
+        }
+    }
+    let plain = i
+    while i < end {
+        if md_piece(text, i, end) is .Some(m) {
+            put(mut out, plain, i, "tk-text")
+            put(mut out, i, m.0, m.1)
+            i = m.0
+            plain = i
+        } else { i = next_char(text, i) }
+    }
+    put(mut out, plain, end, "tk-text")
+}

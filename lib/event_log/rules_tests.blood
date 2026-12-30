@@ -1,0 +1,85 @@
+/// Tests of the rules for a line, and of days.
+namespace event_log
+
+priv fn with_run_tags(tags: Vec<str>) -> Vec<str> {
+    let t = tags.clone()
+    add_run_tags(mut t)
+    t
+}
+
+test "a step of a run is also filed under its run" {
+    assert with_run_tags(["job:1", "flow:045n:job"]) == ["job:1", "flow:045n:job", "flow:045n"]
+}
+
+test "the tag of a run alone stays as it is" {
+    assert with_run_tags(["flow:045n", "run:045n"]) == ["flow:045n", "run:045n"]
+}
+
+test "the tag of the run is not there twice" {
+    assert with_run_tags(["flow:045n:a", "flow:045n:b", "flow:045n"]) == ["flow:045n:a", "flow:045n:b", "flow:045n"]
+    assert with_run_tags(["flow:045n:a", "flow:045n:b"]) == ["flow:045n:a", "flow:045n:b", "flow:045n"]
+}
+
+test "empty parts of a tag add nothing" {
+    assert with_run_tags(["flow::x", "flow:y:", "other:a:b"]) == ["flow::x", "flow:y:", "other:a:b"]
+}
+
+test "logs are kept seven days unless told" {
+    assert keep_days_of(.None) == .Some(7)
+    assert keep_days_of(.Some("30")) == .Some(30)
+    assert keep_days_of(.Some(" 3 ")) == .Some(3)
+    assert keep_days_of(.Some("0")) == .None
+    assert keep_days_of(.Some("forever")) == .Some(7)
+    assert keep_days_of(.Some("4294967296")) == .Some(7)
+}
+
+test "which sources are good" {
+    for s in ["a", "hero_db", "hero_db.kvs.scan", "a.b.c.d.e.f", "0.1_2"] { assert valid_src(s) }
+    for s in ["", ".", "a.", ".a", "a..b", "A", "a-b", "a b", "é", "a.b.c.d.e.f.g", "a".repeat(257)] { assert !valid_src(s) }
+    assert valid_src("a".repeat(256))
+}
+
+test "a prefix ends where a part ends" {
+    assert src_under("hero_db.kvs", "hero_db")
+    assert src_under("hero_db", "hero_db")
+    assert src_under("hero_db", "")
+    assert !src_under("hero_db2", "hero_db")
+    assert !src_under("hero", "hero_db")
+    assert src_at_depth("a.b.c", 2) == "a.b"
+    assert src_at_depth("a.b.c", 0) == "a"
+    assert src_at_depth("a.b.c", 9) == "a.b.c"
+}
+
+test "a long message is cut between two letters" {
+    let m = message_of("${"a".repeat(MAX_MESSAGE_BYTES - 1)}é")
+    assert m.text.len() == MAX_MESSAGE_BYTES - 1
+    assert m.was == .Some(MAX_MESSAGE_BYTES + 1)
+    assert message_of("a".repeat(MAX_MESSAGE_BYTES)).was == .None
+}
+
+test "what is wrong with a dict" {
+    let one: Map<str, str> = Map.new()
+    one.insert("a", "1")
+    assert dict_fault(.Some("cpu"), .Some(one)) == ""
+    assert dict_fault(.None, .None) == ""
+    assert dict_fault(.Some("cpu"), .None) == "dict_name requires a non-empty dict"
+    let many: Map<str, str> = Map.new()
+    for i in 0u64..65 { many.insert("$i", "") }
+    assert dict_fault(.None, .Some(many)) == "dict exceeds 64 keys"
+    let big: Map<str, str> = Map.new()
+    big.insert("k", "a".repeat(MAX_DICT_BYTES))
+    assert dict_fault(.None, .Some(big)) == "dict exceeds 16 KiB"
+}
+
+test "a moment and its day" {
+    assert date_of(0, 5) == "1970-01-01"
+    assert date_of(86399, 5) == "1970-01-01"
+    assert date_of(-1, 5) == "1969-12-31"
+    assert date_of(1798588800, 5) == "2026-12-30"
+    // Rust has no date for it, and takes today.
+    assert date_of(9223372036854775807, 0) == "1970-01-01"
+    assert day_number("2026-12-30") == .Some(20817)
+    assert day_number("2026-1-5") == day_number("2026-01-05")
+    assert day_number("2024-02-29") is .Some(_)
+    for bad in ["", "2026", "2026-02-29", "2026-13-01", "2026-00-01", "2026-01-32", "2026-01-01x", "today", "2026/01/01"] { assert day_number(bad) is .None }
+}

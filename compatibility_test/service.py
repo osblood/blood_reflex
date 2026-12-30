@@ -44,5 +44,6 @@ def running():
         server.terminate()
         server.wait(20)
         shutil.rmtree(home / f"hero/cfg/{NAME}_ai_profiles", ignore_errors=True)
+        shutil.rmtree(str(base).removesuffix(".sqlite") + "_log", ignore_errors=True)
         for f in [*data.glob(base.name + "*"), data / "limits.json"]:
             f.unlink(missing_ok=True)

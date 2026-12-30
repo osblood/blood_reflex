@@ -1,0 +1,154 @@
+/// Small helpers for all that makes a flow: for this language, and for the JavaScript and Python views.
+namespace flow_lang
+
+/// The name in the nearest scope that has it.
+pub fn lookup(scopes: Vec<Map<str, str>>, name: str) -> Option<str> {
+    for k in 0..scopes.len() { if scopes[scopes.len() - 1 - k].get_cloned(name) is .Some(v) { return .Some(v.clone()) } }
+    .None
+}
+
+/// The steps that an expression reads. `err.x` counts as `x`.
+pub fn refs(e: str, ids: Set<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for r in refs_in(e) {
+        let name = if r.root == "err" { r.field.clone() ?? "" } else { r.root.clone() }
+        if ids.contains(name) { let _ = out.insert(name) }
+    }
+    out
+}
+
+/// Does the expression read `err.<id>`?
+pub fn uses_err(e: str, id: str) -> bool { refs_in(e).any { r => r.root == "err" && r.field == .Some(id.clone()) } }
+
+/// How strongly an expression holds together, the loosest first.
+pub const P_COND: u8 = 1
+pub const P_OR: u8 = 2
+pub const P_AND: u8 = 3
+pub const P_REL: u8 = 4
+pub const P_ADD: u8 = 5
+pub const P_MUL: u8 = 6
+pub const P_UNARY: u8 = 7
+pub const P_POST: u8 = 8
+
+/// The strength of an expression as a whole. 9: nothing can break it. 0: it cannot be parsed.
+pub fn cel_prec(s: str) -> u8 {
+    let n = cel.parse(s, 64) catch { _ => return 0 }
+    match n.e {
+        .Cond { .. } => P_COND,
+        .Binary { op, .. } => match op {
+            .Or => P_OR,
+            .And => P_AND,
+            .Add | .Sub => P_ADD,
+            .Mul | .Div | .Rem => P_MUL,
+            _ => P_REL,
+        },
+        .Unary { .. } => P_UNARY,
+        .Select { .. } | .Index { .. } | .Comprehension { .. } | .Comprehension2 { .. } | .Fold { .. } | .OptSelect { .. } | .OptIndex { .. } => P_POST,
+        .Call { target, .. } => if target is .Some(_) { P_POST } else { 9 },
+        _ => 9,
+    }
+}
+
+/// A flow that is being made, step by step.
+pub struct Making {
+    pub flow: Flow = Flow {}
+    pub ids: Set<str> = Set.new()
+    /// For each step: all that comes before it.
+    pub before: Map<str, Set<str>> = Map.new()
+    /// The steps that a next one follows.
+    pub frontier: Vec<str> = []
+}
+
+/// Gives a step another name, everywhere it is kept.
+pub fn Making.rename_step(mut m: Making, old: str, new: str) {
+    if old == new { return }
+    for s in mut m.flow.steps {
+        if s.id == old { s.id = new.clone() }
+        for a in mut s.after { if a == old { a = new.clone() } }
+    }
+    let _ = m.ids.remove(old)
+    let _ = m.ids.insert(new.clone())
+    let all: Map<str, Set<str>> = Map.new()
+    for k in m.before.keys() {
+        let set = m.before.get_cloned(k) ?? Set.new()
+        if set.remove(old) { let _ = set.insert(new.clone()) }
+        all.insert(if k == old { new.clone() } else { k.clone() }, set)
+    }
+    m.before = all
+    for f in mut m.frontier { if f == old { f = new.clone() } }
+}
+
+/// The steps in `names`, and all before them.
+priv fn with_before(m: Making, names: Vec<str>, mut out: Set<str>) {
+    for n in names {
+        let _ = out.insert(n.clone())
+        if m.before.get_cloned(n) is .Some(more) { add_all(mut out, more) }
+    }
+}
+
+/// Adds a step, and gives its number. Its `after` is `after` when that is given, else (`ordered`) the steps of the frontier that do not come before it already.
+pub fn Making.add_step(mut m: Making, new: Step, after: Option<Vec<str>>, ordered: bool) -> u64 {
+    let s = new.clone()
+    let _ = m.ids.insert(s.id.clone())
+    let deps: Set<str> = Set.new()
+    for e in step_exprs(s) { add_all(mut deps, refs(e, m.ids)) }
+    for w in s.when { let _ = deps.insert(w.split(".")[0].clone()) }
+    if !s.branch.is_empty() { let _ = deps.insert(s.branch.clone()) }
+    let _ = deps.remove(s.id)
+    let mine: Set<str> = Set.new()
+    with_before(m, sorted(deps), mut mine)
+    s.after = if after is .Some(list) { list.clone() } else if ordered { m.frontier.filter { f => !mine.contains(f) } } else { [] }
+    with_before(m, s.after, mut mine)
+    m.before.insert(s.id.clone(), mine)
+    m.flow.steps.push(s)
+    m.flow.steps.len() - 1
+}
+
+/// An argument of a step that is launched, and where its value is in the text.
+pub struct LaunchArg {
+    pub name: str
+    pub expr: str
+    pub span: Span
+}
+
+pub enum LaunchKind {
+    Call { call: str },
+    Flow { body: str },
+    /// `seq`: one item at a time.
+    Foreach { list: str, body: str, seq: bool },
+}
+
+/// What an expression with `await` starts.
+pub struct Launch {
+    pub kind: LaunchKind
+    pub args: Vec<LaunchArg>
+    pub span: Span
+}
+
+/// The step that a launch means, as number `i`. Where its parts are goes in `map`.
+pub fn launch_step(mut map: SourceMap, i: u64, id: str, l: Launch) -> Step {
+    let s = Step { id: id.clone() }
+    let field = "body"
+    match l.kind {
+        .Call { call } => {
+            s.call = call.clone()
+            field = "call"
+        },
+        .Flow { body } => {
+            s.kind = .Flow
+            s.body = body.clone()
+        },
+        .Foreach { list, body, seq } => {
+            s.kind = .Foreach
+            s.expr = list.clone()
+            s.body = body.clone()
+            if seq { s.concurrency = 1 }
+        },
+    }
+    for a in l.args {
+        map.spans.insert("/steps/$i/args/${a.name}", a.span)
+        s.args.insert(a.name.clone(), a.expr.clone())
+    }
+    map.spans.insert("/steps/$i/$field", l.span)
+    s
+}

@@ -1,0 +1,149 @@
+/// What a text says about itself, without parsing it: its flows, helpers and names, and the node that a step runs on.
+namespace flow_lang
+
+/// The steps and the inputs of a document, sorted.
+pub fn declared(text: str) -> (Vec<str>, Vec<str>) {
+    let x = lex(text)
+    let n = names_of(x, x.lines)
+    (sorted(n.steps), sorted(n.inputs))
+}
+
+/// One `flow` of a document.
+@derive(Eq)
+pub struct Section {
+    pub name: str
+    /// The name of each input, and what stands behind it: its type and default.
+    pub inputs: Vec<(str, str)>
+    /// The first one. Later ones are flows inside the document.
+    pub main: bool
+}
+
+/// The lines at the left side.
+priv fn left_lines(x: Lexed) -> Vec<Line> { [l.clone() for l in x.lines if !l.blank && l.indent == 0] }
+
+/// What stands behind the first place where the name is found, as in Rust: for `input i` that is the first letter.
+priv fn behind_name(t: str, name: str) -> str { t[(seek(t, 0, t.len(), name) ?? t.len()) + name.len()..].clone() }
+
+pub fn sections(text: str) -> Vec<Section> {
+    let x = lex(text)
+    let out: Vec<Section> = []
+    for l in left_lines(x) {
+        let t = line_text(x, l)
+        let kind = item_kind(t)
+        if kind == .Flow && name_after(t, ident_end(t, 0)) is .Some(n) { out.push(Section { name: n.clone(), inputs: [], main: out.is_empty() }) }
+        if kind != .Input || out.is_empty() { continue }
+        let .Some(n) = name_after(t, 5) else { continue }
+        let rest = trimmed(behind_name(t, n))
+        if rest.starts_with(":") { rest = trimmed(rest[1..]) }
+        out[out.len() - 1].inputs.push((n.clone(), rest))
+    }
+    out
+}
+
+/// The helpers: the name, and what stands between it and the `=`.
+pub fn helpers(text: str) -> Vec<(str, str)> {
+    let x = lex(text)
+    let out: Vec<(str, str)> = []
+    for l in left_lines(x) {
+        let t = line_text(x, l)
+        if item_kind(t) != .Function { continue }
+        let .Some(n) = name_after(t, 2) else { continue }
+        let sign = behind_name(t, n)
+        let end = if behind_equals(sign) is .Some(k) { k - 1 } else { sign.len() }
+        out.push((n.clone(), trimmed(sign[0..end])))
+    }
+    out
+}
+
+/// The method that a step calls: `<service>/<domain>/<method>`.
+pub fn step_call(text: str, step: str) -> Option<str> {
+    let x = lex(text)
+    for l in left_lines(x) {
+        let t = line_text(x, l)
+        if item_kind(t) != .Step || first_name(t) != step { continue }
+        let .Some(all) = right_side(t) else { continue }
+        let s = all[after_space(all, 0, all.len())..].clone()
+        let d = dotted(s)
+        if d.0.len() == 3 && d.0.all({ p => !p.is_empty() }) && byte_at(s, d.1) == '(' { return .Some(std.text.join(d.0, "/")) }
+    }
+    .None
+}
+
+/// The first word behind `node`, when the line says that.
+priv fn node_of(t: str) -> Option<str> {
+    let .Some(rest) = behind_word(t, "node") else { return .None }
+    words(rest).get_cloned(0)
+}
+
+/// The node of the first flow, when it has one.
+pub fn flow_node(text: str) -> Option<str> {
+    let x = lex(text)
+    let flows: u64 = 0
+    for l in left_lines(x) {
+        let t = line_text(x, l)
+        let kind = item_kind(t)
+        if kind == .Flow {
+            flows += 1
+            if flows > 1 { return .None }
+        }
+        if kind == .Header && first_name(t) == "node" { return node_of(t) }
+    }
+    .None
+}
+
+/// The nodes that the text gives for a place. The one of the step counts before the one of the flow.
+@derive(Eq)
+pub struct NodeAt {
+    pub step: Option<str> = .None
+    pub flow: Option<str> = .None
+}
+
+/// The nodes for the step with this name.
+pub fn step_node(text: str, step: str) -> NodeAt {
+    let x = lex(text)
+    for l in left_lines(x) {
+        let t = line_text(x, l)
+        if item_kind(t) != .Step || first_name(t) != step { continue }
+        let at = line_col(text, l.start)
+        return node_at(text, at.0, at.1)
+    }
+    NodeAt {}
+}
+
+/// The nodes for a line and a character in it, both from 1.
+pub fn node_at(text: str, line: u64, col: u64) -> NodeAt {
+    let cur = offset_of(text, line, col)
+    let x = lex(text)
+    let lines: Vec<Line> = [l.clone() for l in x.lines if !l.blank]
+    let here: u64 = 0
+    for k in 0..lines.len() { if lines[k].start <= cur { here = k } }
+    NodeAt { step: node_below(x, lines, here), flow: node_above(x, lines, here) }
+}
+
+/// The `node` line of the step or block that line `here` belongs to.
+priv fn node_below(x: Lexed, lines: Vec<Line>, here: u64) -> Option<str> {
+    let owner: Option<u64> = .None
+    for k in 0..std.num.min(here + 1, lines.len()) { if lines[k].indent == 0 { owner = .Some(k) } }
+    let .Some(o) = owner else { return .None }
+    if !(item_kind(line_text(x, lines[o])) is .Step | .Block) { return .None }
+    for k in o + 1..lines.len() {
+        if lines[k].indent == 0 { break }
+        let t = line_text(x, lines[k])
+        if node_of(t[after_space(t, 0, t.len())..].clone()) is .Some(n) { return .Some(n.clone()) }
+    }
+    .None
+}
+
+/// The `node` line of the flow that line `here` is in.
+priv fn node_above(x: Lexed, lines: Vec<Line>, here: u64) -> Option<str> {
+    let first: u64 = 0
+    for k in 0..std.num.min(here + 1, lines.len()) { if lines[k].indent == 0 && item_kind(line_text(x, lines[k])) == .Flow { first = k } }
+    for k in first..lines.len() {
+        if lines[k].indent > 0 { continue }
+        let t = line_text(x, lines[k])
+        let kind = item_kind(t)
+        if kind == .Flow && k > first { return .None }
+        if kind == .Header && first_name(t) == "node" { return node_of(t) }
+    }
+    .None
+}

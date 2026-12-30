@@ -1,0 +1,124 @@
+/// What a line of the log must obey, and how lines are compared: names, sizes, levels and tags.
+namespace event_log
+
+/// The most bytes of a message, of the title of an event and of a note.
+pub const MAX_MESSAGE_BYTES: u64 = 16384
+pub const MAX_TITLE_BYTES: u64 = 200
+pub const MAX_NOTE_BYTES: u64 = 4096
+pub const MAX_DICT_KEYS: u64 = 64
+/// Keys and values of one dict together.
+pub const MAX_DICT_BYTES: u64 = 16384
+priv const MAX_SRC_BYTES: u64 = 256
+priv const MAX_SRC_PARTS: u64 = 6
+
+/// 1 to 6 parts of `[a-z0-9_]` with dots between them, at most 256 bytes.
+pub fn valid_src(src: str) -> bool {
+    if src.len() == 0 || src.len() > MAX_SRC_BYTES { return false }
+    let parts: u64 = 1
+    let size: u64 = 0
+    for i in 0..src.len() {
+        let c = src.byte(i)
+        if c == '.' {
+            if size == 0 || parts == MAX_SRC_PARTS { return false }
+            parts += 1
+            size = 0
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' { size += 1 } else { return false }
+    }
+    size > 0
+}
+
+/// Whether `src` is `prefix` or lies under it: `hero_db.kvs` has `hero_db.kvs.scan`, and not
+/// `hero_db.kvstore`. All lie under the empty one.
+pub fn src_under(src: str, prefix: str) -> bool {
+    let n = prefix.len()
+    n == 0 || src == prefix || (src.len() > n && src.starts_with(prefix) && src.byte(n) == '.')
+}
+
+/// The first `depth` parts of `src`, and at least one.
+pub fn src_at_depth(src: str, depth: u64) -> str {
+    let left = if depth == 0 { 1 } else { depth }
+    for i in 0..src.len() {
+        if src.byte(i) == '.' {
+            left -= 1
+            if left == 0 { return src[0..i].clone() }
+        }
+    }
+    src.clone()
+}
+
+/// At most `most` bytes of `text`, and never half a character.
+pub fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { text.clone() } else { text[0..text.floor_char_boundary(most)].clone() }
+}
+
+/// A message as it is kept. `was`: how long it was, when it was too long.
+pub struct Message { pub text: str, pub was: Option<u64> }
+
+pub fn message_of(text: str) -> Message {
+    Message { text: cut(text, MAX_MESSAGE_BYTES), was: if text.len() > MAX_MESSAGE_BYTES { .Some(text.len()) } else { .None } }
+}
+
+/// What is wrong with a named dict; empty when it is good.
+pub fn dict_fault(name: Option<str>, dict: Option<Map<str, str>>) -> str {
+    let keys = if dict is .Some(d) { d.len() } else { 0 }
+    if (name ?? "").len() > 0 && keys == 0 { return "dict_name requires a non-empty dict" }
+    if keys > MAX_DICT_KEYS { return "dict exceeds 64 keys" }
+    if dict is .Some(d) && dict_bytes(d, 0) > MAX_DICT_BYTES { return "dict exceeds 16 KiB" }
+    ""
+}
+
+/// The bytes of all keys and values, and `each` for every pair.
+priv fn dict_bytes(d: Map<str, str>, each: u64) -> u64 {
+    let sum: u64 = 0
+    for k in d.keys_view() { sum += k.len() + each + if d.get_view(k) is .Some(v) { v.len() } else { 0 } }
+    sum
+}
+
+/// `debug` is 0 and `error` is 5.
+pub fn rank(level: LogLevel) -> u64 {
+    match level { .Debug => 0, .Info => 1, .Notice => 2, .Warning => 3, .Critical => 4, .Error => 5 }
+}
+
+pub fn has_tags(have: Vec<str>, wanted: Vec<str>) -> bool {
+    for w in wanted { if !have.contains(w) { return false } }
+    true
+}
+
+/// What makes two events the same one, when the sender does not say: 32 signs of BLAKE3.
+pub fn fingerprint(kind: str, src: str, title: str) -> str {
+    let whole = std.bytes.of_str("$kind\u{0}$src\u{0}$title")
+    let hash = std.hash.blake3(whole)
+    let first: Vec<u8> = [hash[i] for i in 0..16]
+    std.text.to_hex(first)
+}
+
+/// About how much memory a line takes: this is what the limits of the memory count.
+pub fn size_of(e: LogEntry) -> u64 {
+    let sum = 128 + e.src.len() + e.message.len() + e.dict_name.len() + e.actor.len() + e.node.len()
+    for t in e.tags { sum += t.len() + 24 }
+    sum + dict_bytes(e.dict, 48)
+}
+
+/// The start of what was refused, as it is told in `stats`: one sender must not fill it.
+pub fn sample(text: str) -> str { cut(text, 64) }
+
+/// A line of one step, `flow:<run>:<step>`, is also a line of its run: it gets the tag `flow:<run>`
+/// too, once, so one question gives the lines of a whole run.
+pub fn add_run_tags(mut tags: Vec<str>) {
+    let more: Vec<str> = []
+    for t in tags {
+        if !t.starts_with("flow:") { continue }
+        let at = t.find_from(":", 5) catch { _ => continue }
+        if at > 5 && at + 1 < t.len() { more.push(t[0..at].clone()) }
+    }
+    for m in more { if !tags.contains(m) { tags.push(m.clone()) } }
+}
+
+/// How many days are kept, from the setting `HERO_LOGGER_KEEP_DAYS`: 7 when it says nothing or no
+/// number, and `.None` for 0: then nothing is dropped.
+pub fn keep_days_of(setting: Option<str>) -> Option<u64> {
+    let text = (setting ?? "").trim()
+    let digits = if text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    let n = std.text.parse_u64(digits) ?? 7
+    if n == 0 { .None } else { .Some(if n > 4294967295 { 7 } else { n }) }
+}

@@ -1,0 +1,83 @@
+/// Writes the steps of a flow or a block, with the blocks among them.
+namespace flow_lang
+
+/// The main steps, then `on fail`, then `finally`. `tight`: no empty line before the first one.
+priv fn print_steps(mut out: str, w: Pages, p: Known, d: Flow, tries: Vec<Try>, loops: Vec<Looped>, tight: bool) {
+    let heads: Vec<str> = ["", "on fail\n", "finally\n"]
+    let lead = !tight
+    for r in 0..3 {
+        let head = heads[r].clone()
+        for i in 0..d.steps.len() {
+            // The list that an each collects is written with the each.
+            if rank(d.steps[i].phase) != r || loops.any({ c => c.collect == .Some(i) }) { continue }
+            if lead { out.push("\n") }
+            lead = true
+            out.push(head)
+            head = ""
+            print_one(mut out, w, p, d, i, tries, loops)
+        }
+    }
+}
+
+priv fn print_one(mut out: str, w: Pages, p: Known, d: Flow, i: u64, tries: Vec<Try>, loops: Vec<Looped>) {
+    let s = d.steps[i].clone()
+    for c in loops {
+        if c.step != i { continue }
+        if s.kind == .Loop { print_loop(mut out, w, p, s, w.subs[c.sub]) } else { print_each(mut out, w, p, s, w.subs[c.sub], if c.collect is .Some(j) { "${d.steps[j].id} = " } else { "" }) }
+        return
+    }
+    for t in tries {
+        if t.step != i { continue }
+        comment(mut out, s.description)
+        out.push("try\n")
+        print_mods(mut out, p, s)
+        let _ = print_inside(mut out, w, sub_as_flow(w.subs[t.sub]))
+        out.push("end\n")
+        return
+    }
+    print_step(mut out, p, s)
+}
+
+/// The steps of a flow that is in place.
+priv fn print_inside(mut out: str, w: Pages, d: Flow) -> Known {
+    let tries = tries_of(w, d, 1)
+    let loops = loops_of(w, d)
+    let p = Known { steps: all_steps(w, d, tries, 2), inputs: set_of([i.name.clone() for i in d.inputs]), helpers: w.helpers.clone() }
+    print_steps(mut out, w, p, unloop(w, unroute(d, try_names(w, tries)), loops), tries, loops, true)
+    p
+}
+
+/// `[xs = ]each <list> as [i, ]v` up to `end`. One at a time is what an each in place does by itself.
+priv fn print_each(mut out: str, w: Pages, p: Known, st: Step, sd: SubFlow, head: str) {
+    comment(mut out, st.description)
+    let names = bound_to(st, "index")
+    names.truncate(1)
+    for x in bound_to(st, "item") { names.push(x.clone()) }
+    out.push("${head}each ${show_expr(p, st.expr, 0, true)} as ${std.text.join(names, ", ")}\n")
+    let m = st.clone()
+    if m.concurrency == 1 { m.concurrency = 0 }
+    print_mods(mut out, p, m)
+    if st.concurrency == 0 { out.push("    parallel 0\n") }
+    let d = sub_as_flow(sd)
+    for x in names { if is_scope(x) { input_to_scope(mut d, x) } }
+    let value = d.outputs.get_cloned(0)
+    d.outputs = []
+    let inner = print_inside(mut out, w, d)
+    if value is .Some(o) {
+        out.push("\n")
+        comment(mut out, o.description)
+        out.push("value ${show_expr(inner, o.expr, 0, true)}\n")
+    }
+    out.push("end\n")
+}
+
+/// `loop` up to `until <condition>`.
+priv fn print_loop(mut out: str, w: Pages, p: Known, st: Step, sd: SubFlow) {
+    comment(mut out, st.description)
+    out.push("loop\n")
+    print_mods(mut out, p, st)
+    let d = show_state(sub_as_flow(sd), [o.name.clone() for o in sd.outputs])
+    d.outputs = []
+    let _ = print_inside(mut out, w, d)
+    out.push("until ${show_expr(p, show_until(st.until, p.steps), 0, true)}\n")
+}

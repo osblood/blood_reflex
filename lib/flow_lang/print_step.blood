@@ -1,0 +1,80 @@
+/// Writes one step, with its arms and modifiers below it.
+namespace flow_lang
+
+/// The arguments on one line when they fit there, else each on its own. `head`: how much stands before them.
+priv fn show_args(p: Known, args: Map<str, str>, head: u64) -> str {
+    let each: Vec<str> = ["$k=${show_expr(p, args.get_cloned(k) ?? "", 4, true)}" for k in sorted_keys(args)]
+    let one = "(${std.text.join(each, ", ")})"
+    if no_line_end(one) && head + one.len() <= WIDTH { return one }
+    let out = "(\n"
+    for a in each { out.push("    $a,\n") }
+    out.push(")")
+    out
+}
+
+/// `svc.dom.method` when that reads back as this call, else the path as it is.
+priv fn show_callee(p: Known, call: str) -> str {
+    let parts = call.split("/")
+    let first = parts[0].clone()
+    let dotted = parts.len() == 3 && parts.all({ x => !x.is_empty() && ident_end(x, 0) == x.len() }) && !p.steps.contains(first) && !p.inputs.contains(first) && !is_scope(first)
+    if dotted { call.replace("/", ".") } else { call.clone() }
+}
+
+priv fn show_right(p: Known, s: Step, head: u64) -> str {
+    match s.kind {
+        .Call => {
+            let c = show_callee(p, s.call)
+            "$c${show_args(p, s.args, head + c.len())}"
+        },
+        .Flow => "${s.body}${show_args(p, s.args, head + s.body.len())}",
+        .Foreach => {
+            let h = "each ${show_expr(p, s.expr, 0, true)} -> ${s.body}"
+            "$h${show_args(p, s.args, head + h.len())}"
+        },
+        .Loop => {
+            let h = "loop ${s.body}"
+            "$h${show_args(p, s.args, head + h.len())} until ${show_expr(p, s.until, 0, true)}"
+        },
+        .Validate => "validate ${show_expr(p, s.expr, 0, true)} as ${s.r#type}",
+        .Branch => "branch",
+        .Join => "join ${s.branch}",
+        .Transform => {
+            // In brackets when it would be read as another kind of step.
+            let shown = show_expr(p, s.expr, 0, true)
+            let names = Names { steps: p.steps.clone(), inputs: p.inputs.clone(), helpers: p.helpers.clone() }
+            if reads_as_transform(shown, names) { shown } else { "($shown)" }
+        },
+    }
+}
+
+priv fn print_step(mut out: str, p: Known, s: Step) {
+    comment(mut out, s.description)
+    let head = if s.r#type.is_empty() || s.kind == .Validate { "${s.id} = " } else { "${s.id}: ${s.r#type} = " }
+    let right = show_right(p, s, head.len())
+    out.push(head)
+    out.push(right)
+    out.push("\n")
+    print_mods(mut out, p, s)
+}
+
+/// A time of a step. More than the largest signed number does not fit in a text.
+priv fn time_text(ms: u64) -> str { fmt_duration(std.num.min(ms, 9223372036854775807).to_i64()) }
+
+priv fn print_mods(mut out: str, p: Known, s: Step) {
+    let m: Vec<str> = []
+    for a in s.arms { m.push("${a.name}: ${if s.kind == .Branch && a.expr.is_empty() { "else" } else { show_expr(p, a.expr, 4, true) }}") }
+    if !s.label.is_empty() { m.push("label ${quote(s.label)}") }
+    if !s.node.is_empty() { m.push("node ${s.node}") }
+    if !s.key.is_empty() { m.push("key ${show_expr(p, s.key, 4, true)}") }
+    if !s.expect.is_empty() { m.push("expect ${show_expr(p, s.expect, 4, true)}") }
+    if !s.guard.is_empty() { m.push("guard ${show_expr(p, s.guard, 4, true)}") }
+    if s.after.len() > 0 { m.push("after ${std.text.join(s.after, ", ")}") }
+    if s.when.len() > 0 { m.push("when ${std.text.join(s.when, ", ")}") }
+    if s.timeout_ms != 0 { m.push("timeout ${time_text(s.timeout_ms)}") }
+    if s.retry is .Some(r) { m.push(fmt_retry(r)) }
+    if s.max_items != 0 { m.push("max ${s.max_items}") }
+    if s.concurrency != 0 { m.push("parallel ${s.concurrency}") }
+    if s.mode is .Some(x) { m.push(if x == .FailFast { "mode fail_fast" } else { "mode collect" }) }
+    if s.delay_ms != 0 { m.push("delay ${time_text(s.delay_ms)}") }
+    for l in m { out.push("    $l\n") }
+}

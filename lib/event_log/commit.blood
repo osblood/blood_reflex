@@ -1,0 +1,75 @@
+/// Writes lines to the files: first each to the file of its day, then what is known about all of them
+/// to the control file.
+namespace event_log
+
+/// `last`: the last number that was given out.
+pub fn commit(files: Files, entries: Vec<LogEntry>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    if entries.len() == 0 { return }
+    let by_day: Map<str, Vec<LogEntry>> = Map.new()
+    for e in entries { by_day.push_entry(date_of(e.at.secs, now), e.clone()) }
+    let dates = by_day.keys()
+    dates.sort()
+    for date in dates { write_day(files, date, by_day.get(date) ?? [])? }
+    let sizes = [day_bytes(files.days, date) for date in dates]
+    write_control(files, dates, sizes, by_day, last, now)?
+}
+
+priv fn write_day(files: Files, date: str, entries: Vec<LogEntry>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(day_file(files.days, date), trusted: true) } {
+        store.make_tables()?
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { for e in entries { put_entry(e)? } } }?
+    }
+}
+
+/// A line, and what finds it: its source, each tag, its tenant, and its level from `warning` up.
+priv fn put_entry(e: LogEntry) needs { sql.Db } fails { sql.Error } {
+    put<LogEntry>(ENTRY, seq_key(e.seq), e)?
+    put<u64>(ENTRY_SRC, text_key(e.src, e.seq), e.seq)?
+    for t in e.tags { if t.len() > 0 { put<u64>(ENTRY_TAG, text_key(t, e.seq), e.seq)? } }
+    if e.ctx != 0 { put<u64>(ENTRY_CTX, text_key(padded(e.ctx.to_u64(), 10), e.seq), e.seq)? }
+    let r = rank(e.level)
+    if r >= rank(.Warning) { put<u64>(ENTRY_WARN, "$r:${seq_key(e.seq)}", e.seq)? }
+    if has_dict(e) { put<NamedDict>(DICT, text_key(e.dict_name, e.seq), dict_of(e))? }
+}
+
+pub fn has_dict(e: LogEntry) -> bool { e.dict_name.len() > 0 && e.dict.len() > 0 }
+
+pub fn dict_of(e: LogEntry) -> NamedDict {
+    NamedDict { name: e.dict_name.clone(), seq: e.seq, at: e.at, src: e.src.clone(), ctx: e.ctx, values: e.dict.clone() }
+}
+
+priv fn write_control(files: Files, dates: Vec<str>, sizes: Vec<u64>, by_day: Map<str, Vec<LogEntry>>, last: u64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } {
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { put_known(dates, sizes, by_day, last, now)? } }?
+    }
+}
+
+priv fn put_known(dates: Vec<str>, sizes: Vec<u64>, by_day: Map<str, Vec<LogEntry>>, last: u64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let known = Known.none()
+    for i in 0..dates.len() {
+        let entries = by_day.get(dates[i]) ?? []
+        for e in entries {
+            if !known.sources.contains(e.src) && look<SourceInfo>(SRC, e.src)? is .Some(s) { known.sources.insert(e.src.clone(), s) }
+            if has_dict(e) && !known.dicts.contains(e.dict_name) && look<DictName>(DICT_META, e.dict_name)? is .Some(d) { known.dicts.insert(e.dict_name.clone(), d) }
+            known.add(e)
+        }
+        let first = entries[0].seq
+        let high = first
+        for e in entries { first = std.num.min(first, e.seq); high = std.num.max(high, e.seq) }
+        put_day(dates[i], first, high, entries.len(), sizes[i])?
+    }
+    for (k, v) in known.sources.entries() { put<SourceInfo>(SRC, k, v)? }
+    for (k, v) in known.dicts.entries() { put<DictName>(DICT_META, k, v)? }
+    for (k, v) in known.latest.entries() { put<NamedDict>(DICT_LATEST, k, v)? }
+    put<SeqCursor>(SEQ, "cursor", SeqCursor { last_seq: last, saved_at: rpcbin.Time { secs: now } })?
+}
+
+/// Tells the day about the numbers `first` to `high`, and `rows` more lines.
+pub fn put_day(date: str, first: u64, high: u64, rows: u64, bytes: u64) needs { sql.Db } fails { sql.Error } {
+    let d = look<DayInfo>(DAY, date)? ?? DayInfo { date: date.clone(), shards: 1, seq_min: first, seq_max: high }
+    if d.seq_min == 0 || first < d.seq_min { d.seq_min = first }
+    if high > d.seq_max { d.seq_max = high }
+    d.rows += rows
+    d.bytes = bytes
+    put<DayInfo>(DAY, date, d)?
+}

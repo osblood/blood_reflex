@@ -1,0 +1,82 @@
+/// The names that an expression reads, and expressions with some of those names changed. The one place that knows the parser of the expressions, `cel`.
+namespace flow_lang
+
+/// Take `start..end` out, and put `put` there.
+priv struct Cut {
+    start: u64
+    end: u64
+    put: str
+}
+
+/// All cuts made. Of two that touch the same bytes the first counts.
+priv fn cut_all(s: str, move cuts: Vec<Cut>) -> str {
+    cuts.sort_by { a, b => a.start.cmp(b.start) }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let at: u64 = 0
+    for c in cuts {
+        if c.start < at { continue }
+        out.push_str(s[at..c.start])
+        out.push_str(c.put)
+        at = c.end
+    }
+    out.push_str(s[at..])
+    out.to_str() ?? s.clone()
+}
+
+/// What an expression reads. Nothing when it cannot be parsed.
+priv fn refs_in(e: str) -> Vec<cel.Reference> {
+    if e.is_empty() { return [] }
+    cel.parse_refs(e) catch { _ => [] }
+}
+
+/// Changes an expression where it reads a name: `f` sees the name and the whole expression, and says what to cut. An expression that cannot be parsed stays as it is.
+priv fn edit_refs(mut e: str, f: (cel.Reference, str) -> Option<Cut>) {
+    let old = e.clone()
+    let cuts: Vec<Cut> = []
+    for r in refs_in(old) {
+        if f(r, old) is .Some(c) { cuts.push(c.clone()) }
+    }
+    if cuts.len() == 0 { return }
+    // Two at one place: the first one only.
+    let seen: Set<u64> = Set.new()
+    cuts.retain { c => seen.insert(c.start) }
+    e = cut_all(old, move cuts)
+}
+
+/// Does the expression say `<root>.<field>` at this name, without spaces?
+priv fn says_field(r: cel.Reference, e: str, field: str) -> bool { stands(e, r.off, "${r.root}.$field") }
+
+/// The names of `in.<name>` that a flow reads.
+priv fn reads_inputs(d: Flow) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for e in flow_exprs(d) {
+        for r in refs_in(e) { if r.root == "in" && r.field is .Some(f) { let _ = out.insert(f.clone()) } }
+    }
+    out
+}
+
+/// Names that are neither a step nor a name of every expression are inputs: `x` becomes `in.x`.
+priv fn bare_in(s: str, steps: Set<str>) -> str {
+    let e = s.clone()
+    edit_refs(mut e) { r, _ =>
+        if steps.contains(r.root) || is_scope(r.root) { .None } else { .Some(Cut { start: r.off, end: r.off, put: "in." }) }
+    }
+    e
+}
+
+/// `in.x` becomes `x`, when `x` is no step and no reserved word.
+priv fn bare_out(s: str, steps: Set<str>) -> str {
+    let e = s.clone()
+    edit_refs(mut e) { r, all =>
+        let f = r.field.clone() ?? ""
+        if r.root != "in" || f.is_empty() || steps.contains(f) || is_reserved(f) || !says_field(r, all, f) || is_id(byte_at(all, r.off + 3 + f.len())) { .None } else { .Some(Cut { start: r.off, end: r.off + 3, put: "" }) }
+    }
+    e
+}
+
+test "bare names both ways" {
+    let steps = set_of(["list", "failed"])
+    assert bare_in("list.filter(j, j.status == state) + [limit, item, err.list]", steps) == "list.filter(j, j.status == in.state) + [in.limit, item, err.list]"
+    assert bare_out("in.limit + in.list + size(in.x)", steps) == "limit + in.list + size(x)"
+    assert bare_in("((", steps) == "(("
+}

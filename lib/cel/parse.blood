@@ -1,0 +1,291 @@
+/// Reads an expression into a tree. An operator that binds tighter is read by a function further down.
+///
+/// It knows literals, names, `a.b`, `a.?b`, `a[i]`, `a[?k]`, calls and methods, `math.abs(x)`, the
+/// loops of `macros.blood`, `! -`, arithmetic, comparisons, `in`, `&&`, `||` and `c ? t : f`.
+namespace cel
+
+priv struct Parser {
+    priv t: Vec<Token>,
+    priv i: u64 = 0,
+    priv depth: u64 = 0,
+    priv max_depth: u64,
+}
+
+/// The tree of `src`. What lies deeper than `max_depth` is refused.
+pub fn parse(src: str, max_depth: u32) -> Node fails { CelError } {
+    if trimmed(src).len() == 0 { fail syntax(0, "empty expression") }
+    let p = Parser { t: lex(src)?, max_depth: max_depth.to_u64() }
+    let n = expr(mut p)?
+    if p.t[p.i].tok != Tok.Eof { fail unexpected(p.t[p.i].tok, off(p)) }
+    n
+}
+
+priv fn unexpected(t: Tok, at: u64) -> CelError { syntax(at, "unexpected ${tok_shown(t)}") }
+
+priv fn off(p: Parser) -> u64 { p.t[p.i].off }
+
+priv fn step(mut p: Parser) { if p.i + 1 < p.t.len() { p.i += 1 } }
+
+/// The word here, and on to the next one.
+priv fn next(mut p: Parser) -> Tok {
+    let t = p.t[p.i].tok.clone()
+    step(mut p)
+    t
+}
+
+/// The sign here, or nothing.
+priv fn sym(p: Parser) -> str { if p.t[p.i].tok is .Sym { text } { text.clone() } else { "" } }
+
+priv fn is_sym(p: Parser, s: str) -> bool { if p.t[p.i].tok is .Sym { text } { text == s } else { false } }
+
+priv fn eat(mut p: Parser, s: str) -> bool {
+    if !is_sym(p, s) { return false }
+    step(mut p)
+    true
+}
+
+priv fn expect(mut p: Parser, s: str) fails { CelError } {
+    if !eat(mut p, s) { fail syntax(off(p), "expected '$s'") }
+}
+
+priv fn enter(mut p: Parser) fails { CelError } {
+    p.depth += 1
+    if p.depth > p.max_depth { fail CelError.new("CEL_COST", off(p), "expression nesting exceeds ${p.max_depth}") }
+}
+
+priv fn node(move e: Expr, at: u64) -> Node { Node { e, off: at } }
+
+priv fn bin(op: BinOp, move l: Node, move r: Node, at: u64) -> Node {
+    node(.Binary { op, l: Box.new(l), r: Box.new(r) }, at)
+}
+
+priv fn expr(mut p: Parser) -> Node fails { CelError } {
+    enter(mut p)?
+    let c = or_expr(mut p)?
+    let at = off(p)
+    if eat(mut p, "?") {
+        let t = or_expr(mut p)?
+        expect(mut p, ":")?
+        let f = expr(mut p)?
+        c = node(.Cond { c: Box.new(c), t: Box.new(t), f: Box.new(f) }, at)
+    }
+    p.depth -= 1
+    c
+}
+
+priv fn or_expr(mut p: Parser) -> Node fails { CelError } {
+    let l = and_expr(mut p)?
+    while is_sym(p, "||") {
+        let at = off(p)
+        step(mut p)
+        let r = and_expr(mut p)?
+        l = bin(.Or, l, r, at)
+    }
+    l
+}
+
+priv fn and_expr(mut p: Parser) -> Node fails { CelError } {
+    let l = rel(mut p)?
+    while is_sym(p, "&&") {
+        let at = off(p)
+        step(mut p)
+        let r = rel(mut p)?
+        l = bin(.And, l, r, at)
+    }
+    l
+}
+
+priv fn rel_op(p: Parser) -> Option<BinOp> {
+    match p.t[p.i].tok {
+        .Sym { text } => match text {
+            "==" => .Some(.Eq),
+            "!=" => .Some(.Ne),
+            "<" => .Some(.Lt),
+            "<=" => .Some(.Le),
+            ">" => .Some(.Gt),
+            ">=" => .Some(.Ge),
+            _ => .None,
+        },
+        .Ident { text } => if text == "in" { .Some(.In) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn rel(mut p: Parser) -> Node fails { CelError } {
+    let l = add(mut p)?
+    while rel_op(p) is .Some(op) {
+        let at = off(p)
+        step(mut p)
+        let r = add(mut p)?
+        l = bin(op, l, r, at)
+    }
+    l
+}
+
+priv fn add_op(p: Parser) -> Option<BinOp> {
+    match sym(p) { "+" => .Some(.Add), "-" => .Some(.Sub), _ => .None }
+}
+
+priv fn add(mut p: Parser) -> Node fails { CelError } {
+    let l = mul(mut p)?
+    while add_op(p) is .Some(op) {
+        let at = off(p)
+        step(mut p)
+        let r = mul(mut p)?
+        l = bin(op, l, r, at)
+    }
+    l
+}
+
+priv fn mul_op(p: Parser) -> Option<BinOp> {
+    match sym(p) { "*" => .Some(.Mul), "/" => .Some(.Div), "%" => .Some(.Rem), _ => .None }
+}
+
+priv fn mul(mut p: Parser) -> Node fails { CelError } {
+    let l = unary(mut p)?
+    while mul_op(p) is .Some(op) {
+        let at = off(p)
+        step(mut p)
+        let r = unary(mut p)?
+        l = bin(op, l, r, at)
+    }
+    l
+}
+
+priv fn unary(mut p: Parser) -> Node fails { CelError } {
+    let at = off(p)
+    let op: UnOp = .Not
+    if is_sym(p, "-") { op = .Neg } else if !is_sym(p, "!") { return member(mut p)? }
+    step(mut p)
+    enter(mut p)?
+    let e = unary(mut p)?
+    p.depth -= 1
+    // A number with a minus is one literal: so the smallest int can be written.
+    if op == UnOp.Neg {
+        if e.e is .Lit { lit } {
+            if lit is .Int { value } { return node(.Lit { lit: .Int { value: value.wrapping_neg() } }, at) }
+            if lit is .Double { value } { return node(.Lit { lit: .Double { value: -value } }, at) }
+        }
+    }
+    node(.Unary { op, e: Box.new(e) }, at)
+}
+
+priv fn field_name(mut p: Parser, after: str) -> str fails { CelError } {
+    let at = off(p)
+    if next(mut p) is .Ident { text } { return text.clone() }
+    fail syntax(at, "expected field name after '$after'")
+}
+
+/// The namespace that `n` names: `math` in `math.abs(x)`.
+priv fn namespace_of(n: Node) -> Option<str> {
+    if n.e is .Ident { name } { for ns in NAMESPACES { if ns == name { return .Some(name.clone()) } } }
+    .None
+}
+
+priv fn member(mut p: Parser) -> Node fails { CelError } {
+    let n = primary(mut p)?
+    while true {
+        if eat(mut p, ".") {
+            if eat(mut p, "?") {
+                let at = off(p)
+                let field = field_name(mut p, ".?")?
+                n = node(.OptSelect { operand: Box.new(n), field }, at)
+                continue
+            }
+            let at = off(p)
+            let field = field_name(mut p, ".")?
+            if is_sym(p, "(") {
+                let args = arguments(mut p)?
+                if namespace_of(n) is .Some(ns) {
+                    n = namespaced("$ns.$field", args, n.off)?
+                } else { n = method(n, field, args, at)? }
+            } else { n = node(.Select { operand: Box.new(n), field }, at) }
+        } else if is_sym(p, "[") {
+            let at = off(p)
+            step(mut p)
+            let opt = eat(mut p, "?")
+            let index = expr(mut p)?
+            expect(mut p, "]")?
+            if opt { n = node(.OptIndex { operand: Box.new(n), index: Box.new(index) }, at) }
+            else { n = node(.Index { operand: Box.new(n), index: Box.new(index) }, at) }
+        } else { break }
+    }
+    n
+}
+
+priv fn arguments(mut p: Parser) -> Vec<Node> fails { CelError } {
+    expect(mut p, "(")?
+    let out: Vec<Node> = []
+    if eat(mut p, ")") { return out }
+    while true {
+        out.push(expr(mut p)?)
+        if !eat(mut p, ",") { break }
+    }
+    expect(mut p, ")")?
+    out
+}
+
+priv fn primary(mut p: Parser) -> Node fails { CelError } {
+    let at = off(p)
+    let t = next(mut p)
+    match t {
+        .Int { value } => node(.Lit { lit: .Int { value } }, at),
+        .Double { value } => node(.Lit { lit: .Double { value } }, at),
+        .Str { text } => node(.Lit { lit: .Str { value: text.clone() } }, at),
+        .Ident { text } => word(mut p, text, at)?,
+        .Sym { text } => match text {
+            "(" => {
+                let e = expr(mut p)?
+                expect(mut p, ")")?
+                e
+            },
+            "[" => list_literal(mut p, at)?,
+            "{" => map_literal(mut p, at)?,
+            _ => fail unexpected(t, at),
+        },
+        .Eof => fail syntax(at, "unexpected end of expression"),
+    }
+}
+
+/// A name, a word such as `true`, or a call.
+priv fn word(mut p: Parser, name: str, at: u64) -> Node fails { CelError } {
+    if name == "true" { return node(.Lit { lit: .Bool { value: true } }, at) }
+    if name == "false" { return node(.Lit { lit: .Bool { value: false } }, at) }
+    if name == "null" { return node(.Lit { lit: .Null }, at) }
+    if !is_sym(p, "(") { return node(.Ident { name: name.clone() }, at) }
+    let args = arguments(mut p)?
+    if name == "has" { return has_call(args, at)? }
+    node(.Call { target: .None, func: name.clone(), args }, at)
+}
+
+priv fn has_call(args: Vec<Node>, at: u64) -> Node fails { CelError } {
+    if args.len() == 1 {
+        if args[0].e is .Select { operand, field } {
+            return node(.Has { operand: operand.clone(), field: field.clone() }, at)
+        }
+    }
+    fail syntax(at, "has() takes one field selection, e.g. has(a.b)")
+}
+
+priv fn list_literal(mut p: Parser, at: u64) -> Node fails { CelError } {
+    let items: Vec<Node> = []
+    while !is_sym(p, "]") {
+        items.push(expr(mut p)?)
+        if !eat(mut p, ",") { break }
+    }
+    expect(mut p, "]")?
+    node(.List { items }, at)
+}
+
+priv fn map_literal(mut p: Parser, at: u64) -> Node fails { CelError } {
+    let entries: Vec<Entry> = []
+    while !is_sym(p, "}") {
+        let key = expr(mut p)?
+        expect(mut p, ":")?
+        let value = expr(mut p)?
+        entries.push(Entry { key, value })
+        if !eat(mut p, ",") { break }
+    }
+    expect(mut p, "}")?
+    node(.Map { entries }, at)
+}

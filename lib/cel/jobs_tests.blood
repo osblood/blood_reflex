@@ -1,0 +1,67 @@
+namespace cel
+
+/// The types of a job as the service hero_proc describes them, without the words about them.
+priv const JOB_SCHEMAS: str = r##"{
+    "Status": {"enum": ["pending", "waiting_deps", "blocked", "starting", "running", "retrying", "stopping", "succeeded", "failed", "cancelled", "inactive", "unsupervised"], "type": "string"},
+    "JobFilter": {"required": ["service_sid", "action_sid", "run_sid", "tags", "limit", "offset", "include_archived", "archived_only"], "type": "object", "properties": {
+        "action_sid": {"type": "string"},
+        "archived_only": {"type": "boolean"},
+        "created_after_ms": {"minimum": 0, "type": "integer"},
+        "created_before_ms": {"minimum": 0, "type": "integer"},
+        "include_archived": {"type": "boolean"},
+        "limit": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+        "offset": {"minimum": 0, "type": "integer"},
+        "phase": {"$ref": "#/components/schemas/Status"},
+        "run_sid": {"type": "string"},
+        "service_sid": {"type": "string"},
+        "tags": {"items": {"type": "string"}, "type": "array"}}},
+    "Job": {"required": ["description", "status", "attempt", "started_at", "finished_at", "exit_code", "error", "tags", "pid", "service_sid", "action_sid", "run_sid", "is_process", "tty", "archived", "step", "steps_done", "steps_total"], "type": "object", "properties": {
+        "action_sid": {"type": "string"},
+        "archived": {"type": "boolean"},
+        "attempt": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+        "created_at": {"pattern": "^[0-9]+$", "type": "string"},
+        "description": {"type": "string"},
+        "error": {"type": "string"},
+        "exit_code": {"maximum": 2147483647, "minimum": -2147483648, "type": "integer"},
+        "finished_at": {"minimum": 0, "type": "integer"},
+        "is_process": {"type": "boolean"},
+        "pid": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+        "run_sid": {"type": "string"},
+        "service_sid": {"type": "string"},
+        "sid": {"maxLength": 6, "minLength": 4, "pattern": "^[0-9a-z]{4,6}$", "type": "string"},
+        "started_at": {"minimum": 0, "type": "integer"},
+        "status": {"$ref": "#/components/schemas/Status"},
+        "step": {"type": "string"},
+        "steps_done": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+        "steps_total": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+        "tags": {"items": {"type": "string"}, "type": "array"},
+        "tty": {"type": "boolean"},
+        "updated_at": {"pattern": "^[0-9]+$", "type": "string"}}}}"##
+
+priv fn js(s: str) -> std.json.Value { std.json.decode<std.json.Value>(s) catch { _ => .Null } }
+
+/// The builtin types, a job, a filter and a status.
+priv fn job_graph() -> flow_types.TypeGraph {
+    let g = flow_types.TypeGraph.with_builtins()
+    let im = flow_types.Importer.new("hero_proc/jobs", js(JOB_SCHEMAS))
+    for name in ["Job", "JobFilter", "Status"] {
+        let _ = im.import(mut g, "hero_proc/jobs/x#$name", js("{\"$$ref\": \"#/components/schemas/$name\"}")) catch { _ => flow_types.TypeRef.void() }
+    }
+    g
+}
+
+priv fn a_job(sid: str, status: str, pid: i64) -> str {
+    "{\"sid\": \"$sid\", \"description\": \"\", \"status\": \"$status\", \"attempt\": 1, \"started_at\": 0, \"finished_at\": 0, \"exit_code\": 0, \"error\": \"\", \"tags\": [\"a\"], \"pid\": $pid, \"service_sid\": \"s1\", \"action_sid\": \"a1\", \"run_sid\": \"\", \"is_process\": true, \"tty\": false, \"archived\": false, \"step\": \"\", \"steps_done\": 0, \"steps_total\": 0}"
+}
+
+/// All errors in one text.
+priv fn told(e: CelErrors) -> str {
+    let lines: Vec<str> = ["${x.code}: ${x.message}" for x in e.errors]
+    std.text.join(lines, "; ")
+}
+
+/// The value as JSON, or the error.
+priv fn computed(c: Compiled, v: Values, limits: Limits) -> str {
+    try { if evaluate(c, v, limits)? is .Some(x) { x.encode() } else { "absent" } }
+    catch { CelError { code, message, .. } => "$code: $message" }
+}

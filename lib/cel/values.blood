@@ -1,0 +1,132 @@
+/// JSON values while an expression is computed. They are in canonical form (see `flow_types.canonical`):
+/// the keys of an object are in order, so a field is found by halving.
+namespace cel
+
+priv fn v_int(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+priv fn v_text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+priv fn v_bool(b: bool) -> std.json.Value { .Bool { value: b } }
+priv fn v_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    items.reverse()
+    while items.try_pop() is .Some(x) { out.push(x) }
+    .List { items: out }
+}
+
+/// A double. JSON has no word for one that is not finite.
+priv fn v_double(x: f64) -> std.json.Value fails { Wrong } {
+    if !x.is_finite() { fail wrong("result is not a finite number") }
+    std.json.Value.from_f64(x)
+}
+
+/// An object of these entries. The last of two equal keys counts.
+priv fn v_object(m: Map<str, std.json.Value>) -> std.json.Value {
+    let names = m.keys()
+    names.sort()
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for k in names { if m.get_view_str(k) is .Some(v) { keys.push(k.clone()); values.push(v.to_owned()) } }
+    .Object { keys, values }
+}
+
+/// The word that messages use for what a value is.
+priv fn kind_of(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "bool",
+        .Number { .. } => if flow_types.int_of_json(v) is .Some(_) { "int" } else { "double" },
+        .Str { .. } => "string",
+        .List { .. } => "list",
+        .Object { .. } => "map",
+    }
+}
+
+priv fn is_int(v: std.json.Value) -> bool { flow_types.int_of_json(v) is .Some(_) }
+
+priv fn double_of(v: std.json.Value) -> f64 { flow_types.double_of_json(v) ?? 0.0 / 0.0 }
+
+/// Where a key is in an object with keys in order.
+priv fn key_at(v: std.json.Value, key: str) -> Option<u64> {
+    if v is .Object { keys, .. } {
+        let lo: u64 = 0
+        let hi = keys.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            match std.text.cmp(keys.get(mid), key) {
+                .Equal => return .Some(mid),
+                .Less => lo = mid + 1,
+                .Greater => hi = mid,
+            }
+        }
+    }
+    .None
+}
+
+priv fn has_key(v: std.json.Value, key: str) -> bool { key_at(v, key) is .Some(_) }
+
+priv fn field_of(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if key_at(v, key) is .Some(i) { if v is .Object { values, .. } { return .Some(values.get(i).clone()) } }
+    .None
+}
+
+priv fn item_of(v: std.json.Value, k: i64) -> Option<std.json.Value> {
+    if v is .List { items } { if k >= 0 && k.to_u64() < items.len() { return .Some(items.get(k.to_u64()).clone()) } }
+    .None
+}
+
+/// An int equals a double of the same size.
+priv fn equal(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.Str { value: x }, .Str { value: y }) => x == y,
+        (.Number { .. }, .Number { .. }) => {
+            if flow_types.int_of_json(a) is .Some(i) { if flow_types.int_of_json(b) is .Some(j) { return i == j } }
+            double_of(a) == double_of(b)
+        },
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !equal(x.get(i), y.get(i)) { return false } }
+            true
+        },
+        (.Object { keys: ka, values: x }, .Object { keys: kb, values: y }) => {
+            if ka.len() != kb.len() { return false }
+            for i in 0..ka.len() { if ka.get(i) != kb.get(i) || !equal(x.get(i), y.get(i)) { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// The order of two numbers or two texts. Other values have none.
+priv fn order_of(a: std.json.Value, b: std.json.Value) -> Option<Ordering> {
+    match (a, b) {
+        (.Number { .. }, .Number { .. }) => {
+            if flow_types.int_of_json(a) is .Some(i) { if flow_types.int_of_json(b) is .Some(j) { return .Some(i.cmp(j)) } }
+            let x = double_of(a)
+            let y = double_of(b)
+            if x < y { .Some(.Less) } else if x > y { .Some(.Greater) } else if x == y { .Some(.Equal) } else { .None }
+        },
+        (.Str { value: x }, .Str { value: y }) => .Some(std.text.cmp(x, y)),
+        _ => .None,
+    }
+}
+
+/// What it costs to go through a value: its items, or its text in pieces of 16 bytes.
+priv fn weight(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        .Object { keys, .. } => keys.len(),
+        .Str { value } => std.num.max(value.len() / 16, 1),
+        _ => 1,
+    }
+}
+
+/// `size()` of what has one.
+priv fn size_of(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Str { value } => .Some(std.text.char_count(value).to_i64()),
+        .List { items } => .Some(items.len().to_i64()),
+        .Object { keys, .. } => .Some(keys.len().to_i64()),
+        _ => .None,
+    }
+}

@@ -1,0 +1,168 @@
+/// What a condition proves: in `has(x.f) ? x.f : ''` the field is there in the first branch.
+///
+/// Known are `has(..)`, `!= null`, bounds on `size(..)` and `x.matches('..')`, through `!`, `&&` and `||`.
+/// A fact is about a path of names: `job.owner.name`.
+namespace cel
+
+priv struct Facts {
+    priv present: Set<str>,
+    priv nonnull: Set<str>,
+    priv min_size: Map<str, u64>,
+    priv max_size: Map<str, u64>,
+    /// The text matches this pattern.
+    priv pattern: Map<str, str>,
+}
+
+priv fn no_facts() -> Facts {
+    Facts { present: Set.new(), nonnull: Set.new(), min_size: Map.new(), max_size: Map.new(), pattern: Map.new() }
+}
+
+/// Both hold. Of two patterns the first is kept.
+priv fn both(a: Facts, b: Facts) -> Facts {
+    let f = a.clone()
+    for p in b.present.items() { f.present.insert(p.clone()) }
+    for p in b.nonnull.items() { f.nonnull.insert(p.clone()) }
+    for (p, n) in b.min_size.entries() { f.min_size.insert(p.clone(), std.num.max(f.min_size.lookup(p) ?? 0, n)) }
+    for (p, n) in b.max_size.entries() { f.max_size.insert(p.clone(), std.num.min(f.max_size.lookup(p) ?? n, n)) }
+    for (p, re) in b.pattern.entries() { if !f.pattern.contains(p) { f.pattern.insert(p.clone(), re.clone()) } }
+    f
+}
+
+/// Is `path` the name itself or something in it?
+priv fn within(path: str, name: str) -> bool { path == name || path.starts_with("$name.") }
+
+/// Without what is known of a name that now means something else.
+priv fn without_name(a: Facts, name: str) -> Facts {
+    let f = a.clone()
+    f.present.retain({ p => !within(p, name) })
+    f.nonnull.retain({ p => !within(p, name) })
+    f.min_size.retain({ p, _ => !within(p, name) })
+    f.max_size.retain({ p, _ => !within(p, name) })
+    f.pattern.retain({ p, _ => !within(p, name) })
+    f
+}
+
+/// What is known of `from`, said of `to`. All else is dropped.
+priv fn said_of(a: Facts, from: str, to: str) -> Facts {
+    let f = no_facts()
+    for p in a.present.items() { if within(p, from) { f.present.insert(moved(p, from, to)) } }
+    for p in a.nonnull.items() { if within(p, from) { f.nonnull.insert(moved(p, from, to)) } }
+    for (p, n) in a.min_size.entries() { if within(p, from) { f.min_size.insert(moved(p, from, to), n) } }
+    for (p, n) in a.max_size.entries() { if within(p, from) { f.max_size.insert(moved(p, from, to), n) } }
+    for (p, re) in a.pattern.entries() { if within(p, from) { f.pattern.insert(moved(p, from, to), re.clone()) } }
+    f
+}
+
+priv fn moved(p: str, from: str, to: str) -> str { "$to${p[from.len()..]}" }
+
+/// `a.b.c` when the node is such a path.
+pub fn path_of(n: Node) -> Option<str> {
+    match n.e {
+        .Ident { name } => .Some(name.clone()),
+        .Select { operand, field } => if path_of(operand.view()) is .Some(p) { .Some("$p.$field") } else { .None },
+        _ => .None,
+    }
+}
+
+/// The path in `size(path)` or `path.size()`.
+priv fn size_path(n: Node) -> Option<str> {
+    if n.e is .Call { target, func, args } {
+        if func != "size" { return .None }
+        if target is .Some(t) { return if args.len() == 0 { path_of(t.view()) } else { .None } }
+        if args.len() == 1 { return path_of(args[0]) }
+    }
+    .None
+}
+
+priv fn int_literal(n: Node) -> Option<i64> {
+    if n.e is .Lit { lit } { if lit is .Int { value } { return .Some(value) } }
+    .None
+}
+
+priv fn text_literal(n: Node) -> Option<str> {
+    if n.e is .Lit { lit } { if lit is .Str { value } { return .Some(value.clone()) } }
+    .None
+}
+
+priv fn is_null_literal(n: Node) -> bool {
+    if n.e is .Lit { lit } { lit == Lit.Null } else { false }
+}
+
+/// What holds when `n` is `positive`.
+priv fn facts_of(n: Node, positive: bool) -> Facts {
+    let f = no_facts()
+    match n.e {
+        .Unary { op, e } => if op == UnOp.Not { return facts_of(e.view(), !positive) },
+        .Has { operand, field } => if positive {
+            if path_of(operand.view()) is .Some(p) { f.present.insert("$p.$field") }
+        },
+        .Binary { op, l, r } => return binary_facts(op, l.view(), r.view(), positive),
+        .Call { target, func, args } => if positive && func == "matches" {
+            let path: Option<str> = .None
+            if target is .Some(t) { if args.len() == 1 { path = path_of(t.view()) } } else if args.len() == 2 { path = path_of(args[0]) }
+            if path is .Some(p) { if text_literal(args[args.len() - 1]) is .Some(re) { f.pattern.insert(p, re) } }
+        },
+        _ => {},
+    }
+    f
+}
+
+priv fn binary_facts(op: BinOp, l: Node, r: Node, positive: bool) -> Facts {
+    let f = no_facts()
+    match op {
+        .And => if positive { return both(facts_of(l, true), facts_of(r, true)) },
+        .Or => if !positive { return both(facts_of(l, false), facts_of(r, false)) },
+        .Eq | .Ne => {
+            let differs = (op == BinOp.Ne) == positive
+            let path: Option<str> = if is_null_literal(r) { path_of(l) } else if is_null_literal(l) { path_of(r) } else { .None }
+            if differs {
+                if path is .Some(p) { f.nonnull.insert(p.clone()); f.present.insert(p) }
+                // `size(x) != 0`
+                if int_literal(r) == .Some(0) { if size_path(l) is .Some(p) { f.min_size.insert(p, 1) } }
+            }
+            if positive && op == BinOp.Eq {
+                let sized: Option<str> = .None
+                let k: i64 = -1
+                if int_literal(r) is .Some(n) { sized = size_path(l); k = n }
+                else if int_literal(l) is .Some(n) { sized = size_path(r); k = n }
+                if k >= 0 { if sized is .Some(p) {
+                    if k > 0 { f.min_size.insert(p.clone(), k.to_u64()) }
+                    f.max_size.insert(p, k.to_u64())
+                } }
+            }
+        },
+        .Gt | .Ge | .Lt | .Le => size_facts(if positive { op } else { opposite(op) }, l, r, mut f),
+        _ => {},
+    }
+    f
+}
+
+/// The comparison that holds when this one does not.
+priv fn opposite(op: BinOp) -> BinOp {
+    match op { .Gt => .Le, .Ge => .Lt, .Lt => .Ge, _ => .Gt }
+}
+
+/// The same comparison with its sides changed.
+priv fn turned(op: BinOp) -> BinOp {
+    match op { .Gt => .Lt, .Ge => .Le, .Lt => .Gt, _ => .Ge }
+}
+
+priv fn size_facts(op0: BinOp, l: Node, r: Node, mut f: Facts) {
+    let op = op0
+    let path = size_path(l)
+    let bound = int_literal(r)
+    if path is .None || bound is .None {
+        path = size_path(r)
+        bound = int_literal(l)
+        op = turned(op0)
+    }
+    let .Some(p) = path else { return }
+    let .Some(k) = bound else { return }
+    if op == BinOp.Gt || op == BinOp.Ge {
+        let min = if op == BinOp.Gt { k.saturating_add(1) } else { k }
+        if min > 0 { f.min_size.insert(p, min.to_u64()) }
+    } else {
+        let max = if op == BinOp.Lt { k.saturating_sub(1) } else { k }
+        if max >= 0 { f.max_size.insert(p, max.to_u64()) }
+    }
+}

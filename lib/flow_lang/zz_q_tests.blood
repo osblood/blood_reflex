@@ -1,0 +1,9 @@
+namespace flow_lang
+test "zz q" {
+    for t in ["flow d\ndns = dns.records.record_set(name=name, ip=vm.ip)\n", "flow d\nvm = a.b.c()\ndns = dns.records.record_set(name=name, ip=vm.ip)\n", FAIL_PATH, "flow d\nx = a.b.c(z=1, b=2)\n"] {
+        let p = parse(t)?
+        let _ = dbg(print(p.flow))
+        let _ = dbg(std.text.join(sorted_keys(p.flow.steps[0].args), ","))
+    }
+    assert 1 == 2
+}

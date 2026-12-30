@@ -1,0 +1,326 @@
+/// Flows as JSON, and the text that Rust prints for them. Taken over from `tests/corpus` of the Rust crate `hero_reflex_lang`, where they are TOML: the running service made the JSON and the text.
+namespace flow_lang
+
+priv fn corpus_texts() -> Vec<(str, str, str)> {
+    [
+        ("01_otoml_f6287e98", r##"{"description":"","dsl_version":0,"folder":"ops/processes","functions":[],"inputs":[{"default":"","description":"","name":"service","required":true,"type":"string"}],"name":"restart_failed_jobs","outputs":[{"description":"","expr":"restart","name":"results"}],"sealed":false,"steps":[{"after":[],"args":{"filter":"{'service': in.service}"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_list","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"list","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"list.filter(j, j.status == 'failed')","guard":"","id":"failed","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"job":"item"},"arms":[],"body":"restart_one","branch":"","call":"","concurrency":4,"delay_ms":0,"description":"","expect":"","expr":"failed","guard":"","id":"restart","key":"","kind":"foreach","label":"","max_items":50,"mode":"collect","node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":"Restart the failed jobs of a service"}"##, r##"flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart
+"##),
+        ("compile_014f2a17", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"job","required":true,"type":"hero_proc/jobs/Job"},{"default":"0","description":"","name":"tries","required":false,"type":"int"}],"name":"poll_job","outputs":[{"description":"","expr":"now","name":"job"},{"description":"","expr":"in.tries + 1","name":"tries"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.job.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"now","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow poll_job
+
+input job: hero_proc/jobs/Job
+input tries: int = 0
+
+now = hero_proc.jobs.job_get(sid=job.sid)
+
+output job = now
+output tries = tries + 1
+"##),
+        ("compile_0bd11faf", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"name","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"name":"in.name"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_find","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"lookup","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"lookup.pid","guard":"","id":"pid","key":"","kind":"validate","label":"","max_items":0,"node":"","timeout_ms":0,"type":"ProcessId","until":"","when":[]},{"after":[],"args":{"pid":"pid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"'no pid: ' + err.pid.message","guard":"","id":"notify","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input name: string
+
+lookup = hero_proc.jobs.process_find(name=name)
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'no pid: ' + err.pid.message
+"##),
+        ("compile_16fdab68", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"name","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"name":"in.name"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_find","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"find_process","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"pid":"find_process.pid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop_process","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##),
+        ("compile_3a8a69b6", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"job_sid","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"id":"in.job_sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"a","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input job_sid: string
+
+a = hero_proc.jobs.job_stop(id=job_sid)
+"##),
+        ("compile_52248cfd", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"items","required":true,"type":"[string]"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{},"arms":[{"expr":"size(in.items) > 1000","name":"large"},{"expr":"","name":"small"}],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"size","key":"","kind":"branch","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"items":"in.items"},"arms":[],"body":"","branch":"","call":"x/import/bulk_import","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"bulk","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":["size.large"]},{"after":[],"args":{"items":"in.items"},"arms":[],"body":"","branch":"","call":"x/import/import","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"one","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":["size.small"]}],"tags":[],"title":""}"##, r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+"##),
+        ("compile_79bb2ee4", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"sid","required":true,"type":""},{"default":"5","description":"","name":"n","required":false,"type":""}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"in.n * 2","guard":"","id":"twice","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input sid
+input n = 5
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+twice = n * 2
+"##),
+        ("compile_95f8ef64", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"p","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"sid":"'j1'","priority":"1"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_set_priority","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"prio","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input p: string
+
+prio = hero_proc.jobs.job_set_priority(priority=1, sid='j1')
+"##),
+        ("compile_bb5f89a7", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"svc","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"filter":"{'service': in.svc, 'limit': 100}"},"arms":[],"body":"","branch":"","call":"hero_proc/logs/log_tail","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"logs","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"hero_proc/system/system_stats","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stats","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"{'lines': size(logs), 'cpu': stats.cpu_percent}","guard":"","id":"report","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##),
+        ("compile_bd7100bd", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"job_sid","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.job_sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"sid":"job.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##),
+        ("compile_c20008e2", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"service","required":true,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"filter":"{'service': in.service, 'limit': size(in.servce)}"},"arms":[],"body":"","branch":"","call":"hero_proc/logs/log_tail","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"logs","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input service: string
+
+logs = hero_proc.logs.log_tail(filter={service=service, limit=size(servce)})
+"##),
+        ("compile_f391fed6", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"spare","required":false,"type":"string"}],"name":"","outputs":[],"sealed":false,"steps":[{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"1","guard":"","id":"n","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input spare?: string
+
+n = 1
+"##),
+        ("exec_0a08ce72", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"items","required":true,"type":"[string]"}],"name":"","outputs":[{"description":"","expr":"done","name":"count"}],"sealed":false,"steps":[{"after":[],"args":{},"arms":[{"expr":"size(in.items) > 2","name":"large"},{"expr":"","name":"small"}],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"size","key":"","kind":"branch","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"items":"in.items"},"arms":[],"body":"","branch":"","call":"x/import/bulk_import","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"bulk","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":["size.large"]},{"after":[],"args":{"items":"in.items"},"arms":[],"body":"","branch":"","call":"x/import/import","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"one","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":["size.small"]},{"after":[],"args":{},"arms":[{"expr":"bulk","name":"large"},{"expr":"one","name":"small"}],"body":"","branch":"size","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"done","key":"","kind":"join","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 2
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+
+output count = done
+"##),
+        ("exec_1e1c44af", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[],"name":"","outputs":[{"description":"","expr":"settle.tries","name":"tries"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"'j1'"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"start","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"job":"start"},"arms":[],"body":"poll_job","branch":"","call":"","concurrency":0,"delay_ms":5,"description":"","expect":"","expr":"","guard":"","id":"settle","key":"","kind":"loop","label":"","max_items":5,"node":"","timeout_ms":0,"type":"","until":"item.job.status == 'succeeded'","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+start = hero_proc.jobs.job_get(sid='j1')
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 5
+    delay 5ms
+
+output tries = settle.tries
+"##),
+        ("exec_656859f6", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"job_sid","required":true,"type":"string"}],"name":"","outputs":[{"description":"","expr":"stop.status","name":"status"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.job_sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"sid":"job.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+
+output status = stop.status
+"##),
+        ("exec_90bf7f29", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"sid","required":true,"type":"string"}],"name":"","outputs":[{"description":"","expr":"again.job.status","name":"status"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"job":"job"},"arms":[],"body":"restart_one","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"again","key":"","kind":"flow","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+input sid: string
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+again = restart_one(job=job)
+
+output status = again.job.status
+"##),
+        ("exec_a09fee3f", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[],"name":"","outputs":[{"description":"","expr":"notify","name":"note"}],"sealed":false,"steps":[{"after":[],"args":{"name":"'nginx'"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_find","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"lookup","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"lookup.pid","guard":"","id":"pid","key":"","kind":"validate","label":"","max_items":0,"node":"","timeout_ms":0,"type":"ProcessId","until":"","when":[]},{"after":[],"args":{"pid":"pid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"'not stopped: ' + err.pid.message","guard":"","id":"notify","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+lookup = hero_proc.jobs.process_find(name='nginx')
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'not stopped: ' + err.pid.message
+
+output note = notify
+"##),
+        ("exec_ba2136c9", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[],"name":"","outputs":[{"description":"","expr":"{'lines': size(logs), 'cpu': stats.cpu_percent}","name":"report"}],"sealed":false,"steps":[{"after":[],"args":{"filter":"{'service': 'x'}"},"arms":[],"body":"","branch":"","call":"hero_proc/logs/log_tail","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"logs","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"hero_proc/system/system_stats","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stats","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow
+
+logs = hero_proc.logs.log_tail(filter={service='x'})
+
+stats = hero_proc.system.system_stats()
+
+output report = {lines=size(logs), cpu=stats.cpu_percent}
+"##),
+        ("helpers_functions", r##"{"description":"","dsl_version":0,"folder":"","functions":[{"body":"jobs.filter(j, j.status == 'failed').size()","description":"How many jobs failed.","name":"failed_count","params":[{"name":"jobs","type":"[hero_proc/jobs/Job]"}],"result":"int"},{"body":"failed_count(jobs) * 2","description":"","name":"twice","params":[{"name":"jobs","type":"[hero_proc/jobs/Job]"}],"result":"int"}],"inputs":[{"default":"","description":"","name":"jobs","required":true,"type":"[hero_proc/jobs/Job]"}],"name":"helpers_functions","outputs":[{"description":"","expr":"n","name":"n"}],"sealed":false,"steps":[{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"twice(in.jobs) + math.sum([1, 2])","guard":"","id":"n","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":"Flow helpers"}"##, r##"flow helpers_functions "Flow helpers"
+
+input jobs: [hero_proc/jobs/Job]
+
+# How many jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn twice(jobs: [hero_proc/jobs/Job]) -> int = failed_count(jobs) * 2
+
+n = twice(jobs) + math.sum([1, 2])
+
+output n
+"##),
+        ("live_flows_06e5c1a0", r##"{"description":"Write a key in hero_db, read it back, prove the value, delete it.","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"key","required":true,"type":"string"},{"default":"","description":"","name":"value","required":true,"type":"string"}],"name":"live_db_round_trip","outputs":[{"description":"","expr":"got.value","name":"value"},{"description":"","expr":"gone","name":"deleted"}],"sealed":false,"steps":[{"after":[],"args":{"req":"{'key': in.key, 'value': in.value, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_set","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"put","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":["put"],"args":{"req":"{'key': in.key, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_get","concurrency":0,"delay_ms":0,"description":"","expect":"got.value == in.value","expr":"","guard":"","id":"got","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":["got"],"args":{"req":"{'key': in.key, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_del","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"gone","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"# Write a key in hero_db, read it back, prove the value, delete it.
+flow live_db_round_trip
+
+input key: string
+input value: string
+
+put = hero_db.kvs.redis_set(req={key=key, value=value, db=0})
+
+got = hero_db.kvs.redis_get(req={key=key, db=0})
+    expect got.value == value
+    after put
+
+gone = hero_db.kvs.redis_del(req={key=key, db=0})
+    after got
+
+output value = got.value
+output deleted = gone
+"##),
+        ("live_flows_0b751d50", r##"{"description":"Start a hero_proc job, poll it until it finished, read its output, clean up.","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"name","required":true,"type":"string"}],"name":"live_job_poll","outputs":[{"description":"","expr":"job.status","name":"status"},{"description":"","expr":"said","name":"said"}],"sealed":false,"steps":[{"after":[],"args":{"req":"{}"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_create","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"created","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"sid":"created"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"job.status == 'succeeded' || job.status == 'failed'","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","retry":{"backoff":false,"delay_ms":250,"max_attempts":40,"max_delay_ms":0},"timeout_ms":0,"type":"","until":"","when":[]},{"after":["job"],"args":{"req":"{'sid': created, 'lines': 50}"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_logs","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"logs","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"logs.exists(l, l.line.contains('hello from hero_reflex'))","guard":"","id":"said","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":["logs"],"args":{"sid":"created"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_delete","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"said && job.status == 'succeeded'","id":"cleanup","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"# Start a hero_proc job, poll it until it finished, read its output, clean up.
+flow live_job_poll
+
+input name: string
+
+created = hero_proc.jobs.job_create(req={})
+
+job = hero_proc.jobs.job_get(sid=created)
+    expect job.status == 'succeeded' or job.status == 'failed'
+    retry 40 every 250ms
+
+logs = hero_proc.jobs.job_logs(req={sid=created, lines=50})
+    after job
+
+said = logs.exists(l, l.line.contains('hello from hero_reflex'))
+
+cleanup = hero_proc.jobs.job_delete(sid=created)
+    guard said and job.status == 'succeeded'
+    after logs
+
+output status = job.status
+output said
+"##),
+        ("live_flows_5f923c66", r##"{"description":"A hero_proc job id travels through hero_db and back into hero_proc.","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"name","required":true,"type":"string"},{"default":"","description":"","name":"key","required":true,"type":"string"}],"name":"live_cross_service","outputs":[{"description":"","expr":"has(job.sid) && job.sid == fetched.value","name":"same_job"}],"sealed":false,"steps":[{"after":[],"args":{"req":"{}"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_create","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"created","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"req":"{'key': in.key, 'value': created, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_set","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stored","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":["stored"],"args":{"req":"{'key': in.key, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"fetched","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"sid":"fetched.value"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"job.status == 'succeeded'","expr":"","guard":"","id":"job","key":"","kind":"call","label":"","max_items":0,"node":"","retry":{"backoff":false,"delay_ms":250,"max_attempts":40,"max_delay_ms":0},"timeout_ms":0,"type":"","until":"","when":[]},{"after":["job"],"args":{"req":"{'key': in.key, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_del","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"unstore","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":["job"],"args":{"sid":"created"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_delete","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"unjob","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"# A hero_proc job id travels through hero_db and back into hero_proc.
+flow live_cross_service
+
+input name: string
+input key: string
+
+created = hero_proc.jobs.job_create(req={})
+
+stored = hero_db.kvs.redis_set(req={key=key, value=created, db=0})
+
+fetched = hero_db.kvs.redis_get(req={key=key, db=0})
+    after stored
+
+job = hero_proc.jobs.job_get(sid=fetched.value)
+    expect job.status == 'succeeded'
+    retry 40 every 250ms
+
+unstore = hero_db.kvs.redis_del(req={key=key, db=0})
+    after job
+
+unjob = hero_proc.jobs.job_delete(sid=created)
+    after job
+
+output same_job = has(job.sid) and job.sid == fetched.value
+"##),
+        ("live_flows_b0bb1201", r##"{"description":"A failing call whose failure another step handles: the run still succeeds.","dsl_version":0,"folder":"","functions":[],"inputs":[],"name":"live_error_handled","outputs":[{"description":"","expr":"explain","name":"why"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"'hero_reflex_live_no_such_job'"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_get","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"missing","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"'job_get failed: ' + err.missing.message","guard":"","id":"explain","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"# A failing call whose failure another step handles: the run still succeeds.
+flow live_error_handled
+
+missing = hero_proc.jobs.job_get(sid='hero_reflex_live_no_such_job')
+
+explain = 'job_get failed: ' + err.missing.message
+
+output why = explain
+"##),
+        ("live_flows_cb6b1d91", r##"{"description":"Ask hero_router what hero_db serves; only use the kvs API if it is there.","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"key","required":true,"type":"string"}],"name":"live_router_surfaces","outputs":[{"description":"","expr":"size(surf.domains)","name":"domains"},{"description":"","expr":"exists","name":"exists"}],"sealed":false,"steps":[{"after":[],"args":{"name":"'hero_db'"},"arms":[],"body":"","branch":"","call":"hero_router/router/surfaces","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"surf","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"req":"{'key': in.key, 'db': 0}"},"arms":[],"body":"","branch":"","call":"hero_db/kvs/redis_exists","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"surf.api && surf.domains.exists(d, d == 'kvs')","id":"exists","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"hero_router/router/status","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"surf.admin0","id":"admin_only","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"# Ask hero_router what hero_db serves; only use the kvs API if it is there.
+flow live_router_surfaces
+
+input key: string
+
+surf = hero_router.router.surfaces(name='hero_db')
+
+exists = hero_db.kvs.redis_exists(req={key=key, db=0})
+    guard surf.api and surf.domains.exists(d, d == 'kvs')
+
+admin_only = hero_router.router.status()
+    guard surf.admin0
+
+output domains = size(surf.domains)
+output exists
+"##),
+        ("loop_af7abacc", r##"{"description":"","dsl_version":0,"folder":"","functions":[],"inputs":[{"default":"","description":"","name":"name","required":true,"type":"string"}],"name":"x","outputs":[],"sealed":false,"steps":[{"after":[],"args":{"name":"in.name"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_find","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"find_process","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"pid":"find_process.pid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/process_stop","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"stop_process","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":""}"##, r##"flow x
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##),
+        ("restart_failed_jobs", r##"{"description":"Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.","dsl_version":0,"folder":"ops/processes","functions":[],"inputs":[{"default":"","description":"Service whose jobs are restarted, e.g. hero_proc","name":"service","required":true,"type":"string"}],"name":"restart_failed_jobs","outputs":[{"description":"Per-job restart outcome, in list order","expr":"restart","name":"results"}],"sealed":false,"steps":[{"after":[],"args":{"filter":"{'service': in.service}"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_list","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"list","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{},"arms":[],"body":"","branch":"","call":"","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"list.filter(j, j.status == 'failed')","guard":"","id":"failed","key":"","kind":"transform","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]},{"after":[],"args":{"job":"item"},"arms":[],"body":"restart_one","branch":"","call":"","concurrency":4,"delay_ms":0,"description":"","expect":"","expr":"failed","guard":"","id":"restart","key":"","kind":"foreach","label":"","max_items":50,"mode":"collect","node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":"Restart the failed jobs of a service"}"##, r##"# Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted, e.g. hero_proc
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart  # Per-job restart outcome, in list order
+"##),
+        ("restart_one", r##"{"description":"Body of restart_failed_jobs: retries a single job.","dsl_version":0,"folder":"ops/processes","functions":[],"inputs":[{"default":"","description":"","name":"job","required":true,"type":"hero_proc/jobs/Job"}],"name":"restart_one","outputs":[{"description":"","expr":"retry","name":"job"}],"sealed":false,"steps":[{"after":[],"args":{"sid":"in.job.sid"},"arms":[],"body":"","branch":"","call":"hero_proc/jobs/job_retry","concurrency":0,"delay_ms":0,"description":"","expect":"","expr":"","guard":"","id":"retry","key":"","kind":"call","label":"","max_items":0,"node":"","timeout_ms":0,"type":"","until":"","when":[]}],"tags":[],"title":"Retry one failed job"}"##, r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##),
+    ]
+}

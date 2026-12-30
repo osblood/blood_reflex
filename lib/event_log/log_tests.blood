@@ -1,0 +1,412 @@
+/// Tests of the log as a whole: lines go in, and are found again in memory and in the files.
+namespace event_log
+
+priv const FILES_AT: str = "/var/test_log"
+
+priv fn files() -> Files { Files { control: "$FILES_AT/control.sqlite", days: "$FILES_AT/days", fallback: "$FILES_AT/logs" } }
+
+/// Keeps what is published, as one text for each event.
+priv service Told { fn all() -> Vec<str> }
+priv layer Told.Kept: Told, rpcbin.Live {
+    let kept: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    fn publish(topic: str, name: str, json: str) { kept.with { mut a => a.push("$topic|$name|$json") } }
+    fn finish(topic: str, name: str, json: str) { kept.with { mut a => a.push("$topic|$name|$json|end") } }
+    fn all() -> Vec<str> { kept.with { mut a => a.clone() } }
+}
+
+/// Noon of 2026-12-30, UTC. The clock that never jumps goes a second further each time it is read.
+priv const NOON: i64 = 1798632000
+priv layer Noon: std.sys.Clock {
+    let ticks: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn now() -> u64 { ticks.with { mut n => n += 1000000000; n } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: NOON * 1000000000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { () }
+}
+
+priv const ADMIN: Reader = Reader { ctx: 0, admin: true }
+
+priv fn line(src: str, level: LogLevel, message: str) -> LogEntryIn { LogEntryIn { src: src.clone(), level, message: message.clone() } }
+
+test "a line that went in is found" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let r = Log.insert([Sent { ctx: 0, entry: line("hero_db.kvs", .Info, "hello") }], "me", "")
+            assert r.first_seq == 1 && r.accepted == 1 && r.refused == 0
+            let page = Log.find(LogQuery {}, ADMIN)?
+            assert page.entries.len() == 1
+            assert page.entries[0].message == "hello"
+            assert page.entries[0].at.secs == NOON
+        }
+    }
+}
+
+priv fn sent(entry: LogEntryIn) -> Sent { Sent { ctx: 0, entry: entry.clone() } }
+priv fn at_day(days_ago: i64, message: str) -> Sent { let e = line("svc.a", .Info, message); e.at = .Some(rpcbin.Time { secs: NOON - days_ago * DAY_SECS }); sent(e) }
+priv fn words(p: LogPage) -> str { let all = [e.message.clone() for e in p.entries]; std.text.join(all, " ") }
+priv fn found(q: LogQuery) -> str needs { Log } fails { rpcbin.Fault } { words(Log.find(q, ADMIN)?) }
+
+test "what is wrong with a line is counted and told" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let no_dict = line("svc", .Info, "x")
+            no_dict.dict_name = .Some("cpu")
+            let r = Log.insert([sent(line("Bad-Src", .Info, "x")), sent(no_dict), sent(line("svc", .Info, "good")), sent(line("Bad-Src", .Info, "x"))], "", "")
+            assert r.first_seq == 1 && r.accepted == 1 && r.refused == 3
+            Log.reject("json")
+            let s = Log.stats()
+            assert s.received == 1 && s.dropped_invalid == 4
+            assert [("${x.what} ${x.count}") for x in s.rejects] == ["dict:svc 1", "src:Bad-Src 2", "json 1"]
+            for i in 0u64..40 { Log.reject("kind:$i") }
+            let last = Log.stats().rejects
+            assert last.len() == 32 && last[0].what == "kind:8" && last[31].what == "kind:39"
+            assert Log.insert([], "", "").first_seq == 0
+        }
+    }
+}
+
+test "how a line is kept" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let e = line("svc", .Warning, "é".repeat(MAX_MESSAGE_BYTES))
+            e.tags = .Some(["flow:r1:s1"])
+            let _ = Log.insert([Sent { ctx: 7, entry: e }], "uid:1/x", "node1")
+            let near = Log.get(1)? ?? fail store.refused("not in memory")
+            let page = Log.find(LogQuery {}, ADMIN)?
+            assert std.json.encode(page.entries[0]) == std.json.encode(near)
+            assert near.tags == ["flow:r1:s1", "flow:r1", "truncated:32768"]
+            assert near.message.len() == MAX_MESSAGE_BYTES
+            assert near.ctx == 7 && near.actor == "uid:1/x" && near.node == "node1"
+            assert Log.get(2)? is .None
+        }
+    }
+}
+
+test "each way to ask for lines" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let a = line("hero_db.kvs", .Info, "a one")
+            a.tags = .Some(["run:1", "x"])
+            let b = line("hero_db.graph", .Error, "b")
+            b.tags = .Some(["run:1"])
+            let c = line("hero_dbx", .Critical, "c one")
+            let d = line("hero_db.kvs", .Warning, "d")
+            d.dict_name = .Some("cpu")
+            let values: Map<str, str> = Map.new()
+            values.insert("load", "5")
+            d.dict = .Some(values)
+            let _ = Log.insert([Sent { ctx: 0, entry: a }, Sent { ctx: 3, entry: b }, Sent { ctx: 0, entry: c }, Sent { ctx: 3, entry: d }], "", "")
+            assert found(LogQuery {})? == "d c one b a one"
+            assert found(LogQuery { src: .Some("hero_db") })? == "d b a one"
+            assert found(LogQuery { src: .Some("hero_db.kvs"), level_min: .Some(.Warning) })? == "d"
+            assert found(LogQuery { level_min: .Some(.Warning) })? == "d c one b"
+            assert found(LogQuery { level_min: .Some(.Critical) })? == "c one b"
+            assert found(LogQuery { level_min: .Some(.Error) })? == "b"
+            assert found(LogQuery { level_min: .Some(.Notice) })? == "d c one b"
+            assert found(LogQuery { tags: .Some(["run:1"]) })? == "b a one"
+            assert found(LogQuery { tags: .Some(["run:1", "x"]) })? == "a one"
+            assert found(LogQuery { contains: .Some("one") })? == "c one a one"
+            assert found(LogQuery { dict_name: .Some("cpu") })? == "d"
+            assert found(LogQuery { dict_name: .Some("cp") })? == ""
+            assert found(LogQuery { ctx: .Some(3) })? == "d b"
+            assert found(LogQuery { r#from: .Some(rpcbin.Time { secs: NOON + 1 }) })? == ""
+            assert found(LogQuery { to: .Some(rpcbin.Time { secs: NOON }) })? == "d c one b a one"
+            assert words(Log.find(LogQuery {}, Reader { ctx: 3, admin: false })?) == "d b"
+            assert words(Log.find(LogQuery {}, Reader { ctx: 0, admin: false })?) == "c one a one"
+            assert Log.count(LogQuery { src: .Some("hero_db") }, ADMIN)? == 3
+            assert Log.count(LogQuery { before_seq: .Some(2) }, ADMIN)? == 4
+            for q in [LogQuery { ctx: .Some(4) }] {
+                let f = try { let _ = Log.find(q, Reader { ctx: 3, admin: false })?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+                assert f == "-32603 permission denied: cannot query another tenant ctx"
+            }
+        }
+    }
+}
+
+test "pages go back, and forward from a number" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let _ = Log.insert([at_day(2, "1"), at_day(1, "2"), at_day(1, "3"), at_day(0, "4"), at_day(0, "5")], "", "")
+            let p = Log.find(LogQuery { limit: .Some(2) }, ADMIN)?
+            assert words(p) == "5 4" && p.next_before == 4 && p.days_read == 1 && p.scanned == 2 && !p.partial
+            let p = Log.find(LogQuery { limit: .Some(2), before_seq: .Some(4) }, ADMIN)?
+            assert words(p) == "3 2" && p.next_before == 2 && p.days_read == 1
+            let p = Log.find(LogQuery { limit: .Some(2), before_seq: .Some(2) }, ADMIN)?
+            assert words(p) == "1" && p.next_before == 0
+            let p = Log.find(LogQuery { after_seq: .Some(1), limit: .Some(3) }, ADMIN)?
+            assert words(p) == "2 3 4" && p.next_before == 4 && p.days_read == 2
+            assert found(LogQuery { after_seq: .Some(1), before_seq: .Some(5) })? == "4 3 2"
+            let p = Log.find(LogQuery { r#from: .Some(rpcbin.Time { secs: NOON - DAY_SECS }), to: .Some(rpcbin.Time { secs: NOON - DAY_SECS }) }, ADMIN)?
+            assert words(p) == "3 2" && p.days_read == 1
+            assert found(LogQuery { limit: .Some(0) })? == "5"
+        }
+    }
+}
+
+test "more lines than are read at once" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let many = [sent(line("svc.a", .Warning, if i % 100 == 0 { "hit" } else { "miss" })) for i in 0u64..1201]
+            assert Log.insert(many, "", "").accepted == 1201
+            for q in [LogQuery {}, LogQuery { src: .Some("svc") }, LogQuery { level_min: .Some(.Warning) }] {
+                let q = q.clone()
+                q.contains = .Some("hit")
+                let p = Log.find(q, ADMIN)?
+                assert p.entries.len() == 13 && p.scanned == 1201 && p.entries[0].seq == 1201 && p.entries[12].seq == 1
+                q.after_seq = .Some(1)
+                assert Log.find(q, ADMIN)?.entries.len() == 12
+            }
+            assert Log.count(LogQuery { contains: .Some("miss") }, ADMIN)? == 1188
+        }
+    }
+}
+
+test "what was written is there after a new start" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let e = line("svc", .Error, "x")
+            e.dict_name = .Some("cpu")
+            let values: Map<str, str> = Map.new()
+            values.insert("load", "5")
+            e.dict = .Some(values)
+            let _ = Log.insert([sent(line("svc", .Info, "y")), sent(e)], "", "")
+            assert Log.stats().queue_bytes > 0 && Log.stats().written == 0
+            Log.tick()
+            assert Log.stats().queue_bytes == 0 && Log.stats().written == 2
+        }
+        let start = open(files())?
+        assert start.last == 2
+        provide { Log.On(files(), start, 8) } {
+            let s = Log.sources("")
+            assert s.len() == 1 && s[0].rows == 2 && s[0].max_level == .Error && s[0].last_at.secs == NOON
+            assert Log.dict_names(DictNamesArgs {})[0].versions == 1
+            assert Log.dict_latest(DictLatestArgs {}, ADMIN)?[0].values.get("load")? == "5"
+            assert Log.insert([sent(line("svc", .Info, "z"))], "", "").first_seq == 3
+            assert found(LogQuery {})? == "z x y"
+            assert Log.sources("svc")[0].rows == 3
+            assert Log.get(1)? is .Some(_)
+        }
+    }
+}
+
+test "the values of a dict, the newest and the older ones" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            for i in 0u64..3 {
+                let x = at_day(2 - i.to_i64(), "m")
+                x.ctx = 2
+                x.entry.dict_name = .Some("disk.a")
+                let values: Map<str, str> = Map.new()
+                values.insert("n", "$i")
+                x.entry.dict = .Some(values)
+                let _ = Log.insert([x], "", "")
+            }
+            let all = Log.dict_history(DictHistoryArgs { name: "disk.a" })?
+            assert [d.seq for d in all.dicts] == [3, 2, 1] && all.next_before == 0
+            let p = Log.dict_history(DictHistoryArgs { name: "disk.a", before_seq: .Some(3), limit: .Some(1) })?
+            assert [d.seq for d in p.dicts] == [2] && p.next_before == 2
+            assert Log.dict_history(DictHistoryArgs { name: "disk" })?.dicts.len() == 0
+            assert Log.dict_names(DictNamesArgs { prefix: .Some("disk") }).len() == 1
+            assert Log.dict_names(DictNamesArgs { prefix: .Some("dis") }).len() == 0
+            let mine = Reader { ctx: 2, admin: false }
+            assert Log.dict_latest(DictLatestArgs { names: .Some(["x", "disk.a"]) }, mine)?[0].values.get("n")? == "2"
+            assert Log.dict_latest(DictLatestArgs { prefix: .Some("disk") }, mine)?.len() == 1
+            // An admin is asked for tenant 0, unless it names another.
+            assert Log.dict_latest(DictLatestArgs {}, ADMIN)?.len() == 0
+            assert Log.dict_latest(DictLatestArgs { ctx: .Some(2) }, ADMIN)?.len() == 1
+            let f = try { let _ = Log.dict_latest(DictLatestArgs { ctx: .Some(3) }, mine)?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+            assert f == "-32602 permission denied: cannot read another tenant ctx"
+        }
+    }
+}
+
+test "days are listed and dropped" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let _ = Log.insert([at_day(1, "1"), at_day(0, "2"), at_day(1, "3")], "", "")
+            let days = Log.days()?
+            assert days.len() == 2 && days[0].date == "2026-12-30" && days[1].date == "2026-12-29"
+            assert days[1].seq_min == 1 && days[1].seq_max == 3 && days[1].rows == 2 && days[1].shards == 1 && days[1].bytes > 0 && !days[1].sealed
+            assert std.sys.Fs.exists("$FILES_AT/days/2026-12-29.s0.sqlite")?
+            std.sys.Fs.make_dir_all("$FILES_AT/logs/hero_db/kvs")?
+            std.sys.Fs.write("$FILES_AT/logs/hero_db/kvs/12-29.log.1", std.bytes.of_str("abc"))?
+            std.sys.Fs.write("$FILES_AT/logs/hero_db/kvs/12-28.log", std.bytes.of_str("abc"))?
+            let r = Log.drop_day("2026-12-29")?
+            assert r.rows == 2 && r.bytes >= days[1].bytes && r.files >= 2
+            assert !std.sys.Fs.exists("$FILES_AT/logs/hero_db/kvs/12-29.log.1")?
+            assert std.sys.Fs.exists("$FILES_AT/logs/hero_db/kvs/12-28.log")?
+            assert found(LogQuery {})? == "2"
+            assert Log.days()?.len() == 1
+            let texts: Vec<str> = []
+            for d in ["2026-12-30", "yesterday"] {
+                texts.push(try { let _ = Log.drop_day(d)?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            }
+            assert texts == ["-32602 refusing to drop today's active UTC day partition", "-32602 invalid UTC date 'yesterday' (expected YYYY-MM-DD)"]
+            assert Log.drop_day("2020-01-01")?.files == 0
+        }
+    }
+}
+
+test "old days are cleaned, and today only when it is asked" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let _ = Log.insert([at_day(9, "9"), at_day(8, "8"), at_day(7, "7"), at_day(1, "1"), at_day(0, "0")], "", "")
+            let r = Log.cleanup(LogCleanupArgs {})?
+            assert r.before_date == "2026-12-23" && r.sqlite_days_dropped == 2 && r.sqlite_rows == 2 && r.sqlite_bytes > 0
+            assert found(LogQuery {})? == "0 1 7"
+            let r = Log.cleanup(LogCleanupArgs { keep_days: .Some(0) })?
+            assert r.before_date == "2026-12-29" && found(LogQuery {})? == "0 1"
+            let r = Log.cleanup(LogCleanupArgs { before_date: .Some("2099-01-01") })?
+            assert r.before_date == "2026-12-30" && found(LogQuery {})? == "0"
+            let f = try { let _ = Log.cleanup(LogCleanupArgs { before_date: .Some("soon") })?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+            assert f == "-32602 invalid before_date 'soon' (expected YYYY-MM-DD)"
+            sweep(.None)?
+            assert found(LogQuery {})? == "0"
+            let r = Log.cleanup(LogCleanupArgs { include_today: .Some(true) })?
+            assert r.before_date == "2026-12-30" && r.sqlite_days_dropped == 1 && found(LogQuery {})? == ""
+            assert Log.insert([at_day(0, "again")], "", "").first_seq == 6
+            assert found(LogQuery {})? == "again"
+        }
+    }
+}
+
+/// A text file of four bytes that was written so many days ago.
+priv fn put_text(path: str, days_ago: i64) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    let whole = "$FILES_AT/logs/$path"
+    std.sys.Fs.make_dir_all(whole[0..whole.rfind("/")?].clone())?
+    std.sys.Fs.write(whole, std.bytes.of_str("abcd"))?
+    let t = std.sys.FileTime.At(std.time.Timestamp { ns: (NOON - days_ago * DAY_SECS) * 1000000000 })
+    std.sys.Fs.set_times(whole, t, t)?
+}
+
+test "text files that are too old go, with their empty folder" {
+    provide { std.sys.MemFs, Noon } {
+        let dir = "$FILES_AT/logs"
+        put_text("a/12-20.log", 10)?
+        put_text("a/12-20.log.2", 10)?
+        put_text("b/c/12-22.log", 8)?
+        put_text("b/c/12-23.log", 7)?
+        // Of last year, though its name comes later in the year than today.
+        put_text("d/12-31.log", 364)?
+        // Of tomorrow for a clock that is a little behind: it stays.
+        put_text("e/12-31.log", 0)?
+        put_text("a.txt/note.txt", 100)?
+        put_text("a/b/c/d/12-20.log", 10)?
+        make_files(files())?
+        let r = cleanup(files(), LogCleanupArgs {}, NOON)?
+        assert r.fallback_files == 4 && r.fallback_bytes == 16
+        for gone in ["d/12-31.log", "d", "b/c/12-22.log"] { assert !std.sys.Fs.exists("$dir/$gone")? }
+        for there in ["b/c/12-23.log", "e/12-31.log", "a.txt/note.txt", "a/b/c/d/12-20.log"] { assert std.sys.Fs.exists("$dir/$there")? }
+    }
+}
+
+priv fn one(seq: u64) -> LogEntry { LogEntry { seq, at: rpcbin.Time { secs: 0 }, level: .Info } }
+
+test "the oldest lines leave the memory first" {
+    let r = Ring.new(0)
+    for i in 1u64..5 { r.add([one(i)], 30000) }
+    assert r.used() == 60000 && r.oldest() == 3
+    assert [e.seq for e in r.since(3).entries] == [4]
+    assert r.since(0).first == 3
+    assert r.get(2) is .None && r.get(3) is .Some(_) && r.get(5) is .None
+    r.add([one(5)], 900000)
+    assert r.oldest() == 5
+}
+
+test "when too much waits, the least important lines are dropped" {
+    let s = State.new(Known.none(), 0, 4)
+    s.counters.stats.queue_bytes = s.most_waiting
+    let (r, _) = s.take([sent(line("a", l, "")) for l in [LogLevel.Debug, .Info, .Notice, .Warning, .Error]], "", "", 100)
+    assert r.accepted == 2 && r.refused == 0 && r.first_seq == 1
+    assert s.counters.stats.dropped_debug == 1 && s.counters.stats.dropped_info == 2
+    assert s.told(105).records_per_s == 0
+    let (_, _) = s.take([sent(line("a", .Error, "")) for _ in 0..28], "", "", 101)
+    assert s.told(105).records_per_s == 3
+    assert s.told(110).records_per_s == 2
+    assert s.told(111).records_per_s == 0
+}
+
+test "followers hear their lines and events" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            let _ = Log.insert([sent(line("a.b", .Info, "old"))], "", "")
+            let all = Log.follow_lines(Wanted {})
+            assert Log.follow_lines(Wanted {}) == all
+            let bad = Log.follow_lines(Wanted { src: "a", level_min: .Some(.Warning) })
+            assert bad != all
+            let _ = Log.insert([sent(line("a.b", .Info, "x")), sent(line("a", .Error, "y")), sent(line("ab", .Error, "z"))], "", "")
+            let told = Told.all()
+            assert told.len() == 2
+            assert told[0].starts_with("$all|log.batch|[{\"seq\":2,\"at\":$NOON,\"src\":\"a.b\",\"level\":\"info\",") && told[0].contains("\"seq\":4")
+            assert told[1].starts_with("$bad|log.batch|[{\"seq\":3,") && !told[1].contains("\"seq\":4")
+            // This clock goes a second at a time, so the older lines are due at the next tick.
+            let back = Log.follow_lines(Wanted { after: 2 })
+            Log.tick()
+            assert Told.all().len() == 3 && Told.all()[2].starts_with("$back|log.batch|[{\"seq\":3,")
+            let _ = Log.insert([sent(line("a", .Info, "w"))], "", "")
+            assert Told.all().len() == 5
+            let one = Log.follow_events("a")
+            let two = Log.follow_events("")
+            Log.tell(.Some("b"), "event.raised", "{}")
+            Log.tell(.None, "event.watchdog", "{}")
+            assert Told.all()[5..].to_vec() == ["$two|event.raised|{}", "$one|event.watchdog|{}", "$two|event.watchdog|{}"]
+        }
+    }
+}
+
+test "a follower who comes too late is told how much it missed" {
+    let f = Followers.none()
+    let r = Ring.new(0)
+    for i in 1u64..5 { r.add([LogEntry { seq: i, at: rpcbin.Time { secs: 0 }, level: .Info }], 30000) }
+    let topic = f.add_log(Wanted { after: 1 }, 1000)
+    assert f.replays(r, 1000).len() == 0
+    let news = f.replays(r, 1000000000)
+    assert news.len() == 2 && news[0].topic == topic && news[0].name == "log.lagged" && news[0].json == "{\"missed_up_to\":2}"
+    assert f.replays(r, 2000000000).len() == 0
+}
+
+priv fn seqs(q: OccurrenceQuery) -> Vec<u64> needs { Log } fails { rpcbin.Fault } { [o.seq for o in Log.occurrences(q)?.occurrences] }
+
+test "occurrences are kept by day and found by event" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            for i in 0u64..4 {
+                Log.occurred(Occurrence { seq: Log.next_seq(), at: rpcbin.Time { secs: NOON - (3 - i.to_i64()) * DAY_SECS }, event_sid: if i % 2 == 0 { "aaaa" } else { "bbbb" }, kind: if i == 0 { .Error } else { .Perf }, severity: .P2High, src: "svc.$i" })?
+            }
+            assert seqs(OccurrenceQuery {})? == [4, 3, 2, 1]
+            assert seqs(OccurrenceQuery { event_sid: .Some("aaaa") })? == [3, 1]
+            assert seqs(OccurrenceQuery { kinds: .Some([.Error]) })? == [1]
+            assert seqs(OccurrenceQuery { src: .Some("svc.1") })? == [2]
+            assert seqs(OccurrenceQuery { before_seq: .Some(3) })? == [2, 1]
+            assert seqs(OccurrenceQuery { r#from: .Some(rpcbin.Time { secs: NOON - DAY_SECS }) })? == [4, 3]
+            assert Log.occurrences(OccurrenceQuery { limit: .Some(3) })?.next_before == 2
+            let d = Log.days()?
+            assert d.len() == 4 && d[0].rows == 0 && d[0].seq_min == 4 && d[0].seq_max == 4
+        }
+    }
+}
+
+test "the state of a trigger and the beat of a watchdog" {
+    provide { std.sys.MemFs, Noon, std.sys.Stdio.Capture, Told.Kept } {
+        let start = open(files())?
+        provide { Log.On(files(), start, 8) } {
+            assert Log.beat("abcd")? is .None && Log.trigger_state("abcd")? is .None
+            Log.set_beat(WatchdogBeat { watchdog_sid: "abcd", last_seen_at: rpcbin.Time { secs: 5 }, actor: "me" })?
+            Log.set_trigger_state(TriggerState { trigger_sid: "abcd", window_start: rpcbin.Time { secs: 1 }, window_count: 3, last_fired_at: rpcbin.Time { secs: 0 } })?
+            assert if Log.beat("abcd")? is .Some(b) { b.actor == "me" && b.last_seen_at.secs == 5 } else { false }
+            assert if Log.trigger_state("abcd")? is .Some(t) { t.window_count == 3 } else { false }
+        }
+    }
+}

@@ -1,0 +1,180 @@
+/// Calls: the helpers of a flow, functions and methods, and what each of them costs.
+namespace cel
+
+priv fn is_helper(e: Evaluator, func: str) -> Option<u64> {
+    for i in 0..e.functions.len() { if e.functions[i].name == func { return .Some(i) } }
+    .None
+}
+
+/// The body of a helper sees its parameters and nothing else.
+priv fn call_helper(mut e: Evaluator, g: std.json.Value, off: u64, at: u64, args: Vec<Node>) -> Out fails { CelError } {
+    if e.depth > 32 { fail rt(off, "helper calls nest too deep") }
+    let name = e.functions[at].name.clone()
+    let scope: Vec<Binding> = []
+    for i in 0..args.len() {
+        let v = value(mut e, g, args[i])?
+        if i < e.functions[at].params.len() { scope.push(Binding { name: e.functions[at].params[i].clone(), made: v, place: .None }) }
+    }
+    let body = if e.parsed.remove(name) is .Some(n) { n } else {
+        parse(e.functions[at].body, 64) catch { CelError { message, .. } => fail rt(off, "in $name(): $message") }
+    }
+    let outer_scope = std.mem.replace(mut e.scope, scope)
+    let inner_hints = e.functions[at].hints.clone()
+    let outer_hints = std.mem.replace(mut e.hints, inner_hints)
+    e.depth += 1
+    let r = eval(mut e, std.json.object().finish(), body) catch {
+        CelError { code, message, .. } => fail CelError.new(code, off, "in $name(): $message"),
+    }
+    e.depth -= 1
+    e.scope = outer_scope
+    e.hints = outer_hints
+    e.parsed.insert(name, body)
+    r
+}
+
+priv fn eval_call(mut e: Evaluator, g: std.json.Value, off: u64, target: Option<Box<Node>>, func: str, args: Vec<Node>) -> Out fails { CelError } {
+    if target is .None { if is_helper(e, func) is .Some(i) { return call_helper(mut e, g, off, i, args)? } }
+    let hint = e.hints.lookup(off)
+    if func.contains(".") {
+        let a: Vec<std.json.Value> = []
+        let work: u64 = 0
+        for x in args { a.push(value(mut e, g, x)?) }
+        for v in a { work += weight(v) }
+        tick(mut e, off, work)?
+        let r = run_namespaced(func, a, hint) catch { w => fail at_node(off, w) }
+        tick(mut e, off, weight(r))?
+        return val(r)
+    }
+    if target is .Some(t) {
+        if func == "hasValue" { return val(v_bool(eval(mut e, g, t.view())? is .Val { .. })) }
+        if func == "orValue" {
+            let r = eval(mut e, g, t.view())?
+            if r is .Val { .. } { return r }
+            if args.len() == 0 { fail rt(off, "orValue() needs a default") }
+            return eval(mut e, g, args[0])?
+        }
+        return call_method(mut e, g, off, t.view(), func, args, 0, hint)?
+    }
+    if args.len() == 0 { fail rt(off, "missing argument") }
+    call_method(mut e, g, off, args[0], func, args, 1, hint)?
+}
+
+/// `size(x)` and `x.size()` are the same: `recv` is what stands in front, and the arguments begin at `from`.
+priv fn call_method(mut e: Evaluator, g: std.json.Value, off: u64, recv: Node, func: str, args: Vec<Node>, from: u64, hint: Option<Hint>) -> Out fails { CelError } {
+    let count = args.len() - from
+    if func == "size" && count == 0 && hint is .None {
+        let size: Option<i64> = .None
+        let work: u64 = 0
+        if peek(e, g, recv) is .Some(v) { size = size_of(v); work = weight(v) }
+        if size is .Some(n) {
+            tick(mut e, off, path_nodes(recv) + work)?
+            return val(v_int(n))
+        }
+    }
+    let changes = func == "sort" || func == "first" || func == "last" || func == "timestamp" || func == "duration"
+    let in_place = hint is .None && !changes && peek(e, g, recv) is .Some(_)
+    let a: Vec<std.json.Value> = []
+    if in_place {
+        for i in from..args.len() { a.push(value(mut e, g, args[i])?) }
+        let work: Option<u64> = .None
+        if peek(e, g, recv) is .Some(v) { if has_method(func, v, a.len()) { work = .Some(weight(v)) } }
+        if work is .Some(w) {
+            tick(mut e, off, path_nodes(recv) + w)?
+            if peek(e, g, recv) is .Some(v) { return val(run_method(func, v, a) catch { x => fail at_node(off, x) }) }
+        }
+    }
+    let v = value(mut e, g, recv)?
+    if !in_place { for i in from..args.len() { a.push(value(mut e, g, args[i])?) } }
+    if hint == .Some(Hint.Ts) || hint == .Some(Hint.Dur) {
+        return val(time_method(func, hint == .Some(Hint.Ts), v, a) catch { w => fail at_node(off, w) })
+    }
+    if func == "timestamp" || func == "duration" { return val(make_time(func, v) catch { w => fail at_node(off, w) }) }
+    if func == "first" || func == "last" {
+        if v is .List { items } {
+            if items.len() == 0 { return .Absent { what: "$func() of an empty list" } }
+            return val(items.get(if func == "first" { 0 } else { items.len() - 1 }).clone())
+        }
+    }
+    tick(mut e, off, weight(v))?
+    if has_method(func, v, a.len()) {
+        let r = run_method(func, v, a) catch { w => fail at_node(off, w) }
+        if func == "sort" { tick(mut e, off, weight(v).saturating_mul(bit_length(weight(v))))? }
+        return val(r)
+    }
+    val(core_function(mut e, off, func, v, a)?)
+}
+
+priv fn bit_length(n: u64) -> u64 {
+    let bits: u64 = 0
+    let x = n
+    while x > 0 { bits += 1; x = x >> 1 }
+    bits
+}
+
+/// The functions that are there without a library.
+priv fn core_function(mut e: Evaluator, off: u64, func: str, v: std.json.Value, a: Vec<std.json.Value>) -> std.json.Value fails { CelError } {
+    let first: str = if a.len() > 0 { a[0].as_str() ?? "" } else { "" }
+    if func == "json" { return v_text(v.encode()) }
+    if func == "text" {
+        if a.len() > 0 { if a[0] is .Str { .. } { return a[0].clone() } }
+        fail rt(off, "text() needs a string")
+    }
+    if func == "size" { if size_of(v) is .Some(n) { return v_int(n) } }
+    match v {
+        .Number { value } => match func {
+            "int" => {
+                if is_int(v) { return v.clone() }
+                let x = double_of(v)
+                if !x.is_finite() || x >= 9.2e18 || x <= -9.2e18 { fail rt(off, "int() out of range") }
+                return v_int(flow_types.int_of_f64(x))
+            },
+            "double" => return v_double(double_of(v)) catch { w => fail at_node(off, w) },
+            "string" => return v_text(value.text),
+            _ => {},
+        },
+        .Bool { value } => if func == "string" { return v_text(if value { "true" } else { "false" }) },
+        .List { items } => match func {
+            "contains" => {
+                if a.len() == 0 { fail rt(off, "contains() needs an argument") }
+                return v_bool(holds(items, a[0]))
+            },
+            "join" => {
+                let parts: Vec<str> = []
+                for i in 0..items.len() { if items.get(i).as_str() is .Some(s) { parts.push(s) } }
+                tick(mut e, off, parts.len())?
+                return v_text(std.text.join(parts, first))
+            },
+            _ => {},
+        },
+        .Str { value: s } => match func {
+            "int" => return v_int(read_int(trimmed(s)) ?? fail rt(off, "int('$s') is not an integer")),
+            "double" => {
+                let x = read_double(trimmed(s)) ?? fail rt(off, "double('$s') is not a number")
+                return v_double(x) catch { w => fail at_node(off, w) }
+            },
+            "string" => return v_text(s),
+            "contains" => return v_bool(s.contains(first)),
+            "startsWith" => return v_bool(s.starts_with(first)),
+            "endsWith" => return v_bool(s.ends_with(first)),
+            "matches" => {
+                let yes = flow_types.text_matches(first, s) catch { flow_types.BadPattern { why } => fail rt(off, "invalid regex: $why") }
+                tick(mut e, off, s.len() / 16)?
+                return v_bool(yes)
+            },
+            "logLevel" => return v_text(log_level(s)),
+            "lowerAscii" => return v_text(std.text.ascii_lower_str(s)),
+            "upperAscii" => return v_text(std.text.ascii_upper_str(s)),
+            "trim" => return v_text(trimmed(s)),
+            "split" => {
+                let parts: Vec<std.json.Value> = []
+                if first.len() == 0 { for c in s.chars() { parts.push(v_text(std.text.from_scalar(c))) } }
+                else { for p in std.text.split(s, first) { parts.push(v_text(p)) } }
+                tick(mut e, off, parts.len())?
+                return v_list(parts)
+            },
+            _ => {},
+        },
+        _ => {},
+    }
+    fail rt(off, "$func() does not apply to ${kind_of(v)}")
+}

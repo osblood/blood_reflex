@@ -1,0 +1,80 @@
+namespace flow_types
+
+/// A schema that was read, with its graph.
+priv struct Read { priv g: TypeGraph, priv r: TypeRef }
+
+priv fn read_ok(s: str) -> Read {
+    let g = TypeGraph.with_builtins()
+    let r = import_schema(mut g, "svc/dom/m#result", js(s)) catch { e => TypeRef.of("refused: ${e.message()}") }
+    Read { g, r }
+}
+
+/// The feature that is refused.
+priv fn feature(s: str) -> str {
+    let g = TypeGraph.with_builtins()
+    try { import_schema(mut g, "svc/dom/m#result", js(s))?; "" } catch { Unsupported { feature, .. } => feature }
+}
+
+priv fn is_ok(x: Read, v: str) -> bool { validate_value(x.g, js(v), x.r).len() == 0 }
+
+test "records that name each other and themselves" {
+    let x = read_ok(r##"{"$ref": "#/components/schemas/Tree", "components": {"schemas": {
+        "Tree": {"type": "object", "required": ["name", "children"], "properties": {
+        "name": {"type": "string"},
+        "children": {"type": "array", "items": {"$ref": "#/components/schemas/Tree"}},
+        "note": {"type": ["string", "null"]}}}}}}"##)
+    assert x.r.id == "svc/dom/Tree"
+    let .Some(k) = x.g.kind(x.r) else { assert false; return }
+    assert k is .Record { fields, .. } && fields.any({ f => f.name == "note" && f.ty.nullable && !f.required })
+    assert is_assignable(x.g, x.r, x.r)
+}
+
+test "a list of types is a union" {
+    let x = read_ok(r#"{"type": ["string", "array"], "items": {"type": "string"}}"#)
+    let .Some(k) = x.g.kind(x.r) else { assert false; return }
+    assert k is .Union { variants, .. } && variants.len() == 2
+    assert !x.r.nullable
+    assert is_ok(x, "\"x\"") && is_ok(x, "[\"x\",\"y\"]") && !is_ok(x, "3")
+    assert read_ok(r#"{"type": ["string", "integer", "null"]}"#).r.nullable
+}
+
+test "ints of a known size are builtins, other limits stay" {
+    assert read_ok(r#"{"type": "integer", "minimum": 0, "maximum": 4294967295}"#).r.id == "u32"
+    assert read_ok(r#"{"type": "integer", "minimum": 0, "maximum": 65535}"#).r.id == "u16"
+    assert read_ok(r#"{"type": "integer", "minimum": -128, "maximum": 127}"#).r.id == "i8"
+    let x = read_ok(r#"{"type": "integer", "minimum": 1, "maximum": 100}"#)
+    assert x.g.get(x.r.id) is .Some(d) && d.constraints.max_int == .Some(100)
+}
+
+test "prefixItems of a fixed length is a tuple" {
+    let money = r#"{"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"type": "string"}, {"type": "integer"}]}"#
+    let x = read_ok(money)
+    assert render_ref(x.g, x.r) == "[string, int]"
+    assert x.g.kind(x.r) == .Some(TypeKind.Tuple { slots: [TypeRef.string(), TypeRef.int()] })
+    assert is_ok(x, "[\"eur\", 5000000]") && !is_ok(x, "[\"eur\", \"5\"]") && !is_ok(x, "[\"eur\"]")
+    assert read_ok(money).r.id == x.r.id
+    let other = x.g.tuple_of([TypeRef.int(), TypeRef.int()])
+    assert !is_assignable(x.g, other, x.r)
+}
+
+test "prefixItems without an end is refused" {
+    assert feature(r#"{"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]}"#)
+        == "'prefixItems' without minItems and maxItems of 2"
+}
+
+test "what is not known is refused and not made wider" {
+    assert feature(r#"{"not": {"type": "string"}}"#) == "'not'"
+    assert feature(r#"{"type": "array", "items": [{"type": "string"}]}"#) == "tuple 'items'"
+    assert feature(r#"{"description": "anything"}"#) == "untyped schema (any)"
+    assert feature(r#"{"allOf": [{"type": "object", "properties": {"a": {"type": "string"}}},
+        {"type": "object", "properties": {"a": {"type": "integer"}}}]}"#) == "conflicting allOf"
+}
+
+test "nominal types, maps and anyOf with null" {
+    let x = read_ok(r#"{"type": "string", "x-nominal": "ProcessId"}"#)
+    assert x.g.get(x.r.id) is .Some(d) && d.kind == TypeKind.Nominal { base: TypeRef.string() }
+    let m = read_ok(r#"{"type": "object", "additionalProperties": {"type": "integer"}}"#)
+    assert m.g.render(m.r) == "{string: int}"
+    let n = read_ok(r#"{"anyOf": [{"type": "string"}, {"type": "null"}]}"#)
+    assert n.r.nullable && n.r.id == "string"
+}

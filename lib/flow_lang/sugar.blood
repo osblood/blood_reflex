@@ -1,0 +1,115 @@
+/// Expressions as people write them, and as they are kept: `and or not True False None` and `{name=value}` against `&& || ! true false null` and `{'name': value}`. Each way back gives exactly what was there.
+namespace flow_lang
+
+priv fn word_kept(w: str) -> Option<str> {
+    match w {
+        "and" => .Some("&&"),
+        "or" => .Some("||"),
+        "True" => .Some("true"),
+        "False" => .Some("false"),
+        "None" => .Some("null"),
+        "not" => .Some("!"),
+        _ => .None,
+    }
+}
+
+/// Is the byte before `i`, spaces not counted, a `.`?
+priv fn is_field(b: [u8], from_: u64) -> bool {
+    let i = from_
+    while i > 0 {
+        i -= 1
+        if !is_ascii_ws(b[i]) { return b[i] == '.' }
+    }
+    false
+}
+
+/// The records of an expression: `{a=1}` as `{'a': 1}`.
+priv fn records_in(s: str, x: Scan) -> Result<Vec<Cut>, Bad> {
+    let b: [u8] = s
+    let cuts: Vec<Cut> = []
+    for k in 0..b.len() {
+        if b[k] != '{' || !x.code[k] { continue }
+        let .Some(close) = closing(s, x, k) else { continue }
+        let args = read_args(s, k + 1, close)
+        let named = args.count { a => a.named }
+        if named == 0 { continue }
+        if named != args.len() { return .Err(Bad { start: k, end: k, message: "use one style in a record: {name=value} or {'name': value}" }) }
+        for a in args {
+            let end = if a.value.start > a.name.end { a.value.start } else { a.name.end }
+            cuts.push(Cut { start: a.name.start, end, put: "'${piece(s, a.name)}': " })
+        }
+    }
+    .Ok(cuts)
+}
+
+/// From what is written to what is kept.
+priv fn sugar_in(s: str) -> Result<str, Bad> {
+    let x = scan(s)
+    let b: [u8] = s
+    let cuts: Vec<Cut> = match records_in(s, x) {
+        .Ok(c) => c.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    // The names of a record are no words.
+    let names = cuts.len()
+    let i: u64 = 0
+    while i < b.len() {
+        if !(x.code[i] && is_id_start(b[i]) && (i == 0 || !is_id(b[i - 1]))) {
+            i += 1
+            continue
+        }
+        let e = ident_end(b, i)
+        let named = false
+        for k in 0..names { if cuts[k].start <= i && i < cuts[k].end { named = true } }
+        if !named && !is_field(b, i) && word_kept(s[i..e]) is .Some(put) {
+            let end = if put == "!" { skip_ascii_ws(b, e) } else { e }
+            cuts.push(Cut { start: i, end, put: put.clone() })
+        }
+        i = e
+    }
+    .Ok(cut_all(s, move cuts))
+}
+
+/// The record at `k` as `{a=1}`, when all of it can be written so.
+priv fn record_out(s: str, x: Scan, k: u64, mut cuts: Vec<Cut>) {
+    let b: [u8] = s
+    let .Some(close) = closing(s, x, k) else { return }
+    let own: Vec<Cut> = []
+    for p in split_list(s, k + 1, close) {
+        let st = skip_ascii_ws(b, p.start)
+        if byte_at(b, st) != '\'' { return }
+        let e = ident_end(b, st + 1)
+        let after = e + 3
+        if e == st + 1 || after >= p.end || !stands(b, e, "': ") || is_ascii_ws(b[after]) { return }
+        own.push(Cut { start: st, end: after, put: "${s[st + 1..e]}=" })
+    }
+    cuts.append_move(move own)
+}
+
+/// From what is kept to what is written, where that is exact.
+priv fn sugar_out(s: str) -> str {
+    let x = scan(s)
+    let b: [u8] = s
+    let cuts: Vec<Cut> = []
+    for k in 0..b.len() {
+        if !x.code[k] { continue }
+        let c = b[k]
+        if c == '{' { record_out(s, x, k, mut cuts) }
+        let and_or = (c == '&' && byte_at(b, k + 1) == '&') || (c == '|' && byte_at(b, k + 1) == '|')
+        if and_or && k >= 1 && b[k - 1] == ' ' && (k < 2 || b[k - 2] != ' ') && k + 3 < b.len() && b[k + 2] == ' ' && b[k + 3] != ' ' { cuts.push(Cut { start: k, end: k + 2, put: if c == '&' { "and" } else { "or" } }) }
+        if c == '!' && k + 1 < b.len() && b[k + 1] != '=' && !is_ascii_ws(b[k + 1]) && (k == 0 || b[k - 1] == ' ' || b[k - 1] == '(') { cuts.push(Cut { start: k, end: k + 1, put: "not " }) }
+    }
+    cut_all(s, move cuts)
+}
+
+priv fn kept(s: str) -> str { if sugar_in(s) is .Ok(x) { x.clone() } else { "refused" } }
+
+test "sugar both ways" {
+    let cases: Vec<(str, str)> = [("a and b", "a && b"), ("a or not b", "a || !b"), ("not (a)", "!(a)"), ("True or None", "true || null"), ("{service=service, n=1}", "{'service': service, 'n': 1}"), ("{a = {b=1}}", "{'a': {'b': 1}}"), ("'and' + x.and", "'and' + x.and")]
+    for c in cases { assert kept(c.0) == c.1 }
+    assert sugar_in("{a=1, 'b': 2}") is .Err(_)
+    let exact: Vec<str> = ["a && b", "a&&b", "a  && b", "!x", "! x", "x != y", "!!x", "(!a)", "{'k': v}", "{'k':v}", "{'k':  v}", "{}", "a ? b : c", "'#' + \"a,b\"", "{'a': {'b': 1}}"]
+    for c in exact { assert kept(sugar_out(c)) == c }
+    assert sugar_out("a && !b") == "a and not b"
+    assert sugar_out("{'a': 1}") == "{a=1}"
+}

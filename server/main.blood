@@ -12,6 +12,9 @@ priv const OWN: str = "
   --server NAME FILE   run the server here under another name, with another database: for tests
 "
 
+/// What the log keeps in memory, as `event_log.Log.On` takes it.
+priv const LOG_MEMORY: u64 = 8
+
 /// `COMMIT` is in `stamp.blood`, which `make` writes.
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
@@ -19,7 +22,7 @@ priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.Abou
 priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") }
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
         try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
@@ -28,11 +31,11 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, stor
             e => fail store.broken(e),
         }
     }
-    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { follow_one(index, who, query)? }
 }
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             reflex.cache.CacheRows.Stored,
@@ -63,6 +66,38 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
     }
 }
 
+/// The same for a call that stays open and gets news.
+priv fn follow_one(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Folders, Memory, event_log.Log } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            reflex.cache.CacheRows.Stored,
+            reflex.check.CheckRows.Stored,
+            reflex.coordinator.CoordinatorRows.Stored,
+            reflex.define.DefineRows.Stored,
+            reflex.eventmgt.EventmgtRows.Stored,
+            reflex.intent_gen.IntentGenRows.Stored,
+            reflex.research.ResearchRows.Stored,
+            reflex.run.RunRows.Stored,
+            reflex.schedule.ScheduleRows.Stored,
+            reflex.skills.SkillsRows.Stored,
+            reflex.ai_profile.AiProfileApi.Live,
+            reflex.cache.CacheApi.Live,
+            reflex.check.CheckApi.Live,
+            reflex.compose.ComposeApi.Live,
+            reflex.coordinator.CoordinatorApi.Live,
+            reflex.define.DefineApi.Live,
+            reflex.eventmgt.EventmgtApi.Live,
+            reflex.intent_gen.IntentGenApi.Live,
+            reflex.logging.LoggingApi.Live,
+            reflex.research.ResearchApi.Live,
+            reflex.run.RunApi.Live,
+            reflex.schedule.ScheduleApi.Live,
+            reflex.skills.SkillsApi.Live,
+            reflex.system.SystemApi.Live,
+        } { rpc_follow(index, who, query)? }
+    }
+}
+
 /// Opens what is stored. The index of a domain is made again when the schema has other `@index` fields.
 priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
     reflex.cache.open_rows()?
@@ -77,23 +112,51 @@ priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } f
     reflex.skills.open_rows()?
 }
 
-priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, log_files: event_log.Files, start: event_log.Start) -> u8
     needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
+    listen_on(server, bus, watch, log_files, start)
+}
+
+/// A layer can only lend what came in as a param.
+priv fn listen_on(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, log_files: event_log.Files, start: event_log.Start) -> u8
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
+{
+    provide { rpcbin.Live.On(bus.state, bus.due) } {
+        // The log tells its news on the bus, so it comes after it.
+        provide { event_log.Log.On(log_files, start, LOG_MEMORY) } { listen_with_log(server, bus, watch) }
+    }
+}
+
+/// Serves, with the task that brings the log to its files.
+priv fn listen_with_log(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log }
+{
+    scope {
+        let writer = fork { event_log.keep_writing() }
+        let code = serve_calls(server, bus, watch)
+        std.tasks.Task.cancel(move writer)
+        code
+    }
+}
+
+priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log }
+{
     provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
 }
 
 /// The server, with the task that brings its rows to the disk.
-priv fn run_server(server: rpcbin.Server) -> u8
+priv fn run_server(server: rpcbin.Server, log_files: event_log.Files, start: event_log.Start) -> u8
     needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
     let code: u8 = scope {
         let disk = fork { store.keep_on_disk() }
-        let code = listen(server, watch)
+        let code = listen(server, watch, log_files, start)
         std.tasks.Task.cancel(move disk)
         code
     }
@@ -124,7 +187,9 @@ priv fn serve_with(kept: std.sync.Mutex<Kept>, name: str, file: str, about: comm
             reflex.ai_profile.unpack()
             store.make_tables()?
             open_all()?
-            run_server(server)?
+            let log_files = event_log.files_beside(file)
+            let start = event_log.open(log_files)?
+            run_server(server, log_files, start)?
         }
     } catch {
         rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },

@@ -1,0 +1,120 @@
+/// Checks what takes something out of a value: `a.b`, `a.?b`, `has(a.b)`, `a[i]` and `a[?i]`.
+namespace cel
+
+priv fn no_field(mut c: Checker, on: flow_types.TypeRef, field: str, fields: Vec<flow_types.Field>, off: u64) -> Unfit {
+    refuse(mut c, "CEL_TYPE", off, "${shown(c, on)} has no field '$field' (fields: ${names_joined(fields)})")
+}
+
+priv fn chk_has(mut c: Checker, operand: Node, field: str, off: u64, f: Facts) -> Ty fails { Unfit } {
+    let o = needed(mut c, operand, .None, f, "has() operand")?
+    match kind(c, o.r) {
+        .Some(.Record { fields, .. }) => if field_named(fields, field) is .None { fail no_field(mut c, o.r, field, fields, off) },
+        .Some(.Map { .. }) => {},
+        _ => fail refuse(mut c, "CEL_TYPE", off, "has() needs a record or map, got ${shown(c, o.r)}"),
+    }
+    t_bool()
+}
+
+priv fn chk_select(mut c: Checker, n: Node, operand: Node, field: str, f: Facts) -> Ty fails { Unfit } {
+    let o = chk(mut c, operand, .None, f)?
+    need(mut c, o, operand.off, path_of(operand) ?? "value")?
+    let present = false
+    let nonnull = false
+    if path_of(n) is .Some(p) { present = f.present.contains(p); nonnull = f.nonnull.contains(p) }
+    let found = match kind(c, o.r) {
+        .Some(.Record { fields, .. }) => {
+            let .Some(x) = field_named(fields, field) else { fail no_field(mut c, o.r, field, fields, n.off) }
+            maybe(x.ty, !x.required)
+        },
+        .Some(.Map { value }) => maybe(value, true),
+        .Some(.Union { variants, .. }) => {
+            // Every variant must have it, and all of them the same.
+            let same: Option<Ty> = .None
+            for v in variants {
+                let hit: Option<Ty> = .None
+                if kind(c, v) is .Some(.Record { fields, .. }) { if field_named(fields, field) is .Some(x) { hit = .Some(maybe(x.ty, !x.required)) } }
+                if hit is .None || (same is .Some(_) && hit != same) {
+                    fail refuse(mut c, "UNHANDLED_UNION", n.off, "'$field' is not the same field on every variant of ${shown(c, o.r)}")
+                }
+                same = hit
+            }
+            same ?? fail Unfit {}
+        },
+        _ => fail refuse(mut c, "CEL_TYPE", n.off, "cannot select '$field' on ${shown(c, o.r)}"),
+    }
+    if nonnull { found.r.nullable = false }
+    if present || nonnull { found.optional = false }
+    found
+}
+
+priv fn chk_int_index(mut c: Checker, index: Node, f: Facts, what: str) fails { Unfit } {
+    let i = needed(mut c, index, .None, f, "index")?
+    if kind(c, i.r) != .Some(flow_types.TypeKind.Int) { fail refuse(mut c, "CEL_TYPE", index.off, "$what index must be int") }
+}
+
+priv fn chk_index(mut c: Checker, off: u64, operand: Node, index: Node, f: Facts) -> Ty fails { Unfit } {
+    let o = chk(mut c, operand, .None, f)?
+    let what = path_of(operand) ?? "value"
+    need(mut c, o, operand.off, what)?
+    match kind(c, o.r) {
+        .Some(.List { elem }) => {
+            chk_int_index(mut c, index, f, "list")?
+            let known = declared_min(c, o.r)
+            if operand.e is .List { items } { known = std.num.max(known, items.len()) }
+            if path_of(operand) is .Some(p) { known = std.num.max(known, f.min_size.lookup(p) ?? 0) }
+            let good = if int_literal(index) is .Some(k) { k >= 0 && k.to_u64() < known } else { known > 0 }
+            if !good { fail refuse(mut c, "EMPTY_LIST_INDEX", off, "$what may be too short for this index; guard with size($what) > N") }
+            ty(elem)
+        },
+        .Some(.Tuple { slots }) => {
+            let .Some(k) = int_literal(index) else {
+                fail refuse(mut c, "CEL_TYPE", index.off, "${shown(c, o.r)} is indexed by a number written out (`[0]`, `[1]`)")
+            }
+            if k < 0 || k.to_u64() >= slots.len() {
+                fail refuse(mut c, "CEL_TYPE", index.off, "${shown(c, o.r)} has ${slots.len()} slots; there is no [$k]")
+            }
+            ty(slots[k.to_u64()])
+        },
+        .Some(.String) if !is_time(o.r) => {
+            chk_int_index(mut c, index, f, "text")?
+            t_text()
+        },
+        .Some(.Map { value }) => {
+            // A key that does not fit is noted, and the type of the value is known all the same.
+            let k = needed(mut c, index, some_text(), f, "key")?
+            fit(mut c, k.r, flow_types.TypeRef.string(), index.off) catch { Unfit {} => {} }
+            maybe(value, true)
+        },
+        _ => fail refuse(mut c, "CEL_TYPE", off, "cannot index ${shown(c, o.r)}"),
+    }
+}
+
+priv fn chk_opt_select(mut c: Checker, off: u64, operand: Node, field: str, f: Facts) -> Ty fails { Unfit } {
+    let o = chk(mut c, operand, .None, f)?
+    let base = o.r.non_null()
+    match kind(c, base) {
+        .Some(.Record { fields, .. }) => {
+            let .Some(x) = field_named(fields, field) else { fail no_field(mut c, base, field, fields, off) }
+            maybe(x.ty, o.optional || o.r.nullable || !x.required)
+        },
+        .Some(.Map { value }) => maybe(value, true),
+        _ => fail refuse(mut c, "CEL_TYPE", off, "cannot select '$field' on ${shown(c, base)}"),
+    }
+}
+
+priv fn chk_opt_index(mut c: Checker, off: u64, operand: Node, index: Node, f: Facts) -> Ty fails { Unfit } {
+    let o = chk(mut c, operand, .None, f)?
+    let base = o.r.non_null()
+    match kind(c, base) {
+        .Some(.List { elem }) => {
+            chk_int_index(mut c, index, f, "list")?
+            maybe(elem, true)
+        },
+        .Some(.Map { value }) => {
+            let k = needed(mut c, index, some_text(), f, "key")?
+            fit(mut c, k.r, flow_types.TypeRef.string(), index.off)?
+            maybe(value, true)
+        },
+        _ => fail refuse(mut c, "CEL_TYPE", off, "cannot index ${shown(c, base)}"),
+    }
+}

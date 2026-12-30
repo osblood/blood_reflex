@@ -1,0 +1,5 @@
+ok listed=0 picked=15 executed=15 passed=15 failed=0 skipped=0 refused=0
+
+real	0m1.858s
+user	0m3.137s
+sys	0m0.876s

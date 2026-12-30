@@ -1,0 +1,71 @@
+/// The colours of a text block: its margin, the expressions in it, and the text by its tag.
+namespace flow_lang
+
+/// The parts of a line of a text block that are no expression. The expressions get their colours here.
+priv fn paint_sums(mut c: Paint, from_: u64, to: u64) -> Vec<Span> {
+    let text = c.text.clone()
+    let b: [u8] = text
+    let none: Vec<TextBlock> = []
+    let out: Vec<Span> = []
+    let i = from_
+    let start = from_
+    while i < to {
+        if i + 3 <= to && stands(b, i, "\\{{") {
+            i += 3
+            continue
+        }
+        if i + 2 <= to && stands(b, i, "{{") && seek(b, i + 2, to, "}}") is .Some(e) {
+            out.push(Span { start, end: i })
+            put(mut c.out, i, i + 2, "tk-interp")
+            paint_expr(mut c, lexemes(text, i + 2, e, none), false)
+            put(mut c.out, e, e + 2, "tk-interp")
+            i = e + 2
+            start = i
+            continue
+        }
+        i = next_char(text, i)
+    }
+    out.push(Span { start, end: to })
+    out
+}
+
+/// One line of Markdown. `at`: where it starts, `parts`: what is no expression.
+priv fn paint_markdown(mut c: Paint, at: u64, end: u64, parts: Vec<Span>, mut fence: bool) {
+    let text = c.text.clone()
+    if md_line(text, at, end, mut fence) is .Some(t) {
+        for p in parts {
+            let a = std.num.max(p.start, t.start)
+            put(mut c.out, a, std.num.max(p.end, a), t.class)
+        }
+        return
+    }
+    for p in parts { md_inline(text, p.start, p.end, p.start == at, mut c.out) }
+}
+
+priv fn paint_block(mut c: Paint, k: TextBlock) {
+    let text = c.text.clone()
+    let b: [u8] = text
+    let len = b.len()
+    let head = std.num.min(k.open + 3, len)
+    put(mut c.out, k.open, head, "tk-str")
+    let tag = trim(b, head, std.num.max(line_end(b, k.open), head))
+    put(mut c.out, tag.start, tag.end, "tk-kw")
+    let kind = piece(text, tag)
+    let margin: u64 = if k.close is .Some(x) { x - k.close_line } else { 0 }
+    let end = if k.close is .None { len } else { std.num.max(if k.close_line > 0 { k.close_line - 1 } else { 0 }, k.content) }
+    let fence = false
+    let ls = k.content
+    while ls < end {
+        let le = std.num.min(line_end(b, ls), end)
+        let at = ls + std.num.min(blanks(b, ls, le), margin)
+        put(mut c.out, ls, at, "tk-margin")
+        let parts = paint_sums(mut c, at, le)
+        match kind {
+            "" | "md" => paint_markdown(mut c, at, le, parts, mut fence),
+            "json" => for p in parts { json_inline(text, p.start, p.end, mut c.out) },
+            _ => for p in parts { put(mut c.out, p.start, p.end, "tk-text") },
+        }
+        ls = le + 1
+    }
+    if k.close is .Some(x) { put(mut c.out, x, x + 3, "tk-str") }
+}

@@ -1,0 +1,93 @@
+/// Writes one flow: its heading, inputs, helpers, steps and outputs.
+namespace flow_lang
+
+/// The lines below the `flow` line.
+priv fn headers(mut out: str, d: Flow) {
+    if !d.folder.is_empty() { out.push("folder ${d.folder}\n") }
+    if d.tags.len() > 0 { out.push("tags ${std.text.join(d.tags, ", ")}\n") }
+    if d.node is .Some(n) && !n.is_empty() { out.push("node $n\n") }
+    if d.dsl_version != 0 { out.push("version ${d.dsl_version}\n") }
+    if d.on_failure is .Some(f) { out.push(if f == .FailFast { "on_failure fail_fast\n" } else { "on_failure continue\n" }) }
+    if d.inflight is .Some(f) { out.push(if f == .LetFinish { "inflight let_finish\n" } else { "inflight abandon\n" }) }
+    if d.limits is .Some(l) { out.push("${fmt_limits(l)}\n") }
+}
+
+/// A line, and what it is for.
+priv struct Item {
+    line: str
+    desc: str
+}
+
+/// Can the description stand behind the line?
+priv fn fits(x: Item) -> bool { !x.desc.is_empty() && no_line_end(x.desc) && no_line_end(x.line) }
+
+/// Lines that belong together. Short descriptions stand behind them, one below the other.
+priv fn group(mut out: str, items: Vec<Item>) {
+    if items.len() == 0 { return }
+    out.push("\n")
+    let col: u64 = 0
+    for x in items { if fits(x) { col = std.num.max(col, x.line.len()) } }
+    col += 2
+    for x in items {
+        if fits(x) && col + 2 + x.desc.len() <= WIDTH && before_space(x.desc, 0, x.desc.len()) == x.desc.len() {
+            out.push(x.line)
+            let n = char_count(x.line)
+            if n < col { out.push(std.text.repeat(" ", col - n)) }
+            out.push("# ${x.desc}\n")
+            continue
+        }
+        comment(mut out, x.desc)
+        out.push(x.line)
+        out.push("\n")
+    }
+}
+
+priv fn input_text(p: Known, i: InputDef) -> str {
+    let l = "input ${i.name}"
+    if !i.required && i.r#default.is_empty() { l.push("?") }
+    if !i.r#type.is_empty() { l.push(": ${i.r#type}") }
+    if !i.r#default.is_empty() {
+        l.push(" = ${show_expr(p, i.r#default, 0, false)}")
+        if i.required { l.push(" required") }
+    }
+    l
+}
+
+priv fn function_text(p: Known, f: FunctionDef) -> str {
+    let params: Vec<str> = [if x.r#type.is_empty() { x.name.clone() } else { "${x.name}: ${x.r#type}" } for x in f.params]
+    let result = if f.result.is_empty() { "" } else { " -> ${f.result}" }
+    "fn ${f.name}(${std.text.join(params, ", ")})$result = ${show_expr(p, f.body, 0, false)}"
+}
+
+/// `output o` is read as `output o = o`: written so only when that gives this expression.
+priv fn output_text(p: Known, o: OutputDef) -> str {
+    let short = store_plain(o.name, 0, .Some(p.steps.clone())) is .Ok(s) && s == o.expr
+    if short { "output ${o.name}" } else { "output ${o.name} = ${show_expr(p, o.expr, 0, true)}" }
+}
+
+/// The names of the steps of a flow, and of the blocks in it.
+priv fn all_steps(w: Pages, d: Flow, tries: Vec<Try>, depth: u64) -> Set<str> {
+    let out = set_of([s.id.clone() for s in d.steps])
+    for t in tries { for x in gives(w, sub_as_flow(w.subs[t.sub]), depth).keys() { let _ = out.insert(x.clone()) } }
+    out
+}
+
+/// One `flow` with all that follows it. `main`: the first of the document.
+priv fn section(mut out: str, w: Pages, d0: Flow, main: bool) {
+    let tries = tries_of(w, d0, 0)
+    let loops = loops_of(w, d0)
+    let helpers = set_of([f.name.clone() for f in d0.functions])
+    if !main { add_all(mut helpers, w.helpers) }
+    let p = Known { steps: all_steps(w, d0, tries, 1), inputs: set_of([i.name.clone() for i in d0.inputs]), helpers }
+    let d = unloop(w, unroute(d0, try_names(w, tries)), loops)
+    comment(mut out, d.description)
+    out.push("flow")
+    if !d.name.is_empty() { out.push(" ${d.name}") }
+    if !d.title.is_empty() { out.push(" ${quote(d.title)}") }
+    out.push("\n")
+    headers(mut out, d)
+    group(mut out, [Item { line: input_text(p, i), desc: i.description.clone() } for i in d.inputs])
+    group(mut out, [Item { line: function_text(p, f), desc: f.description.clone() } for f in d.functions])
+    print_steps(mut out, w, p, d, tries, loops, false)
+    group(mut out, [Item { line: output_text(p, o), desc: o.description.clone() } for o in d.outputs])
+}

@@ -1,0 +1,29 @@
+namespace flow_lang
+priv fn answer(text: str) -> (str, Option<Flow>) {
+    let p = parse(text) catch {
+        Refused { errors } => {
+            let all: Vec<str> = []
+            for e in errors {
+                let at = line_col(text, e.span.start)
+                let path = if e.path.is_empty() { "/" } else { e.path.clone() }
+                all.push("$path: ${e.message} @${at.0}:${at.1}")
+            }
+            return (std.text.join(all, "\n"), .None)
+        },
+    }
+    (print(p.flow), .Some(p.flow.clone()))
+}
+priv fn oracle(n: u64, text: str, json: str, want: str) -> u64 {
+    let a = answer(text)
+    if a.0 != want || (a.1 is .None) != json.is_empty() {
+        let _ = dbg("CASE $n\n$text\n--- got\n${a.0}\n--- want\n$want\n=====")
+        return 1
+    }
+    let .Some(f) = a.1.clone() else { return 0 }
+    let g = std.json.decode<Flow>(json) catch { _ => Flow { name: "NO JSON" } }
+    if !g.same(f) {
+        let _ = dbg("CASE $n flow differs\n$text\n$json\n=====")
+        return 1
+    }
+    0
+}

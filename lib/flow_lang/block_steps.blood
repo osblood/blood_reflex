@@ -1,0 +1,89 @@
+/// The step that a block stands for: `try` runs a flow, `each` a foreach, `loop` a loop. And the stop test, `until`.
+namespace flow_lang
+
+/// What a step of this part means with `x`: a step, or else an input.
+priv fn bind_of(p: Parser, x: str) -> str { if p.names.steps.contains(x) { x.clone() } else { "in.$x" } }
+
+priv fn bind_all(p: Parser, names: Vec<str>, mut args: Map<str, str>) { for x in names { args.insert(x.clone(), bind_of(p, x)) } }
+
+/// The opening line of a block.
+priv fn block_step(mut p: Parser, doc: Doc, line: Line, desc: str) -> Option<u64> {
+    let .Some(info) = p.blocks.get_cloned(line.start) else { return .None }
+    let i = p.flow.steps.len()
+    mark(mut p, "/steps/$i", line.start, line.end)
+    let s = Step { description: desc.clone(), phase: p.phase }
+    match info {
+        .Try { name, inputs } => {
+            s.id = name.clone()
+            s.kind = .Flow
+            s.body = name.clone()
+            bind_all(p, inputs, mut s.args)
+            add_step(mut p, s)
+        },
+        .Each(e) => {
+            s.id = e.id.clone()
+            s.kind = .Foreach
+            s.body = e.body.clone()
+            s.concurrency = 1
+            s.expr = read_expr(mut p, doc, e.list.start, e.list.end, "/steps/$i/expr", true)
+            s.args.insert(e.bound.clone(), "item")
+            if e.index is .Some(x) { s.args.insert(x.clone(), "index") }
+            bind_all(p, e.captures, mut s.args)
+            add_step(mut p, s)
+            if e.collect is .Some(c) { collect_step(mut p, line, e.id, c.0, c.1) }
+        },
+        .Loop(l) => {
+            s.id = l.id.clone()
+            s.kind = .Loop
+            s.body = l.body.clone()
+            bind_all(p, l.state, mut s.args)
+            bind_all(p, l.captures, mut s.args)
+            add_step(mut p, s)
+            p.open_loop = .Some((i, l.clone()))
+        },
+    }
+    .Some(i)
+}
+
+/// The list that an each collects is a step of its own.
+priv fn collect_step(mut p: Parser, line: Line, each: str, name: str, at: Span) {
+    let path = "/steps/${p.flow.steps.len()}"
+    check_step_name(mut p, name, at.start, at.end, path)
+    mark(mut p, path, line.start, line.end)
+    mark(mut p, "$path/id", at.start, at.end)
+    let phase = p.phase
+    add_step(mut p, Step { id: name.clone(), kind: .Transform, expr: collected(each), phase })
+}
+
+/// The values of all items of a foreach.
+priv fn collected(each: str) -> str { "$each.map(x, x.value)" }
+
+/// `until <condition>`. A name `x` of the loop, or from outside it, is read as `item.x`. A name from outside that the body does not read becomes one more input of the body.
+priv fn until_line(mut p: Parser, doc: Doc, a: u64, at: Span) {
+    let .Some(open) = std.mem.replace(mut p.open_loop, .None) else { return }
+    let i = open.0
+    let l = open.1.clone()
+    let path = "/steps/$i/until"
+    let until = read_expr(mut p, doc, a + at.start, a + at.end, path, true)
+    let steps = p.names.steps.clone()
+    let more: Vec<str> = []
+    let local: Vec<str> = []
+    edit_refs(mut until) { r, e =>
+        let outside = r.root == "in"
+        let name = if outside { r.field.clone() ?? "" } else { r.root.clone() }
+        let known = if outside { r.field is .Some(_) && says_field(r, e, name) } else { l.state.contains(name) || steps.contains(name) }
+        if !known { .None } else if l.locals.contains(name) && !l.state.contains(name) {
+            local.push(name)
+            .None
+        } else {
+            if !l.state.contains(name) && !l.captures.contains(name) && !more.contains(name) { more.push(name) }
+            .Some(if outside { Cut { start: r.off, end: r.off + 2, put: "item" } } else { Cut { start: r.off, end: r.off, put: "item." } })
+        }
+    }
+    for x in local { err(mut p, a + at.start, a + at.end, path, "'$x' is set inside the loop body: the stop test reads the loop state and names from before the loop") }
+    let binds: Map<str, str> = Map.new()
+    bind_all(p, more, mut binds)
+    for b in binds.entries() { p.flow.steps[i].args.insert(b.0.clone(), b.1.clone()) }
+    p.flow.steps[i].until = until
+    if more.len() > 0 { p.extra.push(Extra { sub: l.sub, names: more }) }
+}

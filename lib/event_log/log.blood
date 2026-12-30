@@ -1,0 +1,176 @@
+/// The log of a service while it runs. `open` reads what is there, `Log.On` is the layer over it,
+/// and one task runs `keep_writing`.
+///
+/// A line is taken in memory at once, with its number, and is on disk within 50 ms. Everything that
+/// reads the files writes the waiting lines first, so what a caller has sent is always found. The files
+/// are open only while they are used, by one task at a time.
+namespace event_log
+
+priv const EVERY_NS: u64 = 50000000
+
+/// What is known when the log starts.
+pub struct Start { pub known: Known, pub last: u64 }
+
+/// Makes the files that are not there, and reads what is known.
+pub fn open(files: Files) -> Start needs { std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    make_files(files)?
+    let (known, last) = load_known(files)?
+    Start { known, last }
+}
+
+pub shareable service Log {
+    /// Takes lines in. What is wrong with one is in `refused` and in `stats`.
+    fn insert(sent: Vec<Sent>, actor: str, node: str) -> LogInsertResult
+    /// Counts something that came in and is no line.
+    fn reject(what: str)
+    fn find(q: LogQuery, who: Reader) -> LogPage fails { rpcbin.Fault }
+    fn count(q: LogQuery, who: Reader) -> u64 fails { rpcbin.Fault }
+    fn get(seq: u64) -> Option<LogEntry> fails { rpcbin.Fault }
+    fn sources(prefix: str) -> Vec<SourceInfo>
+    fn dict_names(args: DictNamesArgs) -> Vec<DictName>
+    fn dict_latest(args: DictLatestArgs, who: Reader) -> Vec<NamedDict> fails { rpcbin.Fault }
+    fn dict_history(args: DictHistoryArgs) -> DictPage fails { rpcbin.Fault }
+    fn days() -> Vec<DayInfo> fails { rpcbin.Fault }
+    fn drop_day(date: str) -> DayDropResult fails { rpcbin.Fault }
+    fn cleanup(args: LogCleanupArgs) -> LogCleanupResult fails { rpcbin.Fault }
+    fn stats() -> IngestStats
+    /// The last number that was given out, and a new one.
+    fn last_seq() -> u64
+    fn next_seq() -> u64
+    /// The lines in memory after a number.
+    fn since(after: u64) -> Since
+    fn occurred(o: Occurrence) fails { rpcbin.Fault }
+    fn occurrences(q: OccurrenceQuery) -> OccurrencePage fails { rpcbin.Fault }
+    fn trigger_state(sid: str) -> Option<TriggerState> fails { rpcbin.Fault }
+    fn set_trigger_state(t: TriggerState) fails { rpcbin.Fault }
+    fn beat(sid: str) -> Option<WatchdogBeat> fails { rpcbin.Fault }
+    fn set_beat(b: WatchdogBeat) fails { rpcbin.Fault }
+    /// The topic for a live stream of lines, and of the events under a source.
+    fn follow_lines(w: Wanted) -> str
+    fn follow_events(src: str) -> str
+    /// Tells the followers of `src` about an event; `.None`: all followers of events.
+    fn tell(src: Option<str>, name: str, json: str)
+    /// A connection of the socket for lines came or left, and one of them started or stopped to follow.
+    fn connections(more: bool)
+    fn subscribers(more: bool)
+    /// Writes what waits, and sends older lines to who asked for them.
+    fn tick()
+}
+
+priv fn new_state(start: Start, memory: u64) -> std.sync.Mutex<State> { std.sync.Mutex.new(State.new(start.known.clone(), start.last, memory)) }
+
+priv fn failed(e: sql.Error) -> rpcbin.Fault { internal("$e") }
+
+priv fn told_find(files: Files, q: LogQuery, who: Reader) -> LogPage needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    try { find(files, q, who, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
+}
+
+priv fn told_count(files: Files, q: LogQuery, who: Reader) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    try { count(files, q, who, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
+}
+
+priv fn told_drop_day(files: Files, date: str) -> DayDropResult needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    try { drop_day(files, date, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
+}
+
+priv fn told_cleanup(files: Files, args: LogCleanupArgs) -> LogCleanupResult needs { std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    try { cleanup(files, args, now_secs())? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail failed(e) }
+}
+
+/// Files are used here only while `disk` is held, and lines that wait are written before that.
+/// `memory`: in MiB.
+pub layer Log.On(files: Files, start: Start, memory: u64): Log needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, rpcbin.Live } {
+    let state: std.sync.Mutex<State> = new_state(start, memory)
+    /// The number is how many times the files were written.
+    let disk: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn insert(sent: Vec<Sent>, actor: str, node: str) -> LogInsertResult {
+        let now = now_secs()
+        let (out, news, full) = state.with { mut s => let (out, news) = s.take(sent, actor, node, now); (out, news, s.must_write()) }
+        publish(news)
+        if full { disk.with { mut n => write_waiting(files, state, mut n) } }
+        out
+    }
+    fn reject(what: str) { state.with { mut s => s.counters.reject(what) } }
+    fn find(q: LogQuery, who: Reader) -> LogPage fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); told_find(files, q, who)? }
+    }
+    fn count(q: LogQuery, who: Reader) -> u64 fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); told_count(files, q, who)? }
+    }
+    fn get(seq: u64) -> Option<LogEntry> fails { rpcbin.Fault } {
+        let near = state.with { mut s => s.ring.get(seq) }
+        if near is .Some(e) { return .Some(e) }
+        disk.with { mut n => write_waiting(files, state, mut n); get(files, seq) catch { e => fail failed(e) } }
+    }
+    fn sources(prefix: str) -> Vec<SourceInfo> { state.with { mut s => s.known.sources_under(prefix) } }
+    fn dict_names(args: DictNamesArgs) -> Vec<DictName> { state.with { mut s => s.known.names(args) } }
+    fn dict_latest(args: DictLatestArgs, who: Reader) -> Vec<NamedDict> fails { rpcbin.Fault } { state.with { mut s => s.known.latest_of(args, who)? } }
+    fn dict_history(args: DictHistoryArgs) -> DictPage fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); dict_history(files, args, now_secs()) catch { e => fail failed(e) } }
+    }
+    fn days() -> Vec<DayInfo> fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); day_list(files) catch { e => fail failed(e) } }
+    }
+    fn drop_day(date: str) -> DayDropResult fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); told_drop_day(files, date)? }
+    }
+    fn cleanup(args: LogCleanupArgs) -> LogCleanupResult fails { rpcbin.Fault } {
+        disk.with { mut n => write_waiting(files, state, mut n); told_cleanup(files, args)? }
+    }
+    fn stats() -> IngestStats { let now = now_secs(); state.with { mut s => s.told(now) } }
+    fn last_seq() -> u64 { state.with { mut s => s.last } }
+    fn next_seq() -> u64 { state.with { mut s => s.next_seq() } }
+    fn since(after: u64) -> Since { state.with { mut s => s.ring.since(after) } }
+    fn occurred(o: Occurrence) fails { rpcbin.Fault } { disk.with { mut n => put_occurrence(files, o, now_secs()) catch { e => fail failed(e) } } }
+    fn occurrences(q: OccurrenceQuery) -> OccurrencePage fails { rpcbin.Fault } { disk.with { mut n => find_occurrences(files, q, now_secs()) catch { e => fail failed(e) } } }
+    fn trigger_state(sid: str) -> Option<TriggerState> fails { rpcbin.Fault } { disk.with { mut n => control_row<TriggerState>(files, TRIGGER_STATE, sid) catch { e => fail failed(e) } } }
+    fn set_trigger_state(t: TriggerState) fails { rpcbin.Fault } { disk.with { mut n => put_control_row<TriggerState>(files, TRIGGER_STATE, t.trigger_sid, t) catch { e => fail failed(e) } } }
+    fn beat(sid: str) -> Option<WatchdogBeat> fails { rpcbin.Fault } { disk.with { mut n => control_row<WatchdogBeat>(files, BEAT, sid) catch { e => fail failed(e) } } }
+    fn set_beat(b: WatchdogBeat) fails { rpcbin.Fault } { disk.with { mut n => put_control_row<WatchdogBeat>(files, BEAT, b.watchdog_sid, b) catch { e => fail failed(e) } } }
+    fn follow_lines(w: Wanted) -> str { let now = std.sys.Clock.now(); state.with { mut s => s.followers.add_log(w, now) } }
+    fn follow_events(src: str) -> str { state.with { mut s => s.followers.add_event(src) } }
+    fn tell(src: Option<str>, name: str, json: str) { publish(state.with { mut s => s.followers.of_event(src, name, json) }) }
+    fn connections(more: bool) { state.with { mut s => step(mut s.counters.stats.connections, more) } }
+    fn subscribers(more: bool) { state.with { mut s => step(mut s.counters.stats.subscribers, more) } }
+    fn tick() {
+        let now = std.sys.Clock.now()
+        publish(state.with { mut s => s.followers.replays(s.ring, now) })
+        disk.with { mut n => write_waiting(files, state, mut n) }
+    }
+}
+
+priv fn step(mut n: u32, more: bool) { if more { n += 1 } else if n > 0 { n -= 1 } }
+
+priv fn publish(news: Vec<News>) needs { rpcbin.Live } { for x in news { rpcbin.Live.publish(x.topic, x.name, x.json) } }
+
+/// Writes the lines that wait. When that fails they are lost, as in Rust: the caller has its answer
+/// already, and keeping them would fill the memory.
+priv fn write_waiting(files: Files, state: std.sync.Mutex<State>, mut times: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let (entries, bytes, last) = state.with { mut s => s.start_write() }
+    if entries.len() == 0 { return }
+    times += 1
+    let written = try { commit(files, entries, last, now_secs())?; entries.len() } catch { e => { std.sys.Stdio.eprintln("log: ${entries.len()} lines not written: $e"); 0 } }
+    state.with { mut s => s.end_write(written, bytes) }
+}
+
+priv fn control_row<T: store.Obin>(files: Files, table: str, key: str) -> Option<T> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } { look<T>(table, key)? }
+}
+
+priv fn put_control_row<T: store.Obin>(files: Files, table: str, key: str, x: T) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } { put<T>(table, key, x)? }
+}
+
+/// The task that writes, until it is cancelled; then it writes the last lines.
+pub fn keep_writing() needs { Log, std.tasks.Tasks } {
+    scope {
+        let until = std.tasks.scope_token()
+        while !until.wait_timeout(EVERY_NS) { Log.tick() }
+    }
+    Log.tick()
+}
+
+/// Removes the days that are too old. `.None` keeps all: see `keep_days_of`.
+pub fn sweep(keep_days: Option<u64>) needs { Log } fails { rpcbin.Fault } {
+    if keep_days is .Some(n) { let _ = Log.cleanup(LogCleanupArgs { keep_days: .Some(n.to_u32()) })? }
+}

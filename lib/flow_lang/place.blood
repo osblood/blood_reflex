@@ -1,0 +1,181 @@
+/// Reads the line up to the cursor, and says what fits there.
+namespace flow_lang
+
+/// The names that can be read at the cursor.
+priv struct Place {
+    steps: Vec<str>
+    inputs: Vec<str>
+    helpers: Set<str>
+    locals: Vec<str>
+}
+
+/// The first `=` that gives a value, and is no part of `==`, `!=`, `<=` or `>=`: what is behind it.
+priv fn behind_equals(s: str) -> Option<u64> {
+    let x = scan(s)
+    let b: [u8] = s
+    for k in 0..b.len() {
+        if b[k] != '=' || !is_top(x, k) || byte_at(b, k + 1) == '=' { continue }
+        let p: u8 = if k > 0 { b[k - 1] } else { 0 }
+        if p != '=' && p != '!' && p != '<' && p != '>' { return .Some(k + 1) }
+    }
+    .None
+}
+
+/// The right side of `name[: type] = …`
+priv fn right_side(t: str) -> Option<str> {
+    let i = after_space(t, ident_end(t, 0), t.len())
+    let c = byte_at(t, i)
+    if !(c == '=' || c == ':') || stands(t, i, "==") { return .None }
+    if behind_equals(t) is .Some(k) { .Some(t[k..].clone()) } else { .None }
+}
+
+/// `a.b.c` at the start of `s`: its parts, and where it ends. The last part can be empty.
+priv fn dotted(s: str) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while true {
+        let e = ident_end(s, i)
+        out.push(s[i..e].clone())
+        if e == i || byte_at(s, e) != '.' { return (out, e) }
+        i = e + 1
+    }
+    (out, i)
+}
+
+/// What stands behind the word `w`, when `t` starts with it.
+priv fn behind_word(t: str, w: str) -> Option<str> {
+    if !t.starts_with(w) || (t.len() > w.len() && space_len(t, w.len()) == 0) { return .None }
+    .Some(t[w.len()..].clone())
+}
+
+priv fn all_id(s: str) -> bool {
+    let b: [u8] = s
+    for c in b { if !is_id(c) { return false } }
+    true
+}
+
+/// The name of a node, when it is the only word so far.
+priv fn node_word(rest: str) -> Site {
+    let name = rest[after_space(rest, 0, rest.len())..].clone()
+    if rest.is_empty() || !all_id(name) { .Nothing } else { .Node { prefix: name } }
+}
+
+/// A line at the left side.
+priv fn Place.statement(p: Place, t: str) -> Site {
+    let w = first_name(t)
+    if w.len() == t.len() { return .Statement { prefix: t.clone() } }
+    if w.is_empty() { return .Nothing }
+    if behind_word(t, "output") is .Some(rest) { return if behind_equals(rest) is .Some(k) { p.expression(rest[k..].clone()) } else { .Nothing } }
+    for k in ["until", "value"] { if behind_word(t, k) is .Some(rest) { return p.expression(rest) } }
+    if behind_word(t, "each") is .Some(rest) { return p.each(rest) }
+    if behind_word(t, "node") is .Some(rest) { return node_word(rest) }
+    if has_word(["input", "fn", "flow", "dag", "on", "finally"], w) || has_word(HEADER_WORDS, w) { return .Nothing }
+    if right_side(t) is .Some(rest) { p.right(rest) } else { .Nothing }
+}
+
+/// A line below a step: a modifier or an arm. `t` starts at its first word.
+priv fn Place.below(p: Place, t: str, modifiers: bool) -> Site {
+    let w = first_name(t)
+    if w.len() == t.len() { return if modifiers { .Modifier { prefix: t.clone() } } else { .Nothing } }
+    if w.is_empty() { return .Nothing }
+    if modifiers && behind_word(t, "node") is .Some(rest) { return node_word(rest) }
+    let i = after_space(t, w.len(), t.len())
+    if byte_at(t, i) == ':' && byte_at(t, i + 1) != ':' { return p.expression(t[i + 1..].clone()) }
+    for k in ["expect", "guard", "when", "key", "after", "until"] { if behind_word(t, k) is .Some(rest) { return p.expression(rest) } }
+    .Nothing
+}
+
+/// `each <list> as x`, or `each <list> -> body(…)`
+priv fn Place.each(p: Place, s: str) -> Site {
+    let x = scan(s)
+    let arrow: Option<u64> = .None
+    for k in 0..s.len() { if is_top(x, k) && stands(s, k, "->") { arrow = .Some(k) } }
+    let .Some(k) = arrow else { return if word_positions(s, "as").is_empty() { p.expression(s) } else { .Nothing } }
+    // The arguments of the body can read the item and its place.
+    let q = p.clone()
+    q.locals = ["item", "index"]
+    for l in p.locals { q.locals.push(l.clone()) }
+    q.call(s[k + 2..].clone())
+}
+
+/// The right side of a step.
+priv fn Place.right(p: Place, all: str) -> Site {
+    let s = all[after_space(all, 0, all.len())..].clone()
+    if behind_word(s, "each") is .Some(rest) { return p.each(rest) }
+    if behind_word(s, "validate") is .Some(rest) { return if word_positions(rest, "as").is_empty() { p.expression(rest) } else { .Nothing } }
+    if behind_word(s, "join") is .Some(rest) { return p.expression(rest) }
+    p.call(s)
+}
+
+/// A call that is being written, or an expression.
+priv fn Place.call(p: Place, all: str) -> Site {
+    let s = all[after_space(all, 0, all.len())..].clone()
+    let d = dotted(s)
+    let parts = d.0.clone()
+    let head = parts[0].clone()
+    let n = parts.len()
+    if head.is_empty() && !s.is_empty() { return p.expression(s) }
+    let named = p.steps.contains(head) || p.inputs.contains(head) || is_scope(head)
+    if d.1 == s.len() {
+        if named && n > 1 { return p.expression(s) }
+        return match n {
+            1 => .CallService { prefix: head },
+            2 => .CallDomain { service: head, prefix: parts[1].clone() },
+            3 => .CallMethod { service: head, domain: parts[1].clone(), prefix: parts[2].clone() },
+            _ => .Nothing,
+        }
+    }
+    let call = !named && s.byte(d.1) == '('
+    if call && n == 3 { return p.argument(s[d.1 + 1..].clone(), "", std.text.join(parts, "/")) }
+    // A helper and a function take their arguments by place.
+    if call && n == 1 && !p.helpers.contains(head) && !is_reserved(head) && !cel.is_function(head) { return p.argument(s[d.1 + 1..].clone(), head, "") }
+    p.expression(s)
+}
+
+/// Behind the `(` of a call: the name of an argument, or its value. One of `flow` and `method_id` is given.
+priv fn Place.argument(p: Place, s: str, flow: str, method_id: str) -> Site {
+    let x = scan(s)
+    let b: [u8] = s
+    let used: Vec<str> = []
+    let start: u64 = 0
+    for k in 0..b.len() {
+        if !is_top(x, k) { continue }
+        if b[k] == ')' { return .Nothing }
+        if b[k] != ',' { continue }
+        let arg = s[start..k].clone()
+        if behind_equals(arg) is .Some(e) && !is_blank(arg, 0, e - 1) { used.push(trimmed(arg[0..e - 1])) }
+        start = k + 1
+    }
+    let last = s[start..].clone()
+    if behind_equals(last) is .Some(e) { return p.expression(last[e..].clone()) }
+    let prefix = last[after_space(last, 0, last.len())..].clone()
+    if !all_id(prefix) { return p.expression(last) }
+    if flow.is_empty() { .CallArg { method_id: method_id.clone(), prefix, used } } else { .FlowArg { flow: flow.clone(), prefix, used } }
+}
+
+/// Where the name starts that ends at `end`.
+priv fn name_start(b: [u8], end: u64) -> u64 {
+    let k = end
+    while k > 0 && is_id(b[k - 1]) { k -= 1 }
+    k
+}
+
+/// The name that is being written at the end of an expression.
+priv fn Place.expression(p: Place, s: str) -> Site {
+    let b: [u8] = s
+    let k = name_start(b, b.len())
+    let prefix = s[k..].clone()
+    if is_digit(byte_at(b, k)) { return .Nothing }
+    if k == 0 || b[k - 1] != '.' { return .Expr { prefix, steps: p.steps.clone(), inputs: p.inputs.clone(), locals: p.locals.clone() } }
+    let m = name_start(b, k - 1)
+    let base = s[m..k - 1].clone()
+    if base.is_empty() || (m > 0 && b[m - 1] == '.') { return .Nothing }
+    if p.steps.contains(base) { return .StepField { step: base, prefix } }
+    if base == "in" { return .Expr { prefix, steps: [], inputs: p.inputs.clone(), locals: [] } }
+    if base == "err" { return .Expr { prefix, steps: p.steps.clone(), inputs: [], locals: [] } }
+    .Nothing
+}
+
+priv fn fits_left(p: Place, t: str) -> Site { p.statement(t) }
+
+priv fn fits_below(p: Place, t: str, modifiers: bool) -> Site { p.below(t, modifiers) }

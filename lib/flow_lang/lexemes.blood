@@ -1,0 +1,74 @@
+/// The words and signs of a line, for the colours.
+namespace flow_lang
+
+@derive(Copy, Eq)
+priv enum Lx {
+    Ident,
+    Str,
+    Num,
+    Punct,
+    Op,
+}
+
+@derive(Copy)
+priv struct Lexeme {
+    start: u64
+    end: u64
+    kind: Lx
+}
+
+priv const PAIRS: [str; 7] = ["->", "==", "!=", "<=", ">=", "&&", "||"]
+priv const SIGNS: [str; 10] = ["=", ":", ",", "(", ")", ".", "[", "]", "{", "}"]
+
+/// Behind the string that starts at `i`: at its last sign, at the line end or at `b`.
+priv fn skip_string(by: [u8], i: u64, b: u64) -> u64 {
+    let j = i + 1
+    while j < b && by[j] != by[i] && by[j] != '\n' { j += if by[j] == '\\' { 2 } else { 1 } }
+    std.num.min(j + 1, b)
+}
+
+/// Behind a number, with its unit: `5s`, `1mb`.
+priv fn skip_number(s: str, i: u64, b: u64) -> u64 {
+    let by: [u8] = s
+    let e = i
+    while e < b && (is_digit(by[e]) || by[e] == '.') { e += 1 }
+    let j = e
+    while j < b && is_low(by[j]) { j += 1 }
+    if j > e && is_number_word(s[i..j]) { j } else { e }
+}
+
+/// The lexeme that starts at `i`.
+priv fn one_lexeme(s: str, i: u64, b: u64) -> Lexeme {
+    let by: [u8] = s
+    let c = by[i]
+    if c == '\'' || c == '"' { return Lexeme { start: i, end: skip_string(by, i, b), kind: .Str } }
+    if is_digit(c) { return Lexeme { start: i, end: skip_number(s, i, b), kind: .Num } }
+    if is_id_start(c) { return Lexeme { start: i, end: std.num.min(ident_end(by, i), b), kind: .Ident } }
+    if i + 2 <= b { for p in PAIRS { if stands(by, i, p) { return Lexeme { start: i, end: i + 2, kind: if p == "->" { .Punct } else { .Op } } } } }
+    for p in SIGNS { if stands(by, i, p) { return Lexeme { start: i, end: i + 1, kind: .Punct } } }
+    Lexeme { start: i, end: std.num.min(next_char(s, i), b), kind: .Op }
+}
+
+/// The lexemes of `a..b`, without the text blocks in it.
+priv fn lexemes(s: str, a: u64, b: u64, blocks: Vec<TextBlock>) -> Vec<Lexeme> {
+    let by: [u8] = s
+    let out: Vec<Lexeme> = []
+    let i = a
+    while i < b {
+        let skip: u64 = 0
+        for k in blocks { if k.open == i { skip = std.num.max(block_end(k, by.len()), i + 1) } }
+        if skip > 0 {
+            i = skip
+            continue
+        }
+        if is_ascii_ws(by[i]) {
+            i += 1
+            continue
+        }
+        let l = one_lexeme(s, i, b)
+        out.push(l)
+        i = l.end
+        while !is_boundary(by, i) { i += 1 }
+    }
+    out
+}

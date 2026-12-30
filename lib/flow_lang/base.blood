@@ -1,0 +1,90 @@
+/// A flow and its text, hflow. `parse` reads the text, `print` writes it in its one right form, `highlight` colours it, `site_at` says what can be typed at the cursor.
+///
+/// This file: places in the text, errors, and the words that mean something.
+namespace flow_lang
+
+/// A piece of the text, in bytes.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Span {
+    pub start: u64 = 0
+    pub end: u64 = 0
+}
+
+/// What is wrong, where in the text, and in which part of the document (`/steps/3/args/filter`, or "").
+@derive(Eq, Show, std.Json)
+pub struct LangError {
+    pub span: Span
+    pub path: str = ""
+    pub message: str = ""
+}
+
+/// `<path>: <message>`
+pub fn LangError.text(e: LangError) -> str {
+    if e.path.is_empty() { e.message.clone() } else { "${e.path}: ${e.message}" }
+}
+
+/// The text is not a flow. All errors that were found, in the order of the text.
+pub struct Refused {
+    pub errors: Vec<LangError>
+}
+
+/// Where each part of the document is in the text.
+pub struct SourceMap {
+    pub spans: Map<str, Span> = Map.new()
+}
+
+/// The place of a part, or else of the nearest part around it.
+pub fn SourceMap.find(m: SourceMap, path: str) -> Option<Span> {
+    let p = path.clone()
+    while true {
+        if m.spans.get_cloned(p) is .Some(s) { return .Some(s) }
+        let .Ok(cut) = try p.rfind("/") else { return .None }
+        if cut == 0 { return .None }
+        p = p[0..cut].clone()
+    }
+    .None
+}
+
+/// Line and column of a byte, from 1. The column counts characters.
+pub fn line_col(text: str, offset: u64) -> (u64, u64) {
+    let b: [u8] = text
+    let off = if offset > b.len() { b.len() } else { text.floor_char_boundary(offset) }
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..off {
+        if b[i] == '\n' {
+            line += 1
+            col = 1
+        } else if b[i] & 0xC0 != 0x80 { col += 1 }
+    }
+    (line, col)
+}
+
+/// Words that cannot be the name of a step, an input or an output.
+pub const RESERVED: [str; 26] = ["flow", "dag", "as", "input", "output", "fn", "branch", "join", "each", "validate", "loop", "else", "until", "and", "or", "not", "true", "false", "null", "True", "False", "None", "in", "err", "item", "index"]
+
+/// Names that every expression has: `in.x`, `err.x`, `item`, `index`.
+pub const SCOPE: [str; 4] = ["in", "err", "item", "index"]
+
+/// First words of the lines below the `flow` line.
+pub const HEADER_WORDS: [str; 7] = ["folder", "tags", "node", "version", "on_failure", "inflight", "limits"]
+
+/// First words of the lines below a step.
+pub const MODIFIERS: [str; 14] = ["label", "node", "key", "expect", "guard", "after", "when", "timeout", "retry", "no", "max", "parallel", "mode", "delay"]
+
+priv fn has_word(list: [str], w: str) -> bool {
+    for x in list { if x == w { return true } }
+    false
+}
+
+priv fn is_reserved(w: str) -> bool { has_word(RESERVED, w) }
+
+priv fn is_scope(w: str) -> bool { has_word(SCOPE, w) }
+
+/// `[a-z][a-z0-9_]*`
+pub fn is_ident(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() == 0 || !is_low(b[0]) { return false }
+    for c in b { if !(is_low(c) || is_digit(c) || c == '_') { return false } }
+    true
+}

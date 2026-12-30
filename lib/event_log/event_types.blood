@@ -1,0 +1,125 @@
+/// What the log keeps for the domain `eventmgt`: the same types as in its schema. See types.blood.
+namespace event_log
+
+/// warning/perf/notice=closed by default; attention=always opens; recovery=resolves matching fingerprint
+@derive(rpcbin.Wire, store.Obin, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum EventKind {
+    Error
+    Warning
+    Perf
+    Attention
+    Notice
+    Recovery
+}
+
+/// highest→lowest
+@derive(rpcbin.Wire, store.Obin, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum EventSeverity {
+    P1Critical
+    P2High
+    P3Medium
+    P4Low
+    Info
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct Occurrence {
+    /// global monotonic seq (shared with logging)
+    pub seq: u64 = 0
+    pub at: rpcbin.Time
+    /// folded Event sid
+    pub event_sid: str
+    pub kind: EventKind
+    pub severity: EventSeverity
+    /// dotted source
+    pub src: str = ""
+    /// tenant ctx; 0=system
+    pub ctx: u32 = 0
+    /// <= 200 chars
+    pub title: str = ""
+    /// <= 16 KiB
+    pub message: str = ""
+    /// {}=none
+    pub dict: Map<str, str> = Map.new()
+    /// "key:value"
+    pub tags: Vec<str> = []
+    pub actor: str = ""
+    /// ""=local
+    pub node: str = ""
+}
+
+/// KvTable state for Trigger sliding-window/cooldown
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct TriggerState {
+    pub trigger_sid: str
+    pub window_start: rpcbin.Time
+    pub window_count: u32 = 0
+    pub last_fired_at: rpcbin.Time
+    pub total_fires: u64 = 0
+}
+
+/// KvTable heartbeat record (avoids full Watchdog entity rewrites)
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct WatchdogBeat {
+    pub watchdog_sid: str
+    pub last_seen_at: rpcbin.Time
+    pub actor: str = ""
+    pub detail: Map<str, str> = Map.new()
+}
+
+/// hero_logger.eventmgt — RPC input and result types
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct EventRaise {
+    pub kind: EventKind
+    /// dotted, 1..6 segments
+    pub src: str
+    /// <= 200 chars
+    pub title: str
+    /// ?=derived (error/attention→p2_high, warning/perf→p3_medium, else info)
+    pub severity: Option<EventSeverity> = .None
+    /// <= 16 KiB
+    pub message: Option<str> = .None
+    pub dict: Option<Map<str, str>> = .None
+    /// "key:value"
+    pub tags: Option<Vec<str>> = .None
+    /// ?=hash(kind, src, title)
+    pub fingerprint: Option<str> = .None
+    /// ?=local
+    pub node: Option<str> = .None
+    /// ?=server time
+    pub at: Option<rpcbin.Time> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct OccurrenceQuery {
+    pub event_sid: Option<str> = .None
+    /// prefix
+    pub src: Option<str> = .None
+    pub kinds: Option<Vec<EventKind>> = .None
+    /// at >= from
+    pub r#from: Option<rpcbin.Time> = .None
+    /// at <= to
+    pub to: Option<rpcbin.Time> = .None
+    /// paging cursor
+    pub before_seq: Option<u64> = .None
+    /// ?=200, max 2000
+    pub limit: Option<u32> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct OccurrencePage {
+    /// newest first
+    pub occurrences: Vec<Occurrence> = []
+    /// cursor; 0=end
+    pub next_before: u64 = 0
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct WatchdogPingArgs {
+    pub name: str
+    pub detail: Option<Map<str, str>> = .None
+    /// ?=server time
+    pub at: Option<rpcbin.Time> = .None
+}

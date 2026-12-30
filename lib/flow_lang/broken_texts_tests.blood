@@ -1,0 +1,1353 @@
+/// Broken texts, and the errors that the Rust service gave for them, with line and column.
+namespace flow_lang
+
+priv fn broken_texts() -> Vec<(str, str)> {
+    [
+        (r##""##, r##"/name: a document starts with: flow <name> @1:1"##),
+        (r##"fow x
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1"##),
+        (r##"fl
+ = 1
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @2:1"##),
+        (r##"flow [x
+"##, r##"/: bracket is not closed @1:6"##),
+        (r##"body "Pol"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: string is not closed @1:6"##),
+        (r##"flow  a: 1
+"##, r##"/title: the title is a "quoted string" @1:10"##),
+        (r##"flow x
+node
+"##, r##"/node: node <name>: the default node of the flow's calls @2:1"##),
+        (r##"flow t
+
+try
+"##, r##"/: this 'try' has no 'end' @3:1"##),
+        (r##"flow d
+{txt}
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1"##),
+        (r##"x = """{tag}
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: text block is not closed (a line with """ ends it) @1:5
+/steps/0/expr: text block is not closed @1:5
+/: a text block's opening """ ends its line (only a tag like json may follow it) @1:5"##),
+        (r##"flow d "no en"##, r##"/: string is not closed @1:8
+/title: the title is a "quoted string" @1:8"##),
+        (r##"fl x
+node a b
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/node: node <name>: the default node of the flow's calls @2:1"##),
+        (r##"flow d
+{text}
+'"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: string is not closed @3:1
+/: expected a step (name = …), input, output, fn or a header line @3:1"##),
+        (r##"eachx ="""
+  a
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: text block is not closed (a line with """ ends it) @1:8
+/steps/0/expr: text block is not closed @1:8"##),
+        (r##"fl,ow d
+x = f(
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: bracket is not closed @2:6"##),
+        (r##"x = loop p(a=1)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0: loop <body>(state=…) until <condition> @1:5"##),
+        (r##"x =
+  a
+    """
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0/expr: expected an expression @1:4
+/steps/0: unknown modifier 'a'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @2:3
+/: text block is not closed (a line with """ ends it) @3:5
+/steps/0: unknown modifier '"""'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:5"##),
+        (r##"x = loo\
+p p(a=1"##, r##"/name: a document starts with: flow <name> @1:1
+/: bracket is not closed @2:4"##),
+        (r##"flow d
+  x = 1
+
+"##, r##"/: unexpected indentation: only the arms and modifiers of a step are indented @2:1"##),
+        (r##"flo d
+x = """{t
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: text block is not closed (a line with """ ends it) @2:5
+/steps/0/expr: text block is not closed @2:5
+/: a text block's opening """ ends its line (only a tag like json may follow it) @2:5"##),
+        (r##"flow d
+x =1	+ 2
+"##, r##"/: a tab is only allowed inside a string or a text block; use spaces @2:5"##),
+        (r##"flow (t
+
+until a
+"##, r##"/: bracket is not closed @1:6
+/title: the title is a "quoted string" @3:1"##),
+        (r##"flow x
+node{ a b
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: bracket is not closed @2:5"##),
+        (r##"flow d
+  {{ '"""
+"##, r##"/: unexpected indentation: only the arms and modifiers of a step are indented @2:1
+/: string is not closed @2:6"##),
+        (r##"flow x
+no:de a b
+"##, r##"/steps/0: expected name = … @2:1"##),
+        (r##"flow t
+=
+until a
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: 'until' without a 'loop' above it @3:1"##),
+        (r##"flox = each items
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0: each <list> -> <body>(arg=…) @1:8"##),
+        (r##"x = 1
+    bogus 3
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0: unknown modifier 'bogus'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @2:5"##),
+        (r##"flow= loop p(a=1)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0/id: step id 'flow' must match [a-z][a-z0-9_]* and not be a reserved word @1:1
+/steps/0: loop <body>(state=…) until <condition> @1:7"##),
+        (r##"flow d
+  a
+    """
+"##, r##"/: unexpected indentation: only the arms and modifiers of a step are indented @2:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @3:1
+/: text block is not closed (a line with """ ends it) @3:5"##),
+        (r##"flow d
+x1
+    a: 1
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @3:1"##),
+        (r##"flow d
+x = """{tag}"##, r##"/: text block is not closed (a line with """ ends it) @2:5
+/steps/0/expr: text block is not closed @2:5
+/: a text block's opening """ ends its line (only a tag like json may follow it) @2:5"##),
+        (r##"flow d
+x = "=""
+  a
+"##, r##"/: string is not closed @2:8"##),
+        (r##"flow d
+x = each é ->"##, r##"/steps/0: each <list> -> <body>(arg=…) @2:5"##),
+        (r##"flow d
+tags a,é B-c
+"##, r##"/tags: tags a, b: each tag matches [a-z][a-z0-9_]* @2:1"##),
+        (r##"f
+x = [1,
+  # c
+  2]
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: comments on this line are not kept; move it above the step @3:3"##),
+        (r##"fow d
+x = each items
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0: each <list> -> <body>(arg=…) @2:5"##),
+        (r##"low d
+x = 1
+    a: 1
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0/arms/0: only branch and join steps have arms @3:5"##),
+        (r##"flow d
+x = loop p(a=1)"##, r##"/steps/0: loop <body>(state=…) until <condition> @2:5"##),
+        (r##"flow d
+x = 1
+	guatrue
+"##, r##"/: use spaces, not tabs, for indentation @3:1
+/: expected a step (name = …), input, output, fn or a header line @3:1"##),
+        (r##"{{f d
+x = """
+  a
+    "##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: bracket is not closed @1:2
+/: text block is not closed (a line with """ ends it) @2:5"##),
+        (r##"floend
+w d
+x = """
+  a
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: expected a step (name = …), input, output, fn or a header line @2:1
+/: text block is not closed (a line with """ ends it) @3:5
+/steps/0/expr: text block is not closed @3:5"##),
+        (r##"x = f(r={a=1, 'b': 2})
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0/args/r: use one style in a record: {name=value} or {'name': value} @1:9"##),
+        (r##"f    luntilow d
+in = 1
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0/id: step id 'in' must match [a-z][a-z0-9_]* and not be a reserved word @2:1"##),
+        (r##"flow d
+x ="""
+  {{ a
+  ""##, r##"/: text block is not closed (a line with """ ends it) @2:4
+/steps/0/expr: text block is not closed @2:4"##),
+        (r##"x = f(x
+  a=1,  # why
+)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: comments on this line are not kept; move it above the step @2:9"##),
+        (r##"flow t
+a = svc.d.m()
+end
+"##, r##"/: 'end' without a 'try' or 'each' above it @3:1"##),
+        (r##"
+flow    guard x
+ t
+
+unt
+"##, r##"/title: the title is a "quoted string" @2:15
+/: unexpected indentation: only the arms and modifiers of a step are indented @3:1
+/: expected a step (name = …), input, output, fn or a header line @5:1"##),
+        (r##"node a b
+flow x
+node a b
+"##, r##"/node: node <name>: the default node of the flow's calls @1:1
+/node: 'node' is given twice @3:1"##),
+        (r##"flow d
+x = svc.dom.m(1x)
+"##, r##"/steps/0: method arguments must be named: svc.dom.m(name=…) @2:5"##),
+        (r##"fxlow d
+x = 1
+    bogus 3
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0: unknown modifier 'bogus'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:5"##),
+        (r##"flow d
+# f#loating
+
+x = 1
+"##, r##"/: this comment is not attached to anything; a comment documents the item directly below it @2:1"##),
+        (r##"flow= (1 + 2)
+b = (foo())
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0/id: step id 'flow' must match [a-z][a-z0-9_]* and not be a reserved word @1:1"##),
+        (r##"flow d
+x = 1
+  note
+y = 2
+"##, r##"/steps/0: unknown modifier 'note'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:3"##),
+        (r##"x = a.b.c(1)
+y = q.r.s(2)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/0: method arguments must be named: a.b.c(name=…) @1:5
+/steps/1: method arguments must be named: q.r.s(name=…) @2:5"##),
+        (r##"flow d
+x = 1
+ # note
+y = 2
+"##, r##"/: comments on this line are not kept; move it above the step @3:2"##),
+        (r##"flow t
+
+a := svc.d.m()
+end
+"##, r##"/steps/0/type: expected a type after ':' @3:2
+/: 'end' without a 'try' or 'each' above it @4:1"##),
+        (r##"flow t
+
+a = svc.d.m()
+en	d
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @4:1
+/: a tab is only allowed inside a string or a text block; use spaces @4:3"##),
+        (r##"flow d
+x = 1
+    # note
+y 2
+"##, r##"/: comments on this line are not kept; move it above the step @3:5
+/: expected a step (name = …), input, output, fn or a header line @4:1"##),
+        (r##"flow d
+x = 1
+  é  # note
+y2
+"##, r##"/steps/0: unknown modifier 'é'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:3
+/: comments on this line are not kept; move it above the step @3:6
+/: expected a step (name = …), input, output, fn or a header line @4:1"##),
+        (r##"flow d
+x = ""é
+  {{ a
+  """
+"##, r##"/steps/0: unknown modifier '{{ a
+  """'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:3
+/: bracket is not closed @3:4
+/: text block is not closed (a line with """ ends it) @4:3"##),
+        (r##"x = 1
+x = 1
+    timeout soon
+"##, r##"/name: a document starts with: flow <name> @1:1
+/steps/1/timeout_ms: timeout <duration>, e.g. timeout 10s @3:5"##),
+        (r##"flow d
+x = a.b)
+y = q.r.s(2)
+"##, r##"/steps/1: method arguments must be named: q.r.s(name=…) @3:5"##),
+        (r##"flo\
+w d
+x = """
+  a
+    """
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0/expr: text is left of the closing """ @4:1"##),
+        (r##"flow dx = ""a
+    """
+    """
+"##, r##"/title: the title is a "quoted string" @1:9
+/: unexpected indentation: only the arms and modifiers of a step are indented @2:1"##),
+        (r##"flow d
+x = untilother(a=1, 2)
+"##, r##"/steps/0: arguments of a flow call must be named: untilother(name=…) @2:5"##),
+        (r##"flow d
+x
+# note
+ = each items
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: comments on this line are not kept; move it above the step @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1"##),
+        (r##"&&flow d
+x = """
+  {{ a
+  """
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0/expr: {{ is not closed by }} @2:5"##),
+        (r##" d
+input limit: int
+limit = 1
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @1:1
+/steps/0/id: NAME_CLASH: 'limit' is both a step and an input @3:1"##),
+        (r##"flow d
+x 
+ required a
+    """
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1
+/: text block is not closed (a line with """ ends it) @4:5"##),
+        (r##"tags a, B-c
+flow d
+tags a, B-c
+"##, r##"/tags: tags a, b: each tag matches [a-z][a-z0-9_]* @1:1
+/tags: 'tags' is given twice @3:1"##),
+        (r##"  a
+flow d
+x = """:
+  a
+flow d
+"##, r##"/: unexpected indentation: only the arms and modifiers of a step are indented @1:1
+/: text block is not closed (a line with """ ends it) @3:5
+/steps/0/expr: text block is not closed @3:5
+/: a text block's opening """ ends its line (only a tag like json may follow it) @3:5"##),
+        (r##"flow t
+
+try
+a = svc.d#.m()
+end
+"##, r##"/: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @3:1"##),
+        (r##"flow d
+x = f(r={a=é1, 'b': 2})
+"##, r##"/steps/0/args/r: use one style in a record: {name=value} or {'name': value} @2:9"##),
+        (r##"fnot low d
+x = svc.dom.m(Bad=1)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0/args/Bad: argument name 'Bad' must match [a-z][a-z0-9_]* @2:15"##),
+        (r##"flow d
+x = """
+ True {{ a
+  """
+"##, r##"/steps/0/expr: text is left of the closing """ @3:1"##),
+        (r##" flow d
+x = 1
+x = 1
+	guard true
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @1:1
+/: use spaces, not tabs, for indentation @4:1
+/: expected a step (name = …), input, output, fn or a header line @4:1"##),
+        (r##"flow d
+x =loop 1
+    bogu"""s 3
+"##, r##"/steps/0: loop <body>(state=…) until <condition> @2:4
+/steps/0: unknown modifier 'bogu'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:5
+/: text block is not closed (a line with """ ends it) @3:9
+/: a text block's opening """ ends its line (only a tag like json may follow it) @3:9"##),
+        (r##"
+in.flow d
+# floatingerr.
+
+x = 1
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @2:1
+/: this comment is not attached to anything; a comment documents the item directly below it @3:1"##),
+        (r##"flow x
+
+# cleanup
+on fail
+a = 1
+
+"##, r##"/: comments on a section line are not kept; describe the steps below it @4:1"##),
+        (r##"flow d
+x = """
+  {{ a
+  """
+  """
+"##, r##"/steps/0/expr: {{ is not closed by }} @2:5
+/: text block is not closed (a line with """ ends it) @5:3
+/steps/0: unknown modifier '"""'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @5:3"##),
+        (r##"flow d
+x = [1,
+  # c
+  2]
+x = [1,
+"##, r##"/: comments on this line are not kept; move it above the step @3:3
+/: bracket is not closed @5:5"##),
+        (r##"flow d
+flow d
+x = """
+  {{a
+  """
+"##, r##"/subflows/0/steps/0/expr: {{ is not closed by }} @3:5"##),
+        (r##"flrequiredow t
+
+a = svc.d.m()
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: 'end' without a 'try' or 'each' above it @4:1"##),
+        (r##"flow d
+x =    retry 3
+ 1
+    a: 1
+"##, r##"/steps/0: unknown modifier '1'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:2
+/steps/0/arms/0: only branch and join steps have arms @4:5"##),
+        (r##"flow d
+x = a.b.c(1)
+y = q.r.s(2){{
+"##, r##"/steps/0: method arguments must be named: a.b.c(name=…) @2:5
+/: bracket is not closed @3:14"##),
+        (r##"flow t
+
+each xs as x
+
+a = svc.d.m(x"##, r##"/: this 'each' has no 'end' @3:1
+/: bracket is not closed @5:12"##),
+        (r##"flow x
+
+on fail
+a = 
+
+on fail
+b = 2
+"##, r##"/steps/0/expr: expected an expression @4:4
+/: 'on fail' is given twice @6:1"##),
+        (r##"flow x
+
+finally
+a = 1
+
+on fail
+b = 2"##, r##"/: 'on fail' must come before 'finally': main steps, then on fail, then finally @6:1"##),
+        (r##"flow d
+x = a.b.c(1)
+y = q.r.Trues(2)
+"##, r##"/steps/0: method arguments must be named: a.b.c(name=…) @2:5
+/steps/1: method arguments must be named: q.r.Trues(name=…) @3:5"##),
+        (r##"flow t
+
+loop
+    max 3
+a = svc.d.m()
+"##, r##"/: this 'loop' has no 'until <condition>' @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1"##),
+        (r##"fow t
+
+try
+a = svc.d.m()
+enfinally
+d
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: this 'try' has no 'end' @3:1"##),
+        (r##"flow t
+
+lo   max 3
+a = svc.d.m()
+end
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/: 'end' without a 'try' or 'each' above it @5:1"##),
+        (r##"flow d
+flow d
+x = 1
+    timeout soon
+"##, r##"/subflows/0/steps/0/timeout_ms: timeout <duration>, e.g. timeout 10s @4:5"##),
+        (r##"frequiredlow d
+x = """!
+  {{ a
+  """
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: a text block's opening """ ends its line (only a tag like json may follow it) @2:5
+/steps/0/expr: {{ is not closed by }} @2:5"##),
+        (r##"flow x
+
+on fail
+a = 1
+
+on fail
+b = 2
+
+"##, r##"/: 'on fail' is given twice @6:1"##),
+        (r##"flow d
+x = 1
+    retflow s
+ry 3
+ retry 4
+"##, r##"/steps/0: unknown modifier 'retflow'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @3:5
+/: expected a step (name = …), input, output, fn or a header line @4:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @5:1"##),
+        (r##"flow 
+# n
+x
+
+finally
+a = 1
+
+on fail
+b = 2
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/: 'on fail' must come before 'finally': main steps, then on fail, then finally @8:1"##),
+        (r##"flow x
+# cleanup
+
+# cleanup
+on fail
+a = 1
+"##, r##"/: this comment is not attached to anything; a comment documents the item directly below it @2:1
+/: comments on a section line are not kept; describe the steps below it @5:1"##),
+        (r##"flow t
+
+loop
+    {max 3
+a = svc.d.m()
+end
+"##, r##"/: this 'loop' has no 'until <condition>' @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1
+/: bracket is not closed @4:5"##),
+        (r##"flow t
+
+loop
+    max 3
+
+a = svc.d.m()
+end
+"##, r##"/: a loop body sets at least one name that exists before the loop (the loop state): x = … before the loop, x = … inside it @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1
+/: this 'end' closes a 'loop': a loop ends with 'until <condition>' @7:1"##),
+        (r##"flow t
+
+loop
+  marequiredx 3
+until a.done
+"##, r##"/: a loop body sets at least one name that exists before the loop (the loop state): x = … before the loop, x = … inside it @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1"##),
+        (r##"
+each ys as y
+a = svc.d.m(y=y)
+value a
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end @4:1"##),
+        (r##"flow d
+x = 'a	b'
+y = 	"""
+    a	b
+:    """
+"##, r##"/: a tab is only allowed inside a string or a text block; use spaces @3:5
+/: text block is not closed (a line with """ ends it) @3:6
+/steps/1/expr: text block is not closed @3:6"##),
+        (r##"flow  f(
+  a=![1, # c
+  2],
+)
+  a=![1, # c
+"##, r##"/title: the title is a "quoted string" @2:3
+/: unexpected indentation: only the arms and modifiers of a step are indented @5:1
+/: bracket is not closed @5:6
+/: comments on this line are not kept; move it above the step @5:10"##),
+        (r##"flow t
+xs = each ys as y
+a = svcm(y=,y)
+end
+"##, r##"/: a collected each block (xs = each …) ends with a 'value <expression>' line: the value collected per item @2:1
+/subflows/0/steps/0: arguments of a flow call must be named: svcm(name=…) @3:5"##),
+        (r##"flow t
+
+x: {a: i{nt} = {a=1, b=2}
+
+output x
+"##, r##"/steps/0: expected name = … @3:1
+/: bracket is not closed @3:4"##),
+        (r##"flo"""w d
+a = in.x +\
+    in.y
+    guard true
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: text block is not closed (a line with """ ends it) @1:4
+/: a text block's opening """ ends its line (only a tag like json may follow it) @1:4"##),
+        (r##"flow! t
+xs = each ys as( y
+a = svc.d.m(y=y)
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0: each <list> -> <body>(arg=…) @2:6
+/: bracket is not closed @2:16"##),
+        (r##"flow t
+
+loop
+    max 3
+flow s
+a = svc.d.m()
+end
+"##, r##"/: a loop body sets at least one name that exists before the loop (the loop state): x = … before the loop, x = … inside it @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1
+/: only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until) @5:1
+/: this 'end' closes a 'loop': a loop ends with 'until <condition>' @7:1"##),
+        (r##"flow t
+}op
+    max 3
+a = svc.d.m()
+until a.done
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @3:1
+/: 'until' without a 'loop' above it @5:1"##),
+        (r##"flow t
+
+each ysy
+a = svc\
+.d.m(y=y)
+value a
+end
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/: a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end @6:1
+/: 'end' without a 'try' or 'each' above it @7:1"##),
+        (r##"flot
+
+each ys as y
+a = svc.d.m(y=y)
+value a
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end @5:1"##),
+        (r##"fl
+
+xs = each ys as y
+value y
+a = svc.d.m(y=y)
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: an each block holds at least one step @3:1
+/: the 'value' line is the last line of an each block @5:1"##),
+        (r##"flow t
+
+each ys    retry 3
+ as y
+a = svc.d.m(y=)
+end
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @4:1
+/steps/0/args/y: expected an expression @5:15
+/: 'end' without a 'try' or 'each' above it @6:1"##),
+        (r##"flow t
+
+xxs = each ys as y
+value  = svc.d.m(y=y)
+end
+"##, r##"/: a collected each block (xs = each …) ends with a 'value <expression>' line: the value collected per item @3:1"##),
+        (r##"flow t
+
+each eachys as y
+a = svc.d.m(y=y)
+value a
+end
+"##, r##"/: a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end @5:1"##),
+        (r##"end
+flow t
+
+each ys as y
+a = svc.d.m(y=y)
+value a
+end
+"##, r##"/: 'end' without a 'try' or 'each' above it @1:1
+/: a 'value' line ends a collected each block: xs = each <list> as x … value <expression> … end @6:1"##),
+        (r##"flow t
+
+x = svc.d)
+
+flow sub
+folder ops
+
+y = svc.d.m()
+"##, r##"/subflows/0/folder: 'folder' belongs to the document's first flow, not to a sub-flow @6:1"##),
+        (r##"w) t
+
+a = svc.d.m()
+
+each ys as y
+a = svc.d.m(y=y)
+end
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/: 'a' is set inside this each block and outside it: a loop body has its own names @5:1"##),
+        (r##"flow t
+
+a = svc.d.m()
+each ys as y
+a = svc.d.m(y=y)
+end
+"##, r##"/: 'a' is set inside this each block and outside it: a loop body has its own names @4:1"##),
+        (r##"flow t
+
+try
+a = svc.d.m()
+
+finally
+end
+
+a svc.d.m()
+end
+"##, r##"/: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @3:1
+/: expected a step (name = …), input, output, fn or a header line @9:1
+/: 'end' without a 'try' or 'each' above it @10:1"##),
+        (r##"flow t
+
+xs     = each ys as y
+value y
+a = svc.d.m(y=y)
+end
+"##, r##"/: an each block holds at least one step @3:1
+/: the 'value' line is the last line of an each block @5:1"##),
+        (r##"flow t
+
+try
+a = svc.d.m
+finally
+b = svc.d.m()
+end
+
+a = sm()
+"##, r##"/: 'a' is assigned inside the try block 'a_block' and outside it @3:1"##),
+        (r##"flow t
+
+try
+input x
+a = svc.d.m()
+finally
+b = svc.d.m()
+end
+"##, r##"/: only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until) @4:1"##),
+        (r##"flow t
+ # c
+a = svc.d.m()
+
+each ys as y
+a = svc.d.m(y=y)
+end
+"##, r##"/: comments on this line are not kept; move it above the step @2:2
+/: 'a' is set inside this each block and outside it: a loop body has its own names @5:1"##),
+        (r##"end
+flow t
+
+a = svc.d.m()
+
+each ys as y
+a = svc.d.m(y=y)
+end
+"##, r##"/: 'end' without a 'try' or 'each' above it @1:1
+/: 'a' is set inside this each block and outside it: a loop body has its own names @6:1"##),
+        (r##"flow t
+
+xs = each ys asin.""" y
+value y
+a = svc(.d.m(y=y)
+end
+"##, r##"/steps/0: each <list> -> <body>(arg=…) @3:6
+/: text block is not closed (a line with """ ends it) @3:19
+/: a text block's opening """ ends its line (only a tag like json may follow it) @3:19"##),
+        (r##"flow t
+
+try
+input x
+a = svc.d.m()
+
+finally
+b "= svc.d.m()
+end
+"##, r##"/: this 'try' has no 'end' @3:1
+/: string is not closed @8:3"##),
+        (r##"flow t
+
+try
+input x
+a = svc.d.m()
+
+finally
+b \
+= svc.d.m()
+end
+"##, r##"/: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @3:1
+/: only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until) @4:1
+/: expected a step (name = …), input, output, fn or a header line @8:1"##),
+        (r##"flow t
+on fail
+
+
+loop
+    max 3
+a = svc.d.m()
+until a.try
+done
+"##, r##"/: a loop body sets at least one name that exists before the loop (the loop state): x = … before the loop, x = … inside it @5:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @6:1
+/: expected a step (name = …), input, output, fn or a header line @9:1"##),
+        (r##"end
+flow t
+
+xs = each ys as y
+valu    e y
+a = svc.d.m(y=y)
+end
+"##, r##"/: 'end' without a 'try' or 'each' above it @1:1
+/: a collected each block (xs = each …) ends with a 'value <expression>' line: the value collected per item @4:1
+/: expected a step (name = …), input, output, fn or a header line @5:1"##),
+        (r##"flow t
+
+each ys as y
+a = svc.d#.m(y=y)
+end
+
+b = svc.d.m(a=a.id)
+"##, r##"/: 'a' is set inside a loop body above: a name set in a loop body is not visible after the loop (collect it with xs = each …, or make it loop state) @7:1"##),
+        (r##"flow t
+
+try
+input x
+end
+a = svc.d.m()
+
+finally
+b = svc.d.m()
+end
+"##, r##"/: a try block holds at least one step @3:1
+/: only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until) @4:1
+/: 'end' without a 'try' or 'each' above it @10:1"##),
+        (r##"flow t
+
+a = svc.d.m()
+&&
+each ys as y
+a =[ svc.d.m(y=y)
+end
+a = svc.d.m()
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @4:1
+/: this 'each' has no 'end' @5:1
+/: bracket is not closed @6:4"##),
+        (r##"flow t
+
+s vc.d.m()
+
+loop
+    max 3
+tmp = svc.d.m()
+
+s = svc.d.m(t=tmp.id)
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/: this 'loop' has no 'until <condition>' @5:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @6:1"##),
+        (r##"flow t
+
+    guard x
+each ys as y
+a = svc.d.m(y=y)
+end
+
+b = svc.d.m(a=a.id)
+"##, r##"/: unexpected indentation: only the arms and modifiers of a step are indented @3:1
+/: 'a' is set inside a loop body above: a name set in a loop body is not visible after the loop (collect it with xs = each …, or make it loop state) @8:1"##),
+        (r##"flow t
+
+a =nsvc.d.m()
+try
+input x
+a =nsvc.d.m()
+
+finally
+b = svc.d.m()
+end
+"##, r##"/: 'a' is assigned inside the try block 'a_block' and outside it @4:1
+/: only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until) @5:1"##),
+        (r##"flow
+
+input string
+
+prio = hero_proc.jobs.job_set_priority(priority=1,='j1')"##, r##"/steps/0: method arguments must be named: hero_proc.jobs.job_set_priority(name=…) @5:8"##),
+        (r##"flow d
+
+input "s: string
+
+x = svc.dom.m(a=s, b=2)
+    guard s != ''
+
+output o = x
+"##, r##"/inputs/0: input <name>[?] [: type] [= default] @3:1
+/: string is not closed @3:7"##),
+        (r##"flow t
+
+try
+a = svc.d.m()
+
+fina  True  guard x
+lly
+b = svc.d.m()
+end
+
+a = svc.d.m()
+"##, r##"/: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @3:1
+/: 'a' is assigned inside the try block 'a_block' and outside it @3:1
+/: expected a step (name = …), input, output, fn or a header line @6:1
+/: expected a step (name = …), input, output, fn or a header line @7:1"##),
+        (r##"flow
+
+iin.nput job    guard x
+_sid: string
+
+a = hero_proc.jobs.job_stop(id=job_sid)
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @3:1
+/steps/0/id: step id '_sid' must match [a-z][a-z0-9_]* and not be a reserved word @4:1
+/steps/0: expected name = … @4:1"##),
+        (r##"flow remote
+
+disk = hero_proc.system.system_stats()
+    ne gw_a    guard x
+msterdam
+"##, r##"/steps/0: unknown modifier 'ne'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @4:5
+/: expected a step (name = …), input, output, fn or a header line @5:1"##),
+        (r##"flow t
+
+s = svc.d.m()
+
+loop
+    max 3
+tmp = svc.d.m()
+
+s =end
+ svc.d.m(t=tmp.id)
+until tmp.ok
+"##, r##"/: 'tmp' is set inside a loop body above: a name set in a loop body is not visible after the loop (collect it with xs = each …, or make it loop state) @5:1
+/subflows/0/steps/1: unknown modifier 'svc'; modifiers: label node key expect guard after when timeout retry max parallel mode delay @10:2
+/steps/1/until: 'tmp' is set inside the loop body: the stop test reads the loop state and names from before the loop @11:7"##),
+        (r##"input xs
+input m
+input n
+input t
+fn double_it(v: int) -> int = v * 2
+list = svc.dom.m()
+s = {wri"tten}
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: string is not closed @7:9"##),
+        (r##"flow d
+input xs
+input m
+input n
+input t
+fn double_it(v: in-> int = v * 2
+list = svc.dom.m()
+s = {written}
+"##, r##"/functions/0: fn <name>(<param>: <type>, …) -> <type> = <expression> @6:1
+/: bracket is not closed @6:13"##),
+        (r##"flow
+	
+input svc: string
+
+
+stats = hero_oc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"/: use spaces, not tabs, for indentation @2:1"##),
+        (r##"floinput sid: string
+
+job = h_proc.jobs.job_get(siid)
+
+again = restart_one(job=job)
+
+output status = again.job.status
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: expected a step (name = …), input, output, fn or a header line @1:1
+/steps/0: method arguments must be named: h_proc.jobs.job_get(name=…) @3:7"##),
+        (r##"flow linear
+
+input job_sid: string
+
+job = heoc.jobs.job_get(sib_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.flow s
+sid)
+"##, r##"/steps/0: method arguments must be named: heoc.jobs.job_get(name=…) @5:7"##),
+        (r##"flow linear
+input job_sid\: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##, r##"/inputs/0: input <name>[?] [: type] [= default] [required] @2:14"##),
+        (r##"flow t
+
+input not s: 'failed' | 'exploded'
+
+
+list = hero_proc.joxbs.job_list(filter={service='x', status=s})
+
+output list
+"##, r##"/inputs/0/name: 'not' is not a valid input name @3:7
+/inputs/0: input <name>[?] [: type] [= default] [required] @3:10"##),
+        (r##"flow d
+fn double_it(v: int) -> i  2
+x = math.greatest(lists.range(3))
+y = double_it(x)
+z = x.?a
+w = [as1].transformList(i, e, e + i)
+"##, r##"/functions/0/body: fn <name>(<param>: <type>, …) -> <type> = <expression> @2:1"##),
+        (r##"flow d
+fn double_it(v: int) -> int = v * 2
+x = math.greateserr.t(lists.range(3))
+y = double_it(x)
+z = x.?a
+w = [1].transformList(i, e, e + i)
+"##, r##"/steps/0: method arguments must be named: math.greateserr.t(name=…) @3:5"##),
+        (r##"flow d
+input xs
+input m
+input n
+input t
+fn double_it(v: int) -> int = v * 2
+fn dou
+ble_it(v: int) -> int = v * 2
+list = svc.dom.m()
+s = {written}
+"##, r##"/functions/1: fn <name>(<param>: <type>, …) -> <type> = <expression> @7:1
+/: expected a step (name = …), input, output, fn or a header line @8:1"##),
+        (r##"flow
+
+input _sid: string
+
+job = hero_proc.jobs.job_get(sid=job_s
+
+stop = hero_prrequiredoc.jobs.job_stop(sid=job.sid)
+
+output status = stop.status
+"##, r##"/inputs/0/name: '_sid' is not a valid input name @3:7
+/: bracket is not closed @5:29"##),
+        (r##"flow
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid="""find_process.pid)
+"##, r##"/: bracket is not closed @7:43
+/: text block is not closed (a line with """ ends it) @7:48
+/: a text block's opening """ ends its line (only a tag like json may follow it) @7:48
+/steps/1/expr: a text block must be the whole value @7:48"##),
+        (r##"flow nightly_sync "Nightlysync"
+folder ops/sync
+tags ops, sync
+inflight abandon
+limi"""ts parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @5:1
+/: text block is not closed (a line with """ ends it) @5:5
+/: a text block's opening """ ends its line (only a tag like json may follow it) @5:5"##),
+        (r##"flow settle_job
+input start: hero_proc/jobs/Job
+
+settle = loop poll_job(job=start)ntil ite    guard x
+m.job.status == 'succeeded'
+    max 20
+    delay 5s
+"##, r##"/steps/0: loop <body>(state=…) until <condition> @4:10
+/: expected a step (name = …), input, output, fn or a header line @5:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @6:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @7:1"##),
+        (r##"flow nightly_sync "Nightly sync"
+folder ops/sync
+tags ops, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, payload cost 100000
+"##, r##"/limits: limits parallel N, timeout 10m, items N, payload 1mb, cost N @6:1"##),
+        (r##"flow nightly_sync "Nightly sync"
+folder ops/sync
+tags ops, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, paoad 1mb, cost 100000
+"##, r##"/limits: bad limit 'paoad 1mb': limits parallel N, timeout 10m, items N, payload 1mb, cost N @6:1"##),
+        (r##"flow
+
+logs = hero_proc.logs.log_tail(filter={service='x'})
+
+stats = hero_proc.system.system_stats()
+
+output report    guard x
+ = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"/outputs/0: output <name> [= expression] @7:14
+/: unexpected indentation: only the arms and modifiers of a step are indented @8:1"##),
+        (r##"flow
+
+start = hero_proc.jobs.job_get(sid='j1')
+
+settle = loop poll_job(job=start)" until item.job.status == 'succeeded'
+    max 5
+    delay 5ms
+
+output tries = settle.tries
+"##, r##"/steps/1: loop <body>(state=…) until <condition> @5:10
+/: string is not closed @5:34"##),
+        (r##"flow nested
+
+a = svc.d.m(x=x)
+
+try
+b = svc.d.m(x=a.y)
+
+try
+c = svc.d.m(x=b.y)
+
+on fail
+undo_svc.d.undo(x=c.y)
+end
+
+on fail
+undo_b = svc.d.undo(x=b.y)
+end
+
+d = svc.d.m(x=c.y)
+"##, r##"/subflows/0: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @8:1
+/: expected a step (name = …), input, output, fn or a header line @12:1"##),
+        (r##"flow poll
+job 
+
+created = hero_proc.jobs.job_create(spec)
+
+job 
+# note
+= hero_proc.jobs.job_get(sid=created.sid)
+    expect job.status == 'succeeded'
+    retry 20 every 250ms
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @2:1
+/steps/0: method arguments must be named: hero_proc.jobs.job_create(name=…) @4:11
+/: expected a step (name = …), input, output, fn or a header line @6:1
+/: expected a step (name = …), input, output, fn or a header line @8:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @9:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @10:1"##),
+        (r##"flow t
+
+input 
+s: 'failed' | 'exploded'
+
+list = hero_proc.jobs.job_list(filter={service='x', status=s})
+
+output list
+
+list = hero_proc.jobs.job_list(filter={service='x', status=s})"##, r##"/inputs/0: input <name>[?] [: type] [= default] @3:1
+/steps/0: expected name = … @4:1"##),
+        (r##"flow
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(fi?lter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=ss.cpu_percent}in.
+"##, r##"/steps/0: method arguments must be named: hero_proc.logs.log_tail(name=…) @5:8"##),
+        (r##"flow nest
+
+each groups as g
+each g.members as m svc.d.m(g=g.id, m=m)
+end
+end
+
+try
+a = svc.d.m()
+
+each a.items as it
+b = svc.d.m(it=it, other=a.id)
+end
+
+on fail
+undo = svc.d.undo()
+end
+"##, r##"/: an each block holds at least one step @3:1
+/: expected a step (name = …), input, output, fn or a header line @4:1
+/: 'end' without a 'try' or 'each' above it @6:1"##),
+        (r##"flow nigflow s
+htly_sync "Nightly sync"
+folder ops/sync
+tags orequiredps, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+"##, r##"/title: the title is a "quoted string" @1:14
+/: expected a step (name = …), input, output, fn or a header line @2:1"##),
+        (r##"flow nest
+
+each groups as g
+each g.members as m
+x = svc.d.m(id, m=m)
+end
+end
+
+try
+a = svc.d.m()
+
+each a.items as it
+b = svc.d.m(it=it,  other=a.id)
+end
+
+on fail
+undo = svc.d.undo()
+end
+"##, r##"/subflows/1/steps/0: method arguments must be named: svc.d.m(name=…) @5:5"##),
+        (r##"flow nest
+
+each groups as g
+each g.members as m
+x = svc.d.m(g=g.id, m=m)
+end
+end
+
+try
+a = svc.d.m()
+end
+
+each a.items as it
+b = svc.d.m(it=it, other=a.id)
+end
+
+on fail
+undo = svc.d.undo()
+end
+"##, r##"/: a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly @9:1
+/: 'end' without a 'try' or 'each' above it @19:1"##),
+        (r##"flow nested
+
+a = svc.d.m(x=x)
+
+try
+b = svc.d.m(x=a.y)
+
+try
+c = svc.d.m(x=b.y)
+
+on fail
+undo_c = svc.d.un    retry 3
+do(x=c.y)
+end # c
+on fail
+undo_b = svc.d.undo(x=b.y)
+end
+
+d = svc.d.m(x=c.y)
+"##, r##"/: expected a step (name = …), input, output, fn or a header line @13:1
+/: comments on an 'end' line are not kept @14:1"##),
+        (r##"flow fanout
+
+input svc: string
+
+logsTrue = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"/steps/0/id: step id 'logsTrue' must match [a-z][a-z0-9_]* and not be a reserved word @5:1"##),
+        (r##"flow nested
+
+c = svc.d.m(x=b.y)
+a = svc.d.m(x=x)
+
+try
+b = svc.d.m(x=a.y)
+
+try
+c = svvalue x
+c.d.m(x=b.y)
+
+on fail
+undo_c = svc.d.undo(x=c.y)
+end
+
+on fail
+undo_b = svc.d.undo(x=b.y)
+end
+
+d = svc.d.m(x=c.y)
+"##, r##"/: 'c' is assigned inside the try block 'b_block' and outside it @6:1
+/: expected a step (name = …), input, output, fn or a header line @11:1"##),
+        (r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 1000
+    small: else
+
+bulk = x.import.bulk_import(item:s=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+"##, r##"/steps/1: method arguments must be named: x.import.bulk_import(name=…) @9:8"##),
+        (r##"flow
+
+lookup = hero_proc.jobs.process_fi}}nd(name='nginx')
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_sto"""p(pid=pid)
+
+notify = 'not stopped: ' + err.pid.message
+
+output note = notify
+"##, r##"/: text block is not closed (a line with """ ends it) @7:34
+/: a text block's opening """ ends its line (only a tag like json may follow it) @7:34
+/steps/2/expr: a text block must be the whole value @7:34"##),
+        (r##"
+    failed: ip_failed
+ip_ok = dns_primary.lookup.resolve(nae=name)
+
+ip_failed = dns_backup.lookup.resolve(name=name)
+    when ip_ok.failed
+
+ip = join ip_ok
+    ok: ip_ok
+    failed: ip_failed
+
+record = dns.records.record_set(ip=ip.address, name=name)
+"##, r##"/name: a document starts with: flow <name> @1:1
+/: unexpected indentation: only the arms and modifiers of a step are indented @2:1"##),
+    ]
+}

@@ -1,0 +1,76 @@
+/// Expressions that are hard to write and to read back.
+namespace flow_lang
+
+/// Has the flow with this expression names that are no input, and no step either?
+priv fn needs_steps(e: str) -> bool {
+    if e == "a&&b" { return true }
+    for p in ["a ", "!x", "x ", "(", "{'k'", "cfg"] { if e.starts_with(p) { return true } }
+    false
+}
+
+priv fn hard_flow(e: str, guard: bool) -> Flow {
+    let s = transform("s", e)
+    if guard { s.guard = e.clone() }
+    let d = flow_with([call("list", "svc/dom/m", []), s, call("c1", "svc/dom/m", [("a", e.clone()), ("b", "1")]), Step { id: "g", kind: .Flow, body: "other", args: args_of([("v", e.clone())]) }])
+    d.outputs = [OutputDef { name: "o", expr: e.clone(), description: "a, b # c" }]
+    if !needs_steps(e) {
+        d.inputs = [InputDef { name: "x", r#type: "string", required: true }]
+        return d
+    }
+    for id in ["a", "b", "c", "v", "x", "y", "cfg"] { d.steps.push(transform(id, "1")) }
+    d
+}
+
+test "hard expressions" {
+    let all: Vec<str> = ["'#'", "\"a,b\"", "{'k': v}", "{'k':v}", "a&&b", "a && b", "!x", "x != y", "a ? b : c", "((a + (b)) * c)", "'line one\nline two'", "'a\n' + string(in.x) + 'b'", "text('json', '{\"a\": 1}\n')", "text('md', 'x\ny')", "in.limit + in.list", "list.filter(j, j.status == 'ok').map(j, j.id)", "{'a': {'b': [1, 2]}, 'c': in.c}", "'it\\'s'", "'{{ not interp }}\nmore'", "'ends with backslash \\\\' + string(in.x) + '\n'", "size(in.x) > 0 || !in.y", "err.list.message", "in.item", "'\"\"\"\n'", "[\n  1,\n  2\n]", "cfg.items.size()"]
+    for k in 0..all.len() { let _ = round_trip(hard_flow(all[k], k % 2 == 0)) }
+}
+
+test "expressions of more than one line are exact" {
+    let all: Vec<str> = ["(in.x +\n  in.y)", "in.x +\n  in.y", "in.x\n+ in.y", "(1 +  \n2)", "[1,  \n\n   \n  2]", "{\n      'a': 1,\n  'b': 2\n}", "'a\n  b' +\n    'c'", "[\n'x\n  y',\n    2]"]
+    for e in all {
+        let s = transform("a", e)
+        s.guard = e.clone()
+        let j = Step { id: "j", kind: .Join, branch: "b", arms: [Arm { name: "x", expr: e.clone() }] }
+        let d = flow_with([s, call("c", "svc/dom/m", [("v", e.clone())]), j])
+        d.inputs = [InputDef { name: "z", r#default: e.clone() }]
+        d.outputs = [OutputDef { name: "o", expr: e.clone() }]
+        let _ = round_trip(d)
+    }
+    // A `\` joins two lines, and is not kept.
+    let d = ok("flow d\na = in.x +\\\n    in.y\n    guard true\n")
+    assert d.steps[0].expr == "in.x +\n    in.y"
+    assert d.steps[0].guard == "true"
+}
+
+test "an expression that reads as another step stands in brackets" {
+    for e in ["foo()", "svc.dom.m(k=1)", "x/y(k=1)", "(foo())", "((foo()))", "( foo() )", "join x", "each l -> b()"] { assert round_trip(flow_with([transform("a", e)])).contains("a = ($e)") }
+    let d = ok("flow d\na = (1 + 2)\nb = (foo())\n")
+    assert d.steps[0].expr == "(1 + 2)"
+    assert d.steps[1].expr == "foo()" && d.steps[1].kind == .Transform
+    assert ok("flow d\na = (svc.dom.m(1))\n").steps[0].expr == "in.svc.dom.m(1)"
+}
+
+test "short names at the edges" {
+    // `in.x` stays when there is a step `x`.
+    assert round_trip(flow_with([transform("x", "1"), transform("y", "in.x + x")])).contains("y = in.x + x")
+    // What cannot be parsed is kept as it is.
+    let d = ok("flow d\ny = service +* 1\n")
+    assert d.steps[0].expr == "service +* 1"
+    let _ = round_trip(d)
+}
+
+test "output x is short for output x = x" {
+    let d = flow_with([transform("s", "1")])
+    for o in [("s", "s"), ("i", "in.i"), ("v", "in.s"), ("s2", "s + 1")] { d.outputs.push(OutputDef { name: o.0.clone(), expr: o.1.clone() }) }
+    let t = round_trip(d)
+    assert t.contains("output s\n") && t.contains("output i\n") && t.contains("output v = in.s\n")
+}
+
+test "signs of more than one byte are not cut" {
+    for t in ["flow d\nx = each é -> b(a=1)\n", "flow d\nx = é && y\n", "flow d\nx = é\n    guard é -> ü\n"] {
+        assert errs(t).len() < 9
+        assert plain(highlight(t)).starts_with(t)
+    }
+    assert print(flow_with([transform("x", "é && in.y"), transform("y", "'é' + é")])).contains("'é' + é")
+}

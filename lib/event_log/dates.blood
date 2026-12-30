@@ -1,0 +1,70 @@
+/// Days: every day of the log, in UTC, has a file of its own.
+namespace event_log
+
+pub const DAY_SECS: i64 = 86400
+/// The seconds that Rust (chrono) has a date for: the years -262143 to 262142.
+priv const FIRST_SECS: i64 = -8334601228800
+priv const LAST_SECS: i64 = 8210266876799
+
+pub fn now_secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// `at` as `2026-12-30`. A moment that has no date is today, as in Rust.
+pub fn date_of(at: i64, now: i64) -> str {
+    let secs = if at < FIRST_SECS || at > LAST_SECS { now } else { at }
+    let days = secs / DAY_SECS - if secs % DAY_SECS < 0 { 1 } else { 0 }
+    let d = std.time.civil_from_days(days)
+    let year = d.year.to_i64()
+    let size = padded((if year < 0 { 0 - year } else { year }).to_u64(), 4)
+    let sign = if year < 0 { "-" } else if year > 9999 { "+" } else { "" }
+    "$sign$size-${padded(d.month.to_u64(), 2)}-${padded(d.day.to_u64(), 2)}"
+}
+
+/// `n` with zeros in front, until it has `width` signs.
+pub fn padded(n: u64, width: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for _ in digits.len()..width { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// The number of days since 1970 of `2026-12-30`. As in Rust, `2026-1-5` is a date too.
+pub fn day_number(date: str) -> Option<i64> {
+    let at: u64 = 0
+    let blank = blanks(date, at)
+    at = blank
+    let below = at < date.len() && date.byte(at) == '-'
+    let signed = below || (at < date.len() && date.byte(at) == '+')
+    if signed { at += 1 }
+    let .Some(y) = number(date, at, if signed { 9 } else { 4 }) else { return .None }
+    at = y.behind
+    if at >= date.len() || date.byte(at) != '-' { return .None }
+    let .Some(m) = number(date, blanks(date, at + 1), 2) else { return .None }
+    at = m.behind
+    if at >= date.len() || date.byte(at) != '-' { return .None }
+    let .Some(d) = number(date, blanks(date, at + 1), 2) else { return .None }
+    if d.behind != date.len() || y.value > 262142 || m.value < 1 || m.value > 12 || d.value < 1 || d.value > 31 { return .None }
+    let year = if below { 0 - y.value.to_i64() } else { y.value.to_i64() }
+    let day = try { std.time.date(year.to_i32(), std.time.Month(m.value.to_u8()), std.time.Day(d.value.to_u8()))? } catch { _ => return .None }
+    .Some(std.time.days_from_civil(day))
+}
+
+priv struct Number { priv value: u64, priv behind: u64 }
+
+/// The number at `at`, of at most `most` digits.
+priv fn number(s: str, at: u64, most: u64) -> Option<Number> {
+    let value: u64 = 0
+    let i = at
+    while i < s.len() && i - at < most && s.byte(i) >= '0' && s.byte(i) <= '9' {
+        value = value * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    if i == at { .None } else { .Some(Number { value, behind: i }) }
+}
+
+/// Where the white space from `at` on ends.
+priv fn blanks(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 }
+    i
+}

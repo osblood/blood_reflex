@@ -1,0 +1,5 @@
+/// The errors of the log that a caller sees.
+namespace event_log
+
+/// Something that did not work here, or that is not allowed: `-32603`.
+pub fn internal(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }

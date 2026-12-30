@@ -1,0 +1,46 @@
+/// The functions there are. The list is closed: nothing here reads a file, a clock or a network.
+namespace cel
+
+pub const FUNCTIONS: [str; 60] = [
+    "size", "int", "double", "string", "contains", "startsWith", "endsWith", "matches", "text",
+    // Ours: a value as one line of JSON.
+    "json",
+    "lowerAscii", "upperAscii", "trim", "split", "join", "charAt", "indexOf", "lastIndexOf", "replace",
+    "substring", "format", "reverse",
+    "slice", "flatten", "distinct", "sort", "first", "last", "lists.range",
+    // Ours: how often something is in a list or a text; a record with some fields changed; the level of a log line.
+    "count", "merge", "logLevel",
+    // Values that may be absent.
+    "orValue", "hasValue",
+    "timestamp", "duration", "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfWeek",
+    "getDayOfYear", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
+    // `sum`, `pow` and `sqrt` are ours.
+    "math.greatest", "math.least", "math.abs", "math.ceil", "math.floor", "math.round", "math.trunc",
+    "math.sign", "math.sqrt", "math.pow", "math.sum",
+    "sets.contains", "sets.intersects", "sets.equivalent",
+]
+
+pub fn is_function(name: str) -> bool {
+    for f in FUNCTIONS { if f == name { return true } }
+    false
+}
+
+/// All names, in the order that messages give them.
+pub fn functions() -> Vec<str> { [f.clone() for f in FUNCTIONS] }
+
+/// What to write for a function that other languages have and this one has not.
+priv fn instead_of(func: str) -> Option<str> {
+    match func {
+        "lower" | "toLowerCase" | "lowercase" | "toLower" => .Some("write `s.lowerAscii()`"),
+        "upper" | "toUpperCase" | "uppercase" | "toUpper" => .Some("write `s.upperAscii()`"),
+        "fold" | "reduce" | "groupBy" | "group_by" | "counter" => .Some("count per key with `xs.countBy(x, x.k)` (`[{key, n}]`, largest first, one pass); a single count is `size(xs.filter(x, ...))`"),
+        "sum" => .Some("there is no sum: count with `size(xs.filter(x, ...))`"),
+        "len" | "length" | "count_of" => .Some("write `size(xs)`"),
+        "unique" | "uniq" | "dedup" => .Some("write `xs.distinct()`"),
+        "take" | "head" | "limit" => .Some("write `xs.slice(0, n)`"),
+        "sorted" | "order_by" | "orderBy" => .Some("write `xs.sortBy(x, x.key)` (records) or `xs.sort()`"),
+        "with" | "copy" | "update" | "assign" => .Some("write `row.merge({'field': value})`"),
+        "now" => .Some("there is no now(): take the time from the request or a service"),
+        _ => .None,
+    }
+}

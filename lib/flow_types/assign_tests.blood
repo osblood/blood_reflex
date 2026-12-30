@@ -1,0 +1,71 @@
+namespace flow_types
+
+priv fn shapes() -> TypeGraph {
+    let g = TypeGraph.with_builtins()
+    g.insert(TypeDef { id: "t/s/Pct", name: "Pct", kind: .Int, constraints: Constraints { min_int: .Some(1), max_int: .Some(100) } })
+    g.insert(TypeDef.new("t/s/ProcessId", "ProcessId", .Nominal { base: TypeRef.string() }))
+    g.insert(TypeDef.new("t/s/Lookup", "Lookup", .Record { fields: [Field.new("pid", TypeRef.of("t/s/ProcessId"), false)], closed: false }))
+    g.insert(TypeDef.new("t/s/StopReq", "StopReq", .Record { fields: [Field.new("pid", TypeRef.of("t/s/ProcessId"), true)], closed: false }))
+    g.insert(TypeDef.new("t/s/Shape", "Shape", .Union { variants: [TypeRef.of("t/s/Lookup"), TypeRef.int()], discriminator: .None }))
+    g
+}
+
+/// Why `s` does not go into `t`. `.None`: it does.
+priv fn refusal(g: TypeGraph, s: TypeRef, t: TypeRef) -> Option<Incompat> {
+    try { assignable(g, s, t)?; .None } catch { Incompat { kind, path, detail } => .Some(Incompat { kind, path, detail }) }
+}
+
+priv fn refused_as(g: TypeGraph, s: str, t: str, kind: IncompatKind) -> bool {
+    if refusal(g, TypeRef.of(s), TypeRef.of(t)) is .Some(e) { e.kind == kind } else { false }
+}
+
+test "an enum goes into a larger enum or a text" {
+    let g = shapes()
+    g.insert(TypeDef.new("t/s/DbState", "DbState", .Enum { values: ["creating", "ready"] }))
+    g.insert(TypeDef.new("t/s/SetState", "SetState", .Enum { values: ["ready", "archived"] }))
+    g.insert(TypeDef.new("t/s/AnyState", "AnyState", .Enum { values: ["creating", "ready", "archived"] }))
+    let e = refusal(g, TypeRef.of("t/s/DbState"), TypeRef.of("t/s/SetState"))
+    assert e is .Some(x) && x.kind == IncompatKind.Mismatch && x.detail == "enum value 'creating' not accepted"
+    assert is_assignable(g, TypeRef.of("t/s/DbState"), TypeRef.of("t/s/AnyState"))
+    assert is_assignable(g, TypeRef.of("t/s/DbState"), TypeRef.string())
+    assert !is_assignable(g, TypeRef.string(), TypeRef.of("t/s/SetState"))
+}
+
+test "null does not go where null may not be" {
+    let e = refusal(shapes(), TypeRef.string().or_null(), TypeRef.string())
+    assert e is .Some(x) && x.kind == IncompatKind.Nullable
+}
+
+test "any int does not go into a range" {
+    let g = shapes()
+    assert refused_as(g, "int", "t/s/Pct", .ConstraintWider)
+    assert is_assignable(g, TypeRef.of("t/s/Pct"), TypeRef.int())
+}
+
+test "a text is not a process id" { assert refused_as(shapes(), "string", "t/s/ProcessId", .Nominal) }
+
+test "a field that may be left out does not go into one that is needed" {
+    let e = refusal(shapes(), TypeRef.of("t/s/Lookup"), TypeRef.of("t/s/StopReq"))
+    assert e is .Some(x) && x.kind == IncompatKind.Optional && x.path == ["pid"]
+}
+
+test "a name goes into its base" {
+    assert is_assignable(shapes(), TypeRef.of("t/s/ProcessId"), TypeRef.string())
+}
+
+test "null itself needs a target that may be null" {
+    let g = shapes()
+    assert is_assignable(g, TypeRef.null(), TypeRef.int().or_null())
+    let e = refusal(g, TypeRef.null(), TypeRef.int())
+    assert e is .Some(x) && x.kind.code() == "NULLABLE_VALUE"
+}
+
+test "of a union every variant must fit" {
+    let g = shapes()
+    assert refused_as(g, "t/s/Shape", "int", .Union)
+    assert is_assignable(g, TypeRef.int(), TypeRef.of("t/s/Shape"))
+    assert is_assignable(g, TypeRef.of("u32"), TypeRef.int())
+    assert refused_as(g, "int", "u32", .ConstraintWider)
+    assert is_assignable(g, TypeRef.int(), TypeRef.number())
+    assert refused_as(g, "number", "int", .Mismatch)
+}

@@ -1,0 +1,132 @@
+/// Types as text, for people and models: short names, and the parts of a type without a name.
+/// What is written here can be read back by `parse_type`.
+namespace flow_types
+
+pub fn render_ref(g: TypeGraph, r: TypeRef) -> str { ref_at(g, r, 0) }
+
+/// The same as `render_ref`.
+pub fn TypeGraph.render(g: TypeGraph, r: TypeRef) -> str { ref_at(g, r, 0) }
+
+priv fn render_id(g: TypeGraph, id: str, depth: u64) -> str {
+    if is_builtin(id) { return id.clone() }
+    let .Some(d) = g.get(id) else { return id.clone() }
+    let named = !id.contains("#") && !id.starts_with("[") && !id.starts_with("{") && !id.starts_with("(")
+    if named { return short_name(g, d) }
+    if depth > 4 { return "…" }
+    structure(g, d, depth + 1)
+}
+
+/// The last part of the id, or the whole id when more types have that name.
+pub fn short_name(g: TypeGraph, d: TypeDef) -> str {
+    let short = last_part(d.id)
+    if g.resolve_short(short).len() <= 1 { short } else { d.id.clone() }
+}
+
+priv fn refs_joined(g: TypeGraph, rs: Vec<TypeRef>, depth: u64, by: str) -> str {
+    let parts: Vec<str> = [ref_at(g, r, depth) for r in rs]
+    std.text.join(parts, by)
+}
+
+priv fn structure(g: TypeGraph, d: TypeDef, depth: u64) -> str {
+    match d.kind {
+        .Bool => "bool",
+        .Int => annotate("int", d.constraints),
+        .Number => annotate("number", d.constraints),
+        .String => annotate("string", d.constraints),
+        .Void => "void",
+        .Null => "null",
+        .Enum { values } => {
+            let parts: Vec<str> = [literal(v) for v in values]
+            std.text.join(parts, " | ")
+        },
+        .Record { fields, .. } => {
+            let parts: Vec<str> = ["${field_name(f.name)}${if f.required { "" } else { "?" }}: ${ref_at(g, f.ty, depth)}" for f in fields]
+            "{${std.text.join(parts, ", ")}}"
+        },
+        .List { elem } => annotate("[${ref_at(g, elem, depth)}]", d.constraints),
+        .Tuple { slots } => "[${refs_joined(g, slots, depth, ", ")}]",
+        .Map { value } => "{string: ${ref_at(g, value, depth)}}",
+        .Union { variants, .. } => refs_joined(g, variants, depth, " | "),
+        .Nominal { base } => "${d.name}(${ref_at(g, base, depth)})",
+    }
+}
+
+priv fn ref_at(g: TypeGraph, r: TypeRef, depth: u64) -> str {
+    let s = render_id(g, r.id, depth)
+    if !r.nullable { return s }
+    // `('a' | 'b')?`: the `?` is of the whole, not of the last one.
+    if s.contains(" ") && !s.starts_with("{") && !s.starts_with("[") { "($s)?" } else { "$s?" }
+}
+
+priv fn int_end(x: Option<i64>) -> str { if x is .Some(n) { "$n" } else { "" } }
+priv fn num_end(x: Option<f64>) -> str { if x is .Some(n) { show_f64(n) } else { "" } }
+priv fn len_end(x: Option<u32>) -> str { if x is .Some(n) { "$n" } else { "" } }
+
+priv fn annotate(base: str, c: Constraints) -> str {
+    let parts: Vec<str> = []
+    if c.min_int is .Some(_) || c.max_int is .Some(_) { parts.push("${int_end(c.min_int)}..${int_end(c.max_int)}") }
+    if c.min_num is .Some(_) || c.max_num is .Some(_) { parts.push("${num_end(c.min_num)}..${num_end(c.max_num)}") }
+    if c.min_len is .Some(_) || c.max_len is .Some(_) { parts.push("len ${len_end(c.min_len)}..${len_end(c.max_len)}") }
+    if c.min_items is .Some(_) || c.max_items is .Some(_) { parts.push("items ${len_end(c.min_items)}..${len_end(c.max_items)}") }
+    if c.pattern is .Some(p) { parts.push("/$p/") }
+    if c.format is .Some(f) { parts.push("format $f") }
+    if parts.len() == 0 { base.clone() } else { "$base<${std.text.join(parts, ", ")}>" }
+}
+
+priv fn first_line(s: str) -> str {
+    let end = s.find("\n") catch { NotFound { .. } => s.len() }
+    trimmed(s[..end].clone())
+}
+
+/// Without blanks around it. Blanks are those of Unicode, as in Rust.
+pub fn trimmed(s: str) -> str {
+    let cs = chars_of(s)
+    let from: u64 = 0
+    let to = cs.len()
+    while from < to && std.text.is_whitespace(std.text.Char(cs[from])) { from += 1 }
+    while to > from && std.text.is_whitespace(std.text.Char(cs[to - 1])) { to -= 1 }
+    if from == 0 && to == cs.len() { s.clone() } else { text_of_chars(cs, from, to) }
+}
+
+/// `Job = {name: string, pid?: ProcessId}`. With `comments` a record has a line for each field, and
+/// what the field is for behind a `#`.
+pub fn render_def(g: TypeGraph, id: str, comments: bool) -> str {
+    let .Some(d) = g.get(id) else { return "$id = ?" }
+    let name = short_name(g, d)
+    let head = if comments && d.description.len() > 0 { "# ${first_line(d.description)}\n" } else { "" }
+    match d.kind {
+        .Record { fields, closed } if comments && fields.len() > 0 => {
+            let rows: Vec<str> = ["  ${f.name}${if f.required { "" } else { "?" }}: ${render_ref(g, f.ty)}" for f in fields]
+            let width: u64 = 0
+            for r in rows { width = std.num.max(width, r.len()) }
+            let s = "$head$name = {\n"
+            for i in 0..rows.len() {
+                s.push(rows[i])
+                let note = first_line(fields[i].description)
+                if note.len() > 0 {
+                    // Rust takes the width in bytes, and fills up by characters.
+                    s.push(" ".repeat(width - chars_of(rows[i]).len()))
+                    s.push("  # $note")
+                }
+                s.push("\n")
+            }
+            if !closed { s.push("  …\n") }
+            s.push("}")
+            s
+        },
+        .Nominal { base } => "$head$name = nominal ${render_ref(g, base)}",
+        _ => "$head$name = ${structure(g, d, 1)}",
+    }
+}
+
+/// Text in quotes: single ones, when there is none in the text.
+priv fn literal(v: str) -> str { if v.contains("'") { "\"$v\"" } else { "'$v'" } }
+
+priv fn name_char(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+/// The name of a field as a type text has it: in quotes when it is no plain word.
+priv fn field_name(n: str) -> str {
+    let cs = chars_of(n)
+    let plain = cs.len() > 0 && (cs[0] == '_' || std.text.is_alphabetic(std.text.Char(cs[0]))) && cs.all { c => name_char(c) }
+    if plain { n.clone() } else { literal(n) }
+}

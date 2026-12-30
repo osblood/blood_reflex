@@ -1,0 +1,185 @@
+/// Checks literals, lists and records, and makes the type of a text narrower where a guard has proven more.
+namespace cel
+
+priv fn smaller(a: Option<u32>, b: u32) -> u32 { if a is .Some(x) { std.num.min(x, b) } else { b } }
+priv fn larger(a: Option<u32>, b: u32) -> u32 { if a is .Some(x) { std.num.max(x, b) } else { b } }
+priv fn as_u32(n: u64) -> u32 { std.num.min(n, 4294967295).to_u32() }
+
+/// A text of which a guard has proven the length or the pattern gets a type that says so. Other types
+/// stay as they are.
+priv fn narrow(mut c: Checker, path: str, r: flow_types.TypeRef, f: Facts) -> flow_types.TypeRef {
+    let lo = f.min_size.lookup(path)
+    let hi = f.max_size.lookup(path)
+    let re = f.pattern.lookup(path)
+    if lo is .None && hi is .None && re is .None { return r.clone() }
+    let was = flow_types.Constraints {}
+    if c.g.get(r.id) is .Some(d) {
+        if d.kind != flow_types.TypeKind.String { return r.clone() }
+        was = d.constraints.clone()
+    } else { return r.clone() }
+    let now = was.clone()
+    if lo is .Some(n) { now.min_len = .Some(larger(now.min_len, as_u32(n))) }
+    if hi is .Some(n) { now.max_len = .Some(smaller(now.max_len, as_u32(n))) }
+    if re is .Some(p) {
+        if flow_types.pattern_len(p) is .Some(len) {
+            now.min_len = .Some(larger(now.min_len, len.min))
+            if len.max is .Some(m) { now.max_len = .Some(smaller(now.max_len, m)) }
+        }
+        // A type has one pattern: that of the guard, when the declared one is not within it already.
+        let keep = if now.pattern is .Some(own) { flow_types.pattern_within(own, p) } else { false }
+        if !keep { now.pattern = .Some(p.clone()) }
+    }
+    if now == was { return r.clone() }
+    let id = "narrow#${now.to_json().encode()}"
+    if !c.g.contains(id) {
+        c.g.insert(flow_types.TypeDef { id: id.clone(), name: "string", kind: .String, constraints: now })
+    }
+    flow_types.TypeRef { id, nullable: r.nullable }
+}
+
+priv fn inferred(l: Lit) -> Ty {
+    match l {
+        .Int { .. } => t_int(),
+        .Double { .. } => t_number(),
+        .Str { .. } => t_text(),
+        .Bool { .. } => t_bool(),
+        .Null => Ty { r: flow_types.TypeRef.null() },
+    }
+}
+
+priv fn outside(x: f64, k: flow_types.Constraints) -> bool {
+    let low = if k.min_num is .Some(m) { x < m } else { false }
+    let high = if k.max_num is .Some(m) { x > m } else { false }
+    low || high
+}
+
+/// A literal is checked by its value: `7` goes into `1..100`.
+priv fn chk_literal(mut c: Checker, l: Lit, off: u64, want: Option<flow_types.TypeRef>) -> Ty fails { Unfit } {
+    let .Some(w) = want else { return inferred(l) }
+    if l == Lit.Null { return if w.nullable && c.g.contains(w.id) { ty(w) } else { inferred(l) } }
+    let k = flow_types.Constraints {}
+    let own: flow_types.TypeKind = .Void
+    if c.g.get(w.id) is .Some(d) { k = d.constraints.clone(); own = d.kind.clone() } else { return inferred(l) }
+    match (l, own) {
+        (.Int { value: i }, .Int) => {
+            let low = if k.min_int is .Some(m) { i < m } else { false }
+            let high = if k.max_int is .Some(m) { i > m } else { false }
+            if low || high { fail refuse(mut c, "LITERAL_INVALID", off, "$i is outside ${shown(c, w)}") }
+        },
+        (.Int { value: i }, .Number) => if outside(i.to_f64(), k) { fail refuse(mut c, "LITERAL_INVALID", off, "$i is outside ${shown(c, w)}") },
+        (.Double { value: x }, .Number) => if outside(x, k) {
+            fail refuse(mut c, "LITERAL_INVALID", off, "${flow_types.show_f64(x)} is outside ${shown(c, w)}")
+        },
+        (.Str { value: s }, .Enum { values }) => if !values.contains(s) {
+            fail refuse(mut c, "LITERAL_INVALID", off, "'$s' is not one of ${std.text.join(values, " | ")}")
+        },
+        (.Str { value: s }, .String) => {
+            let bad = flow_types.validate_value(c.g, v_text(s), w)
+            if bad.len() > 0 { fail refuse(mut c, "LITERAL_INVALID", off, "'$s' is not a valid ${shown(c, w)}: ${bad[0].message}") }
+        },
+        _ => return inferred(l),
+    }
+    ty(w)
+}
+
+priv fn chk_list(mut c: Checker, off: u64, items: Vec<Node>, want: Option<flow_types.TypeRef>, f: Facts) -> Ty fails { Unfit } {
+    if want is .Some(w) {
+        let k = kind(c, w)
+        if k is .Some(.Tuple { slots }) {
+            if items.len() != slots.len() {
+                fail refuse(mut c, "LITERAL_INVALID", off, "${items.len()} items, but ${shown(c, w)} has ${slots.len()} slots")
+            }
+            let good = true
+            for i in 0..items.len() { if !fits_slot(mut c, items[i], slots[i], f, "list item") { good = false } }
+            if !good { fail Unfit {} }
+            return ty(w)
+        }
+        if k is .Some(.List { elem }) {
+            let good = true
+            for x in items { if !fits_slot(mut c, x, elem, f, "list item") { good = false } }
+            let n = items.len()
+            let few = n < declared_min(c, w)
+            let many = false
+            if list_parts(c, w) is .Some(p) { if p.most is .Some(m) { many = n > m } }
+            if few || many {
+                note(mut c, "LITERAL_INVALID", off, "$n items outside ${shown(c, w)}")
+                good = false
+            }
+            if !good { fail Unfit {} }
+            return ty(w)
+        }
+    }
+    if items.len() == 0 { fail refuse(mut c, "CEL_TYPE", off, "cannot infer the element type of an empty list here") }
+    let elem = needed(mut c, items[0], .None, f, "list item")?
+    for i in 1..items.len() {
+        let t = needed(mut c, items[i], .None, f, "list item")?
+        elem = unify(mut c, elem, t, items[i].off)?
+    }
+    Ty { r: c.g.list_of(elem.r) }
+}
+
+priv fn field_named(fields: Vec<flow_types.Field>, name: str) -> Option<flow_types.Field> {
+    for x in fields { if x.name == name { return .Some(x.clone()) } }
+    .None
+}
+
+priv fn names_joined(fields: Vec<flow_types.Field>) -> str {
+    let names: Vec<str> = [x.name.clone() for x in fields]
+    std.text.join(names, ", ")
+}
+
+/// A record or a map. With `partial` it changes a value that is there (`merge`), so fields may be left out.
+priv fn chk_map(mut c: Checker, off: u64, entries: Vec<Entry>, want: Option<flow_types.TypeRef>, partial: bool, f: Facts) -> Ty fails { Unfit } {
+    if want is .Some(w) {
+        let k = kind(c, w)
+        if k is .Some(.Record { fields, .. }) { return chk_record(mut c, off, entries, w, fields, partial, f)? }
+        if k is .Some(.Map { value: vt }) {
+            let good = true
+            for x in entries {
+                if attempt(mut c, x.key, some_text(), f) is .Some(t) {
+                    fit(mut c, t.r, flow_types.TypeRef.string(), x.key.off) catch { Unfit {} => { good = false } }
+                } else { good = false }
+                if !fits_slot(mut c, x.value, vt, f, "map value") { good = false }
+            }
+            if !good { fail Unfit {} }
+            return ty(w.non_null())
+        }
+    }
+    // Nobody asks for a type: it is a closed record without a name.
+    let fields: Vec<flow_types.Field> = []
+    for x in entries {
+        let .Some(name) = text_literal(x.key) else { fail refuse(mut c, "CEL_TYPE", x.key.off, "record keys must be string literals") }
+        let t = chk(mut c, x.value, .None, f)?
+        fields.push(flow_types.Field.new(name, t.r, !t.optional))
+    }
+    Ty { r: c.g.record_of(fields) }
+}
+
+priv fn chk_record(mut c: Checker, off: u64, entries: Vec<Entry>, w: flow_types.TypeRef, fields: Vec<flow_types.Field>, partial: bool, f: Facts) -> Ty fails { Unfit } {
+    let good = true
+    let seen: Set<str> = Set.new()
+    for x in entries {
+        let one = try { chk_entry(mut c, x, w, fields, partial, mut seen, f)?; true } catch { Unfit {} => false }
+        if !one { good = false }
+    }
+    let missing: Vec<str> = []
+    for x in fields { if x.required && !seen.contains(x.name) { missing.push(x.name.clone()) } }
+    if !partial && missing.len() > 0 {
+        fail refuse(mut c, "TYPE_MISMATCH", off, "${shown(c, w)} requires field(s): ${std.text.join(missing, ", ")}")
+    }
+    if !good { fail Unfit {} }
+    ty(w.non_null())
+}
+
+priv fn chk_entry(mut c: Checker, x: Entry, w: flow_types.TypeRef, fields: Vec<flow_types.Field>, partial: bool, mut seen: Set<str>, f: Facts) fails { Unfit } {
+    let .Some(key) = text_literal(x.key) else { fail refuse(mut c, "CEL_TYPE", x.key.off, "record keys must be string literals") }
+    if !seen.insert(key.clone()) { fail refuse(mut c, "CEL_TYPE", x.key.off, "duplicate field '$key'") }
+    let .Some(field) = field_named(fields, key) else {
+        fail refuse(mut c, "UNKNOWN_FIELD", x.key.off, "${shown(c, w)} has no field '$key' (fields: ${names_joined(fields)})")
+    }
+    let t = chk(mut c, x.value, .Some(field.ty.clone()), f)?
+    if t.optional && field.required && !partial {
+        fail refuse(mut c, "OPTIONAL_VALUE", x.value.off, "value for required field '$key' may be absent")
+    }
+    fit(mut c, t.r, field.ty, x.value.off)?
+}

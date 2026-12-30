@@ -1,0 +1,110 @@
+/// What a type is: an id, a kind, and the limits of its values. The same rows as `research.TypeDef`.
+///
+/// The id of a builtin is its name (`int`). A named type is `<service>/<domain>/<Name>`, a type without
+/// a name `<owner>#<path>`, and a list, map or record that is made on the way has its own text as id.
+namespace flow_types
+
+/// A type that is pointed at, and whether the value may be null. Null is not the same as left out.
+@derive(Eq)
+pub struct TypeRef { pub id: str, pub nullable: bool = false }
+
+pub fn TypeRef.of(id: str) -> TypeRef { TypeRef { id: id.clone() } }
+pub fn TypeRef.or_null(t: TypeRef) -> TypeRef { TypeRef { id: t.id.clone(), nullable: true } }
+pub fn TypeRef.non_null(t: TypeRef) -> TypeRef { TypeRef { id: t.id.clone(), nullable: false } }
+pub fn TypeRef.bool() -> TypeRef { TypeRef { id: "bool" } }
+pub fn TypeRef.int() -> TypeRef { TypeRef { id: "int" } }
+pub fn TypeRef.number() -> TypeRef { TypeRef { id: "number" } }
+pub fn TypeRef.string() -> TypeRef { TypeRef { id: "string" } }
+pub fn TypeRef.void() -> TypeRef { TypeRef { id: "void" } }
+pub fn TypeRef.null() -> TypeRef { TypeRef { id: "null", nullable: true } }
+/// A moment, as RFC 3339 text.
+pub fn TypeRef.timestamp() -> TypeRef { TypeRef { id: "timestamp" } }
+/// A length of time, as text: `90s`.
+pub fn TypeRef.duration() -> TypeRef { TypeRef { id: "duration" } }
+
+/// Limits that come from JSON Schema. `.None` is no limit.
+@derive(Eq)
+pub struct Constraints {
+    pub min_int: Option<i64> = .None,
+    pub max_int: Option<i64> = .None,
+    pub min_num: Option<f64> = .None,
+    pub max_num: Option<f64> = .None,
+    pub min_len: Option<u32> = .None,
+    pub max_len: Option<u32> = .None,
+    pub min_items: Option<u32> = .None,
+    pub max_items: Option<u32> = .None,
+    pub pattern: Option<str> = .None,
+    pub format: Option<str> = .None,
+}
+
+pub fn Constraints.is_empty(c: Constraints) -> bool { c == Constraints {} }
+
+/// A field of a record. When it is not `required`, it may be left out.
+@derive(Eq)
+pub struct Field {
+    pub name: str,
+    pub ty: TypeRef,
+    pub required: bool,
+    pub description: str = "",
+    /// The default of the schema as JSON text. Empty: there is none.
+    pub default: str = "",
+}
+
+pub fn Field.new(name: str, ty: TypeRef, required: bool) -> Field {
+    Field { name: name.clone(), ty: ty.clone(), required }
+}
+
+@derive(Eq)
+pub enum TypeKind {
+    Bool,
+    Int,
+    Number,
+    String,
+    Void,
+    /// The type of `null` itself.
+    Null,
+    Enum { values: Vec<str> },
+    Record { fields: Vec<Field>, closed: bool },
+    List { elem: TypeRef },
+    /// A list of a fixed length where each place has its own type.
+    Tuple { slots: Vec<TypeRef> },
+    Map { value: TypeRef },
+    Union { variants: Vec<TypeRef>, discriminator: Option<str> },
+    /// A name over another type, such as `ProcessId`. A plain text is not one.
+    Nominal { base: TypeRef },
+}
+
+/// The word for a kind on the wire.
+pub fn TypeKind.name(k: TypeKind) -> str {
+    match k {
+        .Bool => "bool", .Int => "int", .Number => "number", .String => "string", .Void => "void",
+        .Null => "null", .Enum { .. } => "enum", .Record { .. } => "record", .List { .. } => "list",
+        .Tuple { .. } => "tuple", .Map { .. } => "map", .Union { .. } => "union", .Nominal { .. } => "nominal",
+    }
+}
+
+@derive(Eq)
+pub struct TypeDef {
+    pub id: str,
+    pub name: str,
+    pub kind: TypeKind,
+    pub constraints: Constraints = Constraints {},
+    pub description: str = "",
+}
+
+pub fn TypeDef.new(id: str, name: str, move kind: TypeKind) -> TypeDef {
+    TypeDef { id: id.clone(), name: name.clone(), kind }
+}
+
+/// The types that a kind points at.
+pub fn children(k: TypeKind) -> Vec<TypeRef> {
+    match k {
+        .Record { fields, .. } => [f.ty.clone() for f in fields],
+        .List { elem } => { let one: Vec<TypeRef> = [elem.clone()]; one },
+        .Map { value } => { let one: Vec<TypeRef> = [value.clone()]; one },
+        .Nominal { base } => { let one: Vec<TypeRef> = [base.clone()]; one },
+        .Tuple { slots } => slots.clone(),
+        .Union { variants, .. } => variants.clone(),
+        _ => [],
+    }
+}

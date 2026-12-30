@@ -1,0 +1,125 @@
+/// The lines below a step: the arms of a branch or a join, and the modifiers (`retry 3`, `timeout 10s`, …).
+namespace flow_lang
+
+/// A line below a step.
+priv struct Below {
+    /// The number of the step, and its path.
+    i: u64
+    path: str
+    at: Span
+    text: str
+}
+
+priv fn child(mut p: Parser, doc: Doc, i: u64, line: Line) {
+    let at = trim(doc.x.clean, line.start, line.end)
+    let path = "/steps/$i"
+    if p.map.get_cloned(path) is .Some(s) { mark(mut p, path, s.start, std.num.max(s.end, at.end)) }
+    let l = Below { i, path: path.clone(), at, text: piece(doc.x.clean, at) }
+    let t = l.text.clone()
+    let e = ident_end(t, 0)
+    let next = after_space(t, e, t.len())
+    if e > 0 && byte_at(t, next) == ':' && byte_at(t, next + 1) != ':' {
+        arm(mut p, doc, l, t[0..e].clone(), at.start + next + 1)
+        return
+    }
+    let w = t[0..e].clone()
+    if !has_word(MODIFIERS, w) {
+        let said = if w.is_empty() { t } else { w }
+        err(mut p, at.start, at.end, path, "unknown modifier '$said'; modifiers: label node key expect guard after when timeout retry max parallel mode delay")
+        return
+    }
+    let key = if w == "no" { "retry" } else { w.clone() }
+    if !p.mods[i].insert(key.clone()) {
+        err(mut p, at.start, at.end, path, "'$key' is given twice")
+        return
+    }
+    if w == "key" || w == "expect" || w == "guard" {
+        let v = read_expr(mut p, doc, at.start + next, at.end, "$path/$w", true)
+        match w {
+            "key" => p.flow.steps[i].key = v,
+            "expect" => p.flow.steps[i].expect = v,
+            _ => p.flow.steps[i].guard = v,
+        }
+        return
+    }
+    let field = field_of(w)
+    let bad = put_modifier(mut p.flow.steps[i], w, t[next..].clone())
+    if bad is .Some(m) { err(mut p, at.start, at.end, "$path/$field", m) } else { mark(mut p, "$path/$field", at.start, at.end) }
+}
+
+/// `name: expression`
+priv fn arm(mut p: Parser, doc: Doc, l: Below, name: str, from_: u64) {
+    let kind = p.flow.steps[l.i].kind
+    let path = "${l.path}/arms/${p.flow.steps[l.i].arms.len()}"
+    mark(mut p, path, l.at.start, l.at.end)
+    if kind != .Branch && kind != .Join {
+        err(mut p, l.at.start, l.at.end, path, "only branch and join steps have arms")
+        return
+    }
+    let other = kind == .Branch && piece(doc.x.clean, trim(doc.x.clean, from_, l.at.end)) == "else"
+    let expr = if other { "" } else { read_expr(mut p, doc, from_, l.at.end, "$path/expr", true) }
+    p.flow.steps[l.i].arms.push(Arm { name: name.clone(), expr })
+}
+
+/// The field of a step that a modifier sets.
+priv fn field_of(w: str) -> str {
+    match w {
+        "timeout" => "timeout_ms",
+        "delay" => "delay_ms",
+        "no" => "retry",
+        "max" => "max_items",
+        "parallel" => "concurrency",
+        _ => w.clone(),
+    }
+}
+
+/// Sets the field. Gives how it is written, when this is not right.
+priv fn put_modifier(mut s: Step, w: str, rest: str) -> Option<str> {
+    match w {
+        "label" => {
+            let .Some(x) = header_string(rest) else { return .Some("label \"Shown name\"") }
+            if !is_blank(rest, x.end, rest.len()) { return .Some("label \"Shown name\"") }
+            s.label = x.text.clone()
+        },
+        "node" => {
+            if rest.is_empty() || has_space(rest) { return .Some("node <name>") }
+            s.node = rest.clone()
+        },
+        "after" | "when" => {
+            let list = comma_list(rest)
+            if list.any({ x => x.is_empty() || has_space(x) }) { return .Some(if w == "after" { "after a, b" } else { "when branch.arm, other.arm" }) }
+            if w == "after" { s.after = list } else { s.when = list }
+        },
+        "timeout" => {
+            let .Some(ms) = duration(rest) else { return .Some("timeout <duration>, e.g. timeout 10s") }
+            s.timeout_ms = ms.to_u64()
+        },
+        "delay" => {
+            let .Some(ms) = duration(rest) else { return .Some("delay <duration>, e.g. delay 5s") }
+            s.delay_ms = ms.to_u64()
+        },
+        "no" => {
+            if rest != "retry" { return .Some("no retry") }
+            s.retry = .Some(RetryPolicy { max_attempts: 1 })
+        },
+        "retry" => {
+            let .Some(r) = parse_retry(rest) else { return .Some("retry N [every|backoff <duration>] [max <duration>]") }
+            s.retry = .Some(r.clone())
+        },
+        "max" => {
+            let .Some(n) = small(rest) else { return .Some("max <number>") }
+            s.max_items = n
+        },
+        "parallel" => {
+            let .Some(n) = small(rest) else { return .Some("parallel <number>") }
+            s.concurrency = n
+        },
+        "mode" => match rest {
+            "fail_fast" => s.mode = .Some(.FailFast),
+            "collect" => s.mode = .Some(.Collect),
+            _ => return .Some("mode fail_fast | collect"),
+        },
+        _ => (),
+    }
+    .None
+}

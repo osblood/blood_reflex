@@ -1,0 +1,81 @@
+/// The older values of a dict, and the occurrences of events: both are kept in the file of their day.
+namespace event_log
+
+/// The values that a dict had, the newest first.
+pub fn dict_history(files: Files, args: DictHistoryArgs, now: i64) -> DictPage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let limit = std.num.clamp(args.limit ?? 100, 1, 1000).to_u64()
+    let page = DictPage {}
+    for d in days_between(day_list(files)?, args.r#from, args.to, now) {
+        let path = day_file(files.days, d.date)
+        if is_file(path) { dicts_in(path, args, limit, mut page.dicts)? }
+        if page.dicts.len() >= limit {
+            page.next_before = page.dicts[page.dicts.len() - 1].seq
+            break
+        }
+    }
+    page
+}
+
+priv fn dicts_in(path: str, args: DictHistoryArgs, limit: u64, mut out: Vec<NamedDict>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, trusted: true) } {
+        let walk = Walk.over(DICT, "${args.name}\u{0}", false)
+        loop {
+            let rows = walk.rows(PART)?
+            if rows.len() == 0 { return }
+            for (_, bytes) in rows {
+                let d = try { store.row_of<NamedDict>(bytes)? } catch { _ => continue }
+                if args.before_seq is .Some(b) && d.seq >= b { continue }
+                if !in_time(d.at, args.r#from, args.to) { continue }
+                out.push(d)
+                if out.len() >= limit { return }
+            }
+        }
+    }
+}
+
+/// Keeps one occurrence. It takes a number of the log, but it is no line, so the day has not more.
+pub fn put_occurrence(files: Files, o: Occurrence, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let date = date_of(o.at.secs, now)
+    provide { sql.sqlite.Open(day_file(files.days, date), trusted: true) } {
+        store.make_tables()?
+        put<Occurrence>(OCCURRENCE, text_key(o.event_sid, o.seq), o)?
+    }
+    let bytes = day_bytes(files.days, date)
+    provide { sql.sqlite.Open(files.control, trusted: true) } { put_day(date, o.seq, o.seq, 0, bytes)? }
+}
+
+/// The occurrences of one event or of all, the newest first.
+pub fn find_occurrences(files: Files, q: OccurrenceQuery, now: i64) -> OccurrencePage needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let limit = std.num.clamp(q.limit ?? 200, 1, 2000).to_u64()
+    let page = OccurrencePage {}
+    for d in days_between(day_list(files)?, q.r#from, q.to, now) {
+        let path = day_file(files.days, d.date)
+        if is_file(path) { occurrences_in(path, q, limit, mut page.occurrences)? }
+        if page.occurrences.len() >= limit { break }
+    }
+    page.occurrences.sort_by_key(|o| o.seq)
+    page.occurrences.reverse()
+    if page.occurrences.len() >= limit { page.next_before = page.occurrences[page.occurrences.len() - 1].seq }
+    page
+}
+
+priv fn occurrences_in(path: str, q: OccurrenceQuery, limit: u64, mut out: Vec<Occurrence>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let sid = q.event_sid ?? ""
+    let kinds = q.kinds ?? []
+    provide { sql.sqlite.Open(path, trusted: true) } {
+        let walk = Walk.over(OCCURRENCE, if sid.len() > 0 { "$sid\u{0}" } else { "" }, false)
+        loop {
+            let rows = walk.rows(PART)?
+            if rows.len() == 0 { return }
+            for (_, bytes) in rows {
+                let o = try { store.row_of<Occurrence>(bytes)? } catch { _ => continue }
+                if q.before_seq is .Some(b) && o.seq >= b { continue }
+                if q.src is .Some(s) && !src_under(o.src, s) { continue }
+                if kinds.len() > 0 && !kinds.contains(o.kind) { continue }
+                if !in_time(o.at, q.r#from, q.to) { continue }
+                out.push(o)
+                if out.len() >= limit { return }
+            }
+        }
+    }
+}

@@ -1,0 +1,218 @@
+/// Lines as the language sees them. A line goes on while a bracket, a string or a text block (`"""`) is open, or when it ends in `\`. Comments are taken out of a copy of the text, in which every byte keeps its place.
+namespace flow_lang
+
+priv struct Comment {
+    /// Where the `#` is.
+    start: u64
+    end: u64
+    /// Without the `#` and one space.
+    text: str
+}
+
+/// Long text between two `"""`.
+priv struct TextBlock {
+    open: u64
+    /// The word behind the first `"""`: "" is Markdown.
+    tag: str
+    /// Where the first line of the text starts.
+    content: u64
+    /// Where the line with the last `"""` starts.
+    close_line: u64
+    /// Where the last `"""` is: its column is the margin. None: it is never closed.
+    close: Option<u64>
+}
+
+/// Behind the last `"""`.
+priv fn block_end(b: TextBlock, len: u64) -> u64 { if b.close is .Some(c) { c + 3 } else { len } }
+
+priv struct Line {
+    start: u64
+    /// Before the line end.
+    end: u64
+    indent: u64
+    comments: Vec<Comment>
+    /// Only spaces and comments.
+    blank: bool
+}
+
+priv struct Lexed {
+    /// The text with spaces in the place of comments.
+    clean: str
+    lines: Vec<Line>
+    blocks: Vec<TextBlock>
+    errors: Vec<LangError>
+}
+
+priv fn note(mut errors: Vec<LangError>, start: u64, end: u64, message: str) {
+    errors.push(LangError { span: Span { start, end }, message: message.clone() })
+}
+
+priv fn line_end(b: [u8], from_: u64) -> u64 {
+    let i = from_
+    while i < b.len() && b[i] != '\n' { i += 1 }
+    i
+}
+
+/// `[a-z][a-z0-9_+-]*`, or nothing.
+priv fn valid_tag(t: str) -> bool {
+    let b: [u8] = t
+    if b.len() == 0 { return true }
+    if !is_low(b[0]) { return false }
+    for c in b { if !(is_low(c) || is_digit(c) || c == '_' || c == '+' || c == '-') { return false } }
+    true
+}
+
+priv struct Scanned {
+    block: TextBlock
+    /// Where to go on.
+    next: u64
+}
+
+/// The text block whose first `"""` is at `open`.
+priv fn scan_block(text: str, open: u64, mut errors: Vec<LangError>) -> Scanned {
+    let b: [u8] = text
+    let le = line_end(b, open)
+    let raw = text[open + 3..before_space(b, open + 3, le)].clone()
+    let tag = ""
+    if raw.contains("#") { note(mut errors, open, le, "no comment after the opening \"\"\" of a text block") } else if !valid_tag(raw) { note(mut errors, open, le, "a text block's opening \"\"\" ends its line (only a tag like json may follow it)") } else { tag = raw.clone() }
+    let content = if le < b.len() { le + 1 } else { b.len() }
+    let block = TextBlock { open, tag, content, close_line: b.len(), close: .None }
+    let next = b.len()
+    let i = content
+    while i < b.len() {
+        let e = line_end(b, i)
+        let q = i
+        while q < e && (b[q] == ' ' || b[q] == '\t') { q += 1 }
+        if q < e && stands(b, q, "\"\"\"") {
+            block.close_line = i
+            block.close = .Some(q)
+            next = q + 3
+            break
+        }
+        i = e + 1
+    }
+    if block.close is .None { note(mut errors, open, open + 3, "text block is not closed (a line with \"\"\" ends it)") }
+    Scanned { block, next }
+}
+
+/// The parts of a text that is being cut in lines.
+priv struct Lexer {
+    clean: Vec<u8>
+    blocks: Vec<TextBlock>
+    errors: Vec<LangError>
+    at: u64
+}
+
+/// Tabs may not stand at the start of a line. Said once for all of them.
+priv fn no_tabs(mut x: Lexer, b: [u8]) {
+    let e = x.at
+    let tab = false
+    while e < b.len() && (b[e] == ' ' || b[e] == '\t') {
+        if b[e] == '\t' { tab = true }
+        e += 1
+    }
+    if !tab { return }
+    note(mut x.errors, x.at, e, "use spaces, not tabs, for indentation")
+    x.at = e
+}
+
+/// The comment at `x.at`, taken out of the clean text.
+priv fn take_comment(mut x: Lexer, text: str) -> Comment {
+    let b: [u8] = text
+    let e = line_end(b, x.at)
+    let from_ = if byte_at(b, x.at + 1) == ' ' && x.at + 1 < e { x.at + 2 } else { x.at + 1 }
+    let c = Comment { start: x.at, end: e, text: text[from_..before_space(b, from_, e)].clone() }
+    for k in x.at..e { x.clean[k] = ' ' }
+    x.at = e
+    c
+}
+
+/// One line from `x.at` on.
+priv fn take_line(mut x: Lexer, text: str) -> Line {
+    let b: [u8] = text
+    let start = x.at
+    let opened: Vec<u64> = []
+    // The quote that is open, or 0, and where it is.
+    let quote: u8 = 0
+    let quote_at: u64 = 0
+    let comments: Vec<Comment> = []
+    let fresh = true
+    let end = b.len()
+    while true {
+        if fresh && quote == 0 {
+            no_tabs(mut x, b)
+            fresh = false
+        }
+        if x.at >= b.len() {
+            if quote != 0 { note(mut x.errors, quote_at, quote_at + 1, "string is not closed") } else if opened.len() > 0 {
+                let o = opened[opened.len() - 1]
+                note(mut x.errors, o, o + 1, "bracket is not closed")
+            }
+            break
+        }
+        let c = b[x.at]
+        if quote != 0 {
+            if c == '\\' {
+                x.at += 2
+                continue
+            }
+            if c == quote { quote = 0 }
+            if c == '\n' { fresh = true }
+            x.at += 1
+            continue
+        }
+        if c == '#' {
+            comments.push(take_comment(mut x, text))
+            continue
+        }
+        if c == '"' && stands(b, x.at, "\"\"\"") {
+            let s = scan_block(text, x.at, mut x.errors)
+            x.blocks.push(s.block.clone())
+            x.at = s.next
+            continue
+        }
+        if c == '\\' && byte_at(b, x.at + 1) == '\n' {
+            x.at += 2
+            fresh = true
+            continue
+        }
+        match c {
+            '\'' | '"' => { quote = c; quote_at = x.at },
+            '\t' => note(mut x.errors, x.at, x.at + 1, "a tab is only allowed inside a string or a text block; use spaces"),
+            '(' | '[' | '{' => opened.push(x.at),
+            ')' | ']' | '}' => { let _ = opened.try_pop() },
+            _ => (),
+        }
+        if c == '\n' {
+            if opened.len() == 0 {
+                end = x.at
+                x.at += 1
+                break
+            }
+            fresh = true
+        }
+        x.at += 1
+    }
+    let blank = true
+    for k in start..end { if !is_ascii_ws(x.clean[k]) { blank = false } }
+    Line { start, end, indent: blanks(b, start, b.len()), comments, blank }
+}
+
+priv fn lex(text: str) -> Lexed {
+    let x = Lexer { clean: std.bytes.of_str(text), blocks: [], errors: [], at: 0 }
+    let lines: Vec<Line> = []
+    while x.at < text.len() { lines.push(take_line(mut x, text)) }
+    Lexed { clean: std.text.from_utf8_lossy(x.clean), lines, blocks: x.blocks.clone(), errors: x.errors.clone() }
+}
+
+test "lines follow brackets and blocks" {
+    let t = "a = f(\n  x=1, # c\n)\nb = \"\"\"\n  # not a comment (\n  \"\"\"\n# doc\nc = 1"
+    let l = lex(t)
+    assert l.errors.is_empty()
+    assert l.lines.len() == 4
+    assert l.lines[0].comments[0].text == "c"
+    assert l.lines[2].blank && l.lines[2].comments[0].text == "doc"
+    assert l.blocks.len() == 1
+    assert !l.clean.contains("# c")
+    assert l.clean.contains("# not a comment")
+}

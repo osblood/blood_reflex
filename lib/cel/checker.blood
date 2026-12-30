@@ -1,0 +1,243 @@
+/// Checks an expression against the types: every part must fit before anything is computed.
+///
+/// A type that is asked for goes down into literals, so `{'service': in.service}` is proven field by field,
+/// and the types that were found go up. A field that may be absent and a value that may be null need a
+/// guard. No int becomes a double by itself. What is wrong is collected in `errors`.
+namespace cel
+
+/// A type that was found, and whether the value may be absent.
+@derive(Eq)
+pub struct Ty { pub r: flow_types.TypeRef, pub optional: bool = false }
+
+/// The part does not fit. The reason stands in `errors`.
+priv struct Unfit {}
+
+/// So many rounds are assumed for a list without a declared length.
+pub const DEFAULT_ITEMS: u64 = 100
+
+pub struct Checker {
+    pub g: flow_types.TypeGraph,
+    priv vars: Map<str, flow_types.TypeRef>,
+    pub errors: Vec<CelError>,
+    /// What the loops add to the cost.
+    pub extra_cost: u64,
+    /// The helpers that may be called.
+    pub functions: Vec<Function>,
+    /// What the evaluator must know, by place.
+    pub hints: Map<u64, Hint>,
+    /// The helpers that are called.
+    pub called: Set<str>,
+    /// What holds whenever the expression is computed.
+    priv seed: Facts,
+}
+
+pub fn Checker.new(move g: flow_types.TypeGraph, vars: Vec<Var>) -> Checker {
+    let known: Map<str, flow_types.TypeRef> = Map.new()
+    for v in vars { known.insert(v.name.clone(), v.ty.clone()) }
+    Checker { g, vars: known, errors: [], extra_cost: 0, functions: [], hints: Map.new(), called: Set.new(), seed: no_facts() }
+}
+
+/// A condition that holds whenever the expression is computed, such as the guard of a step. One that
+/// cannot be parsed says nothing: it is checked elsewhere.
+pub fn Checker.seed_facts(mut c: Checker, src: str) {
+    let n = parse(src, 64) catch { CelError { .. } => return }
+    c.seed = both(c.seed, facts_of(n, true))
+}
+
+/// Checks the whole expression. `.None`: it does not fit.
+pub fn Checker.check_top(mut c: Checker, n: Node, expected: Option<flow_types.TypeRef>, allow_absent: bool) -> Option<Ty> {
+    try { .Some(top(mut c, n, expected, allow_absent)?) } catch { Unfit {} => .None }
+}
+
+priv fn top(mut c: Checker, n: Node, expected: Option<flow_types.TypeRef>, allow_absent: bool) -> Ty fails { Unfit } {
+    let seed = c.seed.clone()
+    let t = chk(mut c, n, expected, seed)?
+    if expected is .Some(want) {
+        if t.optional && !allow_absent {
+            fail refuse(mut c, "OPTIONAL_VALUE", n.off, "value may be absent but ${shown(c, want)} is required; guard with has() or insert a validate step")
+        }
+        fit(mut c, t.r, want, n.off)?
+    }
+    t
+}
+
+priv fn ty(r: flow_types.TypeRef) -> Ty { Ty { r: r.clone() } }
+priv fn maybe(r: flow_types.TypeRef, optional: bool) -> Ty { Ty { r: r.clone(), optional } }
+priv fn t_bool() -> Ty { Ty { r: flow_types.TypeRef.bool() } }
+priv fn t_int() -> Ty { Ty { r: flow_types.TypeRef.int() } }
+priv fn t_number() -> Ty { Ty { r: flow_types.TypeRef.number() } }
+priv fn t_text() -> Ty { Ty { r: flow_types.TypeRef.string() } }
+priv fn some_bool() -> Option<flow_types.TypeRef> { .Some(flow_types.TypeRef.bool()) }
+priv fn some_text() -> Option<flow_types.TypeRef> { .Some(flow_types.TypeRef.string()) }
+
+priv fn note(mut c: Checker, code: str, off: u64, message: str) { c.errors.push(CelError.new(code, off, message)) }
+
+priv fn refuse(mut c: Checker, code: str, off: u64, message: str) -> Unfit {
+    note(mut c, code, off, message)
+    Unfit {}
+}
+
+priv fn shown(c: Checker, r: flow_types.TypeRef) -> str { c.g.render(r) }
+
+priv fn shown_ty(c: Checker, t: Ty) -> str { "${shown(c, t.r)}${if t.optional { " (may be absent)" } else { "" }}" }
+
+priv fn kind(c: Checker, r: flow_types.TypeRef) -> Option<flow_types.TypeKind> { c.g.kind(r) }
+
+/// Time is text to the graph. Here it is not.
+priv fn time_kind(r: flow_types.TypeRef) -> Option<Hint> {
+    if r.id == "timestamp" { .Some(.Ts) } else if r.id == "duration" { .Some(.Dur) } else { .None }
+}
+
+priv fn is_time(r: flow_types.TypeRef) -> bool { time_kind(r) is .Some(_) }
+
+/// A list: the type of its items, and the longest that it may be.
+priv struct ListParts { priv elem: flow_types.TypeRef, priv most: Option<u64> }
+
+priv fn list_parts(c: Checker, r: flow_types.TypeRef) -> Option<ListParts> {
+    if c.g.structural(r) is .Some(d) { if d.kind is .List { elem } {
+        return .Some(ListParts { elem: elem.clone(), most: if d.constraints.max_items is .Some(m) { .Some(m.to_u64()) } else { .None } })
+    } }
+    .None
+}
+
+priv fn declared_min(c: Checker, r: flow_types.TypeRef) -> u64 {
+    if c.g.structural(r) is .Some(d) { if d.constraints.min_items is .Some(m) { return m.to_u64() } }
+    0
+}
+
+/// Fails with the exact reason when `src` does not go into `dst`.
+priv fn fit(mut c: Checker, src: flow_types.TypeRef, dst: flow_types.TypeRef, off: u64) fails { Unfit } {
+    flow_types.assignable(c.g, src, dst) catch {
+        flow_types.Incompat { kind, path, detail } => {
+            let code = if dst.id == "bool" && kind != flow_types.IncompatKind.Nullable { "CEL_RESULT_TYPE" } else { kind.code() }
+            let at = if path.len() == 0 { "" } else { " at .${std.text.join(path, ".")}" }
+            fail refuse(mut c, code, off, "${shown(c, src)} is not assignable to ${shown(c, dst)}$at: $detail")
+        },
+    }
+}
+
+priv fn fits_in(c: Checker, a: flow_types.TypeRef, b: flow_types.TypeRef) -> bool { flow_types.is_assignable(c.g, a, b) }
+
+priv fn either_fits(c: Checker, a: flow_types.TypeRef, b: flow_types.TypeRef) -> bool { fits_in(c, a, b) || fits_in(c, b, a) }
+
+/// It must be there and must not be null.
+priv fn need(mut c: Checker, t: Ty, off: u64, what: str) fails { Unfit } {
+    if t.optional { fail refuse(mut c, "OPTIONAL_VALUE", off, "$what may be absent; guard with has()") }
+    if t.r.nullable { fail refuse(mut c, "NULLABLE_VALUE", off, "$what may be null; guard with '!= null'") }
+}
+
+/// Checks a part that must be there.
+priv fn needed(mut c: Checker, n: Node, want: Option<flow_types.TypeRef>, f: Facts, what: str) -> Ty fails { Unfit } {
+    let t = chk(mut c, n, want, f)?
+    need(mut c, t, n.off, what)?
+    t
+}
+
+/// The same, and it must fit. Says whether it did, so that the next part is checked too.
+priv fn fits_slot(mut c: Checker, n: Node, want: flow_types.TypeRef, f: Facts, what: str) -> bool {
+    try {
+        let t = needed(mut c, n, .Some(want.clone()), f, what)?
+        fit(mut c, t.r, want, n.off)?
+        true
+    } catch { Unfit {} => false }
+}
+
+/// Gives a name a type, and what it was before.
+priv fn set_var(mut c: Checker, name: str, t: flow_types.TypeRef) -> Option<flow_types.TypeRef> { c.vars.replace(name.clone(), t.clone()) }
+
+priv fn restore_var(mut c: Checker, name: str, old: Option<flow_types.TypeRef>) {
+    if old is .Some(t) { c.vars.insert(name.clone(), t.clone()) } else { let _ = c.vars.remove(name) }
+}
+
+priv fn attempt(mut c: Checker, n: Node, want: Option<flow_types.TypeRef>, f: Facts) -> Option<Ty> {
+    try { .Some(chk(mut c, n, want, f)?) } catch { Unfit {} => .None }
+}
+
+/// The type of `n`. `want` is what is asked for, when that is known.
+priv fn chk(mut c: Checker, n: Node, want: Option<flow_types.TypeRef>, f: Facts) -> Ty fails { Unfit } {
+    match n.e {
+        .Lit { lit } => chk_literal(mut c, lit, n.off, want)?,
+        .Ident { name } => chk_name(mut c, name, n.off, f)?,
+        .Select { operand, field } => {
+            let t = chk_select(mut c, n, operand.view(), field, f)?
+            if path_of(n) is .Some(p) { return Ty { r: narrow(mut c, p, t.r, f), optional: t.optional } }
+            t
+        },
+        .Has { operand, field } => chk_has(mut c, operand.view(), field, n.off, f)?,
+        .Index { operand, index } => chk_index(mut c, n.off, operand.view(), index.view(), f)?,
+        .Call { target, func, args } => chk_call(mut c, n.off, target, func, args, f)?,
+        .List { items } => chk_list(mut c, n.off, items, want, f)?,
+        .Map { entries } => chk_map(mut c, n.off, entries, want, false, f)?,
+        .Unary { op, e } => {
+            let t = needed(mut c, e.view(), .None, f, "operand")?
+            if op == UnOp.Neg && time_kind(t.r) == .Some(Hint.Dur) {
+                c.hints.insert(n.off, .Dur)
+                return ty(flow_types.TypeRef.duration())
+            }
+            let k = kind(c, t.r)
+            if op == UnOp.Not && k == .Some(flow_types.TypeKind.Bool) { return t_bool() }
+            if op == UnOp.Neg && k == .Some(flow_types.TypeKind.Int) { return t_int() }
+            if op == UnOp.Neg && k == .Some(flow_types.TypeKind.Number) { return t_number() }
+            fail refuse(mut c, "CEL_TYPE", n.off, "operator ${op.name()} does not apply to ${shown(c, t.r)}")
+        },
+        .Binary { op, l, r } => chk_binary(mut c, n.off, op, l.view(), r.view(), f)?,
+        .Cond { c: cond, t: yes, f: no } => chk_cond(mut c, n.off, cond.view(), yes.view(), no.view(), want, f)?,
+        .Comprehension { kind: k, range, bound, body } => chk_loop(mut c, k, range.view(), bound, body.view(), want, f)?,
+        .OptSelect { operand, field } => chk_opt_select(mut c, n.off, operand.view(), field, f)?,
+        .OptIndex { operand, index } => chk_opt_index(mut c, n.off, operand.view(), index.view(), f)?,
+        .Bind { bound, init, body } => {
+            let it = needed(mut c, init.view(), .None, f, "bound value")?
+            let old = set_var(mut c, bound, it.r)
+            let t = attempt(mut c, body.view(), want, without_name(f, bound))
+            restore_var(mut c, bound, old)
+            t ?? fail Unfit {}
+        },
+        .Comprehension2 { kind: k, range, var1, var2, filter, body } =>
+            chk_loop2(mut c, n.off, k, range.view(), var1, var2, filter, body.view(), f)?,
+        .Fold { range, acc, bound, init, step } => chk_fold(mut c, range.view(), acc, bound, init.view(), step.view(), want, f)?,
+    }
+}
+
+priv fn chk_name(mut c: Checker, name: str, off: u64, f: Facts) -> Ty fails { Unfit } {
+    let .Some(r) = c.vars.lookup(name) else {
+        let known = c.vars.keys()
+        known.sort()
+        known.truncate(12)
+        fail refuse(mut c, "CEL_UNKNOWN_VAR", off, "unknown identifier '$name' (in scope: ${std.text.join(known, ", ")})")
+    }
+    if f.nonnull.contains(name) { r.nullable = false }
+    Ty { r: narrow(mut c, name, r, f) }
+}
+
+/// The branches may differ in type when both fit what is asked for.
+priv fn chk_cond(mut c: Checker, off: u64, cond: Node, yes: Node, no: Node, want: Option<flow_types.TypeRef>, f: Facts) -> Ty fails { Unfit } {
+    let _ = fits_slot(mut c, cond, flow_types.TypeRef.bool(), f, "condition")
+    let a = attempt(mut c, yes, want, both(f, facts_of(cond, true)))
+    let b = attempt(mut c, no, want, both(f, facts_of(cond, false)))
+    let ta = a ?? fail Unfit {}
+    let tb = b ?? fail Unfit {}
+    if want is .Some(w) { if !unifies(c, ta.r, tb.r) {
+        let good = true
+        fit(mut c, ta.r, w, yes.off) catch { Unfit {} => { good = false } }
+        fit(mut c, tb.r, w, no.off) catch { Unfit {} => { good = false } }
+        if !good { fail Unfit {} }
+        return maybe(w, ta.optional || tb.optional)
+    } }
+    unify(mut c, ta, tb, off)?
+}
+
+priv fn is_null_type(c: Checker, r: flow_types.TypeRef) -> bool { kind(c, r) == .Some(flow_types.TypeKind.Null) }
+
+priv fn unifies(c: Checker, a: flow_types.TypeRef, b: flow_types.TypeRef) -> bool {
+    is_null_type(c, a) || is_null_type(c, b) || either_fits(c, a, b)
+}
+
+/// One type for two values. `null` makes the other one nullable.
+priv fn unify(mut c: Checker, a: Ty, b: Ty, off: u64) -> Ty fails { Unfit } {
+    let optional = a.optional || b.optional
+    if is_null_type(c, a.r) { return maybe(b.r.or_null(), optional) }
+    if is_null_type(c, b.r) { return maybe(a.r.or_null(), optional) }
+    if fits_in(c, a.r, b.r) { return maybe(b.r, optional) }
+    if fits_in(c, b.r, a.r) { return maybe(a.r, optional) }
+    fail refuse(mut c, "CEL_TYPE", off, "branches have incompatible types ${shown(c, a.r)} and ${shown(c, b.r)}")
+}

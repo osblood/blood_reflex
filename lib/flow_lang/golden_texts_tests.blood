@@ -1,0 +1,579 @@
+/// Texts as people write them, and as they are printed. Taken over from `tests/golden` of the Rust crate `hero_reflex_lang`.
+namespace flow_lang
+
+priv fn golden_texts() -> Vec<(str, str, str)> {
+    [
+        ("branch_join", r##"flow branch_join
+input count: int
+input items: [string]
+
+size = branch
+    large: count > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+"##, r##"flow branch_join
+
+input count: int
+input items: [string]
+
+size = branch
+    large: count > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+"##),
+        ("fanout", r##"flow fanout
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"flow fanout
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##),
+        ("flagship", r##"# Lists a service's jobs, keeps the failed ones and restarts each,
+# collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string   # Service whose jobs are restarted, e.g. hero_proc
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    max 50
+    mode collect
+
+output results = restarted   # Per-job restart outcome, in list order
+"##, r##"# Lists a service's jobs, keeps the failed ones and restarts each,
+# collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted, e.g. hero_proc
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    max 50
+    parallel 4
+    mode collect
+
+output results = restarted  # Per-job restart outcome, in list order
+"##),
+        ("flow_call", r##"# One Flow calls another: the outcome is the callee's outputs as a record.
+flow restart_service "Restart one job of a service"
+
+input job: hero_proc/jobs/Job
+
+restarted = restart_one(job=job)
+    timeout 2m
+    no retry
+
+ping = health_check()
+
+msg = restarted.job.status + ' / ' + string(ping.ok)
+
+output msg
+"##, r##"# One Flow calls another: the outcome is the callee's outputs as a record.
+flow restart_service "Restart one job of a service"
+
+input job: hero_proc/jobs/Job
+
+restarted = restart_one(job=job)
+    timeout 2m
+    no retry
+
+ping = health_check()
+
+msg = restarted.job.status + ' / ' + string(ping.ok)
+
+output msg
+"##),
+        ("handled", r##"flow handled
+input email: string
+
+lookup = crm.main.customer_find(email=email)
+cid = validate lookup.customer_id as crm/main/CustomerId
+bill = billing.main.invoice_create(customer=cid)
+notify = hero_provider_mail.main.send(to=email, body=err.cid.message)
+"##, r##"flow handled
+
+input email: string
+
+lookup = crm.main.customer_find(email=email)
+
+cid = validate lookup.customer_id as crm/main/CustomerId
+
+bill = billing.main.invoice_create(customer=cid)
+
+notify = hero_provider_mail.main.send(body=err.cid.message, to=email)
+"##),
+        ("header", r##"flow nightly_sync "Nightly sync"
+folder ops/sync
+tags ops, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+"##, r##"flow nightly_sync "Nightly sync"
+folder ops/sync
+tags ops, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+"##),
+        ("helpers", r##"# Report on failed jobs with the CEL library and Flow helpers.
+flow job_report "Job report"
+
+input service: string
+input since: timestamp
+input weights: {string: double}
+
+# How many of the jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn double_it(v: int) -> int = v * 2
+fn weight(m: {string: double}, k: string) -> double = m[?k].orValue(1.0)
+# The start of the reporting window.
+fn epoch() -> timestamp = timestamp('2026-01-01T00:00:00Z')
+fn score(a: int, b: int) -> double = cel.bind(t, a + b,
+    t == 0 ? 0.0 : double(a) / double(t))
+
+jobs = hero_proc.jobs.job_list_full(filter={service=service})
+failed = failed_count(jobs)
+twice = double_it(failed)
+start = epoch()
+window = since - start
+recent = jobs.filter(j, has(j.created) and timestamp(j.created) > since)
+ids = jobs.transformList(i, j, j.sid)
+by_id = jobs.transformMapEntry(i, j, {j.sid: i})
+total = jobs.reduce(acc, j, 0, acc + j.attempts)
+top = math.greatest(lists.range(3))
+same = sets.contains(ids, ['a'])
+w = weight(weights, service)
+label = '%s: %d failed (%.2f)'.format([service, failed, score(failed, size(jobs))])
+first = ids.first().orValue('')
+late = recent.exists(i, j, i > 0 and not j.ok)
+
+output failed
+output label
+output window
+"##, r##"# Report on failed jobs with the CEL library and Flow helpers.
+flow job_report "Job report"
+
+input service: string
+input since: timestamp
+input weights: {string: double}
+
+# How many of the jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn double_it(v: int) -> int = v * 2
+fn weight(m: {string: double}, k: string) -> double = m[?k].orValue(1.0)
+# The start of the reporting window.
+fn epoch() -> timestamp = timestamp('2026-01-01T00:00:00Z')
+fn score(a: int, b: int) -> double = cel.bind(t, a + b,
+    t == 0 ? 0.0 : double(a) / double(t))
+
+jobs = hero_proc.jobs.job_list_full(filter={service=service})
+
+failed = failed_count(jobs)
+
+twice = double_it(failed)
+
+start = epoch()
+
+window = since - start
+
+recent = jobs.filter(j, has(j.created) and timestamp(j.created) > since)
+
+ids = jobs.transformList(i, j, j.sid)
+
+by_id = jobs.transformMapEntry(i, j, {j.sid: i})
+
+total = jobs.reduce(acc, j, 0, acc + j.attempts)
+
+top = math.greatest(lists.range(3))
+
+same = sets.contains(ids, ['a'])
+
+w = weight(weights, service)
+
+label = '%s: %d failed (%.2f)'.format([service, failed, score(failed, size(jobs))])
+
+first = ids.first().orValue('')
+
+late = recent.exists(i, j, i > 0 and not j.ok)
+
+output failed
+output label
+output window
+"##),
+        ("inline_loops", r##"# Restart the failed jobs of a service, then wait for a new run.
+flow restart_failed
+
+input service: string
+input reason: string
+
+jobs = hero_proc.jobs.job_list(filter={service=service})
+
+failed = jobs.filter(j, j.status == 'failed')
+
+# One job at a time: restart it when it logged anything.
+statuses = each failed as job
+logs = hero_proc.jobs.job_logs(sid=job.sid)
+
+job_restart = hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+    guard logs.size() > 0
+
+value job.status
+end
+
+# Four at a time, with the position.
+each failed as i, job
+    parallel 4
+notified = hero_proc.jobs.job_notify(position=i, sid=job.sid)
+end
+
+run = hero_proc.jobs.job_start(name=service)
+
+loop
+    max 20
+    delay 5s
+run = hero_proc.jobs.job_get(sid=run.sid)
+until run.status != 'running'
+
+output statuses
+output final = run.status
+"##, r##"# Restart the failed jobs of a service, then wait for a new run.
+flow restart_failed
+
+input service: string
+input reason: string
+
+jobs = hero_proc.jobs.job_list(filter={service=service})
+
+failed = jobs.filter(j, j.status == 'failed')
+
+# One job at a time: restart it when it logged anything.
+statuses = each failed as job
+logs = hero_proc.jobs.job_logs(sid=job.sid)
+
+job_restart = hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+    guard logs.size() > 0
+
+value job.status
+end
+
+# Four at a time, with the position.
+each failed as i, job
+    parallel 4
+notified = hero_proc.jobs.job_notify(position=i, sid=job.sid)
+end
+
+run = hero_proc.jobs.job_start(name=service)
+
+loop
+    max 20
+    delay 5s
+run = hero_proc.jobs.job_get(sid=run.sid)
+until run.status != 'running'
+
+output statuses
+output final = run.status
+"##),
+        ("inputs", r##"flow input_forms
+input service: string              # required, explicit type
+input dry_run?                     # optional (required = false), type inferred
+input limit = 50                   # optional with default, type inferred
+input count: int = 50              # explicit type and default
+input token: string required       # required (the keyword is redundant without a default)
+input page: int = 1 required       # required with a default (rare)
+"##, r##"flow input_forms
+
+input service: string         # required, explicit type
+input dry_run?                # optional (required = false), type inferred
+input limit = 50              # optional with default, type inferred
+input count: int = 50         # explicit type and default
+input token: string           # required (the keyword is redundant without a default)
+input page: int = 1 required  # required with a default (rare)
+"##),
+        ("intro", r##"# Restart the failed jobs of a service.
+flow restart_failed_jobs "Restart failed jobs"
+folder ops/processes
+
+input service: string        # which service to inspect
+input limit: int = 50         # at most this many jobs
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+
+failed: [Job] = list.filter(j, j.status == 'failed' and j.attempts < 5)
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    mode collect
+
+summary = join route
+    none: 'nothing to do'
+    some: string(size(restarted)) + ' restarted'
+
+report = hero_ai.chat.complete(
+    prompt="""
+        # Failed jobs on {{service}}
+
+        **{{size(failed)}}** failed, {{size(restarted)}} restarted.
+        """,
+    max_tokens="2000",        # string given, int expected: converted
+)
+
+output summary = summary
+"##, r##"# Restart the failed jobs of a service.
+flow restart_failed_jobs "Restart failed jobs"
+folder ops/processes
+
+input service: string  # which service to inspect
+input limit: int = 50  # at most this many jobs
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+
+failed: [Job] = list.filter(j, j.status == 'failed' and j.attempts < 5)
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    mode collect
+
+summary = join route
+    none: 'nothing to do'
+    some: string(size(restarted)) + ' restarted'
+
+# string given, int expected: converted
+report = hero_ai.chat.complete(
+    max_tokens="2000",
+    prompt="""
+        # Failed jobs on {{service}}
+
+        **{{size(failed)}}** failed, {{size(restarted)}} restarted.
+        """,
+)
+
+output summary
+"##),
+        ("linear", r##"flow linear
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##, r##"flow linear
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##),
+        ("long_text", r##"flow failed_report
+input service: string
+input limit: int = 50
+
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+report = hero_ai.chat.complete(
+    prompt="""
+        # Failed jobs on {{service}}
+
+        There are **{{size(failed)}}** failed jobs. For each one:
+
+        - say *why* it failed
+        - propose a fix, as a `hero_proc` command
+        """,
+    max_tokens="2000",   # string given, int expected: converted, reported as COERCED
+)
+
+payload = """json
+    {"service": "{{service}}", "limit": {{limit}}}
+    """
+
+output report = report
+output payload = payload
+"##, r##"flow failed_report
+
+input service: string
+input limit: int = 50
+
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+# string given, int expected: converted, reported as COERCED
+report = hero_ai.chat.complete(
+    max_tokens="2000",
+    prompt="""
+        # Failed jobs on {{service}}
+
+        There are **{{size(failed)}}** failed jobs. For each one:
+
+        - say *why* it failed
+        - propose a fix, as a `hero_proc` command
+        """,
+)
+
+payload = text('json', '{"service": "' + string(service) + '", "limit": ' + string(limit) + '}')
+
+output report
+output payload
+"##),
+        ("loop", r##"flow settle_job
+input start: hero_proc/jobs/Job
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 20
+    delay 5s
+"##, r##"flow settle_job
+
+input start: hero_proc/jobs/Job
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 20
+    delay 5s
+"##),
+        ("modifiers", r##"flow modifiers
+version 1
+
+# fetch with every modifier
+fetch = svc.dom.get(id=key_in, opts={a=1, b=True, c=None})
+    label "Fetch \"it\""
+    node gw_1
+    key 'k-' + key_in
+    expect fetch.ok and not fetch.empty
+    guard key_in != '' or force
+    after warm
+    when gate.yes
+    timeout 1500ms
+    retry 3 backoff 1s max 30s
+
+warm = svc.dom.warm()
+
+gate = branch
+    yes: force
+    no: else
+
+checked: int = int(fetch.count) + 1
+"##, r##"flow modifiers
+version 1
+
+# fetch with every modifier
+fetch = svc.dom.get(id=key_in, opts={a=1, b=true, c=null})
+    label "Fetch \"it\""
+    node gw_1
+    key 'k-' + key_in
+    expect fetch.ok and not fetch.empty
+    guard key_in != '' or force
+    after warm
+    when gate.yes
+    timeout 1500ms
+    retry 3 backoff 1s max 30s
+
+warm = svc.dom.warm()
+
+gate = branch
+    yes: force
+    no: else
+
+checked: int = int(fetch.count) + 1
+"##),
+        ("poll", r##"flow poll
+created = hero_proc.jobs.job_create(spec=in.spec)
+
+job = hero_proc.jobs.job_get(sid=created.sid)
+    expect job.status == 'succeeded'
+    retry 20 every 250ms
+"##, r##"flow poll
+
+created = hero_proc.jobs.job_create(spec=spec)
+
+job = hero_proc.jobs.job_get(sid=created.sid)
+    expect job.status == 'succeeded'
+    retry 20 every 250ms
+"##),
+        ("remote", r##"flow remote
+disk = hero_proc.system.system_stats()
+    node gw_amsterdam
+"##, r##"flow remote
+
+disk = hero_proc.system.system_stats()
+    node gw_amsterdam
+"##),
+        ("restart_one", r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##, r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##),
+    ]
+}

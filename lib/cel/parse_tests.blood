@@ -1,0 +1,83 @@
+namespace cel
+
+/// The error of a source that must not parse, with its place.
+priv fn refused(src: str) -> str {
+    try { parse(src, 32)?; "it parsed" } catch { CelError { code, offset, message } => "$code at $offset: $message" }
+}
+
+test "unicode escapes and text that is not ascii" {
+    let n = parse("'gr\\u00fcn'", 32)?
+    assert n.e is .Lit { lit } && lit == Lit.Str { value: "grün" }
+    let m = parse("'grün'", 32)?
+    assert m.e is .Lit { lit } && lit == Lit.Str { value: "grün" }
+    assert refused("Guten Morgen grün") == "CEL_SYNTAX at 15: unexpected character 'ü' (text belongs in quotes: 'like this')"
+    assert refused("1 + ü") == "CEL_SYNTAX at 4: unexpected character 'ü' (text belongs in quotes: 'like this')"
+    assert refused("1 # 2") == "CEL_SYNTAX at 2: unexpected character '#'"
+}
+
+test "macros and methods" {
+    let n = parse("list.filter(j, j.status == 'failed').map(j, j.sid)", 32)?
+    assert n.e is .Comprehension { kind, .. } && kind == Macro.Map
+    let r = references(n)
+    assert r.len() == 1
+    assert r[0].root == "list"
+}
+
+test "references say which field of err is read" {
+    let r = parse_refs("err.stop.message + in.name")?
+    assert r[0] == Reference { root: "err", field: .Some("stop"), off: 0 }
+    assert r[1].root == "in"
+}
+
+test "a syntax error has its place" {
+    assert refused("a +") == "CEL_SYNTAX at 3: unexpected end of expression"
+    assert refused("f(1,") == "CEL_SYNTAX at 4: unexpected end of expression"
+    assert refused("  ") == "CEL_SYNTAX at 0: empty expression"
+    assert refused("a b") == "CEL_SYNTAX at 2: unexpected Ident(\"b\")"
+    assert refused("a 'x\"y'") == "CEL_SYNTAX at 2: unexpected Str(\"x\\\"y\")"
+    assert refused("a 2.0") == "CEL_SYNTAX at 2: unexpected Double(2.0)"
+    assert refused(")") == "CEL_SYNTAX at 0: unexpected Sym(\")\")"
+    assert refused("(1") == "CEL_SYNTAX at 2: expected ')'"
+    assert refused("'abc") == "CEL_SYNTAX at 0: unterminated string"
+    assert refused("'a\\q'") == "CEL_SYNTAX at 3: unknown escape"
+    assert refused("'\\ud800'") == "CEL_SYNTAX at 2: bad unicode escape"
+    assert refused("1e") == "CEL_SYNTAX at 0: bad number"
+    assert (try parse("((((((1))))))", 3)).is_err()
+    let deep = try { parse("((((((1))))))", 3)?; "" } catch { e => e.message }
+    assert deep == "expression nesting exceeds 3"
+}
+
+test "the smallest int, and one too large" {
+    let n = parse("-9223372036854775808", 32)?
+    assert n.e is .Lit { lit } && lit == Lit.Int { value: std.i64.MIN }
+    assert refused("9223372036854775808") == "CEL_SYNTAX at 0: integer literal out of range"
+    let m = parse("{'a': [1, 2.5, \"x\", null, true],}", 32)?
+    assert m.e is .Map { .. }
+}
+
+test "a double that is too large is read, as in Rust" {
+    let n = parse("1e999", 32)?
+    assert n.e is .Lit { lit } && lit == Lit.Double { value: 1.0 / 0.0 }
+}
+
+test "macros count their arguments" {
+    assert refused("xs.filter(x)") == "CEL_SYNTAX at 3: filter() takes (var, expression)"
+    assert refused("xs.map(1, x)") == "CEL_SYNTAX at 3: map() needs variable names first"
+    assert refused("xs.all(i, i, true)") == "CEL_SYNTAX at 3: all() needs two different variables"
+    assert refused("m.transformMap(k, v)") == "CEL_SYNTAX at 2: transformMap() takes (var1, var2, [filter,] expression)"
+    assert refused("xs.reduce(a, x, 0)") == "CEL_SYNTAX at 3: reduce() takes (acc, var, init, step)"
+    assert refused("cel.bind(x, 1)") == "CEL_SYNTAX at 0: cel.bind() takes (var, init, body)"
+    assert refused("has(a)") == "CEL_SYNTAX at 0: has() takes one field selection, e.g. has(a.b)"
+}
+
+test "size counts the nodes" {
+    assert size(parse("a.b.c", 32)?) == 3
+    assert size(parse("xs.map(x, x.n > 1, x.n)", 32)?) == 9
+    assert size(parse("f(1, [2, 3], {'a': 4})", 32)?) == 8
+}
+
+test "the list of functions is closed" {
+    assert is_function("math.sum") && is_function("size")
+    assert !is_function("fold") && !is_function("exec")
+    assert functions().len() == 60
+}

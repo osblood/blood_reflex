@@ -1,0 +1,74 @@
+/// What is known without reading the lines: every source, every dict and its newest value.
+namespace event_log
+
+pub struct Known {
+    pub sources: Map<str, SourceInfo>
+    pub dicts: Map<str, DictName>
+    /// By tenant and name: see `latest_key`.
+    pub latest: Map<str, NamedDict>
+}
+
+pub fn Known.none() -> Known { Known { sources: Map.new(), dicts: Map.new(), latest: Map.new() } }
+
+/// What the control file says, and the last number that was given out.
+pub fn load_known(files: Files) -> (Known, u64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(files.control, trusted: true) } {
+        let k = Known.none()
+        for (key, x) in all_of<SourceInfo>(SRC, "")? { k.sources.insert(key.clone(), x.clone()) }
+        for (key, x) in all_of<DictName>(DICT_META, "")? { k.dicts.insert(key.clone(), x.clone()) }
+        for (key, x) in all_of<NamedDict>(DICT_LATEST, "")? { k.latest.insert(key.clone(), x.clone()) }
+        (k, if look<SeqCursor>(SEQ, "cursor")? is .Some(c) { c.last_seq } else { 0 })
+    }
+}
+
+/// Counts one more line.
+pub fn Known.add(mut k: Known, e: LogEntry) {
+    let s = k.sources.remove(e.src) ?? SourceInfo { src: e.src.clone(), last_at: rpcbin.Time { secs: 0 }, max_level: e.level }
+    s.rows += 1
+    if e.at.secs >= s.last_at.secs { s.last_at = e.at }
+    if rank(e.level) > rank(s.max_level) { s.max_level = e.level }
+    k.sources.insert(e.src.clone(), s)
+    if !has_dict(e) { return }
+    let d = k.dicts.remove(e.dict_name) ?? DictName { name: e.dict_name.clone(), last_at: rpcbin.Time { secs: 0 } }
+    d.versions += 1
+    if e.seq >= d.last_seq {
+        d.last_seq = e.seq
+        d.last_at = e.at
+        d.last_src = e.src.clone()
+    }
+    k.dicts.insert(e.dict_name.clone(), d)
+    k.latest.insert(latest_key(e.ctx, e.dict_name), dict_of(e))
+}
+
+/// The sources under `prefix`, by name.
+pub fn Known.sources_under(k: Known, prefix: str) -> Vec<SourceInfo> {
+    let out = [s.clone() for s in k.sources.values_view() if src_under(s.src, prefix)]
+    out.sort_by(|a, b| std.text.cmp(a.src, b.src))
+    out
+}
+
+/// The dicts under a prefix, by name; at most 500 unless the caller says how many.
+pub fn Known.names(k: Known, args: DictNamesArgs) -> Vec<DictName> {
+    let prefix = args.prefix ?? ""
+    let out = [d.clone() for d in k.dicts.values_view() if src_under(d.name, prefix)]
+    out.sort_by(|a, b| std.text.cmp(a.name, b.name))
+    out.truncate(std.num.clamp(args.limit ?? 500, 1, 5000).to_u64())
+    out
+}
+
+/// The newest value of each dict that is asked, for one tenant: named ones in the order of the
+/// question, else those under a prefix, by name.
+pub fn Known.latest_of(k: Known, args: DictLatestArgs, who: Reader) -> Vec<NamedDict> fails { rpcbin.Fault } {
+    let ctx = args.ctx ?? who.ctx
+    if ctx != who.ctx && !who.admin { fail store.refused("permission denied: cannot read another tenant ctx") }
+    let names = args.names ?? []
+    if names.len() > 0 {
+        let out: Vec<NamedDict> = []
+        for n in names { if k.latest.get_cloned(latest_key(ctx, n)) is .Some(d) { out.push(d) } }
+        return out
+    }
+    let prefix = args.prefix ?? ""
+    let out = [d.clone() for d in k.latest.values_view() if d.ctx == ctx && src_under(d.name, prefix)]
+    out.sort_by(|a, b| std.text.cmp(a.name, b.name))
+    out
+}

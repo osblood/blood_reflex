@@ -1,0 +1,149 @@
+/// What fits where the cursor is, for completion. Only the text is read, and it may be half written. What services and flows there are, the caller has to look up.
+namespace flow_lang
+
+/// First words of a line at the left side, next to `HEADER_WORDS` and the names of steps.
+pub const STATEMENT_WORDS: [str; 12] = ["flow", "input", "output", "fn", "each", "loop", "try", "end", "until", "value", "on fail", "finally"]
+
+/// First words of the right side of a step, next to a call.
+pub const RHS_WORDS: [str; 4] = ["branch", "join", "each", "validate"]
+
+/// What fits. `prefix`: the part of the word that is there already, and that a completion replaces.
+@derive(Eq)
+pub enum Site {
+    /// The first word of a line at the left side.
+    Statement { prefix: str },
+    /// The first word of a line below a step or a block.
+    Modifier { prefix: str },
+    /// The service of a call. A flow or a helper of the document fits here too.
+    CallService { prefix: str },
+    CallDomain { service: str, prefix: str },
+    CallMethod { service: str, domain: str, prefix: str },
+    /// The name of an argument of a call. `method_id`: `<service>/<domain>/<method>`, `used`: the names that are there.
+    CallArg { method_id: str, prefix: str, used: Vec<str> },
+    /// The name of an argument for the flow `flow`: one of its inputs.
+    FlowArg { flow: str, prefix: str, used: Vec<str> },
+    /// The name of a node.
+    Node { prefix: str },
+    /// A name in an expression. `locals`: names of the loops around it, the nearest first.
+    Expr { prefix: str, steps: Vec<str>, inputs: Vec<str>, locals: Vec<str> },
+    /// A field of what a step gives.
+    StepField { step: str, prefix: str },
+    Nothing,
+}
+
+/// The part of the word that is there already.
+pub fn Site.prefix(s: Site) -> str {
+    match s {
+        .Statement { prefix } => prefix.clone(),
+        .Modifier { prefix } => prefix.clone(),
+        .CallService { prefix } => prefix.clone(),
+        .CallDomain { prefix, .. } => prefix.clone(),
+        .CallMethod { prefix, .. } => prefix.clone(),
+        .CallArg { prefix, .. } => prefix.clone(),
+        .FlowArg { prefix, .. } => prefix.clone(),
+        .Node { prefix } => prefix.clone(),
+        .Expr { prefix, .. } => prefix.clone(),
+        .StepField { prefix, .. } => prefix.clone(),
+        .Nothing => "",
+    }
+}
+
+/// The place of a line and a character in it, both from 1. Behind the end: the end.
+pub fn offset_of(text: str, line: u64, col: u64) -> u64 {
+    let b: [u8] = text
+    let at: u64 = 0
+    for n in 1..std.num.max(line, 1) {
+        let e = line_end(b, at)
+        if e == b.len() { return e }
+        at = e + 1
+    }
+    let end = line_end(b, at)
+    for n in 1..std.num.max(col, 1) { if at < end { at = next_char(text, at) } }
+    at
+}
+
+/// Does the text end inside a string or a text block?
+priv fn ends_in_string(s: str) -> bool {
+    let b: [u8] = s
+    let ignored: Vec<LangError> = []
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if quote != 0 {
+            if c == '\\' { i += 1 } else if c == quote { quote = 0 }
+        } else if stands(b, i, "\"\"\"") {
+            let k = scan_block(s, i, mut ignored)
+            if k.block.close is .None { return true }
+            i = std.num.max(k.next, i + 3)
+            continue
+        } else if c == '\'' || c == '"' { quote = c }
+        i += 1
+    }
+    quote != 0
+}
+
+/// The names of the loops that are open before line `upto`, the nearest first.
+priv fn loop_names(x: Lexed, upto: u64) -> Vec<str> {
+    let stack: Vec<Vec<str>> = []
+    for k in 0..std.num.min(upto, x.lines.len()) {
+        let l = x.lines[k]
+        if l.blank || l.indent > 0 { continue }
+        let t = line_text(x, l)
+        if item_kind(t) == .Flow {
+            stack.clear()
+            continue
+        }
+        let .Some(b) = block_line(t) else { continue }
+        if !opens(b) {
+            let _ = stack.try_pop()
+            continue
+        }
+        let names: Vec<str> = []
+        if b is .Each { index, bound, .. } {
+            names.push(piece(t, bound))
+            if index is .Some(i) { names.push(piece(t, i)) }
+        }
+        stack.push(names)
+    }
+    let out: Vec<str> = []
+    for k in 0..stack.len() { for n in stack[stack.len() - 1 - k] { out.push(n.clone()) } }
+    out
+}
+
+/// What fits at a line and a character in it, both from 1.
+pub fn site_at(text: str, line: u64, col: u64) -> Site {
+    let cur = offset_of(text, line, col)
+    let x = lex(text[0..cur].clone())
+    if x.blocks.any({ b => b.close is .None }) { return .Nothing }
+    // The line that the cursor is in, when something of it is there.
+    let n = x.lines.len()
+    let inside = n > 0 && x.lines[n - 1].end == cur
+    let start = cur
+    let indent: u64 = 0
+    if inside {
+        let l = x.lines[n - 1]
+        if l.comments.len() > 0 && l.comments[l.comments.len() - 1].end == cur { return .Nothing }
+        start = l.start
+        indent = l.indent
+    }
+    let t = x.clean[start..cur].clone()
+    if ends_in_string(t) { return .Nothing }
+    let here = if inside { n - 1 } else { n }
+    // The line at the left side that it belongs to.
+    let owner: Option<u64> = .None
+    for k in 0..here { if !x.lines[k].blank && x.lines[k].indent == 0 { owner = .Some(k) } }
+    let whole = lex(text)
+    let names = names_of(whole, whole.lines)
+    let c = Place { steps: sorted(names.steps), inputs: sorted(names.inputs), helpers: names.helpers.clone(), locals: loop_names(x, if indent == 0 { here } else { owner ?? 0 }) }
+    if indent > 0 {
+        let modifiers = owner is .Some(k) && item_kind(line_text(x, x.lines[k])) is .Step | .Block
+        return fits_below(c, t[after_space(t, 0, t.len())..].clone(), modifiers)
+    }
+    // A step cannot read itself.
+    if item_kind(t) == .Step {
+        let own = first_name(t)
+        c.steps.retain { s => s != own }
+    }
+    fits_left(c, t)
+}

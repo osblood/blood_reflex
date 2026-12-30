@@ -1,0 +1,143 @@
+/// An expression that was checked, as a plan keeps it, and what goes in: variables, helpers and limits.
+namespace cel
+
+/// A name that an expression may use, and its type.
+@derive(Eq)
+pub struct Var { pub name: str, pub ty: flow_types.TypeRef }
+
+pub fn Var.new(name: str, ty: flow_types.TypeRef) -> Var { Var { name: name.clone(), ty: ty.clone() } }
+
+/// A helper that a flow declares: `name(args)`.
+@derive(Eq)
+pub struct Function { pub name: str, pub params: Vec<Var>, pub result: flow_types.TypeRef, pub body: str }
+
+/// What an operator or call works on when the value does not show it: time travels as text.
+@derive(Copy, Eq)
+pub enum Hint {
+    /// Left and right of an operator.
+    TsTs,
+    TsDur,
+    DurTs,
+    DurDur,
+    /// In front of a method.
+    Ts,
+    Dur,
+    /// A sum of doubles.
+    Num,
+}
+
+pub fn Hint.name(h: Hint) -> str {
+    match h {
+        .TsTs => "TsTs", .TsDur => "TsDur", .DurTs => "DurTs", .DurDur => "DurDur", .Ts => "Ts", .Dur => "Dur", .Num => "Num",
+    }
+}
+
+priv fn hint_of(name: str) -> Option<Hint> {
+    for h in [Hint.TsTs, Hint.TsDur, Hint.DurTs, Hint.DurDur, Hint.Ts, Hint.Dur, Hint.Num] { if h.name() == name { return .Some(h) } }
+    .None
+}
+
+/// What computing may cost.
+@derive(Copy, Eq)
+pub struct Limits {
+    /// Also the most that the estimate may be.
+    pub max_cost: u64 = 1000000,
+    pub max_depth: u32 = 32,
+    /// The largest input. Who calls keeps to it: nothing here looks at it, as in Rust.
+    pub max_input_bytes: u64 = 16777216,
+}
+
+/// What the place asks for where the result goes.
+@derive(Eq)
+pub struct Expected {
+    /// `.None`: any type.
+    pub ty: Option<flow_types.TypeRef> = .None,
+    /// The place may be left out, so the result may be absent.
+    pub allow_absent: bool = false,
+}
+
+pub fn Expected.of(t: flow_types.TypeRef) -> Expected { Expected { ty: .Some(t.clone()) } }
+pub fn Expected.infer() -> Expected { Expected {} }
+
+pub struct Compiled {
+    pub source: str,
+    pub result: flow_types.TypeRef,
+    pub optional: bool,
+    pub static_cost: u64,
+    /// The names that it reads.
+    pub refs: Vec<str>,
+    /// By the place of an operator or call.
+    pub hints: Map<u64, Hint>,
+    /// The helpers that it calls, also those that a helper calls.
+    pub functions: Vec<CompiledFunction>,
+}
+
+pub struct CompiledFunction { pub name: str, pub params: Vec<str>, pub body: str, pub hints: Map<u64, Hint> }
+
+priv fn texts_json(xs: Vec<str>) -> std.json.Value { flow_types.json_list([v_text(x) for x in xs]) }
+
+priv fn hints_json(hints: Map<u64, Hint>) -> std.json.Value {
+    let m: Map<str, std.json.Value> = Map.new()
+    for k in hints.keys() { if hints.lookup(k) is .Some(h) { m.insert("$k", v_text(h.name())) } }
+    v_object(m)
+}
+
+pub fn CompiledFunction.to_json(f: CompiledFunction) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", v_text(f.name))
+    o.push("params", texts_json(f.params))
+    o.push("body", v_text(f.body))
+    if f.hints.len() > 0 { o.push("hints", hints_json(f.hints)) }
+    o.finish()
+}
+
+pub fn Compiled.to_json(c: Compiled) -> std.json.Value {
+    let o = std.json.object()
+    o.push("source", v_text(c.source))
+    o.push("result", c.result.to_json())
+    o.push("optional", v_bool(c.optional))
+    o.push("static_cost", std.json.Value.from_u64(c.static_cost))
+    o.push("refs", texts_json(c.refs))
+    if c.hints.len() > 0 { o.push("hints", hints_json(c.hints)) }
+    if c.functions.len() > 0 { o.push("functions", flow_types.json_list([f.to_json() for f in c.functions])) }
+    o.finish()
+}
+
+priv fn read_texts(v: std.json.Value, key: str) -> Vec<str> fails { flow_types.BadJson } {
+    let out: Vec<str> = []
+    for x in flow_types.json_items(v, key)? { out.push(x.as_str() ?? fail flow_types.BadJson { what: "`$key` has an item that is not text" }) }
+    out
+}
+
+priv fn read_hints(v: std.json.Value) -> Map<u64, Hint> fails { flow_types.BadJson } {
+    let out: Map<u64, Hint> = Map.new()
+    if v.get_view("hints") is .Some(h) { if h is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let at = std.text.parse_u64(keys.get(i)) catch { _ => fail flow_types.BadJson { what: "bad hint offset '${keys.get(i)}'" } }
+            let .Some(hint) = hint_of(values.get(i).as_str() ?? "") else { fail flow_types.BadJson { what: "unknown hint" } }
+            out.insert(at, hint)
+        }
+    } }
+    out
+}
+
+pub fn CompiledFunction.from_json(v: std.json.Value) -> CompiledFunction fails { flow_types.BadJson } {
+    CompiledFunction {
+        name: flow_types.json_text(v, "name")?, params: read_texts(v, "params")?,
+        body: flow_types.json_text(v, "body")?, hints: read_hints(v)?,
+    }
+}
+
+pub fn Compiled.from_json(v: std.json.Value) -> Compiled fails { flow_types.BadJson } {
+    let functions: Vec<CompiledFunction> = []
+    if v.get_view("functions") is .Some(_) {
+        for f in flow_types.json_items(v, "functions")? { functions.push(CompiledFunction.from_json(f)?) }
+    }
+    Compiled {
+        source: flow_types.json_text(v, "source")?,
+        result: flow_types.TypeRef.from_json(flow_types.json_member(v, "result")?)?,
+        optional: flow_types.json_flag(v, "optional")?,
+        static_cost: flow_types.uint_of_json(flow_types.json_member(v, "static_cost")?) ?? fail flow_types.BadJson { what: "`static_cost` is not a number" },
+        refs: read_texts(v, "refs")?, hints: read_hints(v)?, functions,
+    }
+}

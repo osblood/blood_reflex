@@ -1,0 +1,105 @@
+/// What an expression is made of: a tree of nodes, each with the place in the source where it begins.
+/// The names are those of the Rust parser. `name()` is the word that messages use.
+namespace cel
+
+/// What is wrong with an expression, at a byte offset in its source.
+@derive(Eq)
+pub struct CelError {
+    /// `CEL_SYNTAX`, `CEL_TYPE`, `OPTIONAL_VALUE`, .., or `CEL_RUNTIME` when it was being computed.
+    pub code: str,
+    pub offset: u64,
+    pub message: str,
+}
+
+pub fn CelError.new(code: str, offset: u64, message: str) -> CelError {
+    CelError { code: code.clone(), offset, message: message.clone() }
+}
+
+impl std.Show for CelError {
+    fn show(x: CelError, mut s: str) { s.push("${x.code} at ${x.offset}: ${x.message}") }
+}
+
+@derive(Eq)
+pub enum Lit {
+    Int { value: i64 },
+    Double { value: f64 },
+    Str { value: str },
+    Bool { value: bool },
+    Null,
+}
+
+@derive(Copy, Eq)
+pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, In, And, Or }
+
+@derive(Copy, Eq)
+pub enum UnOp { Not, Neg }
+
+@derive(Copy, Eq)
+pub enum Macro {
+    Filter,
+    Map,
+    All,
+    Exists,
+    ExistsOne,
+    /// `xs.sortBy(x, key)`, with one variable only.
+    SortBy,
+    /// `xs.countBy(x, key)` is `[{key, n}]`: one row for each key, the largest `n` first.
+    CountBy,
+    /// `xs.transformList(i, v, [filter,] e)`, with two variables only.
+    TransformList,
+    /// `m.transformMap(k, v, [filter,] e)`, with two variables only.
+    TransformMap,
+    /// `xs.transformMapEntry(i, v, [filter,] {key: value})`, with two variables only.
+    TransformMapEntry,
+}
+
+pub fn BinOp.name(op: BinOp) -> str {
+    match op {
+        .Add => "Add", .Sub => "Sub", .Mul => "Mul", .Div => "Div", .Rem => "Rem",
+        .Eq => "Eq", .Ne => "Ne", .Lt => "Lt", .Le => "Le", .Gt => "Gt", .Ge => "Ge",
+        .In => "In", .And => "And", .Or => "Or",
+    }
+}
+
+pub fn UnOp.name(op: UnOp) -> str { match op { .Not => "Not", .Neg => "Neg" } }
+
+pub fn Macro.name(m: Macro) -> str {
+    match m {
+        .Filter => "Filter", .Map => "Map", .All => "All", .Exists => "Exists", .ExistsOne => "ExistsOne",
+        .SortBy => "SortBy", .CountBy => "CountBy", .TransformList => "TransformList",
+        .TransformMap => "TransformMap", .TransformMapEntry => "TransformMapEntry",
+    }
+}
+
+/// `math.abs(x)` is the function `math.abs`, not a method of a value that is called `math`.
+pub const NAMESPACES: [str; 4] = ["math", "lists", "sets", "cel"]
+
+pub struct Entry { pub key: Node, pub value: Node }
+
+pub enum Expr {
+    Lit { lit: Lit },
+    Ident { name: str },
+    Select { operand: Box<Node>, field: str },
+    /// `has(a.b)`: is the field there?
+    Has { operand: Box<Node>, field: str },
+    Index { operand: Box<Node>, index: Box<Node> },
+    Call { target: Option<Box<Node>>, func: str, args: Vec<Node> },
+    List { items: Vec<Node> },
+    Map { entries: Vec<Entry> },
+    Unary { op: UnOp, e: Box<Node> },
+    Binary { op: BinOp, l: Box<Node>, r: Box<Node> },
+    Cond { c: Box<Node>, t: Box<Node>, f: Box<Node> },
+    Comprehension { kind: Macro, range: Box<Node>, bound: str, body: Box<Node> },
+    /// `a.?b`: the field, or absent. Also absent when `a` is.
+    OptSelect { operand: Box<Node>, field: str },
+    /// `a[?k]`: the entry, or absent.
+    OptIndex { operand: Box<Node>, index: Box<Node> },
+    /// `cel.bind(x, init, body)`: `body`, where `x` is `init`.
+    Bind { bound: str, init: Box<Node>, body: Box<Node> },
+    /// With two variables: the index or key, and the element or value.
+    Comprehension2 { kind: Macro, range: Box<Node>, var1: str, var2: str, filter: Option<Box<Node>>, body: Box<Node> },
+    /// `xs.reduce(acc, x, init, step)`.
+    Fold { range: Box<Node>, acc: str, bound: str, init: Box<Node>, step: Box<Node> },
+}
+
+pub struct Node { pub e: Expr, pub off: u64 }

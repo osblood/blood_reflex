@@ -1,0 +1,58 @@
+/// What is written as what is kept: an expression, and the text of a block.
+namespace flow_lang
+
+/// An expression. `owner`: the indent of the line it starts on. `steps`: names that are steps, the other ones become inputs. None: names stay as they are.
+priv fn store_plain(raw: str, owner: u64, steps: Option<Set<str>>) -> Result<str, Bad> {
+    let s = match sugar_in(dedent(raw, owner)) {
+        .Ok(s) => s.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    if steps is .Some(known) { .Ok(bare_in(s, known)) } else { .Ok(s) }
+}
+
+/// The text of a block, without its margin.
+priv fn store_block(tag: str, content: str, steps: Option<Set<str>>) -> Result<str, str> {
+    let .Ok(pieces) = split_text(content) else { return .Err(split_text(content).err() ?? "") }
+    let out: Vec<Piece> = []
+    for p in pieces {
+        match p {
+            .Words(l) => out.push(.Words(l.clone())),
+            .Sum(e) => match sugar_in(e) {
+                .Ok(s) => out.push(.Sum(s.clone())),
+                .Err(bad) => return .Err(bad.message.clone()),
+            },
+        }
+    }
+    let c = chain(tag, out)
+    if steps is .Some(known) { .Ok(bare_in(c, known)) } else { .Ok(c) }
+}
+
+/// The value of a `"text"` at the start of `s`, and where it ends.
+priv fn header_string(s: str) -> Option<Literal> {
+    let b: [u8] = s
+    if byte_at(b, 0) != '"' { return .None }
+    let out = ""
+    let start: u64 = 1
+    let i: u64 = 1
+    while i < b.len() {
+        if b[i] == '"' {
+            out.push(s[start..i])
+            return .Some(Literal { text: out, end: i + 1 })
+        }
+        if b[i] == '\\' {
+            out.push(s[start..i])
+            match byte_at(b, i + 1) {
+                'n' => out.push("\n"),
+                't' => out.push("\t"),
+                '\\' => out.push("\\"),
+                '"' => out.push("\""),
+                _ => return .None,
+            }
+            i += 2
+            start = i
+            continue
+        }
+        i += 1
+    }
+    .None
+}

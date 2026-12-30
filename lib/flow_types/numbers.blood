@@ -1,0 +1,133 @@
+/// JSON values as serde_json has them: keys in order, the last of two equal keys, and a number that is
+/// an int when it is written as one and fits, else a double. Doubles as Rust prints them.
+namespace flow_types
+
+/// The same value with sorted keys and numbers in their one form. Values are compared, hashed and
+/// written in this form.
+pub fn canonical(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Bool { value },
+        .Str { value } => .Str { value: value.clone() },
+        .Number { value } => .Number { value: std.json.Number { text: number_text(value.text) } },
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(canonical(items.get(i))) }
+            .List { items: out }
+        },
+        .Object { keys, values } => {
+            let ks = std.buf.new<str>()
+            let vs = std.buf.new<std.json.Value>()
+            for i in key_order(v) {
+                ks.push(keys.get(i).clone())
+                vs.push(canonical(values.get(i)))
+            }
+            .Object { keys: ks, values: vs }
+        },
+    }
+}
+
+/// The places of the keys of an object, in the order of the keys. Of equal keys only the last.
+pub fn key_order(v: std.json.Value) -> Vec<u64> {
+    match v {
+        .Object { keys, .. } => {
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            let sorted = true
+            for i in 1..keys.len() { if std.text.cmp(keys.get(i - 1), keys.get(i)) != Ordering.Less { sorted = false; break } }
+            if sorted { return order }
+            order.sort_by { a, b => match std.text.cmp(keys.get(a), keys.get(b)) { .Equal => a.cmp(b), o => o } }
+            let out: Vec<u64> = []
+            for k in 0..order.len() {
+                if k + 1 < order.len() && keys.get(order[k]) == keys.get(order[k + 1]) { continue }
+                out.push(order[k])
+            }
+            out
+        },
+        _ => [],
+    }
+}
+
+priv fn whole(t: str) -> bool {
+    for i in 0..t.len() { let c = t.byte(i); if c == '.' || c == 'e' || c == 'E' { return false } }
+    t != "-0"
+}
+
+priv fn number_text(t: str) -> str {
+    if int_text(t) is .Some(_) || uint_text(t) is .Some(_) { return t.clone() }
+    let x = std.num.parse_f64(t) catch { std.Malformed { .. } => return t.clone() }
+    json_f64(x)
+}
+
+priv fn int_text(t: str) -> Option<i64> {
+    if !whole(t) { return .None }
+    try { .Some(std.text.parse_i64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+priv fn uint_text(t: str) -> Option<u64> {
+    if !whole(t) { return .None }
+    try { .Some(std.text.parse_u64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// The int of a number that is written as one. `1.0` is none.
+pub fn int_of_json(v: std.json.Value) -> Option<i64> {
+    if v is .Number { value } { int_text(value.text) } else { .None }
+}
+
+pub fn uint_of_json(v: std.json.Value) -> Option<u64> {
+    if v is .Number { value } { uint_text(value.text) } else { .None }
+}
+
+pub fn double_of_json(v: std.json.Value) -> Option<f64> {
+    if v is .Number { value } {
+        return try { .Some(std.num.parse_f64(value.text)?) } catch { std.Malformed { .. } => .None }
+    }
+    .None
+}
+
+/// A double in JSON: `1.0`, `1e+16`.
+pub fn json_f64(x: f64) -> str { std.json.encode(x) }
+
+/// A double as `{}` prints it in Rust: `1`, `0.5`, and never with an exponent.
+pub fn show_f64(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x.is_infinite() { return if x > 0.0 { "inf" } else { "-inf" } }
+    let t = json_f64(x)
+    let digits = ""
+    // Where the point is, counted in digits from the left.
+    let point: i64 = 0
+    let seen_point = false
+    let i: u64 = if t.starts_with("-") { 1 } else { 0 }
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == 'e' { break }
+        if c == '.' { seen_point = true } else {
+            digits.push(t[i..i + 1])
+            if !seen_point { point += 1 }
+        }
+        i += 1
+    }
+    if i < t.len() {
+        let e = t[i + 1..].clone().replace("+", "")
+        point += int_text(e) ?? 0
+    }
+    let out = if t.starts_with("-") { "-" } else { "" }
+    let n = digits.len().to_i64()
+    if point <= 0 {
+        out.push("0.")
+        out.push("0".repeat((0 - point).to_u64()))
+        out.push(digits)
+    } else if point >= n {
+        out.push(digits)
+        out.push("0".repeat((point - n).to_u64()))
+        return out
+    } else {
+        out.push(digits[..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..])
+    }
+    // `1.0` has the digits 1 and 0: the zeros behind the point go, and then the point.
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == '0' { end -= 1 }
+    if out.byte(end - 1) == '.' { end -= 1 }
+    out[..end].clone()
+}

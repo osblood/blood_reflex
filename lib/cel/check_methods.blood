@@ -1,0 +1,144 @@
+/// Checks the methods of texts and lists, and the conversions.
+namespace cel
+
+/// The arguments behind the value: how many, and which of them are texts or ints.
+priv struct Args { priv refs: Vec<flow_types.TypeRef>, priv texts: Vec<bool>, priv ints: Vec<bool> }
+
+/// `s` is a text and `i` an int: `ssi` is two texts and an int.
+priv fn Args.are(a: Args, form: str) -> bool {
+    if a.refs.len() != form.len() { return false }
+    for i in 0..form.len() { if !(if form.byte(i) == 's' { a.texts[i] } else { a.ints[i] }) { return false } }
+    true
+}
+
+priv fn does_not_accept(mut c: Checker, off: u64, func: str, r: flow_types.TypeRef) -> Unfit {
+    refuse(mut c, "CEL_TYPE", off, "$func() does not accept ${shown(c, r)}")
+}
+
+/// `recv` stands in front, or is the first argument. The other arguments begin at `from`.
+priv fn chk_method(mut c: Checker, off: u64, recv: Node, func: str, args: Vec<Node>, from: u64, f: Facts) -> Ty fails { Unfit } {
+    let t = needed(mut c, recv, .None, f, "argument")?
+    if time_kind(t.r) is .Some(h) { return chk_time_method(mut c, off, func, h == Hint.Ts, t.r, args, from, f)? }
+    let k = kind(c, t.r)
+    let a = Args { refs: [], texts: [], ints: [] }
+    for i in from..args.len() {
+        let x = needed(mut c, args[i], .None, f, "argument")?
+        let xk = kind(c, x.r)
+        a.texts.push(is_texty(xk))
+        a.ints.push(xk == .Some(flow_types.TypeKind.Int))
+        a.refs.push(x.r.clone())
+    }
+    // A conversion is written `timestamp(s)`, not `s.timestamp()`.
+    if from == 1 && (func == "timestamp" || func == "duration") {
+        if chk_make_time(mut c, func, k, recv, a)? is .Some(made) { return made }
+    }
+    let result: Option<Ty> = .None
+    if k is .Some(.List { elem }) { result = chk_list_method(mut c, off, recv, func, t.r, elem, a, f)? }
+    else if is_texty(k) { result = chk_text_method(mut c, off, func, k == .Some(flow_types.TypeKind.String), t.r, args, from, a)? }
+    else { result = chk_plain_method(mut c, off, func, t.r, k, a)? }
+    result ?? fail refuse(mut c, "CEL_TYPE", off, "wrong arguments for $func() on ${shown(c, t.r)}")
+}
+
+priv fn chk_make_time(mut c: Checker, func: str, k: Option<flow_types.TypeKind>, recv: Node, a: Args) -> Option<Ty> fails { Unfit } {
+    let is_text = k == .Some(flow_types.TypeKind.String)
+    if func == "timestamp" {
+        if !is_text && k != .Some(flow_types.TypeKind.Int) { return .None }
+        if text_literal(recv) is .Some(s) {
+            let _ = parse_timestamp(s) catch { Wrong { why } => fail refuse(mut c, "LITERAL_INVALID", recv.off, why) }
+        }
+        return .Some(ty(flow_types.TypeRef.timestamp()))
+    }
+    if !is_text { return .None }
+    if text_literal(recv) is .Some(s) {
+        let _ = parse_duration(s) catch { Wrong { why } => fail refuse(mut c, "LITERAL_INVALID", recv.off, why) }
+    }
+    .Some(ty(flow_types.TypeRef.duration()))
+}
+
+/// These say `does not accept` for a value of another kind. For the others the arguments are wrong.
+priv fn named_refusal(func: str, a: Args) -> bool {
+    match func {
+        "size" | "int" | "double" | "string" | "reverse" | "flatten" | "sort" | "first" | "last" => a.refs.len() == 0,
+        "join" => a.refs.len() == 0 || a.are("s"),
+        "count" => a.refs.len() == 1,
+        "slice" => a.are("ii"),
+        _ => false,
+    }
+}
+
+priv fn chk_plain_method(mut c: Checker, off: u64, func: str, r: flow_types.TypeRef, k: Option<flow_types.TypeKind>, a: Args) -> Option<Ty> fails { Unfit } {
+    if a.refs.len() == 0 {
+        let number = k == .Some(flow_types.TypeKind.Int) || k == .Some(flow_types.TypeKind.Number)
+        match func {
+            "size" => if k is .Some(.Map { .. }) { return .Some(t_int()) },
+            "int" => if number { return .Some(t_int()) },
+            "double" => if number { return .Some(t_number()) },
+            "string" => if number || k == .Some(flow_types.TypeKind.Bool) { return .Some(t_text()) },
+            _ => {},
+        }
+    }
+    if named_refusal(func, a) { fail does_not_accept(mut c, off, func, r) }
+    .None
+}
+
+/// `plain`: it is a text and not one of an enum.
+priv fn chk_text_method(mut c: Checker, off: u64, func: str, plain: bool, r: flow_types.TypeRef, args: Vec<Node>, from: u64, a: Args) -> Option<Ty> fails { Unfit } {
+    let none = a.refs.len() == 0
+    match func {
+        "size" => if none && plain { return .Some(t_int()) },
+        "int" => if none && plain { return .Some(t_int()) },
+        "double" => if none && plain { return .Some(t_number()) },
+        "string" | "reverse" | "lowerAscii" | "upperAscii" | "trim" | "logLevel" => if none { return .Some(t_text()) },
+        "contains" | "startsWith" | "endsWith" => if a.are("s") { return .Some(t_bool()) },
+        "matches" => if a.are("s") {
+            if text_literal(args[from]) is .Some(p) {
+                flow_types.check_pattern(p) catch { flow_types.BadPattern { .. } => fail refuse(mut c, "CEL_TYPE", args[from].off, "invalid regex /$p/") }
+            }
+            return .Some(t_bool())
+        },
+        "split" => if plain && a.are("s") { return .Some(Ty { r: c.g.list_of(flow_types.TypeRef.string()) }) },
+        "charAt" => if a.are("i") { return .Some(t_text()) },
+        "indexOf" => if a.are("s") || a.are("si") { return .Some(t_int()) },
+        "lastIndexOf" => if a.are("s") { return .Some(t_int()) },
+        "replace" => if a.are("ss") || a.are("ssi") { return .Some(t_text()) },
+        "substring" => if a.are("i") || a.are("ii") { return .Some(t_text()) },
+        "count" => if a.are("s") { return .Some(t_int()) },
+        "slice" => if a.are("ii") { return .Some(t_text()) },
+        _ => {},
+    }
+    if named_refusal(func, a) { fail does_not_accept(mut c, off, func, r) }
+    .None
+}
+
+priv fn chk_list_method(mut c: Checker, off: u64, recv: Node, func: str, r: flow_types.TypeRef, elem: flow_types.TypeRef, a: Args, f: Facts) -> Option<Ty> fails { Unfit } {
+    let none = a.refs.len() == 0
+    match func {
+        "size" => if none { return .Some(t_int()) },
+        "contains" | "count" => if a.refs.len() == 1 {
+            if !either_fits(c, a.refs[0], elem) { fail refuse(mut c, "CEL_TYPE", off, "${shown(c, a.refs[0])} can never be in ${shown(c, r)}") }
+            return .Some(if func == "count" { t_int() } else { t_bool() })
+        },
+        "join" => if (none || a.are("s")) && !elem.nullable && kind(c, elem) == .Some(flow_types.TypeKind.String) { return .Some(t_text()) },
+        "indexOf" => if a.refs.len() == 1 { return .Some(t_int()) },
+        "reverse" | "distinct" => if none { return .Some(ty(r.non_null())) },
+        "slice" => if a.are("ii") { return .Some(ty(r.non_null())) },
+        "flatten" => if none {
+            if !elem.nullable { if list_parts(c, elem) is .Some(p) { return .Some(Ty { r: c.g.list_of(p.elem) }) } }
+            fail refuse(mut c, "CEL_TYPE", off, "flatten() needs a list of lists")
+        },
+        "sort" => if none {
+            if elem.nullable || !is_key(c, elem, false) {
+                fail refuse(mut c, "CEL_TYPE", off, "sort() needs a list of ints, doubles or text, got ${shown(c, r)}; sort records with sortBy(x, x.field)")
+            }
+            return .Some(ty(r.non_null()))
+        },
+        "first" | "last" => if none {
+            let full = declared_min(c, r) > 0
+            if path_of(recv) is .Some(p) { if (f.min_size.lookup(p) ?? 0) > 0 { full = true } }
+            return .Some(maybe(elem, !full))
+        },
+        _ => {},
+    }
+    if named_refusal(func, a) { fail does_not_accept(mut c, off, func, r) }
+    .None
+}

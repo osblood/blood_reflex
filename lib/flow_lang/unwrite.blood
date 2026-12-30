@@ -1,0 +1,71 @@
+/// Puts back the names that people write in a block, where the parser made longer ones of them. The other direction of `after.blood` and `block_bodies.blood`.
+namespace flow_lang
+
+/// `<block>.<x>` is written `x`, for each block that is in place.
+priv fn unroute(sec: Flow, blocks: Set<str>) -> Flow {
+    let d = sec.clone()
+    if blocks.len() == 0 { return d }
+    each_flow_expr(mut d) { e =>
+        edit_refs(mut e) { r, all => if blocks.contains(r.root) && r.field is .Some(_) && stands(all, r.off, "${r.root}.") { .Some(Cut { start: r.off, end: r.off + r.root.len() + 1, put: "" }) } else { .None } }
+    }
+    d
+}
+
+/// `<loop>.<x>` is written `x` behind a loop that is in place.
+priv fn unloop(w: Pages, sec: Flow, loops: Vec<Looped>) -> Flow {
+    let d = sec.clone()
+    let state: Map<str, Vec<str>> = Map.new()
+    for c in loops { if sec.steps[c.step].kind == .Loop { state.insert(sec.steps[c.step].id.clone(), [o.name.clone() for o in w.subs[c.sub].outputs]) } }
+    if state.len() == 0 { return d }
+    let steps = set_of([s.id.clone() for s in sec.steps])
+    each_flow_expr(mut d) { e =>
+        edit_refs(mut e) { r, all =>
+            let x = r.field.clone() ?? ""
+            let names: Vec<str> = state.get_cloned(r.root) ?? []
+            if x.is_empty() || !names.contains(x) || !says_field(r, all, x) { .None } else { .Some(Cut { start: r.off, end: r.off + r.root.len() + 1, put: if steps.contains(x) { "" } else { "in." } }) }
+        }
+    }
+    d
+}
+
+/// The body of a loop as it is written: each step `<x>_next` (`_next_2`, …) is called `x`, and `in.x` too.
+priv fn show_state(sub: Flow, state: Vec<str>) -> Flow {
+    let d = sub.clone()
+    let names: Map<str, str> = Map.new()
+    for s in d.steps {
+        for x in state {
+            if (s.id == "${x}_next" || counted(s.id, "${x}_next")) && !names.contains(s.id) { names.insert(s.id.clone(), x.clone()) }
+        }
+    }
+    for s in mut d.steps {
+        each_step_expr(mut s) { e => edit_refs(mut e) { r, all => state_cut(r, all, state, names) } }
+        if names.get_cloned(s.id) is .Some(x) { s.id = x }
+        rename_order(mut s, names)
+    }
+    d
+}
+
+priv fn state_cut(r: cel.Reference, all: str, state: Vec<str>, names: Map<str, str>) -> Option<Cut> {
+    if r.root == "in" {
+        let x = r.field.clone() ?? ""
+        return if !x.is_empty() && state.contains(x) && says_field(r, all, x) { .Some(Cut { start: r.off, end: r.off + 3, put: "" }) } else { .None }
+    }
+    if names.get_cloned(r.root) is .Some(x) { .Some(Cut { start: r.off, end: r.off + r.root.len(), put: x }) } else { .None }
+}
+
+/// `in.<v>` is written `v`: a loop name that every expression has too.
+priv fn input_to_scope(mut d: Flow, v: str) {
+    each_flow_expr(mut d) { e =>
+        edit_refs(mut e) { r, all => if r.root == "in" && r.field == .Some(v.clone()) && says_field(r, all, v) { .Some(Cut { start: r.off, end: r.off + 3, put: "" }) } else { .None } }
+    }
+}
+
+/// A stop test as it is written: `item.x` is `x`, the name of the loop or one from outside.
+priv fn show_until(until: str, steps: Set<str>) -> str {
+    let e = until.clone()
+    edit_refs(mut e) { r, all =>
+        let x = r.field.clone() ?? ""
+        if r.root != "item" || x.is_empty() || !says_field(r, all, x) { .None } else { .Some(Cut { start: r.off, end: r.off + 5 + x.len(), put: if steps.contains(x) { x } else { "in.$x" } }) }
+    }
+    e
+}

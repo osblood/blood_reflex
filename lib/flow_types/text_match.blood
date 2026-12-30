@@ -1,0 +1,37 @@
+/// Patterns (regular expressions), read as Rust's `regex` reads them: `\d`, `\w`, `\s` and `\b` are those
+/// of Unicode, and what looks around (`(?=`, `(?!`, `(?<=`, `(?<!`) or takes without giving back is refused.
+namespace flow_types
+
+/// A pattern that cannot be used, and why.
+@derive(Eq)
+pub struct BadPattern { pub why: str }
+
+/// Is `pattern` somewhere in `s`?
+pub fn text_matches(pattern: str, s: str) -> bool fails { BadPattern } { regex.is_match(compiled(pattern)?, s) }
+
+/// Fails when the pattern cannot be used.
+pub fn check_pattern(pattern: str) fails { BadPattern } { let _ = compiled(pattern)? }
+
+priv fn compiled(pattern: str) -> regex.Matcher fails { BadPattern } {
+    if looks_around(pattern) { fail BadPattern { why: "look-around, including look-ahead and look-behind, is not supported" } }
+    regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true, budget: .Runtime }) catch {
+        regex.Refused { from, why, .. } => fail BadPattern { why: "$why at $from" },
+    }
+}
+
+/// Blood's `regex` knows these and Rust's does not.
+priv fn looks_around(p: str) -> bool {
+    let i: u64 = 0
+    let class = false
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '[' { class = true } else if c == ']' { class = false }
+        else if !class && c == '(' {
+            let rest = p[i..]
+            if rest.starts_with("(?=") || rest.starts_with("(?!") || rest.starts_with("(?<=") || rest.starts_with("(?<!") || rest.starts_with("(?>") { return true }
+        }
+        i += 1
+    }
+    false
+}

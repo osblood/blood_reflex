@@ -1,0 +1,53 @@
+/// The newest lines in memory, so a follower who was away for a moment misses nothing, and a line that
+/// was just written is found without a file. It has a limit in bytes; the oldest go first.
+namespace event_log
+
+priv const LEAST_BYTES: u64 = 65536
+
+/// Lines that came in together.
+priv struct RingPart { priv first: u64, priv last: u64, priv bytes: u64, priv entries: Vec<LogEntry> }
+
+pub struct Ring { priv most: u64, priv bytes: u64, priv parts: std.VecDeque<RingPart> }
+
+/// What came after a number. `first`: the oldest number that is still here, 0 when there is none.
+pub struct Since { pub first: u64, pub entries: Vec<LogEntry> }
+
+pub fn Ring.new(most: u64) -> Ring { Ring { most: std.num.max(most, LEAST_BYTES), bytes: 0, parts: std.VecDeque.new() } }
+
+pub fn Ring.used(r: Ring) -> u64 { r.bytes }
+
+pub fn Ring.oldest(r: Ring) -> u64 { if r.parts.front() is .Some(p) { p.first } else { 0 } }
+
+/// The part that came last always stays, also when it alone is too much.
+pub fn Ring.add(mut r: Ring, entries: Vec<LogEntry>, bytes: u64) {
+    if entries.len() == 0 { return }
+    r.parts.push_back(RingPart { first: entries[0].seq, last: entries[entries.len() - 1].seq, bytes, entries: entries.clone() })
+    r.bytes += bytes
+    while r.bytes > r.most && r.parts.len() > 1 {
+        if r.parts.pop_front() is .Some(old) { r.bytes -= old.bytes }
+    }
+}
+
+pub fn Ring.since(r: Ring, after: u64) -> Since {
+    let out = Since { first: r.oldest(), entries: [] }
+    // The newest are at the end, and most ask only for those.
+    let from = r.parts.len()
+    while from > 0 {
+        let .Some(p) = r.parts.get(from - 1) else { break }
+        if p.last <= after { break }
+        from -= 1
+    }
+    for i in from..r.parts.len() {
+        if r.parts.get(i) is .Some(p) { for e in p.entries { if e.seq > after { out.entries.push(e.clone()) } } }
+    }
+    out
+}
+
+pub fn Ring.get(r: Ring, seq: u64) -> Option<LogEntry> {
+    for i in 0..r.parts.len() {
+        let .Some(p) = r.parts.get(r.parts.len() - 1 - i) else { return .None }
+        if seq > p.last { return .None }
+        if seq >= p.first { for e in p.entries { if e.seq == seq { return .Some(e.clone()) } } }
+    }
+    .None
+}

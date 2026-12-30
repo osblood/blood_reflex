@@ -1,0 +1,35 @@
+/// The colours of JSON in a text block: keys, strings, numbers, words and signs. It may be half written.
+namespace flow_lang
+
+/// Where the piece at `i` ends, and its class.
+priv fn json_piece(text: str, i: u64, end: u64) -> (u64, str) {
+    let b: [u8] = text
+    let c = b[i]
+    let j = i + 1
+    if c == '"' {
+        while j < end && b[j] != '"' { j += if b[j] == '\\' { 2 } else { 1 } }
+        j = std.num.min(j + 1, end)
+        let next = after_space(b, j, end)
+        return (j, if next < end && b[next] == ':' { "tk-json-key" } else { "tk-str" })
+    }
+    if is_digit(c) || (c == '-' && j < end && is_digit(b[j])) {
+        while j < end && (is_digit(b[j]) || b[j] == '.' || b[j] == 'e' || b[j] == 'E' || b[j] == '+' || b[j] == '-') { j += 1 }
+        return (j, "tk-num")
+    }
+    if is_letter(c) {
+        while j < end && (is_letter(b[j]) || is_digit(b[j])) { j += 1 }
+        let w = text[i..j].clone()
+        return (j, if w == "true" || w == "false" || w == "null" { "tk-bool" } else { "tk-text" })
+    }
+    let sign = c == '{' || c == '}' || c == '[' || c == ']' || c == ':' || c == ','
+    (std.num.min(next_char(text, i), end), if sign { "tk-punct" } else { "" })
+}
+
+priv fn json_inline(text: str, start: u64, end: u64, mut out: Vec<Token>) {
+    let i = start
+    while i < end {
+        let p = json_piece(text, i, end)
+        if !p.1.is_empty() { put(mut out, i, p.0, p.1) }
+        i = p.0
+    }
+}

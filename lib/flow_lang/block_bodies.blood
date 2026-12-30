@@ -1,0 +1,136 @@
+/// The insides of `try`, `each` and `loop`, each read as a flow. What it reads from outside becomes its inputs.
+namespace flow_lang
+
+/// Inputs without a type: the check of the flow finds it from what is given.
+priv fn input_defs(names: Vec<str>) -> Vec<InputDef> { [InputDef { name: x.clone(), required: true } for x in names] }
+
+priv fn read_inside(mut w: Whole, doc: Doc, b: Block, a: Around, visible: Set<str>, value: bool) -> Read { read_part(mut w, doc, b.inner, .Block, "/subflows/${a.sub}", visible, value) }
+
+/// Names that a loop body sets, and the part around it as well.
+priv fn no_double(mut w: Whole, a: Around, b: Block, names: Vec<str>, what: str) {
+    for x in names { if a.outer.steps.contains(x) { fault(mut w, b.line, a.prefix, "'$x' is set inside this $what and outside it: a loop body has its own names") } }
+}
+
+priv fn read_try(mut w: Whole, doc: Doc, b: Block, mut a: Around) {
+    let r = read_inside(mut w, doc, b, a, a.seen, false)
+    let d = r.flow.clone()
+    if d.steps.len() == 0 {
+        fault(mut w, b.line, a.prefix, "a try block holds at least one step")
+        return
+    }
+    if !d.steps.any({ s => rank(s.phase) > 0 }) { fault(mut w, b.line, a.prefix, "a try block needs an 'on fail' or 'finally' section; without one, write its steps plainly") }
+    let name = fresh(mut w, "${d.steps[0].id}_block")
+    let inputs = sorted(reads_inputs(d))
+    d.name = name.clone()
+    d.inputs = input_defs(inputs)
+    for x in sorted_keys(r.exports) {
+        if a.owner.contains(x) { fault(mut w, b.line, a.prefix, "'$x' is assigned in two try blocks") }
+        a.owner.insert(x.clone(), name.clone())
+    }
+    a.infos.insert(b.line.start, .Try { name: name.clone(), inputs })
+    a.child.insert(name, a.sub)
+    w.exports.insert(a.sub, r.exports.clone())
+    w.subs[a.sub] = .Some(sub_of(d, true))
+}
+
+/// A loop name that every expression has too (`item`, `index`) is an input of the body: it is read as `in.item`.
+priv fn scope_to_input(mut d: Flow, v: str) {
+    each_flow_expr(mut d) { e =>
+        edit_refs(mut e) { r, _ => if r.root == v { .Some(Cut { start: r.off, end: r.off, put: "in." }) } else { .None } }
+    }
+}
+
+priv fn read_each_block(mut w: Whole, doc: Doc, b: Block, mut a: Around, collect: Option<Span>, list: Span, index: Option<Span>, bound: Span) {
+    let t = line_text(doc.x, b.line)
+    let at = b.line.start
+    let inputs: Vec<str> = [piece(t, bound)]
+    if index is .Some(i) { inputs.push(piece(t, i)) }
+    let own = inputs.clone()
+    let visible = a.seen.clone()
+    for x in own { let _ = visible.insert(x.clone()) }
+    let r = read_inside(mut w, doc, b, a, visible, collect is .Some(_))
+    let d = r.flow.clone()
+    if d.steps.len() == 0 {
+        fault(mut w, b.line, a.prefix, "an each block holds at least one step")
+        return
+    }
+    if collect is .Some(_) && d.outputs.len() == 0 { fault(mut w, b.line, a.prefix, "a collected each block (xs = each …) ends with a 'value <expression>' line: the value collected per item") }
+    no_double(mut w, a, b, sorted_keys(r.exports), "each block")
+    for v in own { if is_scope(v) { scope_to_input(mut d, v) } }
+    let captures = sorted(reads_inputs(d)).filter { x => !own.contains(x) }
+    for x in captures { inputs.push(x.clone()) }
+    let base = if collect is .Some(c) { piece(t, c) } else { d.steps[0].id.clone() }
+    let id = fresh(mut w, "${base}_each")
+    let name = fresh(mut w, "${base}_body")
+    d.name = name.clone()
+    d.inputs = input_defs(inputs)
+    let names = set_of(r.exports.keys())
+    for x in own { let _ = names.insert(x.clone()) }
+    a.locals.push(Local { names, line: b.line.clone() })
+    let taken: Option<(str, Span)> = if collect is .Some(c) { .Some((base, Span { start: at + c.start, end: at + c.end })) } else { .None }
+    a.infos.insert(at, .Each(EachInfo { id, body: name, bound: piece(t, bound), index: own.get_cloned(1), list: Span { start: at + list.start, end: at + list.end }, collect: taken, captures }))
+    w.subs[a.sub] = .Some(sub_of(d, true))
+}
+
+priv fn read_loop_block(mut w: Whole, doc: Doc, b: Block, mut a: Around) {
+    let r = read_inside(mut w, doc, b, a, a.seen, false)
+    let d = r.flow.clone()
+    let state: Vec<str> = []
+    for s in d.steps { if a.seen.contains(s.id) && !state.contains(s.id) { state.push(s.id.clone()) } }
+    if state.len() == 0 {
+        fault(mut w, b.line, a.prefix, "a loop body sets at least one name that exists before the loop (the loop state): x = … before the loop, x = … inside it")
+        return
+    }
+    for x in sorted_keys(r.exports) {
+        let nested = r.exports.get_cloned(x) is .Some(e) && e is .Nested { .. }
+        if nested && a.seen.contains(x) { fault(mut w, b.line, a.prefix, "set the loop state '$x' directly in the loop body, not in a block inside it") }
+    }
+    let last = rename_state(mut w, mut d, state)
+    let captures = sorted(reads_inputs(d)).filter { x => !state.contains(x) }
+    let id = fresh(mut w, "${state[0]}_loop")
+    let name = fresh(mut w, "${state[0]}_body")
+    d.name = name.clone()
+    let inputs = state.clone()
+    for x in captures { inputs.push(x.clone()) }
+    d.inputs = input_defs(inputs)
+    d.outputs = [OutputDef { name: x.clone(), expr: last.get_cloned(x) ?? "" } for x in state]
+    let locals = sorted_keys(r.exports).filter { x => !state.contains(x) }
+    no_double(mut w, a, b, locals, "loop")
+    a.locals.push(Local { names: set_of(locals), line: b.line.clone() })
+    a.infos.insert(b.line.start, .Loop(LoopInfo { id, body: name, sub: a.sub, state, captures, locals: set_of(locals), until_at: b.close.start }))
+    w.subs[a.sub] = .Some(sub_of(d, true))
+}
+
+/// In a loop body a name of the loop is its input, until a step sets it. That step becomes `<name>_next` (`_next_2`, …), and what follows reads that. Gives where each name ends up.
+priv fn rename_state(mut w: Whole, mut d: Flow, state: Vec<str>) -> Map<str, str> {
+    let now: Map<str, str> = Map.new()
+    for s in state { now.insert(s.clone(), "in.$s") }
+    for k in 0..d.steps.len() {
+        rename_reads(mut d.steps[k], now)
+        let id = d.steps[k].id.clone()
+        if !now.contains(id) { continue }
+        let next = fresh(mut w, "${id}_next")
+        d.steps[k].id = next.clone()
+        now.insert(id, next)
+    }
+    now
+}
+
+priv fn rename_reads(mut s: Step, now: Map<str, str>) {
+    each_step_expr(mut s) { e =>
+        edit_refs(mut e) { r, _ => if now.get_cloned(r.root) is .Some(v) { .Some(Cut { start: r.off, end: r.off + r.root.len(), put: v }) } else { .None } }
+    }
+    let steps: Map<str, str> = Map.new()
+    now.for_each { k, v => if !v.starts_with("in.") { steps.insert(k.clone(), v.clone()) } }
+    rename_order(mut s, steps)
+}
+
+/// The names in `after`, `when` and `join`, changed as `to` says.
+priv fn rename_order(mut s: Step, to: Map<str, str>) {
+    for x in mut s.after { if to.get_cloned(x) is .Some(v) { x = v } }
+    for x in mut s.when {
+        let .Ok(dot) = try x.find(".") else { continue }
+        if to.get_cloned(x[0..dot]) is .Some(v) { x = "$v${x[dot..]}" }
+    }
+    if to.get_cloned(s.branch) is .Some(v) { s.branch = v }
+}

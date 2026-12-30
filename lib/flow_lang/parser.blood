@@ -1,0 +1,254 @@
+/// Reads the lines of one flow, or of one block: which line is what, and which comment belongs to it.
+namespace flow_lang
+
+/// Which part of the document is read.
+@derive(Copy, Eq)
+priv enum Part {
+    /// The flow itself.
+    Main,
+    /// A later `flow <name>`, with what follows it.
+    Sub,
+    /// The inside of a block.
+    Block,
+}
+
+/// The step that an opening line stands for.
+priv enum Info {
+    Try { name: str, inputs: Vec<str> },
+    Each(EachInfo),
+    Loop(LoopInfo),
+}
+
+priv struct EachInfo {
+    id: str
+    body: str
+    bound: str
+    index: Option<str>
+    list: Span
+    /// The list that it collects: its name, and where that is written.
+    collect: Option<(str, Span)>
+    /// What the body reads from outside, sorted.
+    captures: Vec<str>
+}
+
+priv struct LoopInfo {
+    id: str
+    body: str
+    /// The number of the body in the document.
+    sub: u64
+    /// The names that go round, in the order in which they are set.
+    state: Vec<str>
+    captures: Vec<str>
+    /// Names that are set in the body only.
+    locals: Set<str>
+    until_at: u64
+}
+
+priv fn step_id(i: Info) -> str {
+    match i {
+        .Try { name, .. } => name.clone(),
+        .Each(e) => e.id.clone(),
+        .Loop(l) => l.id.clone(),
+    }
+}
+
+/// What the stop test of a loop reads, and its body does not.
+priv struct Extra {
+    sub: u64
+    names: Vec<str>
+}
+
+priv struct Parser {
+    part: Part
+    /// The blocks of this part, by where their first line starts.
+    blocks: Map<u64, Info>
+    names: Names
+    errors: Vec<LangError> = []
+    map: Map<str, Span> = Map.new()
+    flow: Flow = Flow {}
+    /// The `flow` line was there.
+    header: bool = false
+    seen_header: Set<str> = Set.new()
+    /// For each step: the modifiers that it has.
+    mods: Vec<Set<str>> = []
+    /// Comments of which was said that they are not kept, by their place.
+    lost: Set<u64> = Set.new()
+    phase: Option<StepPhase> = .None
+    /// The body of an each that collects: it ends with a `value` line.
+    value_ok: bool = false
+    value_seen: bool = false
+    /// The loop whose `until` comes next, and its step.
+    open_loop: Option<(u64, LoopInfo)> = .None
+    extra: Vec<Extra> = []
+}
+
+priv const NOT_KEPT: str = "comments on this line are not kept; move it above the step"
+priv const LOOSE: str = "this comment is not attached to anything; a comment documents the item directly below it"
+
+priv fn err(mut p: Parser, a: u64, b: u64, path: str, message: str) {
+    p.errors.push(LangError { span: Span { start: a, end: std.num.max(a, b) }, path: path.clone(), message: message.clone() })
+}
+
+priv fn mark(mut p: Parser, path: str, a: u64, b: u64) { p.map.insert(path.clone(), Span { start: a, end: b }) }
+
+/// A comment that nobody keeps. Said once.
+priv fn lose(mut p: Parser, c: Comment) { if p.lost.insert(c.start) { err(mut p, c.start, c.end, "", NOT_KEPT) } }
+
+/// Comments that stand above nothing.
+priv fn drop_doc(mut p: Parser, mut doc: Vec<Comment>, message: str) {
+    if doc.len() == 0 { return }
+    err(mut p, doc[0].start, doc[doc.len() - 1].end, "", message)
+    doc.clear()
+}
+
+/// How many inputs, outputs, steps and helpers there are.
+priv fn counts(d: Flow) -> [u64; 4] { [d.inputs.len(), d.outputs.len(), d.steps.len(), d.functions.len()] }
+
+/// Gives the last item another description, when it has the one given before.
+priv fn describe_again(mut d: Flow, kind: ItemKind, was: [u64; 4], old: str, new: str) {
+    let now = counts(d)
+    if kind == .Flow && d.description == old { d.description = new.clone() }
+    if kind == .Input && now[0] > was[0] && d.inputs[now[0] - 1].description == old { d.inputs[now[0] - 1].description = new.clone() }
+    if kind == .Output && now[1] > was[1] && d.outputs[now[1] - 1].description == old { d.outputs[now[1] - 1].description = new.clone() }
+    if kind == .Step && now[2] > was[2] && d.steps[now[2] - 1].description == old { d.steps[now[2] - 1].description = new.clone() }
+    if kind == .Function && now[3] > was[3] && d.functions[now[3] - 1].description == old { d.functions[now[3] - 1].description = new.clone() }
+}
+
+/// Reads the lines, from the first to the last.
+priv fn run(mut p: Parser, doc: Doc, lines: Vec<Line>) {
+    let above: Vec<Comment> = []
+    let cur: Option<u64> = .None
+    for line in lines {
+        if line.blank && line.indent > 0 && line.comments.len() > 0 {
+            // It belongs to the step above, and not to the item below.
+            for c in line.comments { lose(mut p, c) }
+            continue
+        }
+        if line.blank {
+            if line.comments.is_empty() { drop_doc(mut p, mut above, LOOSE) }
+            for c in line.comments { above.push(c.clone()) }
+            continue
+        }
+        if line.indent > 0 {
+            drop_doc(mut p, mut above, NOT_KEPT)
+            for c in line.comments { lose(mut p, c) }
+            if cur is .Some(i) { child(mut p, doc, i, line) } else { err(mut p, line.start, line.end, "", "unexpected indentation: only the arms and modifiers of a step are indented") }
+            continue
+        }
+        // The comments above the line and on it tell about the item.
+        let said = [c.text.clone() for c in above]
+        above.clear()
+        let all = said.clone()
+        for c in line.comments { all.push(c.text.clone()) }
+        let desc = std.text.join(all, "\n")
+        let was = counts(p.flow)
+        let kind = item_kind(line_text(doc.x, line))
+        cur = item(mut p, doc, line, desc)
+        // One inside an expression was refused, and does not count.
+        let kept = said.clone()
+        for c in line.comments { if !p.lost.contains(c.start) { kept.push(c.text.clone()) } }
+        if kept.len() < all.len() { describe_again(mut p.flow, kind, was, desc, std.text.join(kept, "\n")) }
+    }
+    drop_doc(mut p, mut above, LOOSE)
+    if !p.header { err(mut p, 0, 0, "/name", "a document starts with: flow <name>") }
+}
+
+/// One line at the left side. Gives the number of its step, when it is one.
+priv fn item(mut p: Parser, doc: Doc, line: Line, desc: str) -> Option<u64> {
+    let a = line.start
+    let b = line.end
+    let t = line_text(doc.x, line)
+    let kind = item_kind(t)
+    if p.value_seen {
+        err(mut p, a, b, "", "the 'value' line is the last line of an each block")
+        return .None
+    }
+    if p.part == .Block && (kind == .Flow || kind == .Header || kind == .Input || kind == .Output || kind == .Function) {
+        err(mut p, a, b, "", "only steps, 'on fail' / 'finally' sections and nested blocks go inside a block (try / each … end, loop … until)")
+        return .None
+    }
+    if p.blocks.contains(a) { return block_step(mut p, doc, line, desc) }
+    let block = block_line(t)
+    // An each without its end: that was said already.
+    if block is .Some(BlockLine.Each { .. }) { return .None }
+    match kind {
+        .Block => if block is .Some(k) { close_line(mut p, doc, line, k, desc) },
+        .Value => value_line(mut p, doc, a, t, desc),
+        .Flow => flow_line(mut p, a, t, desc),
+        .Header => {
+            header_line(mut p, a, t)
+            if !desc.is_empty() { err(mut p, a, b, "", "comments on header lines are not kept; describe the flow above its flow line") }
+        },
+        .Input => input_line(mut p, doc, a, t, desc),
+        .Output => output_line(mut p, doc, a, t, desc),
+        .Function => function_line(mut p, doc, a, t, desc),
+        .Step => return step_line(mut p, doc, line, t, desc),
+        .Section => {
+            section_line(mut p, a, t)
+            if !desc.is_empty() { err(mut p, a, b, "", "comments on a section line are not kept; describe the steps below it") }
+        },
+        .Unknown => err(mut p, a, b, "", "expected a step (name = …), input, output, fn or a header line"),
+    }
+    .None
+}
+
+/// `end` or `until`. An opening line without its end was refused already.
+priv fn close_line(mut p: Parser, doc: Doc, line: Line, k: BlockLine, desc: str) {
+    if k is .End && !desc.is_empty() { err(mut p, line.start, line.end, "", "comments on an 'end' line are not kept") }
+    if k is .Until(c) {
+        if !desc.is_empty() { err(mut p, line.start, line.end, "", "comments on an 'until' line are not kept") }
+        until_line(mut p, doc, line.start, c)
+    }
+}
+
+/// The text block that is the value in `a..b`, as it is kept.
+priv fn read_block(mut p: Parser, doc: Doc, k: TextBlock, b: u64, path: str, bare: bool) -> str {
+    let end = block_end(k, doc.text.len())
+    if end < b && !is_blank(doc.text, end, b) { err(mut p, k.open, b, path, "a text block must be the whole value") }
+    let content = match block_text(doc.text, k) {
+        .Ok(c) => c.clone(),
+        .Err(e) => {
+            err(mut p, e.start, e.end, path, e.message)
+            return ""
+        },
+    }
+    match store_block(k.tag, content, if bare { .Some(p.names.steps.clone()) } else { .None }) {
+        .Ok(s) => s.clone(),
+        .Err(m) => {
+            err(mut p, k.open, end, path, m)
+            ""
+        },
+    }
+}
+
+/// Reads the expression in `from..to`, and gives it as it is kept. `bare`: names that are no step are inputs.
+priv fn read_expr(mut p: Parser, doc: Doc, from_: u64, to: u64, path: str, bare: bool) -> str {
+    let clean: [u8] = doc.x.clean
+    let at = trim(clean, from_, to)
+    let a = at.start
+    let b = at.end
+    mark(mut p, path, a, b)
+    for c in doc.comments { if c.start >= a && c.start < b { lose(mut p, c) } }
+    if a == b {
+        err(mut p, a, b, path, "expected an expression")
+        return ""
+    }
+    let raw = doc.x.clean[a..b].clone()
+    for k in doc.x.blocks {
+        if k.open == a { return read_block(mut p, doc, k, b, path, bare) }
+        if k.open > a && k.open < b {
+            err(mut p, k.open, b, path, "a text block must be the whole value")
+            return raw
+        }
+    }
+    let start = a
+    while start > 0 && doc.text.byte(start - 1) != '\n' { start -= 1 }
+    let owner = blanks(doc.text, start, doc.text.len())
+    match store_plain(raw, owner, if bare { .Some(p.names.steps.clone()) } else { .None }) {
+        .Ok(s) => s.clone(),
+        .Err(e) => {
+            err(mut p, if no_line_end(raw) { a + std.num.min(e.start, raw.len()) } else { a }, b, path, e.message)
+            raw
+        },
+    }
+}

@@ -1,0 +1,259 @@
+/// The lines of the log and what is asked about them: the same types as in the schema of `logging`.
+///
+/// A library cannot use the types that `oschema` writes for the server, so they stand here once more,
+/// field by field in the same order: then both have the same packed form, and the server changes one
+/// into the other with it. A test of the server compares the two forms, so they cannot drift apart.
+namespace event_log
+
+/// lowest→highest
+@derive(rpcbin.Wire, store.Obin, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum LogLevel {
+    Debug
+    Info
+    Notice
+    Warning
+    Critical
+    Error
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogEntry {
+    /// global monotonic id
+    pub seq: u64 = 0
+    pub at: rpcbin.Time
+    /// dotted, 1..6 segments [a-z0-9_]
+    pub src: str = ""
+    pub level: LogLevel
+    /// tenant ctx; 0=system
+    pub ctx: u32 = 0
+    /// "key:value"
+    pub tags: Vec<str> = []
+    /// <= 16 KiB (cut→tag "truncated:<bytes>")
+    pub message: str = ""
+    /// ""=none
+    pub dict_name: str = ""
+    /// <= 64 keys, <= 16 KiB
+    pub dict: Map<str, str> = Map.new()
+    /// X-Hero-User or "uid:<n>/<client>"
+    pub actor: str = ""
+    /// ""=local
+    pub node: str = ""
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct NamedDict {
+    pub name: str = ""
+    /// carrying LogEntry seq
+    pub seq: u64 = 0
+    pub at: rpcbin.Time
+    pub src: str = ""
+    /// tenant ctx; 0=system
+    pub ctx: u32 = 0
+    pub values: Map<str, str> = Map.new()
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DictName {
+    pub name: str = ""
+    pub versions: u64 = 0
+    pub last_seq: u64 = 0
+    pub last_at: rpcbin.Time
+    pub last_src: str = ""
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct SourceInfo {
+    pub src: str = ""
+    pub rows: u64 = 0
+    pub last_at: rpcbin.Time
+    /// today's highest
+    pub max_level: LogLevel
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DayInfo {
+    /// UTC YYYY-MM-DD
+    pub date: str = ""
+    pub shards: u32 = 0
+    pub seq_min: u64 = 0
+    pub seq_max: u64 = 0
+    pub rows: u64 = 0
+    /// .sqlite+-wal+-shm
+    pub bytes: u64 = 0
+    pub sealed: bool = false
+}
+
+/// One reason hero_logger dropped entries, with how many it dropped for it.
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct IngestReject {
+    /// "src:<src>", "dict:<src>", "json", "text:<line start>", "binary", "event", "ping", "kind:<n>"
+    pub what: str = ""
+    pub count: u64 = 0
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct IngestStats {
+    pub received: u64 = 0
+    pub written: u64 = 0
+    /// queue full
+    pub dropped_debug: u64 = 0
+    /// shed after 2 ms backpressure
+    pub dropped_info: u64 = 0
+    pub dropped_invalid: u64 = 0
+    pub queue_bytes: u64 = 0
+    pub ring_bytes: u64 = 0
+    /// oldest seq in hot ring
+    pub ring_seq_min: u64 = 0
+    /// SSE + ingest.sock SUB
+    pub subscribers: u32 = 0
+    /// open ingest.sock
+    pub connections: u32 = 0
+    /// 10 s rolling avg
+    pub records_per_s: u64 = 0
+    /// last 32 distinct reasons behind dropped_invalid
+    pub rejects: Vec<IngestReject> = []
+}
+
+/// KvTable persistence cursor for global seq
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct SeqCursor {
+    pub last_seq: u64 = 0
+    pub saved_at: rpcbin.Time
+}
+
+/// hero_logger.logging — RPC input and result types
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogEntryIn {
+    /// dotted, 1..6 segments [a-z0-9_]
+    pub src: str
+    pub level: LogLevel
+    /// truncated at 16 KiB
+    pub message: str = ""
+    /// ?=server arrival
+    pub at: Option<rpcbin.Time> = .None
+    /// "key:value"
+    pub tags: Option<Vec<str>> = .None
+    /// requires dict
+    pub dict_name: Option<str> = .None
+    /// <= 64 keys, <= 16 KiB
+    pub dict: Option<Map<str, str>> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogInsertResult {
+    /// 0 if none accepted
+    pub first_seq: u64 = 0
+    pub accepted: u32 = 0
+    /// bad src or oversize
+    pub refused: u32 = 0
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogQuery {
+    /// segment-aligned prefix; ?=all
+    pub src: Option<str> = .None
+    /// inclusive; ?=all
+    pub level_min: Option<LogLevel> = .None
+    /// all required
+    pub tags: Option<Vec<str>> = .None
+    /// substring/FTS5 on message
+    pub contains: Option<str> = .None
+    /// exact
+    pub dict_name: Option<str> = .None
+    /// inclusive
+    pub r#from: Option<rpcbin.Time> = .None
+    /// inclusive
+    pub to: Option<rpcbin.Time> = .None
+    /// page backwards (<)
+    pub before_seq: Option<u64> = .None
+    /// page forwards (>)
+    pub after_seq: Option<u64> = .None
+    /// ?=200, max 2000
+    pub limit: Option<u32> = .None
+    /// ?=caller ctx (other requires admin)
+    pub ctx: Option<u32> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogPage {
+    /// newest-first unless after_seq set
+    pub entries: Vec<LogEntry> = []
+    /// cursor; 0=end
+    pub next_before: u64 = 0
+    pub days_read: u32 = 0
+    pub scanned: u64 = 0
+    /// scan budget hit before limit
+    pub partial: bool = false
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DictNamesArgs {
+    /// ?=all
+    pub prefix: Option<str> = .None
+    /// ?=500, max 5000
+    pub limit: Option<u32> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DictLatestArgs {
+    /// exact; ?=match by prefix
+    pub names: Option<Vec<str>> = .None
+    /// used when names=?; ?=all
+    pub prefix: Option<str> = .None
+    /// ?=caller ctx
+    pub ctx: Option<u32> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DictHistoryArgs {
+    /// exact (discover via dict_names)
+    pub name: str
+    /// inclusive
+    pub r#from: Option<rpcbin.Time> = .None
+    /// inclusive
+    pub to: Option<rpcbin.Time> = .None
+    /// paging cursor
+    pub before_seq: Option<u64> = .None
+    /// ?=100, max 1000
+    pub limit: Option<u32> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DictPage {
+    /// newest first
+    pub dicts: Vec<NamedDict> = []
+    /// cursor; 0=end
+    pub next_before: u64 = 0
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct DayDropResult {
+    /// UTC YYYY-MM-DD
+    pub date: str = ""
+    pub files: u32 = 0
+    pub bytes: u64 = 0
+    pub rows: u64 = 0
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogCleanupArgs {
+    /// UTC YYYY-MM-DD (drop days strictly < before_date); ?=derived from keep_days
+    pub before_date: Option<str> = .None
+    /// ?=7; ignored if before_date set
+    pub keep_days: Option<u32> = .None
+    /// ?=false; true drops every day, today's active one too (all logs)
+    pub include_today: Option<bool> = .None
+}
+
+@derive(rpcbin.Wire, store.Obin, std.Json)
+pub struct LogCleanupResult {
+    /// effective UTC YYYY-MM-DD cutoff
+    pub before_date: str = ""
+    pub sqlite_days_dropped: u32 = 0
+    pub sqlite_files: u32 = 0
+    pub sqlite_bytes: u64 = 0
+    pub sqlite_rows: u64 = 0
+    pub fallback_files: u32 = 0
+    pub fallback_bytes: u64 = 0
+}

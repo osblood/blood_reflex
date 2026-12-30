@@ -1,0 +1,152 @@
+/// Checks the loops. What a `filter` proves of its items holds in the loop that stands right behind it:
+/// `xs.filter(x, has(x.f)).map(x, x.f)`.
+namespace cel
+
+priv fn add_cost(mut c: Checker, each: u64, rounds: u64) { c.extra_cost = c.extra_cost.saturating_add(each.saturating_mul(rounds)) }
+
+priv fn chk_loop(mut c: Checker, k: Macro, range: Node, bound: str, body: Node, want: Option<flow_types.TypeRef>, f: Facts) -> Ty fails { Unfit } {
+    let t = chk(mut c, range, .None, f)?
+    need(mut c, t, range.off, path_of(range) ?? "range")?
+    let keyed = k == Macro.SortBy || k == Macro.CountBy
+    let elem = flow_types.TypeRef.string()
+    let rounds = DEFAULT_ITEMS
+    let known = false
+    let loops = false
+    if c.g.structural(t.r) is .Some(d) {
+        known = true
+        if d.constraints.max_items is .Some(m) { rounds = m.to_u64() }
+        // Over a map the name is the key.
+        if d.kind is .List { elem: x } { elem = x.clone(); loops = true } else if d.kind is .Map { .. } { loops = !keyed }
+    }
+    if !known { fail Unfit {} }
+    if !loops { fail refuse(mut c, "CEL_TYPE", range.off, "${k.name()} needs a list, got ${shown(c, t.r)}") }
+    let inner = without_name(f, bound)
+    if range.e is .Comprehension { kind: rk, bound: was, body: pred, .. } {
+        if rk == Macro.Filter { inner = both(inner, said_of(facts_of(pred.view(), true), was, bound)) }
+    }
+    let body_want: Option<flow_types.TypeRef> = if k == Macro.Map || keyed { .None } else { some_bool() }
+    if k == Macro.Map { if want is .Some(w) { if kind(c, w) is .Some(.List { elem: x }) { body_want = .Some(x.clone()) } } }
+    let old = set_var(mut c, bound, elem)
+    let found = attempt(mut c, body, body_want, inner)
+    restore_var(mut c, bound, old)
+    add_cost(mut c, size(body), rounds)
+    let bt = found ?? fail Unfit {}
+    match k {
+        .Map => {
+            need(mut c, bt, body.off, "map() result")?
+            Ty { r: c.g.list_of(bt.r) }
+        },
+        .SortBy => {
+            need(mut c, bt, body.off, "sort key")?
+            if !is_key(c, bt.r, false) { fail refuse(mut c, "CEL_TYPE", body.off, "sort key must be int, double or text, got ${shown(c, bt.r)}") }
+            ty(t.r.non_null())
+        },
+        .CountBy => {
+            need(mut c, bt, body.off, "count key")?
+            if !is_key(c, bt.r, true) { fail refuse(mut c, "CEL_TYPE", body.off, "countBy key must be int, double, bool or text, got ${shown(c, bt.r)}") }
+            let row = c.g.record_of([flow_types.Field.new("key", bt.r.non_null(), true), flow_types.Field.new("n", flow_types.TypeRef.int(), true)])
+            Ty { r: c.g.list_of(row) }
+        },
+        _ => {
+            need(mut c, bt, body.off, "predicate")?
+            fit(mut c, bt.r, flow_types.TypeRef.bool(), body.off)?
+            if k == Macro.Filter { Ty { r: c.g.list_of(elem) } } else { t_bool() }
+        },
+    }
+}
+
+/// Can it be a key to sort or count by?
+priv fn is_key(c: Checker, r: flow_types.TypeRef, bools: bool) -> bool {
+    if is_time(r) { return false }
+    match kind(c, r) {
+        .Some(.Int) | .Some(.Number) | .Some(.String) | .Some(.Enum { .. }) => true,
+        .Some(.Bool) => bools,
+        _ => false,
+    }
+}
+
+/// What a loop with two names binds, and how many rounds are assumed.
+priv struct Rounds { priv key: flow_types.TypeRef, priv item: flow_types.TypeRef, priv is_list: bool, priv most: u64 }
+
+priv fn rounds_of(mut c: Checker, range: Node, f: Facts, what: str) -> Rounds fails { Unfit } {
+    let t = chk(mut c, range, .None, f)?
+    need(mut c, t, range.off, path_of(range) ?? "range")?
+    if c.g.structural(t.r) is .Some(d) {
+        let most = if d.constraints.max_items is .Some(m) { m.to_u64() } else { DEFAULT_ITEMS }
+        if d.kind is .List { elem } { return Rounds { key: flow_types.TypeRef.int(), item: elem.clone(), is_list: true, most } }
+        if d.kind is .Map { value } { return Rounds { key: flow_types.TypeRef.string(), item: value.clone(), is_list: false, most } }
+    } else { fail Unfit {} }
+    fail refuse(mut c, "CEL_TYPE", range.off, "$what needs a list or map, got ${shown(c, t.r)}")
+}
+
+priv fn chk_loop2(mut c: Checker, off: u64, k: Macro, range: Node, var1: str, var2: str, filter: Option<Box<Node>>, body: Node, f: Facts) -> Ty fails { Unfit } {
+    let r = rounds_of(mut c, range, f, k.name())?
+    if k == Macro.TransformMap && r.is_list {
+        fail refuse(mut c, "CEL_TYPE", range.off, "transformMap() needs a map; build one from a list with transformMapEntry(i, x, {key: value})")
+    }
+    let inner = without_name(without_name(f, var1), var2)
+    let cost = size(body)
+    let old1 = set_var(mut c, var1, r.key)
+    let old2 = set_var(mut c, var2, r.item)
+    let found: Option<Ty> = try {
+        if filter is .Some(p) {
+            cost += size(p.view())
+            let pt = needed(mut c, p.view(), some_bool(), inner, "filter")?
+            fit(mut c, pt.r, flow_types.TypeRef.bool(), p.view().off)?
+        }
+        .Some(chk_body2(mut c, off, k, body, inner)?)
+    } catch { Unfit {} => .None }
+    restore_var(mut c, var2, old2)
+    restore_var(mut c, var1, old1)
+    add_cost(mut c, cost, r.most)
+    found ?? fail Unfit {}
+}
+
+priv fn chk_body2(mut c: Checker, off: u64, k: Macro, body: Node, f: Facts) -> Ty fails { Unfit } {
+    match k {
+        .All | .Exists | .ExistsOne => {
+            let t = needed(mut c, body, some_bool(), f, "predicate")?
+            fit(mut c, t.r, flow_types.TypeRef.bool(), body.off)?
+            t_bool()
+        },
+        .TransformList => {
+            let t = needed(mut c, body, .None, f, "transformList() result")?
+            Ty { r: c.g.list_of(t.r) }
+        },
+        .TransformMap => {
+            let t = needed(mut c, body, .None, f, "transformMap() result")?
+            Ty { r: c.g.map_of(t.r) }
+        },
+        .TransformMapEntry => {
+            if body.e is .Map { entries } {
+                if entries.len() != 1 { fail refuse(mut c, "CEL_TYPE", body.off, "transformMapEntry() needs exactly one {key: value} entry") }
+                let kt = needed(mut c, entries[0].key, some_text(), f, "key")?
+                fit(mut c, kt.r, flow_types.TypeRef.string(), entries[0].key.off)?
+                let vt = needed(mut c, entries[0].value, .None, f, "value")?
+                return Ty { r: c.g.map_of(vt.r) }
+            }
+            fail refuse(mut c, "CEL_TYPE", body.off, "transformMapEntry() needs one {key: value} entry")
+        },
+        _ => fail refuse(mut c, "CEL_TYPE", off, "${k.name()} takes one variable"),
+    }
+}
+
+priv fn chk_fold(mut c: Checker, range: Node, acc: str, bound: str, init: Node, step: Node, want: Option<flow_types.TypeRef>, f: Facts) -> Ty fails { Unfit } {
+    let r = rounds_of(mut c, range, f, "reduce()")?
+    if !r.is_list { fail refuse(mut c, "CEL_TYPE", range.off, "reduce() needs a list") }
+    let first = needed(mut c, init, want, f, "initial value")?
+    let at = first.r.clone()
+    if want is .Some(w) {
+        fit(mut c, first.r, w, init.off)?
+        at = w.clone()
+    }
+    let inner = without_name(without_name(f, acc), bound)
+    let old1 = set_var(mut c, acc, at)
+    let old2 = set_var(mut c, bound, r.item)
+    let good = fits_slot(mut c, step, at, inner, "reduce() step")
+    restore_var(mut c, bound, old2)
+    restore_var(mut c, acc, old1)
+    add_cost(mut c, size(step), r.most)
+    if !good { fail Unfit {} }
+    ty(at)
+}
