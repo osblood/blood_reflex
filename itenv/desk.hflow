@@ -7,7 +7,7 @@
 #                   the window opens: <service> = its ui, <service>/<surface>
 #                   = another surface, e.g. my_metal/admin_ui)
 #   branding.json   the Brand and Theme records ({brand, theme}); a *_url or
-#                   font_url naming a file of the seed (granite_mark.svg)
+#                   font_url naming a file of the seed (brand_mark.svg)
 #                   becomes a data: URL, so the brand needs no files on the box
 #   *.svg, *.css    the files branding.json names
 #

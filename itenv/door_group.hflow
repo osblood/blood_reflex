@@ -15,7 +15,7 @@
 flow door_group "A public door's gateway group: the name forwarded to its Hero, landing on its app"
 folder god_supernode
 
-input name: string          # the public name, e.g. market.granite.geomind.io
+input name: string          # the public name, e.g. market.example.org
 input destination: string   # host:port the gateway forwards to: the Hero's router, [overlay]:9988
 input account: string       # the ledger account recorded on the group (the operator's groups are not billed)
 input home: string = ''     # [doors] home: the landing page, a path on the same name ("" = none)
