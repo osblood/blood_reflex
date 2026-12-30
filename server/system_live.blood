@@ -72,7 +72,7 @@ priv fn stats() -> RunStats needs { sql.Db, store.Place } fails { rpcbin.Fault }
     out
 }
 
-pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.run.Runner } {
+pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.run.Runner, reflex.trace.Trace } {
     fn system_ping() -> str fails { rpcbin.Fault } { "pong" }
     fn system_status() -> SystemStatus fails { rpcbin.Fault } {
         let model = reflex.embedder()

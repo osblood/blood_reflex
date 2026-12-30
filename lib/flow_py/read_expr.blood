@@ -222,7 +222,7 @@ priv fn read_index_item(mut r: Reader) -> Node fails { NotPython } {
     let low: Option<Box<Node>> = .None
     if !on(r, ":") {
         let v = read_starred_or_named(mut r)?
-        if !on(r, ":") || v.e is .Starred { .. } || v.e is .Named { return v }
+        if !on(r, ":") || v.e is .Starred { .. } || (v.e is .Named && !v.round) { return v }
         low = .Some(Box.new(v))
     }
     need(mut r, ":")?

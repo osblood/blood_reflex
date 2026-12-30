@@ -41,4 +41,7 @@ priv layer NoModels: reflex.aimodels.AimodelsCalls {
     fn ai_alias_list_full() -> std.Vec<reflex.aimodels.AiAlias> fails { rpcbin.Fault } { fail store.refused("down") }
     fn ai_embed(req: reflex.aimodels.AiEmbedArgs) -> reflex.aimodels.AiEmbedResult fails { rpcbin.Fault } { fail store.refused("down") }
     fn ai_resolve(req: reflex.aimodels.AiResolveArgs) -> reflex.aimodels.AiResolution fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_chat(req: reflex.aimodels.AiChatArgs) -> reflex.aimodels.AiChatResult fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_rerank(req: reflex.aimodels.AiRerankArgs) -> reflex.aimodels.AiRerankResult fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_catalog_get(connection: str) -> reflex.aimodels.AiCatalog fails { rpcbin.Fault } { fail store.refused("down") }
 }

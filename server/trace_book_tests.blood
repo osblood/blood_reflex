@@ -1,0 +1,61 @@
+/// The trace of an ask, in memory and on the disk.
+namespace reflex.trace
+
+test "a day is the date in UTC" {
+    assert day(0) == "1970-01-01" && day(1798070399000) == "2026-12-23" && day(-1) == "1969-12-31"
+    assert day(951782400000) == "2000-02-29" && day(1792281599999) == "2026-10-17" && day(1792281600000) == "2026-10-18"
+}
+
+priv fn put_all(book: std.sync.Mutex<Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>) needs { std.sys.Clock } {
+    provide { Trace.In(book, lines) } {
+        let name = Trace.begin("ask")
+        assert name == "ask-1" && Trace.page(reflex.compose.TraceArgs {}).active == ["ask-1"]
+        provide { Asking.For(Ask { trace: name.clone() }) } {
+            info("a", "one")
+            note_call(reflex.compose.ModelCall { model: "m", latency_ms: 20, input_tokens: 5 })
+            note_call(reflex.compose.ModelCall { model: "m", latency_ms: 30, error: "no" })
+            let t = timing(70)
+            assert t.calls == 2 && t.failed == 1 && t.model_ms == 50 && t.models[0].input_tokens == 5
+        }
+        provide { Asking.For(Ask {}) } { warn("b", "outside") }
+        let all = Trace.page(reflex.compose.TraceArgs {})
+        assert [e.message.clone() for e in all.events] == ["one", "70 ms in all · 2 model call(s) 50 ms · m 2× 50 ms (1 failed)", "outside"] && all.next == 3
+        // Those of one trace; the place still goes past the others.
+        let mine = Trace.page(reflex.compose.TraceArgs { trace: .Some("ask-1"), after: 1 })
+        assert mine.events.len() == 1 && mine.next == 3
+        assert Trace.page(reflex.compose.TraceArgs { limit: 2 }).next == 2 && Trace.page(reflex.compose.TraceArgs { tail: .Some(true) }).next == 3
+        // A place from before a restart starts over.
+        assert Trace.page(reflex.compose.TraceArgs { after: 99 }).events.len() == 3
+        Trace.end(name)
+        assert Trace.page(reflex.compose.TraceArgs {}).active.len() == 0 && Trace.calls(name).len() == 0
+        assert Trace.forget() == 3 && Trace.page(reflex.compose.TraceArgs {}).events.len() == 0
+    }
+}
+
+test "events are kept, read by trace, and forgotten" {
+    provide { std.sys.Clock.Live } {
+        let book = std.sync.Mutex.new(Book.new())
+        let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+        put_all(book, lines)
+        let first = match std.sync.Channel.try_recv(lines) { .Ok(e) => line_of(e, 7), .Err(_) => "" }
+        assert first.starts_with("{\"at_ms\":") && first.ends_with(",\"boot\":7,\"detail\":\"\",\"kind\":\"a\",\"level\":\"info\",\"message\":\"one\",\"seq\":1,\"trace\":\"ask-1\"}\n")
+        let _ = std.sync.Mutex.into_inner(move book)
+        std.sync.Channel.release(move lines)
+    }
+}
+
+test "the oldest texts go first" {
+    let b = Book.new()
+    let long = ""
+    for _ in 0..1048576 { long.push("x") }
+    for _ in 0..40 { let _ = Book.put(mut b, reflex.compose.TraceEvent { detail: long.clone() }) }
+    assert b.bytes <= MOST_BYTES && Book.page(b, reflex.compose.TraceArgs {}).events[0].seq == 9
+}
+
+test "old days go from the disk" {
+    provide { std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v") } {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("/d/trace")
+        for d in ["2026-11-01", "2026-12-01"] { let _: Result<(), std.sys.IoError> = try append("/d/trace/$d.jsonl", "{}\n") }
+        assert drop_files(.Some("2026-11-20")) == 1 && drop_files(.None) == 1 && drop_files(.None) == 0
+    }
+}

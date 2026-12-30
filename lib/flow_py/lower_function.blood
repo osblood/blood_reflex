@@ -46,9 +46,6 @@ priv fn unquote(s: str) -> str {
     if v.len() >= 2 && v.starts_with("\"") && v.ends_with("\"") { v[1..v.len() - 1].clone().replace("\\\"", "\"") } else { v }
 }
 
-/// A number in a field of 32 bits, as Rust puts it in: what is too large loses its upper part.
-priv fn low32(n: i64) -> u32 { (n & 0xFFFFFFFF).to_u32() }
-
 priv fn lower_header(mut lw: Lower, d: Doc) {
     for t in d.tags {
         let at = at_tag(t)
@@ -77,7 +74,7 @@ priv fn header_tag(mut f: flow_lang.Flow, name: str, v: str) -> str {
             f.tags = name_list(v)
             for x in f.tags { if !flow_lang.is_ident(x) { return "@tags a, b: each tag matches [a-z][a-z0-9_]*" } }
         },
-        "version" => if flow_lang.whole(v) is .Some(n) { f.dsl_version = low32(n) } else { return "@version takes a number" },
+        "version" => if count_of(v) is .Some(n) { f.dsl_version = n } else { return "@version takes a number" },
         "on_failure" => match v {
             "fail_fast" => f.on_failure = .Some(.FailFast),
             "continue" => f.on_failure = .Some(.Continue),

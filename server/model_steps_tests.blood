@@ -1,0 +1,83 @@
+/// Which models a step calls, over a hero_router that a test makes up.
+namespace reflex.models
+
+/// `answers`: by the name that is asked. `chains`: the models behind an alias.
+pub struct Script { pub answers: Map<str, str>, pub chains: Map<str, Vec<str>>, pub steps: Map<str, Vec<str>>, pub prices: Map<str, (f64, f64)> }
+pub fn Script.new() -> Script { Script { answers: Map.new(), chains: Map.new(), steps: Map.new(), prices: Map.new() } }
+
+pub fn record_of(model: str) -> reflex.aimodels.AiCallRecord {
+    reflex.aimodels.AiCallRecord { call_id: "", kind: .Completion, model: model.clone(), model_id: "", status: .Ok, started_at: rpcbin.Time { secs: 0 } }
+}
+
+/// Answers what the script says, and counts in `asked`.
+pub layer Models.Told(s: Script, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>): Models {
+    fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> {
+        asked.with { mut l => l.push(a.clone()) }
+        match s.answers.lookup(a.name) { .Some(t) => .Ok(reflex.aimodels.AiChatResult { call: record_of(a.name), text: t }), .None => .Ok(reflex.aimodels.AiChatResult { call: record_of("") }) }
+    }
+    fn rerank(a: reflex.aimodels.AiRerankArgs) -> Result<reflex.aimodels.AiRerankResult, str> { .Ok(reflex.aimodels.AiRerankResult { call: record_of("r"), model_id: "", results: [reflex.aimodels.AiRerankItem { index: 1, score: 0.5 }] }) }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> { .Ok([[3.0, 4.0] for _ in texts]) }
+    fn known(name: str) -> Option<bool> { .Some(s.answers.contains(name) || s.chains.contains(name)) }
+    fn chain(name: str) -> Vec<str> { s.chains.lookup(name) ?? [] }
+    fn step(profile: str, step: reflex.ai_profile.AiStepName) -> Result<reflex.ai_profile.AiStepResolved, str> {
+        match s.steps.lookup(store.word(step)) { .Some(m) => .Ok(reflex.ai_profile.AiStepResolved { profile: "p", step, models: m, merge: .Vote, thinking: .Low, rounds: 2, passes: 0, timeout_s: 9 }), .None => .Err("no profile") }
+    }
+    fn prices() -> Result<Map<str, (f64, f64)>, str> { .Ok(s.prices.clone()) }
+}
+
+priv fn script() -> Script {
+    let s = Script.new()
+    let _ = s.chains.insert("flow_pro", ["fast-1", "strong-1"])
+    let _ = s.chains.insert("flow", ["fast-1"])
+    let _ = s.steps.insert("draft", ["flow"])
+    let _ = s.steps.insert("escalate", ["flow_pro"])
+    let _ = s.answers.insert("fast-1", "{}")
+    s
+}
+
+priv fn checks(a: reflex.trace.Ask) -> (Tier, Tier) needs { std.sys.Clock } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let out = checks_with(a, book, lines, asked)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move asked)
+    std.sync.Channel.release(move lines)
+    out
+}
+priv fn checks_with(a: reflex.trace.Ask, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>) -> (Tier, Tier) needs { std.sys.Clock } {
+    provide { Models.Told(script(), asked), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(a) } {
+        assert step_tier(.Verify).routes.len() == 0 && routes_for("nobody", .Draft).0.len() == 0 && routes_for("draft", .Fix).1 is .Some(_)
+        (step_tier(.Draft), step_tier(.Escalate))
+    }
+}
+
+test "a stronger writer is another model than that of the draft, and shown by its alias" {
+    provide { std.sys.Clock.Live } {
+        let (draft, strong) = checks(reflex.trace.Ask {})
+        assert draft.routes[0].name == "flow" && draft.rounds == Option.Some(2) && draft.passes == 1 && draft.label == "draft"
+        assert [r.name.clone() for r in strong.routes] == ["strong-1", "fast-1"] && strong.routes[0].shown() == "flow_pro"
+    }
+}
+
+test "a model that was asked for writes in place of those of the profile" {
+    provide { std.sys.Clock.Live } {
+        let a = checks(reflex.trace.Ask { draft_model: "mine" })
+        // Any model behind the alias is another one than that.
+        assert a.0.routes[0].name == "mine" && a.1.routes[0].name == "fast-1"
+        let b = checks(reflex.trace.Ask { step_model: "all" })
+        assert b.0.routes[0].name == "all" && b.1.routes[0].name == "all" && b.1.thinking == .Off
+    }
+}
+
+test "prices go by the id or the name after the maker" {
+    let p: Map<str, (f64, f64)> = Map.new()
+    let _ = p.insert("deepseek/deepseek-v4-flash", (0.0000001, 0.0000002))
+    assert price_in(p, "deepseek/deepseek-v4-flash") is .Some(_) && price_in(p, "DeepSeek-v4-flash") is .Some(_) && price_in(p, "DAG") is .None
+    // Our own model costs nothing.
+    assert list_cost(p, ["flow", "deepseek-v4-flash"], 10, 10) is .None && list_cost(p, ["x"], 10, 10) is .None && list_cost(p, ["deepseek-v4-flash"], 0, 0) is .None
+    let c: f64 = list_cost(p, ["x", "deepseek-v4-flash"], 10, 10) ?? 0.0
+    assert c > 0.0000029 && c < 0.0000031
+}
+
+test "vectors have length one, and nothing stays nothing" { assert unit([3.0, 4.0]) == [0.6, 0.8] && unit([0.0, 0.0]) == [0.0, 0.0] }

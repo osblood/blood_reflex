@@ -64,3 +64,16 @@ test "an input cannot have the name of a builtin" {
     for n in ["any", "all"] { assert read("async def t($n: int):\n    pass\n").inputs[0].name == n }
     assert !errors_of("async def t():\n    all = await a.b.c()\n    bad = [s for s in all if s.ok]\n    return {\"all\": all, \"bad\": bad}\n").contains("a step name matches")
 }
+
+test "a number that does not fit is refused, and not cut" {
+    for t in ["max", "parallel"] {
+        assert flow("# @$t 4294967295\na = await s.d.m()").name == "t"
+        assert body_errors("# @$t 4294967296\na = await s.d.m()").contains("@$t <number>")
+    }
+}
+
+test "a name for a value in a key" {
+    // With brackets it is a key, and the fault is what it is. Without them it is no Python.
+    assert body_errors("a = {(y := 1): 2}").contains("assignment expressions")
+    assert body_errors("a = {y := 1: 2}").contains("syntax: ")
+}

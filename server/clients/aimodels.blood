@@ -138,6 +138,123 @@ pub enum AiCandidateVerdict {
     Error,
 }
 
+/// Fetched model list of a connection
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCatalog {
+    pub connection: str = "",
+    /// ?=never
+    pub fetched_at: std.Option<rpcbin.Time> = .None,
+    /// ""=ok
+    pub error: str = "",
+    pub models: std.Vec<AiCatalogModel> = [],
+}
+
+/// One model listed by a provider catalog
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCatalogModel {
+    /// provider-native id
+    pub id: str,
+    /// ""=none
+    pub label: str = "",
+    /// e.g. "text->text"; ""=unlisted
+    pub modality: str = "",
+    /// inferred from modality/id
+    pub kind: AiModelType,
+    /// true=can be added as a profile
+    pub usable: bool = false,
+    /// tok; 0=unlisted
+    pub context_length: u32 = 0,
+    /// USD/1M tok; 0=free/unlisted
+    pub price_prompt: f64 = 0.0,
+    /// USD/1M tok; 0=free/unlisted
+    pub price_output: f64 = 0.0,
+    /// matching AiModel.name; ""=none
+    pub profile: str = "",
+    /// ?=unlisted (plain OpenAI list)
+    pub caps: std.Option<AiModelCaps> = .None,
+}
+
+/// Chat request: alias/model, messages and sampling options
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatArgs {
+    /// AiAlias or AiModel name
+    pub name: str = "",
+    /// min 1
+    pub messages: std.Vec<AiChatMessage> = [],
+    /// 0=unlimited
+    pub max_tokens: u32 = 0,
+    /// 0=deterministic
+    pub temperature: f64 = 0.0,
+    /// JSON object mode (schema wins if set)
+    pub json: bool = false,
+    /// ""=auto; max 64 [A-Za-z0-9_-]; set before ai_chat_follow
+    pub call_id: str = "",
+    /// 0=model default
+    pub top_p: f64 = 0.0,
+    /// ""=default | "off" | "low" | "medium" | "high"
+    pub thinking: str = "",
+    /// JSON object merged into provider request; ""=none
+    pub body: str = "",
+    /// s per attempt; 0=600 (60s TTFT/inter-token stall failover)
+    pub timeout_s: u32 = 0,
+    /// JSON schema {"name":..., "schema":{...}}; ""=none
+    pub schema: str = "",
+    /// functions the model may call
+    pub tools: std.Vec<AiTool> = [],
+    /// "" | "auto" | "none" | "required" | <tool_name>
+    pub tool_choice: str = "",
+    /// max 16
+    pub stop: std.Option<std.Vec<str>> = .None,
+    /// ?/0=model default
+    pub top_k: std.Option<u32> = .None,
+    /// caller label; ?=untagged
+    pub context_name: std.Option<str> = .None,
+    /// ?=untagged
+    pub context_path: std.Option<str> = .None,
+}
+
+/// One message of a chat: role, text or multimodal parts, tool calls made, or a tool result
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatMessage {
+    /// "system" | "user" | "assistant" | "tool"
+    pub role: str = "",
+    /// "" allowed if assistant tool_calls set
+    pub content: str = "",
+    /// user only; []=content alone
+    pub parts: std.Vec<AiContentPart> = [],
+    /// assistant only
+    pub tool_calls: std.Vec<AiToolCall> = [],
+    /// required when role="tool"; "" otherwise
+    pub tool_call_id: str,
+}
+
+/// Chat answer with the call record
+@derive(rpcbin.Wire, std.Json)
+pub struct AiChatResult {
+    /// call record with tokens, cost and attempts
+    pub call: AiCallRecord,
+    /// "" if tool_calls only or failure
+    pub text: str = "",
+    /// calls the model wants executed
+    pub tool_calls: std.Vec<AiToolCall> = [],
+    /// ""=none
+    pub reasoning: str = "",
+    /// "stop" | "length" | "tool_calls" | "content_filter" | ""
+    pub finish_reason: str = "",
+    /// sources, if the provider reports them
+    pub citations: std.Vec<AiCitation> = [],
+}
+
+/// A source the answer cites
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCitation {
+    pub url: str,
+    /// ""=unreported
+    pub title: str = "",
+    /// ""=unreported
+    pub text: str = "",
+}
+
 @derive(rpcbin.Wire, std.Json)
 pub struct AiConnection {
     /// [a-z0-9][a-z0-9_.-]*
@@ -168,6 +285,25 @@ pub enum AiConnectionType {
     Openrouter,
     Anthropic,
     HeroVoice,
+}
+
+/// One piece of multimodal user content
+@derive(rpcbin.Wire, std.Json)
+pub struct AiContentPart {
+    /// "text" | "image_url" | "image_base64" | "file_url" | "file_base64" | "video_url" | "video_base64"
+    pub kind: str = "",
+    /// kind=text
+    pub text: str = "",
+    /// *_url: http(s) or data: URL
+    pub url: str,
+    /// *_base64 required; file_url optional
+    pub mime_type: str = "",
+    /// *_base64 base64 content
+    pub data: str = "",
+    /// images: ""=default | "auto" | "low" | "high"
+    pub detail: str = "",
+    /// docs: ?=document.<ext>
+    pub filename: std.Option<str> = .None,
 }
 
 /// Embedding request
@@ -215,6 +351,29 @@ pub struct AiModel {
     pub updated_at: std.Option<str> = .None,
 }
 
+/// Capability flags a provider reports for a model
+@derive(rpcbin.Wire, std.Json)
+pub struct AiModelCaps {
+    /// function calling
+    pub tools: bool = false,
+    /// emits reasoning
+    pub reasoning: bool = false,
+    /// reasoning && !reasoning_mandatory => configurable effort
+    pub reasoning_mandatory: bool = false,
+    /// accepts images
+    pub image_in: bool = false,
+    /// produces images
+    pub image_out: bool = false,
+    /// accepts video
+    pub video_in: bool = false,
+    /// accepts audio
+    pub audio_in: bool = false,
+    /// JSON object mode
+    pub json_mode: bool = false,
+    /// JSON schema constrained output
+    pub json_schema: bool = false,
+}
+
 /// web=MCP <endpoint>/mcp (__hero_web_search/__hero_web_fetch)
 @derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
@@ -229,6 +388,38 @@ pub enum AiModelType {
     Video,
     Realtime,
     Web,
+}
+
+/// Rerank request
+@derive(rpcbin.Wire, std.Json)
+pub struct AiRerankArgs {
+    /// rerank alias or model
+    pub name: str = "",
+    pub query: str = "",
+    /// min 1
+    pub documents: std.Vec<str> = [],
+    /// 0=all
+    pub top_n: u32 = 0,
+    /// ""=auto
+    pub call_id: str = "",
+}
+
+/// One reranked document
+@derive(rpcbin.Wire, std.Json)
+pub struct AiRerankItem {
+    /// 0-based into documents
+    pub index: u32 = 0,
+    /// higher=more relevant
+    pub score: f64 = 0.0,
+}
+
+/// Rerank answer, best first
+@derive(rpcbin.Wire, std.Json)
+pub struct AiRerankResult {
+    pub call: AiCallRecord,
+    pub model_id: str,
+    /// best first
+    pub results: std.Vec<AiRerankItem> = [],
 }
 
 /// Result of ai_resolve
@@ -252,6 +443,27 @@ pub struct AiResolveArgs {
     pub r#test: bool = false,
     /// s; 0=86400
     pub max_age_s: u32 = 0,
+}
+
+/// A function the model may call
+@derive(rpcbin.Wire, std.Json)
+pub struct AiTool {
+    /// [A-Za-z0-9_-], max 64, unique per call
+    pub name: str = "",
+    /// for model
+    pub description: str = "",
+    /// JSON schema object text; ""=no args
+    pub parameters: str = "",
+}
+
+/// A function call requested by the model
+@derive(rpcbin.Wire, std.Json)
+pub struct AiToolCall {
+    /// provider id; matched by tool_call_id
+    pub id: str,
+    pub name: str = "",
+    /// JSON object text
+    pub arguments: str = "",
 }
 
 /// One embedding vector
@@ -280,7 +492,10 @@ pub shareable service AimodelsCalls {
     fn ai_alias_list_full() -> std.Vec<AiAlias> fails { rpcbin.Fault }
     fn ai_resolve(req: AiResolveArgs) -> AiResolution fails { rpcbin.Fault }
     fn ai_embed(req: AiEmbedArgs) -> AiEmbedResult fails { rpcbin.Fault }
+    fn ai_chat(req: AiChatArgs) -> AiChatResult fails { rpcbin.Fault }
+    fn ai_rerank(req: AiRerankArgs) -> AiRerankResult fails { rpcbin.Fault }
+    fn ai_catalog_get(connection: str) -> AiCatalog fails { rpcbin.Fault }
 }
 
 /// What each call is known by at a service named `hero_router`: a test holds ours against it.
-pub const IDS: [(str, str, str); 5] = [("aimodels", "ai_connection_list_full", "faceb1fe4e712245"), ("aimodels", "ai_model_list_full", "a43b3d43ae8ae260"), ("aimodels", "ai_alias_list_full", "c6e818f92bd01a68"), ("aimodels", "ai_resolve", "6effc38bf4da8788"), ("aimodels", "ai_embed", "b072474140f57947")]
+pub const IDS: [(str, str, str); 8] = [("aimodels", "ai_connection_list_full", "faceb1fe4e712245"), ("aimodels", "ai_model_list_full", "a43b3d43ae8ae260"), ("aimodels", "ai_alias_list_full", "c6e818f92bd01a68"), ("aimodels", "ai_resolve", "6effc38bf4da8788"), ("aimodels", "ai_embed", "b072474140f57947"), ("aimodels", "ai_chat", "ad8a36bd9411a467"), ("aimodels", "ai_rerank", "0e4c0c8104e3acf3"), ("aimodels", "ai_catalog_get", "202914babcbb398d")]

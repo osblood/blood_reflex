@@ -1,0 +1,162 @@
+/// The models of a step of the AI profile that the work runs on, and how they are called.
+namespace reflex.models
+
+/// One name to ask hero_router for. `via`: the alias that it was found behind, which people are shown in its place.
+pub struct Route { pub name: str, pub via: str = "" }
+
+pub fn Route.shown(r: Route) -> str { if r.via.is_empty() { r.name.clone() } else { r.via.clone() } }
+
+/// A step that is ready to call.
+pub struct Tier {
+    pub step: reflex.ai_profile.AiStepName,
+    pub label: str,
+    pub routes: Vec<Route> = [],
+    pub thinking: reflex.ai_profile.AiThinking = .Off,
+    pub temperature: f64 = 0.0,
+    pub top_p: f64 = 0.0,
+    /// 0: what the caller asks for.
+    pub max_tokens: u32 = 0,
+    pub timeout_s: u32 = 300,
+    /// Turns to repair a refused answer. Nothing: as many as the caller wants.
+    pub rounds: Option<u32> = .None,
+    pub passes: u32 = 1,
+    pub merge: reflex.ai_profile.AiPassMerge = .First,
+}
+
+pub fn Tier.most_tokens(t: Tier, asked: u32) -> u32 { if t.max_tokens > 0 { t.max_tokens } else { asked } }
+
+pub fn tier_of(s: reflex.ai_profile.AiStepResolved) -> Tier {
+    Tier {
+        step: s.step, label: store.word(s.step), routes: [Route { name: m.clone() } for m in s.models], thinking: s.thinking, temperature: s.temperature, top_p: s.top_p,
+        max_tokens: s.max_tokens, timeout_s: std.num.max(s.timeout_s, 1), rounds: .Some(s.rounds), passes: std.num.max(s.passes, 1), merge: s.merge,
+    }
+}
+
+/// The step as the profile lists it. When the profile cannot be read it has no routes, and the trace says why.
+priv fn listed(step: reflex.ai_profile.AiStepName) -> Tier needs { Models, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let a = reflex.trace.Asking.ask()
+    match Models.step(a.profile, step) {
+        .Err(e) => { reflex.trace.error("profile", "profile ${a.profile}: $e"); Tier { step, label: store.word(step) } },
+        .Ok(s) => {
+            let t = tier_of(s)
+            for w in s.warnings { reflex.trace.warn("profile", "profile ${s.profile} step ${t.label}: $w") }
+            if !a.step_model.is_empty() { t.routes = [Route { name: a.step_model.clone() }]; t.thinking = .Off }
+            else if !a.draft_model.is_empty() && (t.label == "draft" || t.label == "fix") { t.routes = [Route { name: a.draft_model.clone() }] }
+            t
+        }
+    }
+}
+
+/// Every route as the models behind it, each once. One that hero_router does not know stays.
+priv fn spread(routes: Vec<Route>) -> Vec<Route> needs { Models } {
+    let out: Vec<Route> = []
+    for r in routes {
+        let chain = Models.chain(r.name)
+        if chain.len() == 0 { out.push(r.clone()) }
+        for m in chain {
+            let there = false
+            for o in out { if o.name == m { there = true } }
+            if !there { out.push(Route { name: m.clone(), via: r.shown() }) }
+        }
+    }
+    out
+}
+
+/// Those that are not this model first, each group in its order.
+pub fn others_first(routes: Vec<Route>, model: str) -> Vec<Route> {
+    let out: Vec<Route> = [r.clone() for r in routes if r.name != model]
+    for r in routes { if r.name == model { out.push(r.clone()) } }
+    out
+}
+
+/// The model that a tier calls first.
+priv fn head_of(t: Tier) -> str needs { Models } {
+    if t.routes.len() == 0 { return "" }
+    let chain = Models.chain(t.routes[0].name)
+    if chain.len() > 0 { chain[0].clone() } else { t.routes[0].name.clone() }
+}
+
+/// A step of the profile as it is now. One that is there to be another, stronger writer than the draft calls the models
+/// that are not that of the draft first: hero_router puts the fast one of an alias in front.
+pub fn step_tier(step: reflex.ai_profile.AiStepName) -> Tier needs { Models, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let t = listed(step)
+    if (t.label == "escalate" || t.label == "escalate_last") && reflex.trace.Asking.ask().step_model.is_empty() {
+        t.routes = others_first(spread(t.routes), head_of(listed(.Draft)))
+    }
+    t
+}
+
+/// The same tier with its first model last: for a second opinion that is not the second try of the same model.
+pub fn other_model_first(t: Tier) -> Tier needs { Models } {
+    let out = t.clone()
+    if t.routes.len() > 0 { out.routes = others_first(spread(t.routes), head_of(t)) }
+    out
+}
+
+priv fn step_named(name: str) -> Option<reflex.ai_profile.AiStepName> { let s: Option<reflex.ai_profile.AiStepName> = try std.json.decode<reflex.ai_profile.AiStepName>("\"$name\""); s }
+
+/// What to call for a name that the caller gave: "" is `step`, the name of a step is that step with its thinking, else it
+/// is a name of hero_router, and there is no thinking that a step sets.
+pub fn routes_for(name: str, step: reflex.ai_profile.AiStepName) -> (Vec<Route>, Option<reflex.ai_profile.AiThinking>)
+    needs { Models, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let named: Option<reflex.ai_profile.AiStepName> = if name.is_empty() { .Some(step) } else { step_named(name) }
+    if named is .Some(s) { let t = step_tier(s); return (t.routes.clone(), .Some(t.thinking)) }
+    // One that hero_router does not have is not called. When it cannot be asked, the call says that.
+    if Models.known(name) == Option.Some(false) { return ([], .None) }
+    ([Route { name: name.clone() }], .None)
+}
+
+/// One call to a route.
+pub struct Question {
+    pub route: str,
+    /// The talk so far, the newest last.
+    pub turns: Vec<reflex.aimodels.AiChatMessage>,
+    pub max_tokens: u32 = 0,
+    pub temperature: f64 = 0.0,
+    pub top_p: f64 = 0.0,
+    /// "" is what the model does by itself.
+    pub thinking: str = "",
+    pub json: bool = false,
+    /// The name and the JSON text of a schema for the answer. It wins from `json`.
+    pub schema: Option<(str, str)> = .None,
+    pub timeout_s: u32 = 300,
+    /// More for the body of the request: a JSON object, or "".
+    pub body: str = "",
+}
+
+pub fn ask(q: Question) -> Result<reflex.aimodels.AiChatResult, str> needs { Models, reflex.Memory, reflex.trace.Asking, std.sys.Clock } {
+    let schema: str = match q.schema { .Some(s) => "{\"name\":${std.json.encode(s.0)},\"schema\":${s.1}}", .None => "" }
+    let a = reflex.aimodels.AiChatArgs {
+        name: q.route.clone(), messages: q.turns.clone(), max_tokens: q.max_tokens, temperature: q.temperature, top_p: std.num.max(q.top_p, 0.0), thinking: q.thinking.clone(),
+        json: q.json && schema.is_empty(), schema, body: q.body.clone(), timeout_s: q.timeout_s,
+    }
+    match chat(a) {
+        .Ok(r) => .Ok(r),
+        .Err(e) => .Err("$e${if Models.known(q.route) == Option.Some(false) { " (hero_router has no role, alias or model called `${q.route}`: add it in hero_router's aimodels)" } else { "" }}"),
+    }
+}
+
+/// What a call cost by the lists of hero_router: nothing when it ran on our own model, or when no name has a price.
+pub fn list_cost(prices: Map<str, (f64, f64)>, names: Vec<str>, tokens_in: u32, tokens_out: u32) -> Option<f64> {
+    if tokens_in + tokens_out == 0 { return .None }
+    for n in names { if std.text.lower(std.text.trim(n)) == "flow" { return .None } }
+    for n in names { if price_in(prices, n) is .Some(p) { return .Some(tokens_in.to_f64() * p.0 + tokens_out.to_f64() * p.1) } }
+    .None
+}
+
+priv fn last_part(s: str) -> str { let parts: Vec<str> = [p.clone() for p in s.split("/")]; parts[parts.len() - 1].clone() }
+
+/// By its id, else by the name after the maker.
+pub fn price_in(prices: Map<str, (f64, f64)>, model: str) -> Option<(f64, f64)> {
+    let m = std.text.lower(std.text.trim(model))
+    if m.is_empty() { return .None }
+    if prices.lookup(m) is .Some(p) { return .Some(p) }
+    let best: Option<(str, (f64, f64))> = .None
+    for (id, p) in prices.entries() {
+        if last_part(id) != last_part(m) { continue }
+        let better = match best { .Some(b) => id < b.0, .None => true }
+        if better { best = .Some((id.clone(), p)) }
+    }
+    match best { .Some(b) => .Some(b.1), .None => .None }
+}

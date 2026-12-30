@@ -52,8 +52,8 @@ priv fn and_part(x: str) -> str {
     if p.e is .Cond { .. } || (p.e is .Binary { op, .. } && op == .Or) { "($x)" } else { x.clone() }
 }
 
-/// A number that is not negative.
-priv fn count_of(v: str) -> Option<u32> { if flow_lang.whole(v) is .Some(n) && n >= 0 { .Some(low32(n)) } else { .None } }
+/// A number that is not negative, and fits a field of 32 bits. Rust has fields of 64 bits and takes a larger one.
+priv fn count_of(v: str) -> Option<u32> { if flow_lang.whole(v) is .Some(n) && n >= 0 && n <= 0xFFFFFFFF { .Some(n.to_u32()) } else { .None } }
 
 /// Puts the tags in the step. Gives the steps of an `@after`.
 priv fn step_tags(mut lw: Lower, mut s: flow_lang.Step, d: Doc, path: str) -> Option<Vec<str>> {

@@ -5,10 +5,10 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | Domain | State |
 |---|---|
 | skills, ai_profile | done |
-| system | done; reset leaves `knowledge` and `traces` out as long as there are none |
+| system | done; reset leaves `knowledge` out as long as there is none |
 | schedule | done |
 | research | the tree, the search and the contracts of the catalog |
-| define | done, except the format pyflow (its library `lib/flow_py` is there, not used yet) and the library of checked flows (flow_check, flow_checked_*) |
+| define | done, except the library of checked flows (flow_check, flow_checked_*) |
 | check | the compiler: flows, documents, expressions, types; plans are signed and stored. Not yet: repair by a model, completion |
 | logging, eventmgt | done, not yet compared with Rust |
 | run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run, and live tracing |
@@ -44,6 +44,7 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 - The ids of runs come from the same file as those of the Rust service, 64 at a time. When both start at the very same moment they could take the same ones: run one of the two.
 - The hourly cleanup and the daily sweep of `scratch/runs` begin an hour after the start, so a short test leaves the common folder alone. Rust sweeps at the start.
 - With `parallel 1` and `mode fail_fast` Rust now and then still begins the next round after a failure. Here it never does.
+- jsflow and pyflow: a number above 4294967295 is refused. Where Rust's order comes from a hash map (the steps that a `join` waits for, `try` in the middle of a pyflow, several unknown `Args:`), here it is always the same one. A pyflow with `\N{NAME}` in a text, or with 400 brackets in each other, is refused.
 
 ## Needs
 

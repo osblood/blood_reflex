@@ -1,14 +1,14 @@
 /// What the domain `compose` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.compose
 
-pub layer ComposeApi.Live: ComposeApi {
+pub layer ComposeApi.Live: ComposeApi needs { reflex.trace.Trace } {
     fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { rpcbin.not_made("compose_scoped")? }
     fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { rpcbin.not_made("compose_bench_prompts")? }
     fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { rpcbin.not_made("compose_personas")? }
     fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { rpcbin.not_made("compose_persona")? }
     fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { rpcbin.not_made("compose_verify")? }
     fn compose_ask(req: AskArgs) -> AskResult fails { rpcbin.Fault } { rpcbin.not_made("compose_ask")? }
-    fn compose_trace(req: TraceArgs) -> TracePage fails { rpcbin.Fault } { rpcbin.not_made("compose_trace")? }
+    fn compose_trace(req: TraceArgs) -> TracePage fails { rpcbin.Fault } { reflex.trace.Trace.page(req) }
     fn compose_find(req: FindArgs) -> FindResult fails { rpcbin.Fault } { rpcbin.not_made("compose_find")? }
     fn compose_intent(req: IntentArgs) -> IntentResult fails { rpcbin.Fault } { rpcbin.not_made("compose_intent")? }
     fn compose_draft(req: DraftArgs) -> DraftResult fails { rpcbin.Fault } { rpcbin.not_made("compose_draft")? }

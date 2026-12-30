@@ -107,7 +107,7 @@ priv fn as_subflow(f: flow_lang.Flow, inline: bool) -> flow_lang.SubFlow {
     flow_lang.SubFlow {
         name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), inline, node: f.node.clone(),
         inputs: f.inputs.clone(), outputs: f.outputs.clone(), functions: f.functions.clone(), steps: f.steps.clone(),
-        limits: f.limits.clone(), on_failure: f.on_failure, inflight: f.inflight, layout: f.layout.clone(),
+        limits: f.limits, on_failure: f.on_failure, inflight: f.inflight, layout: f.layout.clone(),
     }
 }
 

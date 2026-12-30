@@ -1,0 +1,136 @@
+/// Every call of a model goes through hero_router, which picks the model behind a name, tries the next when one fails, and
+/// counts what it costs. Here only names are known: a role, an alias or a model that hero_router has.
+namespace reflex.models
+
+pub shareable service Models {
+    /// Answers in full, with the record of the call; what went wrong with hero_router itself is the error.
+    fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str>
+    fn rerank(a: reflex.aimodels.AiRerankArgs) -> Result<reflex.aimodels.AiRerankResult, str>
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str>
+    /// Whether hero_router has a role, alias or model of that name. Nothing when it cannot be asked.
+    fn known(name: str) -> Option<bool>
+    /// The models behind a name, in the order of calls.
+    fn chain(name: str) -> Vec<str>
+    /// A step of a profile, "" for the active one.
+    fn step(profile: str, step: reflex.ai_profile.AiStepName) -> Result<reflex.ai_profile.AiStepResolved, str>
+    /// By the small letters of its id: dollars for a token in and a token out.
+    fn prices() -> Result<Map<str, (f64, f64)>, str>
+}
+
+priv fn known_in(name: str) -> bool needs { reflex.aimodels.AimodelsCalls } fails { rpcbin.Fault } {
+    for a in reflex.aimodels.AimodelsCalls.ai_alias_list_full()? { if a.name == name { return true } }
+    for m in reflex.aimodels.AimodelsCalls.ai_model_list_full()? { if m.name == name { return true } }
+    false
+}
+
+/// `model@connection`.
+priv fn before_at(x: str) -> str { let i: Option<u64> = try x.find("@"); match i { .Some(n) => x[0..n].clone(), .None => x.clone() } }
+
+priv fn chain_in(name: str) -> Vec<str> needs { reflex.aimodels.AimodelsCalls } fails { rpcbin.Fault } {
+    [before_at(x) for x in reflex.aimodels.AimodelsCalls.ai_resolve(reflex.aimodels.AiResolveArgs { name: name.clone() })?.chain]
+}
+
+priv fn prices_in() -> Map<str, (f64, f64)> needs { reflex.aimodels.AimodelsCalls } fails { rpcbin.Fault } {
+    let out: Map<str, (f64, f64)> = Map.new()
+    for c in reflex.aimodels.AimodelsCalls.ai_connection_list_full()? {
+        let cat: Option<reflex.aimodels.AiCatalog> = try reflex.aimodels.AimodelsCalls.ai_catalog_get(c.name)
+        let .Some(x) = cat else { continue }
+        for m in x.models {
+            let id = std.text.lower(m.id)
+            if (m.price_prompt > 0.0 || m.price_output > 0.0) && !out.contains(id) { let _ = out.insert(id, (std.num.max(m.price_prompt, 0.0) / 1000000.0, std.num.max(m.price_output, 0.0) / 1000000.0)) }
+        }
+    }
+    out
+}
+
+/// A session of its own for each call: they go on at the same time, and some take minutes.
+pub layer Models.Router: Models needs { reflex.Router, reflex.Folders, reflex.Memory, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router aimodels: $text") }
+        let r: Result<reflex.aimodels.AiChatResult, rpcbin.Fault> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { reflex.aimodels.AimodelsCalls.ai_chat(a)? } }
+        reflex.close_at(peer)
+        match r { .Ok(x) => .Ok(x), .Err(e) => .Err("hero_router ai_chat `${a.name}`: ${e.text}") }
+    }
+    fn rerank(a: reflex.aimodels.AiRerankArgs) -> Result<reflex.aimodels.AiRerankResult, str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router aimodels: $text") }
+        let r: Result<reflex.aimodels.AiRerankResult, rpcbin.Fault> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { reflex.aimodels.AimodelsCalls.ai_rerank(a)? } }
+        reflex.close_at(peer)
+        match r { .Ok(x) => .Ok(x), .Err(e) => .Err("hero_router ai_rerank `${a.name}`: ${e.text}") }
+    }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> {
+        let r: Result<Vec<Vec<f64>>, rpcbin.Fault> = try reflex.embed(texts)
+        match r { .Ok(x) => .Ok(x), .Err(e) => .Err(e.text) }
+    }
+    fn known(name: str) -> Option<bool> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { .. } => return .None }
+        let r: Option<bool> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { known_in(name)? } }
+        reflex.close_at(peer)
+        r
+    }
+    fn chain(name: str) -> Vec<str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { .. } => return [] }
+        let r: Option<Vec<str>> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { chain_in(name)? } }
+        reflex.close_at(peer)
+        r ?? []
+    }
+    fn step(profile: str, step: reflex.ai_profile.AiStepName) -> Result<reflex.ai_profile.AiStepResolved, str> {
+        let r: Result<reflex.ai_profile.AiStepResolved, reflex.ai_profile.Trouble> = try reflex.ai_profile.resolve(profile, step)
+        match r { .Ok(x) => .Ok(x), .Err(e) => .Err(e.text) }
+    }
+    fn prices() -> Result<Map<str, (f64, f64)>, str> {
+        let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router aimodels: $text") }
+        let r: Result<Map<str, (f64, f64)>, rpcbin.Fault> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { prices_in()? } }
+        reflex.close_at(peer)
+        match r { .Ok(x) => if x.len() == 0 { .Err("no catalog of hero_router lists a price") } else { .Ok(x) }, .Err(e) => .Err("ai_connection_list_full: ${e.text}") }
+    }
+}
+
+pub fn system(text: str) -> reflex.aimodels.AiChatMessage { reflex.aimodels.AiChatMessage { role: "system", content: text.clone(), tool_call_id: "" } }
+pub fn user(text: str) -> reflex.aimodels.AiChatMessage { reflex.aimodels.AiChatMessage { role: "user", content: text.clone(), tool_call_id: "" } }
+pub fn assistant(text: str) -> reflex.aimodels.AiChatMessage { reflex.aimodels.AiChatMessage { role: "assistant", content: text.clone(), tool_call_id: "" } }
+
+/// The model that answered.
+pub fn model_of(c: reflex.aimodels.AiCallRecord) -> str { if c.model_id.is_empty() { c.model.clone() } else { c.model_id.clone() } }
+
+priv fn keep(kind: str, model: str, prompt: str) needs { reflex.Memory, reflex.trace.Asking, std.sys.Clock } {
+    reflex.Memory.keep_request(kind, model, reflex.trace.Asking.ask().step, prompt, std.sys.Clock.wall().ns / 1000000)
+}
+
+/// One answer. When no model gave one, the error says what each of them said.
+pub fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> needs { Models, reflex.Memory, reflex.trace.Asking, std.sys.Clock } {
+    keep("chat", a.name, std.text.join(["[${m.role}]\n${m.content}" for m in a.messages], "\n\n"))
+    let r = match Models.chat(a) { .Ok(x) => x, .Err(e) => return .Err(e) }
+    if !r.call.model.is_empty() { return .Ok(r) }
+    let why: str = if r.call.error.is_empty() { "no model answered" } else { r.call.error.clone() }
+    .Err("no model answered `${a.name}`: $why [${std.text.join(["${t.model}: ${t.error}" for t in r.call.attempts], "; ")}]")
+}
+
+/// How well each text fits the question, in the order of the texts.
+pub fn rerank(query: str, docs: Vec<str>) -> Result<Vec<f64>, str> needs { Models, reflex.Memory, reflex.trace.Asking, std.sys.Clock } {
+    keep("rerank", "rerank", "[query]\n$query\n\n[documents]\n${std.text.join(docs, "\n\n")}")
+    let r = match Models.rerank(reflex.aimodels.AiRerankArgs { name: "rerank", query: query.clone(), documents: docs.clone() }) { .Ok(x) => x, .Err(e) => return .Err(e) }
+    let out: Vec<f64> = [0.0 for _ in 0..docs.len()]
+    for i in r.results { if i.index.to_u64() < out.len() { out[i.index.to_u64()] = i.score } }
+    .Ok(out)
+}
+
+/// As long as one, so that a product of two says how much they look alike. A vector of nothing stays.
+pub fn unit(v: Vec<f64>) -> Vec<f64> {
+    let n = 0.0
+    for x in v { n += x * x }
+    if n <= 0.0 { return v.clone() }
+    let l = std.f64.sqrt(n)
+    [x / l for x in v]
+}
+
+/// Vectors of length one, asked 256 at a time.
+pub fn embed_unit(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> needs { Models } {
+    let out: Vec<Vec<f64>> = []
+    let i: u64 = 0
+    while i < texts.len() {
+        let part = texts[i..std.num.min(i + 256, texts.len())].to_vec()
+        match Models.embed(part) { .Ok(vs) => { for v in vs { out.push(unit(v)) } }, .Err(e) => return .Err(e) }
+        i += 256
+    }
+    .Ok(out)
+}

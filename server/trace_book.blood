@@ -1,0 +1,217 @@
+/// The live trace of an ask: every call of a model with its prompt and reply, every check and its errors. The newest are
+/// in memory, for `compose_trace`. All of it goes to `<data>/trace/<day>.jsonl` too, and to our own log without the prompts.
+namespace reflex.trace
+
+/// The most text that is kept in memory; the oldest goes first.
+priv const MOST_BYTES: u64 = 33554432
+priv const PAGE: u64 = 500
+priv const KEEP_DAYS: i64 = 30
+
+pub struct Book {
+    priv events: Vec<reflex.compose.TraceEvent> = [],
+    /// So many at the front are gone already. They are cut off now and then, not one by one.
+    priv gone: u64 = 0,
+    priv bytes: u64 = 0,
+    priv next: u64 = 1,
+    priv asks: u64 = 0,
+    priv active: Vec<str> = [],
+    /// By trace: what its models did so far.
+    priv calls: Map<str, Vec<reflex.compose.ModelTiming>>,
+}
+
+pub fn Book.new() -> Book { Book { calls: Map.new() } }
+
+pub fn Book.put(mut b: Book, e: reflex.compose.TraceEvent) -> u64 {
+    let x = e.clone()
+    x.seq = b.next
+    b.next += 1
+    b.bytes += x.message.len() + x.detail.len()
+    b.events.push(x)
+    while b.bytes > MOST_BYTES && b.gone < b.events.len() {
+        b.bytes -= b.events[b.gone].message.len() + b.events[b.gone].detail.len()
+        b.events[b.gone].message = ""
+        b.events[b.gone].detail = ""
+        b.gone += 1
+    }
+    if b.gone > 1000 && b.gone * 2 > b.events.len() { b.events = [o.clone() for o in b.events[b.gone..]]; b.gone = 0 }
+    b.next - 1
+}
+
+pub fn Book.count(mut b: Book, name: str, c: reflex.compose.ModelCall) {
+    let models = b.calls.lookup(name) ?? []
+    let at = models.len()
+    for i in 0..models.len() { if models[i].model == c.model { at = i } }
+    if at == models.len() { models.push(reflex.compose.ModelTiming { model: c.model.clone() }) }
+    let m = models[at].clone()
+    m.calls += 1
+    if !c.error.is_empty() { m.failed += 1 }
+    m.ms += c.latency_ms
+    m.input_tokens += c.input_tokens
+    m.cached_tokens += c.cached_tokens
+    m.output_tokens += c.output_tokens
+    m.cost_usd += c.cost_usd
+    models[at] = m
+    let _ = b.calls.insert(name.clone(), models)
+}
+
+pub fn Book.page(b: Book, q: reflex.compose.TraceArgs) -> reflex.compose.TracePage {
+    let active = b.active.clone()
+    active.sort()
+    if q.tail == Option.Some(true) { return reflex.compose.TracePage { next: b.next - 1, active } }
+    let limit = if q.limit == 0 { PAGE } else { std.num.min(q.limit.to_u64(), 5000) }
+    // A place past the end is from before a restart.
+    let after = if q.after >= b.next { 0u64 } else { q.after }
+    let only: str = q.trace.clone() ?? ""
+    let out = reflex.compose.TracePage { next: after, active }
+    for e in b.events[b.gone..] {
+        if e.seq <= after { continue }
+        if out.events.len() == limit { break }
+        out.next = e.seq
+        if only.is_empty() || e.trace == only { out.events.push(e.clone()) }
+    }
+    out
+}
+
+pub shareable service Trace {
+    /// A new trace, `ask-7` for `ask`. It is active until its end.
+    fn begin(prefix: str) -> str
+    fn end(name: str)
+    fn put(e: reflex.compose.TraceEvent)
+    fn count(name: str, c: reflex.compose.ModelCall)
+    fn calls(name: str) -> Vec<reflex.compose.ModelTiming>
+    fn page(q: reflex.compose.TraceArgs) -> reflex.compose.TracePage
+    /// Forgets all events. How many there were. The numbers go on.
+    fn forget() -> u64
+}
+
+/// `lines`: to who writes them on the disk.
+pub layer Trace.In(book: std.sync.Mutex<Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>): Trace {
+    fn begin(prefix: str) -> str { book.with { mut b => b.asks += 1; let name = "$prefix-${b.asks}"; b.active.push(name.clone()); name } }
+    fn end(name: str) { book.with { mut b => b.active = [a.clone() for a in b.active if a != name]; let _ = b.calls.remove(name) } }
+    fn put(e: reflex.compose.TraceEvent) {
+        let x = e.clone()
+        x.seq = book.with { mut b => b.put(e) }
+        let _ = std.sync.Channel.send(lines, move x)
+    }
+    fn count(name: str, c: reflex.compose.ModelCall) { book.with { mut b => b.count(name, c) } }
+    fn calls(name: str) -> Vec<reflex.compose.ModelTiming> { book.with { mut b => b.calls.lookup(name) ?? [] } }
+    fn page(q: reflex.compose.TraceArgs) -> reflex.compose.TracePage { book.with { mut b => b.page(q) } }
+    fn forget() -> u64 { book.with { mut b => let n = b.events.len() - b.gone; b.events = []; b.gone = 0; b.bytes = 0; n } }
+}
+
+/// What the work that goes on now belongs to, for everything below it.
+pub struct Ask {
+    /// "" outside a trace.
+    pub trace: str = "",
+    /// The AI profile; "" is the active one.
+    pub profile: str = "",
+    /// Writes and repairs flows in place of the models of the profile; "" does not.
+    pub draft_model: str = "",
+    /// In place of the models of every step, without thinking; "" does not.
+    pub step_model: str = "",
+    /// Under what the requests to models are kept.
+    pub step: str = "",
+}
+
+pub shareable service Asking { fn ask() -> Ask }
+pub layer Asking.For(a: Ask): Asking { fn ask() -> Ask { a.clone() } }
+
+pub fn emit(kind: str, level: str, message: str, detail: str) needs { Trace, Asking, std.sys.Clock } {
+    Trace.put(reflex.compose.TraceEvent { at_ms: (std.sys.Clock.wall().ns / 1000000).to_u64(), trace: Asking.ask().trace, kind: kind.clone(), level: level.clone(), message: message.clone(), detail: detail.clone() })
+}
+pub fn info(kind: str, message: str) needs { Trace, Asking, std.sys.Clock } { emit(kind, "info", message, "") }
+pub fn warn(kind: str, message: str) needs { Trace, Asking, std.sys.Clock } { emit(kind, "warn", message, "") }
+pub fn error(kind: str, message: str) needs { Trace, Asking, std.sys.Clock } { emit(kind, "error", message, "") }
+
+/// Counts a call that is over for the trace that goes on.
+pub fn note_call(c: reflex.compose.ModelCall) needs { Trace, Asking } { let t = Asking.ask().trace; if !t.is_empty() { Trace.count(t, c) } }
+
+/// Where the time of this trace went. It is told as an event too.
+pub fn timing(total_ms: u64) -> reflex.compose.AskTiming needs { Trace, Asking, std.sys.Clock } {
+    let name = Asking.ask().trace
+    let t = reflex.compose.AskTiming { trace: name, total_ms: total_ms.to_u32(), models: Trace.calls(name) }
+    let per: Vec<str> = []
+    for m in t.models {
+        t.model_ms += m.ms
+        t.calls += m.calls
+        t.failed += m.failed
+        per.push("${m.model} ${m.calls}× ${m.ms} ms${if m.failed > 0 { " (${m.failed} failed)" } else { "" }}")
+    }
+    info("timing", "${t.total_ms} ms in all · ${t.calls} model call(s) ${t.model_ms} ms${if per.is_empty() { "" } else { " · " }}${std.text.join(per, " · ")}")
+    t
+}
+
+/// `2026-12-23` of a time in ms.
+pub fn day(ms: i64) -> str {
+    let days = if ms < 0 { (ms - 86399999) / 86400000 } else { ms / 86400000 }
+    let d = std.time.civil_from_days(days)
+    let m = d.month.to_i64()
+    let n = d.day.to_i64()
+    "${d.year}-${if m < 10 { "0" } else { "" }}$m-${if n < 10 { "0" } else { "" }}$n"
+}
+
+priv fn folder() -> str needs { reflex.Folders } { "${reflex.Folders.data()}/trace" }
+
+/// The files with days. Those before `oldest` are removed, or all of them. How many went.
+pub fn drop_files(oldest: Option<str>) -> u64 needs { std.sys.Fs, reflex.Folders } {
+    let n: u64 = 0
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder())
+    for f in found ?? [] {
+        if !f.name.ends_with(".jsonl") { continue }
+        if oldest is .Some(o) { if f.name[0..f.name.len() - 6] >= o { continue } }
+        let r: Result<(), std.sys.IoError> = try std.sys.Fs.remove("${folder()}/${f.name}")
+        if r is .Ok(_) { n += 1 }
+    }
+    n
+}
+
+priv fn line_of(e: reflex.compose.TraceEvent, boot: i64) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_i64("at_ms", e.at_ms.to_i64())
+    w.field_i64("boot", boot)
+    w.field_str("detail", e.detail)
+    w.field_str("kind", e.kind)
+    w.field_str("level", e.level)
+    w.field_str("message", e.message)
+    w.field_i64("seq", e.seq.to_i64())
+    w.field_str("trace", e.trace)
+    w.end_object()
+    "${w.finish()}\n"
+}
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.os.into_raw(std.sys.Fs.open(path, .Append)?)
+    defer { let _ = try std.sys.Fs.close(std.os.from_raw(raw)) }
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+}
+
+/// Its line in our own log. The prompts stay out of that.
+priv fn log_line(e: reflex.compose.TraceEvent) -> event_log.Sent {
+    let tags: Vec<str> = ["kind:${e.kind}"]
+    if !e.trace.is_empty() { tags.push("trace:${e.trace}") }
+    event_log.Sent { ctx: 0, entry: event_log.LogEntryIn { src: "hero_reflex.ask", level: if e.level == "error" { .Error } else if e.kind == "warn" { .Warning } else { .Debug }, message: e.message.clone(), tags: .Some(tags) } }
+}
+
+/// Writes the events that come in, until the program stops.
+pub fn keep_writing(lines: std.sync.Channel<reflex.compose.TraceEvent>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, event_log.Log } {
+    let boot = std.sys.Clock.wall().ns / 1000000
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(folder())
+    let _ = drop_files(.Some(day(boot - KEEP_DAYS * 86400000)))
+    while !std.tasks.scope_cancelled() {
+        let e: Option<reflex.compose.TraceEvent> = match std.sync.Channel.recv_timeout(lines, 1000000000) { .Ok(x) => .Some(x), .Err(_) => .None }
+        // All that wait go in one go.
+        let texts: Map<str, str> = Map.new()
+        let logs: Vec<event_log.Sent> = []
+        while e is .Some(x) {
+            let d = day(x.at_ms.to_i64())
+            let _ = texts.insert(d.clone(), "${texts.lookup(d) ?? ""}${line_of(x, boot)}")
+            logs.push(log_line(x))
+            e = if logs.len() >= 200 { .None } else { match std.sync.Channel.try_recv(lines) { .Ok(n) => .Some(n), .Err(_) => .None } }
+        }
+        for (d, text) in texts.entries() { let _: Result<(), std.sys.IoError> = try append("${folder()}/$d.jsonl", text) }
+        if logs.len() > 0 { let _ = event_log.Log.insert(logs, "", "") }
+    }
+}

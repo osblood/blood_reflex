@@ -11,8 +11,7 @@ pub fn parse_document(format: DocFormat, text: str) -> Flow fails { Misshapen } 
     match format {
         .Tomlflow => load(text)?,
         .Json => load_json(text)?,
-        .Hflow | .Jsflow => read_script(format, text)?.flow.clone(),
-        _ => fail Misshapen { lines: ["/: the format ${word_of(format)} is not read yet"] },
+        _ => read_script(format, text)?.flow.clone(),
     }
 }
 
@@ -20,8 +19,7 @@ pub fn print_document(format: DocFormat, f: Flow, canonical: bool) -> str fails 
     match format {
         .Tomlflow => if canonical { dump(f) } else { dump_authored(f) },
         .Json => dump_json(f),
-        .Hflow | .Jsflow => script_of(format, f) catch { Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "\n") } },
-        _ => rpcbin.not_made("the format ${word_of(format)}")?,
+        _ => script_of(format, f) catch { Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "\n") } },
     }
 }
 

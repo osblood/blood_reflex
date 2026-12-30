@@ -121,7 +121,7 @@ priv fn read_curly(mut r: Reader) -> Node fails { NotPython } {
         values.push(read_binary(mut r, 1)?)
     } else {
         let first = read_starred_or_named(mut r)?
-        if !on(r, ":") || first.e is .Starred { .. } || first.e is .Named {
+        if !on(r, ":") || first.e is .Starred { .. } || (first.e is .Named && !first.round) {
             if at_loop(r) && !(first.e is .Starred { .. }) {
                 let _ = read_loops(mut r)?
                 need(mut r, "}")?

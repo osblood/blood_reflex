@@ -42,7 +42,7 @@ priv fn drop_runs(mut out: ResetReport) needs { sql.Db, store.Place, std.sys.Clo
 }
 
 priv fn reset_one(t: ResetTarget, mut out: ResetReport)
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory } fails { rpcbin.Fault }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory, reflex.trace.Trace } fails { rpcbin.Fault }
 {
     match t {
         .Runs => drop_runs(mut out)?,
@@ -61,12 +61,12 @@ priv fn reset_one(t: ResetTarget, mut out: ResetReport)
             match r { .Ok(n) => out.cleared.push("profiles: ${n.0} removed, ${n.1} premade restored"), .Err(e) => out.skipped.push("profiles: ${e.text}") }
         },
         .Knowledge => out.skipped.push("knowledge: this server has none yet"),
-        .Traces => out.skipped.push("traces: this server has none yet"),
+        .Traces => { let n = reflex.trace.Trace.forget(); out.cleared.push("traces: $n events in memory, ${reflex.trace.drop_files(.None)} day files removed") },
     }
 }
 
 pub fn reset(targets: Vec<ResetTarget>) -> ResetReport
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory } fails { rpcbin.Fault }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory, reflex.trace.Trace } fails { rpcbin.Fault }
 {
     if targets.len() == 0 { fail store.refused("name at least one target to reset") }
     let out = ResetReport {}

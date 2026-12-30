@@ -77,7 +77,7 @@ priv fn trim(b: [u8], from_: u64, to: u64) -> Span {
     Span { start: a, end: before_space(b, a, to) }
 }
 
-pub fn piece(s: str, at: Span) -> str { s[at.start..at.end].clone() }
+priv fn piece(s: str, at: Span) -> str { s[at.start..at.end].clone() }
 
 pub fn trimmed(s: str) -> str { piece(s, trim(s, 0, s.len())) }
 
