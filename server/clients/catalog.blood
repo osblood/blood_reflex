@@ -1,0 +1,425 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.router_catalog
+
+/// Result of comparing the stored catalog hash with a fresh live hash; no rescan
+@derive(rpcbin.Wire, std.Json)
+pub struct CatalogCheck {
+    /// "local" or remote name
+    pub location: str = "",
+    /// ""=never scanned
+    pub hash: str = "",
+    /// ""=unreadable (see error)
+    pub live_hash: str = "",
+    /// true=hash differs; run location_rescan
+    pub stale: bool = false,
+    /// ms
+    pub check_ms: u64 = 0,
+    /// ""=ok
+    pub error: str = "",
+}
+
+/// One domain (API group, /api/<domain>/rpc) of a service with its intent summary and method names
+@derive(rpcbin.Wire, std.Json)
+pub struct CatalogDomain {
+    /// "local" or remote name
+    pub location: str = "",
+    /// service name = socket dir
+    pub r#service: str = "",
+    /// domain name
+    pub domain: str = "",
+    /// OpenRPC info title
+    pub title: str = "",
+    /// ""=absent
+    pub version: str = "",
+    /// ""=absent
+    pub description: str = "",
+    /// one line of the description
+    pub summary: str = "",
+    /// always []; older clients need the field. Intent: catalog_module_domain
+    pub purposes: std.Vec<str> = [],
+    /// always [], as purposes
+    pub keywords: std.Vec<str> = [],
+    /// always [], as purposes
+    pub not_for: std.Vec<NotForRef> = [],
+    /// spec order
+    pub methods: std.Vec<str> = [],
+    /// 32-hex sha256
+    pub spec_hash: str = "",
+    /// e.g. "/local/hero_proc/api/jobs/rpc"
+    pub route: str = "",
+    /// false=declared only
+    pub live: bool = false,
+}
+
+/// One scanned router (this one or a remote peer) and the state of its catalog snapshot
+@derive(rpcbin.Wire, std.Json)
+pub struct CatalogLocation {
+    /// "local" or remoting RemoteRouter.name
+    pub location: str = "",
+    /// local=this box
+    pub kind: LocationKind,
+    /// see LocationState
+    pub state: LocationState,
+    /// 0=never scanned
+    pub generation: u64 = 0,
+    /// RFC-3339; ""=never
+    pub scanned_at: str = "",
+    /// ms
+    pub scan_ms: u64 = 0,
+    /// live count
+    pub services: u32 = 0,
+    /// live count
+    pub domains: u32 = 0,
+    /// live count
+    pub methods: u32 = 0,
+    /// repo-only, not in services/domains/methods
+    pub declared: u32 = 0,
+    /// RFC-3339; ""=live sockets only
+    pub repos_read_at: str = "",
+    /// SQLite size in bytes; 0=none
+    pub db_bytes: u64 = 0,
+    /// ""=ok
+    pub error: str = "",
+    /// "<service>/<domain>: <reason>"
+    pub skipped: std.Vec<str> = [],
+    /// ""=never scanned
+    pub hash: str = "",
+}
+
+/// One-line view of a method in a domain listing
+@derive(rpcbin.Wire, std.Json)
+pub struct CatalogMethodBrief {
+    /// wire name
+    pub method: str = "",
+    /// one line of the description; ""=none
+    pub summary: str = "",
+    /// true=do not use
+    pub deprecated: bool = false,
+}
+
+/// One service (socket dir name) in a location's catalog
+@derive(rpcbin.Wire, std.Json)
+pub struct CatalogService {
+    /// "local" or remote name
+    pub location: str = "",
+    /// service name = socket dir, e.g. "hero_proc"
+    pub r#service: str = "",
+    /// display title from the OpenRPC info
+    pub title: str = "",
+    /// ""=absent
+    pub version: str = "",
+    /// git commit it was built from, 40 hex; ""=it does not say
+    pub commit: str = "",
+    /// ""=absent
+    pub description: str = "",
+    /// sorted
+    pub domains: std.Vec<str> = [],
+    /// total across domains
+    pub methods: u32 = 0,
+    /// 32-hex
+    pub spec_hash: str = "",
+    /// false=declared only
+    pub live: bool = false,
+}
+
+/// Names one domain of a service
+@derive(rpcbin.Wire, std.Json)
+pub struct DomainRef {
+    /// "local" or remote name
+    pub location: str = "",
+    /// service name = socket dir
+    pub r#service: str = "",
+    /// domain name
+    pub domain: str = "",
+}
+
+/// Locations to hash-check
+@derive(rpcbin.Wire, std.Json)
+pub struct LocationCheckArgs {
+    /// []=all cataloged locations
+    pub locations: std.Vec<str> = [],
+}
+
+/// local=this router, remote=a peer router reached over remoting
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum LocationKind {
+    Local,
+    Remote,
+}
+
+/// Which catalog location
+@derive(rpcbin.Wire, std.Json)
+pub struct LocationRef {
+    /// "local" or remote name
+    pub location: str = "",
+}
+
+/// empty=never scanned | scanning=building next gen (reads use current)
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum LocationState {
+    Empty,
+    Scanning,
+    Ready,
+}
+
+/// A neighbouring request that belongs to another module, domain or method
+@derive(rpcbin.Wire, std.Json)
+pub struct NotForRef {
+    /// request that is easy to misroute here
+    pub text: str = "",
+    /// "<module>[.<domain>[.<method>]]"; ""=none
+    pub see: str = "",
+}
+
+/// Names one service in one location
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceRef {
+    /// "local" or remote name
+    pub location: str = "",
+    /// service name = socket dir
+    pub r#service: str = "",
+}
+
+/// One ranked match with the sentence that matched
+@derive(rpcbin.Wire, std.Json)
+pub struct IntentHit {
+    pub r#scope: IntentScope,
+    /// router name = socket dir
+    pub module: str = "",
+    /// ?=module hit
+    pub domain: std.Option<str> = .None,
+    /// ?=module/domain hit
+    pub method: std.Option<str> = .None,
+    /// 0..1; comparable within same scope only
+    pub score: f64 = 0.0,
+    /// top scoring sentence
+    pub matched: str = "",
+    /// intent summary of the hit
+    pub summary: str = "",
+    /// ?=module/domain hit
+    pub route: std.Option<str> = .None,
+    /// "<module>[.<domain>[.<method>]]" when matched via not_for
+    pub redirect: std.Option<str> = .None,
+}
+
+/// Natural-language query and its filters
+@derive(rpcbin.Wire, std.Json)
+pub struct IntentMatchArgs {
+    /// non-empty
+    pub query: str = "",
+    /// "module"|"service"|"domain"|"method"; ""|"any"|"all"="method"
+    pub r#scope: str = "",
+    /// ""=all modules
+    pub module: str = "",
+    /// ""=all domains
+    pub domain: str = "",
+    /// per level, clamped 1..50
+    pub limit: u32 = 5,
+}
+
+/// which level a hit is from: module=service, domain=API group, method=one RPC
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum IntentScope {
+    Module,
+    Domain,
+    Method,
+}
+
+/// Inbound permissions per 64-hex router key; subject immutable once set.
+/// Subject "*" is the one grant of every key: never admin, its rules name each service, domain and method by plain name (no glob), never this router's own service.
+@derive(rpcbin.Wire, std.Json)
+pub struct AccessGrant {
+    /// 64-hex mycelium pubkey (lowercase), or "*" = every key
+    pub subject: str = "",
+    /// true=all access (ignores access rules)
+    pub admin: bool = false,
+    /// []=open methods only (not even stranger table)
+    pub access: std.Vec<AccessRule> = [],
+    /// AdminInvite.sid if granted via invite
+    pub invite_sid: std.Option<str> = .None,
+    /// device name from pairing/invite
+    pub device: std.Option<str> = .None,
+    /// "box" | <64-hex admin> | "router" | "claim" | "users" (router-managed)
+    pub granted_by: std.Option<str> = .None,
+    /// ?/0=never
+    pub expires_at: std.Option<rpcbin.Time> = .None,
+    /// free text
+    pub note: std.Option<str> = .None,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// Effective access of the caller
+@derive(rpcbin.Wire, std.Json)
+pub struct AccessMine {
+    /// 64-hex; ?=local box
+    pub pubkey: std.Option<str> = .None,
+    pub role: CallerRole,
+    /// [] for box/admin/stranger
+    pub rules: std.Vec<AccessRule> = [],
+    /// expanded callable methods
+    pub services: std.Vec<ServiceAccess> = [],
+}
+
+/// Glob expressions (comma-separated, * ? !x, empty=*); case-insensitive; never grants router admin domains.
+@derive(rpcbin.Wire, std.Json)
+pub struct AccessRule {
+    /// no '/'
+    pub r#service: str = "",
+    /// no '/'
+    pub domain: str = "",
+    /// no '/'; ignored for page/bundle fetch
+    pub method: str = "",
+}
+
+/// box=local machine, admin=full access, peer=router with rules, stranger=no grant
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum CallerRole {
+    Box,
+    Admin,
+    Peer,
+    Stranger,
+}
+
+/// Methods callable in one domain
+@derive(rpcbin.Wire, std.Json)
+pub struct DomainAccess {
+    /// domain name
+    pub domain: str = "",
+    /// ["*"]=all
+    pub methods: std.Vec<str> = [],
+}
+
+/// Outbound remote router; pubkey and name immutable once set.
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteRouter {
+    /// 64-hex mycelium pubkey (lowercase; not IPv6, not user_key)
+    pub pubkey: str = "",
+    /// free text
+    pub note: std.Option<str> = .None,
+    /// URL/socket segment (<name>/<svc>/...); [a-z0-9_.-], never "local" or surface name
+    pub name: str = "",
+    /// ?/""=name
+    pub label: std.Option<str> = .None,
+    /// free text
+    pub description: std.Option<str> = .None,
+    /// allowed service names; ?/[]=all granted
+    pub services: std.Option<std.Vec<str>> = .None,
+    /// true=local/uicache first; false=always fetch from remote
+    pub ui_source_local: bool = true,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// Observed state in KvTable remoting.state (not persisted config).
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteState {
+    /// 64-hex (lowercase)
+    pub pubkey: str = "",
+    /// last access_mine reply
+    pub granted: std.Option<AccessMine> = .None,
+    /// last check
+    pub checked_at: std.Option<rpcbin.Time> = .None,
+    /// true=answered last check
+    pub reachable: bool = false,
+    /// ms; 0=unreachable
+    pub rtt_ms: u64 = 0,
+    /// ?=ok
+    pub error: std.Option<str> = .None,
+    /// ?=reachable
+    pub unreachable_since: std.Option<rpcbin.Time> = .None,
+    /// owner told it cannot be reached; ?=not told
+    pub unreachable_told: std.Option<rpcbin.Time> = .None,
+    /// local HTTP port (connection_open)
+    pub port: std.Option<u16> = .None,
+}
+
+/// Remote router with its grant, state and 48h usage
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteView {
+    /// grant-only/ADMINS keys get stub with name=""
+    pub remote: RemoteRouter,
+    /// inbound grant of the same key
+    pub grant: std.Option<AccessGrant> = .None,
+    /// observed state
+    pub state: std.Option<RemoteState> = .None,
+    /// in ADMINS or grant.admin
+    pub admin: bool = false,
+    /// in ADMINS (undeletable over RPC)
+    pub from_env: bool = false,
+    /// last inbound call (48h)
+    pub last_seen: std.Option<rpcbin.Time> = .None,
+    /// 48h
+    pub usage_in: std.Option<UsageCounters> = .None,
+    /// 48h
+    pub usage_out: std.Option<UsageCounters> = .None,
+}
+
+/// Domains callable in one service
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceAccess {
+    /// service name
+    pub r#service: str = "",
+    /// callable domains
+    pub domains: std.Vec<DomainAccess> = [],
+}
+
+/// Request counters for one scope (key, target or hour)
+@derive(rpcbin.Wire, std.Json)
+pub struct UsageCounters {
+    /// total requests
+    pub calls: u64 = 0,
+    /// non-401/403
+    pub allowed: u64 = 0,
+    pub denied: u64 = 0,
+    /// 5xx or transport timeout/504
+    pub errors: u64 = 0,
+    /// bytes
+    pub bytes_in: u64 = 0,
+    /// bytes
+    pub bytes_out: u64 = 0,
+    /// ms
+    pub latency_avg_ms: u64 = 0,
+    /// ms
+    pub latency_max_ms: u64 = 0,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "catalog")
+pub shareable service CatalogCalls {
+    fn location_list() -> std.Vec<CatalogLocation> fails { rpcbin.Fault }
+    fn location_check(req: LocationCheckArgs) -> std.Vec<CatalogCheck> fails { rpcbin.Fault }
+    fn location_rescan(loc: LocationRef) -> CatalogLocation fails { rpcbin.Fault }
+    fn catalog_service_list(loc: LocationRef) -> std.Vec<CatalogService> fails { rpcbin.Fault }
+    fn catalog_service_get(svc: ServiceRef) -> CatalogService fails { rpcbin.Fault }
+    fn catalog_domain_list(svc: ServiceRef) -> std.Vec<CatalogDomain> fails { rpcbin.Fault }
+    fn catalog_method_list(dom: DomainRef) -> std.Vec<CatalogMethodBrief> fails { rpcbin.Fault }
+    fn catalog_domain_openrpc(dom: DomainRef) -> str fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "remoting")
+pub shareable service RemotingCalls {
+    fn remote_view_list() -> std.Vec<RemoteView> fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "intent")
+pub shareable service IntentCalls {
+    fn intent_match(args: IntentMatchArgs) -> std.Vec<IntentHit> fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 10] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]

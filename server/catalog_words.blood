@@ -1,0 +1,81 @@
+/// The words of method names: some thirty actions, what else means the same, and which part is the subject.
+namespace reflex.catalog
+
+pub const ACTIONS: [str; 30] = [
+    "list", "get", "find", "count", "create", "update", "set", "delete", "start", "stop", "restart", "retry", "cancel", "run", "follow", "tail", "send",
+    "receive", "import", "export", "sync", "build", "install", "deploy", "check", "scan", "convert", "compute", "enable", "disable",
+]
+
+priv const STOP: [str; 27] = [
+    "a", "an", "the", "of", "for", "to", "and", "or", "in", "on", "by", "with", "my", "me", "it", "is", "be", "that", "this", "all", "from", "at", "as", "i",
+    "want", "please", "then",
+]
+
+priv fn is_action(w: str) -> bool { for a in ACTIONS { if a == w { return true } }; false }
+
+/// A word of a name as one of [[ACTIONS]].
+pub fn canonical_action(raw: str) -> Option<str> {
+    let word: str = if is_action(raw) { raw.clone() } else { raw.split("_")[0].clone() }
+    let same = match word {
+        "ls" | "all" | "page" | "tree" | "graph" => "list",
+        "info" | "status" | "stats" | "show" | "read" | "describe" | "fetch" | "whoami" => "get",
+        "search" | "query" | "lookup" | "why" => "find",
+        "add" | "new" | "submit" | "quick" | "spawn" | "make" | "insert" => "create",
+        "edit" | "patch" | "modify" | "rename" | "upsert" | "configure" => "update",
+        "put" | "store" | "save" | "write" => "set",
+        "rm" | "remove" | "del" | "purge" | "clean" | "drop" | "prune" | "erase" => "delete",
+        "launch" | "begin" | "resume" | "boot" => "start",
+        "kill" | "halt" | "terminate" | "shutdown" | "pause" | "abort" => "stop",
+        "reload" | "reboot" | "handover" => "restart",
+        "rerun" | "redo" => "retry",
+        "exec" | "execute" | "invoke" | "trigger" | "dispatch" => "run",
+        "watch" | "subscribe" | "stream" => "follow",
+        "logs" | "log" => "tail",
+        "mail" | "notify" | "publish" | "post" | "emit" => "send",
+        "recv" | "pull" | "consume" => "receive",
+        "load" | "seed" | "apply" | "ingest" => "import",
+        "dump" | "backup" | "plan" => "export",
+        "refresh" => "sync",
+        "compile" => "build",
+        "exists" | "is" | "validate" | "verify" | "test" | "ping" | "health" | "has" => "check",
+        "elapsed" | "calc" | "measure" => "compute",
+        _ => "",
+    }
+    if !same.is_empty() { return .Some(same.clone()) }
+    if is_action(word) { .Some(word) } else { .None }
+}
+
+/// `job_list` as subject and action. `crud` is the kind of a method that is made from a row, else "".
+pub fn split_name(name: str, crud: str) -> (str, str) {
+    let ends: Vec<str> = [crud.clone(), "list_full", "page_full"]
+    for k in ends { if !k.is_empty() && name.ends_with("_$k") { return (name[0..name.len() - k.len() - 1].clone(), k.clone()) } }
+    let cut: Option<u64> = try name.find("_")
+    match cut { .Some(i) => (name[0..i].clone(), name[i + 1..].clone()), .None => ("", name.clone()) }
+}
+
+/// `policies` as `policy`.
+pub fn singular(s: str) -> str {
+    let n = s.len()
+    // Words that end in s and are no plural: redis, corpus, alias.
+    if n <= 3 || !s.ends_with("s") || s.ends_with("us") || s.ends_with("is") || s.ends_with("ss") || s.ends_with("as") { return s.clone() }
+    if s.ends_with("kies") || s.ends_with("vies") { return s[0..n - 1].clone() }
+    if s.ends_with("ies") { return "${s[0..n - 3]}y" }
+    if s.ends_with("sses") || s.ends_with("shes") || s.ends_with("ches") || s.ends_with("xes") { return s[0..n - 2].clone() }
+    s[0..n - 1].clone()
+}
+
+/// The words of a text, small and in the singular, without those that say nothing.
+pub fn tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in "$text ".chars() {
+        if std.text.is_alphanumeric(c) { word.push_char(c); continue }
+        if word.is_empty() { continue }
+        let w = singular(std.text.lower(word))
+        let stop = false
+        for s in STOP { if s == w { stop = true } }
+        if !stop { out.push(w) }
+        word = ""
+    }
+    out
+}

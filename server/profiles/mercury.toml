@@ -1,0 +1,58 @@
+# hero_reflex AI profile — Xiaomi MiMo V2.6 Flash for every first step; DeepSeek
+# takes over for escalation and judging. Keeps the name `mercury` so a box that
+# has it active stays on it: Inception Mercury 3 is no longer on OpenRouter (2026-11-09).
+# Edit freely: hero_reflex reads this file on every use.
+# Models it needs in hero_router's aimodels (hero_reflex defines none): mimo-v2.6-flash, pro (DeepSeek Flash), expert (DeepSeek Pro).
+
+name = "mercury"
+description = "MiMo V2.6 Flash for every first step (fast); DeepSeek Flash / Pro escalate and verify."
+
+[defaults]
+models = ["mimo-v2.6-flash"]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 300
+
+[[steps]]
+step = "intent"
+description = "Cut the request into parts and pick service + domains, one call."
+params = { json = true }
+
+[[steps]]
+step = "draft"
+description = "Write the flow; the checker sends errors back up to three times. MiMo first; after 20 s without an answer `pro` is asked in parallel and the first reply wins."
+params = { models = ["mimo-v2.6-flash", "pro"], rounds = 3, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation."
+
+[[steps]]
+step = "links"
+description = "Map links and request splits."
+
+[[steps]]
+step = "escalate"
+description = "The first model could not write the flow: DeepSeek Flash, thinking, starts fresh."
+params = { models = ["pro"], thinking = "off", rounds = 3, max_tokens = 16384 }
+
+[[steps]]
+step = "escalate_last"
+description = "The last escalation: DeepSeek V4 Pro."
+params = { models = ["expert"], thinking = "off", rounds = 2, max_tokens = 16384 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome: DeepSeek Flash."
+params = { models = ["pro"], thinking = "off", max_tokens = 2048 }
+
+[[steps]]
+step = "visualize"
+description = "Write the page template for a run's output: DeepSeek V4.1 Flash, thinking."
+params = { models = ["pro"], thinking = "off", max_tokens = 16384, timeout_s = 180 }
+
+[[steps]]
+step = "intent_gen"
+description = "Write the intent sentences of every oschema domain (Intents tab); the last repair round goes to escalate_last."
+params = { models = ["pro"], timeout_s = 300 }

@@ -1,0 +1,76 @@
+# hero_reflex default AI profile — delegates model selection, thinking level,
+# and 3-level performance balancing to dedicated `reflex_*` aliases in hero_router.
+# Operators change models, speed thresholds, or thinking in hero_router without
+# editing hero_reflex.
+# Aliases required in hero_router: reflex_choice, reflex_choice_pro, reflex_flow,
+# reflex_flow_pro, reflex_present.
+
+name = "reflex"
+description = "Uses dedicated hero_router reflex_* aliases (reflex_choice, reflex_choice_pro, reflex_flow, reflex_flow_pro, reflex_present) with 2-per-2 performance balancing."
+
+[defaults]
+models = ["reflex_flow"]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 300
+
+[[steps]]
+step = "intent"
+description = "Phase 1: cut the request into parts and pick service + domains."
+params = { models = ["reflex_choice", "reflex_choice_pro"], json = true }
+
+[[steps]]
+step = "cache"
+description = "Ask-cache matching against known flows."
+params = { models = ["reflex_choice", "reflex_choice_pro"], json = true }
+
+[[steps]]
+step = "links"
+description = "Map cross-service links and request splits."
+params = { models = ["reflex_choice_pro", "reflex_choice"] }
+
+[[steps]]
+step = "draft"
+description = "Phase 2: write the typed hflow; the checker sends errors back up to 3 times."
+params = { models = ["reflex_flow"], rounds = 3, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation."
+params = { models = ["reflex_flow"] }
+
+[[steps]]
+step = "escalate"
+description = "Phase 2 escalation when reflex_flow cannot satisfy the checker."
+params = { models = ["reflex_flow_pro"], thinking = "off", rounds = 3, max_tokens = 8192, timeout_s = 120 }
+
+[[steps]]
+step = "escalate_last"
+description = "Final Phase 2 escalation."
+params = { models = ["reflex_flow_pro"], thinking = "off", rounds = 2, max_tokens = 16384, timeout_s = 300 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome against what was asked."
+params = { models = ["reflex_choice_pro"], thinking = "off", max_tokens = 4096 }
+
+[[steps]]
+step = "visualize"
+description = "Render human-readable summary / HTML from the run's output."
+params = { models = ["reflex_present", "reflex_flow"], thinking = "off", max_tokens = 8192 }
+
+[[steps]]
+step = "intent_gen"
+description = "Generate intent catalog examples."
+params = { models = ["reflex_present", "reflex_flow"], thinking = "off", max_tokens = 4096 }
+
+[[steps]]
+step = "coordinator"
+description = "Level 1 coordinator: high-level planning, wave gates, stitching, and routine quality checks (default: DeepSeek V4.1 Flash)."
+params = { models = ["reflex_coordinator", "reflex_coordinator_pro"], thinking = "off", json = true, max_tokens = 8192, timeout_s = 120 }
+
+[[steps]]
+step = "coordinator_pro"
+description = "Level 2 coordinator escalation: complex DAG decomposition, hard compiler repairs, and high-stakes quality verification."
+params = { models = ["reflex_coordinator_pro"], thinking = "medium", json = true, max_tokens = 16384, timeout_s = 300 }

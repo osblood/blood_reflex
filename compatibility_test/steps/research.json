@@ -1,0 +1,150 @@
+[
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": ""
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local/hero_proc"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local/hero_proc/jobs"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local/hero_router/catalog"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "/local//hero_db/"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "nope"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local/nope"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "local/hero_proc/nope"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_tree",
+  "params": {
+   "path": "a/b/c/d"
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "restart a service",
+    "service": "",
+    "domain": "",
+    "limit": 0
+   }
+  },
+  "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "list the jobs",
+    "service": "",
+    "domain": "",
+    "limit": 3
+   }
+  },
+  "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "logs",
+    "service": "hero_proc",
+    "domain": "",
+    "limit": 0
+   }
+  },
+  "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "logs",
+    "service": "hero_proc",
+    "domain": "jobs",
+    "limit": 80
+   }
+  },
+  "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "",
+    "service": "",
+    "domain": "",
+    "limit": 0
+   }
+  },
+  "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_search",
+  "params": {
+   "query": {
+    "text": "x",
+    "service": "nope",
+    "domain": "",
+    "limit": 0
+   }
+  },
+  "clock": true
+ }
+]

@@ -1,0 +1,153 @@
+/// A step of a profile with nothing left open: its own values, else those of the profile, else ours; and its models as
+/// the routes that hero_router calls now.
+namespace reflex.ai_profile
+
+/// What hero_router has, when it answers.
+priv struct Known {
+    reachable: bool = false,
+    connections: Vec<reflex.aimodels.AiConnection> = [],
+    models: Vec<reflex.aimodels.AiModel> = [],
+    aliases: Vec<reflex.aimodels.AiAlias> = [],
+    /// Each name is asked once: the steps of a profile name the same few.
+    asked: Map<str, Result<Vec<str>, str>>,
+}
+
+priv fn Known.has(k: Known, name: str) -> bool {
+    for m in k.models { if m.name == name { return true } }
+    for a in k.aliases { if a.name == name { return true } }
+    false
+}
+
+priv fn ask_router() -> Known needs { reflex.aimodels.AimodelsCalls } {
+    try {
+        Known {
+            reachable: true, connections: reflex.aimodels.AimodelsCalls.ai_connection_list_full()?, models: reflex.aimodels.AimodelsCalls.ai_model_list_full()?,
+            aliases: reflex.aimodels.AimodelsCalls.ai_alias_list_full()?, asked: Map.new(),
+        }
+    } catch { rpcbin.Fault { .. } => Known { asked: Map.new() } }
+}
+
+priv fn protocol_of(p: reflex.aimodels.AiConnectionType) -> Option<AiProfileProtocol> {
+    match p { .Openai => .Some(.Openai), .Openrouter => .Some(.Openrouter), .Anthropic => .Some(.Anthropic), .HeroVoice => .None }
+}
+
+/// The route `model` or `model@provider`, when it can chat.
+priv fn route_of(k: Known, route: str) -> Option<AiStepRoute> {
+    let cut = route.find("@") ?? route.len()
+    let provider = if cut < route.len() { route[cut + 1..].clone() } else { "" }
+    for m in k.models {
+        if m.name != route[0..cut] { continue }
+        for c in k.connections {
+            if c.name != m.connection { continue }
+            let .Some(protocol) = protocol_of(c.protocol) else { return .None }
+            return .Some(AiStepRoute {
+                route: route.clone(), model: m.name.clone(), model_id: m.model.clone(), connection: c.name.clone(), endpoint: c.endpoint.clone(), protocol, key_name: c.key_name.clone(), provider,
+            })
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn chain_of(mut k: Known, name: str) -> Result<Vec<str>, str> needs { reflex.aimodels.AimodelsCalls } {
+    if k.asked.lookup(name) is .Some(known) { return known }
+    let said: Result<Vec<str>, str> = try { .Ok(reflex.aimodels.AimodelsCalls.ai_resolve(reflex.aimodels.AiResolveArgs { name: name.clone() })?.chain) } catch { rpcbin.Fault { text, .. } => .Err(text) }
+    let _ = k.asked.insert(name.clone(), said.clone())
+    said
+}
+
+/// The routes of these names in the order of calls, each once. What cannot be called gives a warning.
+priv fn routes_for(mut k: Known, names: Vec<str>, mut warnings: Vec<str>) -> Vec<AiStepRoute> needs { reflex.aimodels.AimodelsCalls } {
+    let out: Vec<AiStepRoute> = []
+    for name in names {
+        if !k.reachable { warnings.push("`$name`: hero_router is unreachable"); continue }
+        if !k.has(name) { warnings.push("`$name` is not in hero_router's aimodels: add it in hero_router's aimodels"); continue }
+        match chain_of(mut k, name) {
+            .Ok(chain) => {
+                let some = false
+                for r in chain {
+                    let .Some(route) = route_of(k, r) else { continue }
+                    some = true
+                    let there = false
+                    for o in out { if o.route == route.route { there = true } }
+                    if !there { out.push(route) }
+                }
+                if !some { warnings.push("`$name`: hero_router has no route to call (all off or failing)") }
+            }
+            .Err(text) => {
+                warnings.push("`$name`: ai_resolve failed: $text")
+                warnings.push("`$name` is not in hero_router's aimodels: add it in hero_router's aimodels")
+            }
+        }
+    }
+    out
+}
+
+/// What a step does when neither it nor the profile says: repair rounds, JSON, and the role it asks for.
+priv fn ours(step: AiStepName) -> (u32, bool, str) {
+    match step {
+        .Intent | .Cache => (0, true, "reflex_choice"),
+        .Links | .Verify => (0, false, "reflex_choice_pro"),
+        .Draft => (3, false, "reflex_flow"),
+        .Fix => (0, false, "reflex_flow"),
+        .Escalate | .EscalateLast => (0, false, "reflex_flow_pro"),
+        .Visualize | .IntentGen => (0, false, "reflex_present"),
+        .Coordinator => (0, true, "reflex_coordinator"),
+        .CoordinatorPro => (0, true, "reflex_coordinator_pro"),
+    }
+}
+
+priv fn resolve_with(p: AiProfile, mut k: Known, step: AiStepName) -> AiStepResolved needs { reflex.aimodels.AimodelsCalls } {
+    let s = AiStepParams {}
+    let description = ""
+    for l in p.steps { if l.step == step { s = l.params.clone(); description = l.description.clone(); break } }
+    let d = p.defaults.clone()
+    let (rounds, json, role) = ours(step)
+    let warnings: Vec<str> = []
+    let models: Vec<str> = s.models ?? (d.models ?? [role])
+    let routes = routes_for(mut k, models, mut warnings)
+    let checks: Vec<AiVerifyResolved> = []
+    for v in s.verify ?? (d.verify ?? []) {
+        let judges: Vec<str> = v.models.clone() ?? models.clone()
+        checks.push(AiVerifyResolved {
+            name: v.name.clone(), kind: v.kind, routes: if v.kind == .Checker { [] } else { routes_for(mut k, judges, mut warnings) }, passes: std.num.max(v.passes ?? 1, 1),
+            accept: v.accept ?? .Majority, prompt: v.prompt.clone() ?? "", temperature: v.temperature ?? 0.0, max_tokens: v.max_tokens ?? 2048,
+            thinking: v.thinking ?? .Low, on_fail: v.on_fail ?? .Retry, escalate_to: match v.escalate_to { .Some(e) => step_word(e), .None => "" },
+        })
+    }
+    AiStepResolved {
+        profile: p.name.clone(), step, description, models, routes, passes: std.num.max(s.passes ?? (d.passes ?? 1), 1), merge: s.merge ?? (d.merge ?? .First),
+        rounds: s.rounds ?? (d.rounds ?? rounds), temperature: s.temperature ?? (d.temperature ?? 0.0), top_p: s.top_p ?? (d.top_p ?? 0.0),
+        max_tokens: s.max_tokens ?? (d.max_tokens ?? 4096), thinking: s.thinking ?? (d.thinking ?? .Off), json: s.json ?? (d.json ?? json),
+        timeout_s: s.timeout_s ?? (d.timeout_s ?? 300), verify: checks, warnings,
+    }
+}
+
+/// `escalate_last`, without its quotes.
+priv fn step_word(s: AiStepName) -> str { let w = std.json.encode(s); w[1..w.len() - 1].clone() }
+
+priv fn used_models(p: AiProfile) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<AiStepParams> = [p.defaults.clone()]
+    for s in p.steps { all.push(s.params.clone()) }
+    for a in all {
+        for m in a.models ?? [] { if !out.contains(m) { out.push(m.clone()) } }
+        for v in a.verify ?? [] { for m in v.models.clone() ?? [] { if !out.contains(m) { out.push(m.clone()) } } }
+    }
+    out.sort()
+    out
+}
+
+/// Refuses a profile that cannot run. Its models are only looked at when hero_router answers.
+priv fn validate(p: AiProfile) needs { reflex.aimodels.AimodelsCalls } fails { Trouble } {
+    check_name(p.name)?
+    let seen: Vec<str> = []
+    for s in p.steps {
+        let w = step_word(s.step)
+        if seen.contains(w) { fail Trouble { text: "step `$w` is listed twice" } }
+        seen.push(w)
+    }
+    let k = ask_router()
+    if !k.reachable { return () }
+    for m in used_models(p) { if !k.has(m) { fail Trouble { text: "model `$m` is not in hero_router's aimodels: add it in hero_router's aimodels" } } }
+}

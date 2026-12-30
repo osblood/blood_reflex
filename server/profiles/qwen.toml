@@ -1,0 +1,63 @@
+# hero_reflex AI profile — the router's roles: `fastprompt` first, thinking OFF; `pro` then `expert` when it cannot.
+# Edit freely: hero_reflex reads this file on every use.
+# Every name is a role of hero_router's `aimodels` (hero_router docs 17_ai_defaults): `fastprompt` is the prompt-shaped
+# fast path (the broker's local tier, free tokens), `pro` DeepSeek V4.1 Flash, `expert` DeepSeek V4 Pro. The router picks the
+# model, fails over, measures and keeps the prompt cache warm; change a role there, not here.
+# Measured with research/ (selection only, `make run EXP=menu` / `menu_flow`): see research/results/.
+# The ladder: fastprompt (free), or pro with thinking off when fastprompt has no model -> escalate: pro again, thinking off,
+# temperature 0.6 (a different draft, 5 fix rounds, seconds) -> escalate_last: expert, thinking low. A step goes up only when its drafts and fixes were refused: a missing fastprompt
+# falls over to pro inside the step, so a box without the broker's local tier still drafts in seconds (hero_reflex#36).
+
+name = "qwen"
+description = "The AI broker's local tier (Qwen3.8-Flash-Next, free tokens) first, thinking off; DeepSeek V4.1 Flash, then DeepSeek V4 Pro when it cannot."
+
+[defaults]
+models = ["fastprompt"]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 60
+
+[[steps]]
+step = "intent"
+description = "Cut the request into parts and pick service + domains, one call. fastprompt first; if it does not answer, pro, then expert."
+params = { json = true, models = ["fastprompt", "pro", "expert"] }
+
+[[steps]]
+step = "draft"
+description = "Write the flow; the checker sends errors back up to three times. pro, thinking off, when fastprompt does not answer."
+params = { models = ["fastprompt", "pro"], rounds = 5, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation. pro (DeepSeek Flash) when fastprompt does not answer: the broker ignores a JSON schema, which autofix asks for."
+params = { models = ["fastprompt", "pro"] }
+
+[[steps]]
+step = "links"
+description = "Map links and request splits."
+
+[[steps]]
+step = "escalate"
+description = "The draft and its fixes were refused: `pro` writes it fresh, thinking off, temperature 0.6 so the draft differs, five fix rounds at about a second each. With thinking (medium or low) it ran to max_tokens (16384) and was cut off after a minute (hero_reflex#35)."
+params = { models = ["pro"], thinking = "off", temperature = 0.6, rounds = 5, max_tokens = 8192, timeout_s = 120 }
+
+[[steps]]
+step = "escalate_last"
+description = "The expert role."
+params = { models = ["expert"], thinking = "off", rounds = 2, max_tokens = 16384, timeout_s = 300 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome, still without thinking."
+params = { models = ["fastprompt", "pro"], thinking = "off", max_tokens = 4096 }
+
+[[steps]]
+step = "visualize"
+description = "Write the page template for a run's output: fastprompt, thinking off; expert when it does not answer."
+params = { models = ["fastprompt", "expert"], passes = 2, thinking = "off", max_tokens = 16384, timeout_s = 180 }
+
+[[steps]]
+step = "intent_gen"
+description = "Write the intent sentences of every oschema domain (Intents tab); the last repair round goes to escalate_last."
+params = { models = ["pro"], timeout_s = 300 }

@@ -1,0 +1,61 @@
+# hero_reflex AI profile — Claude Haiku 5.5 first in every step, thinking off; Claude Sonnet 5.5 when Haiku cannot.
+# Edit freely: hero_reflex reads this file on every use.
+# Models it needs in hero_router's aimodels (hero_reflex defines none): the roles `haiku` (Claude Haiku 5.5) and
+# `sonnet` (Claude Sonnet 5.5), both on Anthropic's API directly with the key in ANTHROPIC_API_KEY (a comma list is a
+# key pool: a key out of credit is skipped), each falling back to the same model through the AI broker.
+# The ladder: Haiku writes and fixes; a Haiku call unanswered after 20 s asks Sonnet in parallel and the first reply wins;
+# drafts the checker keeps refusing go to `escalate` (Sonnet, thinking off, fresh), then `escalate_last` (Sonnet thinking).
+# Thinking stays off wherever a person waits: Haiku 5.5 thinks by default, which only adds seconds to these short calls.
+
+name = "haiku"
+description = "Claude Haiku 5.5 (Anthropic, direct) first in every step, thinking off; Claude Sonnet 5.5 when Haiku fails or its drafts keep being refused."
+
+[defaults]
+models = ["haiku", "sonnet"]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 60
+
+[[steps]]
+step = "intent"
+description = "Cut the request into parts and pick service + domains, one call."
+params = { json = true }
+
+[[steps]]
+step = "draft"
+description = "Write the flow; the checker sends errors back up to three times."
+params = { rounds = 3, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation."
+
+[[steps]]
+step = "links"
+description = "Map links and request splits."
+
+[[steps]]
+step = "escalate"
+description = "Haiku's draft and fixes were refused: Sonnet writes it fresh, thinking off, three fix rounds."
+params = { models = ["sonnet"], thinking = "off", rounds = 3, max_tokens = 8192, timeout_s = 120 }
+
+[[steps]]
+step = "escalate_last"
+description = "The last escalation: Sonnet, thinking."
+params = { models = ["sonnet"], thinking = "off", rounds = 2, max_tokens = 16384, timeout_s = 300 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome, without thinking."
+params = { thinking = "off", max_tokens = 4096 }
+
+[[steps]]
+step = "visualize"
+description = "Write the page template for a run's output: Haiku, thinking off; Sonnet when it does not answer."
+params = { passes = 2, thinking = "off", max_tokens = 16384, timeout_s = 180 }
+
+[[steps]]
+step = "intent_gen"
+description = "Write the intent sentences of every oschema domain (Intents tab); the last repair round goes to escalate_last."
+params = { timeout_s = 300 }

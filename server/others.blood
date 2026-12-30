@@ -1,0 +1,44 @@
+/// The other services of this Hero, and the folders of this one. A worker may not ask the environment itself where they are.
+namespace reflex
+
+pub shareable service Router { fn peer() -> rpcbin.Peer }
+pub layer Router.At(router: rpcbin.Peer): Router { fn peer() -> rpcbin.Peer { router.clone() } }
+
+/// `profiles` holds the AI profiles, `data` the rest that this service keeps as files.
+pub shareable service Folders {
+    fn profiles() -> str
+    fn data() -> str
+}
+pub layer Folders.At(profiles: str, data: str): Folders {
+    fn profiles() -> str { profiles.clone() }
+    fn data() -> str { data.clone() }
+}
+
+/// A session at service `name`, as this Hero itself. [[close_at]] ends it.
+pub fn open_at(name: str) -> rpcbin.Peer needs { Router, std.sys.Net } fails { rpcbin.Fault } {
+    let router = Router.peer()
+    let ask = rpcbin.LocalSession { r#service: NAME, clients: [rpcbin.ClientVersion { r#service: name.clone(), commit: rpcbin.Bin { bytes: [] } }] }
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    rpcbin.Peer { r#service: name.clone(), path: router.path.replace("/hero_router/", "/$name/"), session: opened.rpc_session.bytes }
+}
+
+pub fn close_at(peer: rpcbin.Peer) needs { Router, std.sys.Net } {
+    let router = Router.peer()
+    let _ = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false }
+}
+
+/// What went wrong with a file, in the words of Rust.
+pub struct FileTrouble { pub text: str }
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { FileTrouble } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail FileTrouble { text: if kind is .NotFound { "No such file or directory (os error 2)" } else { "$kind" } },
+        std.Malformed { .. } => fail FileTrouble { text: "stream did not contain valid UTF-8" },
+    }
+}
+
+pub fn write_file(path: str, text: str) needs { std.sys.Fs } fails { FileTrouble } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail FileTrouble { text: "$kind" } }
+}
+
+pub fn has_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }

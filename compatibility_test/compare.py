@@ -6,9 +6,9 @@
 It starts target/hreflex under the name test_blood_reflex, with a new database, and stops it. The Rust service that
 runs here is only read: a step that writes says so with `"writes": true`, and is asked of the Blood service alone.
 A step is {"domain", "method", "params"}; "skip" names keys of the answer that may differ, such as times, and
-"clock" says that the answer depends on the second at which it is asked.
+"clock" says that the answer depends on the moment at which it is asked: the second, or what hero_router has just read again.
 """
-import concurrent.futures, json, os, pathlib, subprocess, sys, time
+import concurrent.futures, json, os, pathlib, shutil, subprocess, sys, time
 
 here = pathlib.Path(__file__).resolve().parent
 repo = here.parent
@@ -22,8 +22,9 @@ caller = repo.parent / "blood_router/target/hrouter"
 def ask(service, step):
     r = subprocess.run([caller, "call", service, step["domain"], step["method"], json.dumps(step.get("params", {}))], capture_output=True, text=True, timeout=60)
     if r.returncode:
-        return {"error": r.stderr.strip()}
-    return json.loads(r.stdout)
+        return {"error": r.stderr.strip().replace(name, "hero_reflex")}
+    # The folders have the name of the service in them.
+    return json.loads(r.stdout.replace(name, "hero_reflex"))
 
 
 def without(x, skip):
@@ -59,9 +60,10 @@ def first_difference(a, b, at=""):
 def check(step):
     mine = ask(name, step)
     if step.get("writes"):
-        return None if ("error" in mine) == bool(step.get("refused")) else f"answer: {json.dumps(mine)[:300]}"
+        failed = isinstance(mine, dict) and set(mine) == {"error"}
+        return None if failed == bool(step.get("refused")) else f"answer: {json.dumps(mine)[:300]}"
     skip = set(step.get("skip", []))
-    # An answer that depends on the second: both are asked again when a second went by between them.
+    # An answer that depends on the second: both are asked again when it changed between them.
     for _ in range(4 if step.get("clock") else 1):
         said = first_difference(without(ask("hero_reflex", step), skip), without(mine, skip))
         if not said:
@@ -104,6 +106,7 @@ def main():
     finally:
         server.terminate()
         server.wait(20)
+        shutil.rmtree(home / f"hero/cfg/{name}_ai_profiles", ignore_errors=True)
         for f in data.glob(base.name + "*"):
             f.unlink()
     print(f"{total - bad} of {total} steps the same")

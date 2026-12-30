@@ -1,0 +1,522 @@
+[
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_set",
+  "params": {
+   "req": {
+    "name": "test_a",
+    "toml": "# kept\nname = \"test_a\"\n[defaults]\nmodels = [\"reflex_flow\"]\n"
+   }
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_set",
+  "params": {
+   "req": {
+    "name": "test_b",
+    "toml": "# kept\nname = \"test_a\"\n[defaults]\nmodels = [\"reflex_flow\"]\n"
+   }
+  },
+  "writes": true,
+  "refused": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_set",
+  "params": {
+   "req": {
+    "name": "test_a",
+    "toml": "name = "
+   }
+  },
+  "writes": true,
+  "refused": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_set",
+  "params": {
+   "req": {
+    "name": "test_a",
+    "toml": "[defaults]\nmodels = [\"test_no_such_model\"]\n"
+   }
+  },
+  "writes": true,
+  "refused": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_rename",
+  "params": {
+   "req": {
+    "from": "test_a",
+    "to": "test_b"
+   }
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_active_set",
+  "params": {
+   "name": "test_b"
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_delete",
+  "params": {
+   "name": "test_b"
+  },
+  "writes": true,
+  "refused": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_active_set",
+  "params": {
+   "name": "reflex"
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_set",
+  "params": {
+   "profile": {
+    "name": "test_c",
+    "description": "",
+    "defaults": {},
+    "steps": [
+     {
+      "step": "draft",
+      "description": "",
+      "params": {
+       "rounds": 2
+      }
+     }
+    ]
+   }
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_delete",
+  "params": {
+   "name": "test_b"
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_delete",
+  "params": {
+   "name": "test_c"
+  },
+  "writes": true
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_list",
+  "params": {}
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_active_get",
+  "params": {}
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "x"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": ""
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "nope"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "Bad"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": ""
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "nope"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "Bad"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "a..b"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_delete",
+  "params": {
+   "name": "test_none"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_delete",
+  "params": {
+   "name": "reflex"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_active_set",
+  "params": {
+   "name": "test_none"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_seed",
+  "params": {
+   "replace": false
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_rename",
+  "params": {
+   "req": {
+    "from": "test_none",
+    "to": "reflex"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_rename",
+  "params": {
+   "req": {
+    "from": "test_none",
+    "to": "test_other"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "deepseek"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "deepseek"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "deepseek"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "deepseek"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "haiku"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "haiku"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "haiku"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "haiku"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "local"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "local"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "local"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "local"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "mercury"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "mercury"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "mercury"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "mercury"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "qwen"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "qwen"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "qwen"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "qwen"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "reflex"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "reflex"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "reflex"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "reflex"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_get",
+  "params": {
+   "name": "sovereign"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_toml_get",
+  "params": {
+   "name": "sovereign"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_default_toml",
+  "params": {
+   "name": "sovereign"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_steps",
+  "params": {
+   "name": "sovereign"
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "",
+    "step": "intent"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "",
+    "step": "draft"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "",
+    "step": "escalate_last"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "",
+    "step": "coordinator_pro"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "local",
+    "step": "intent"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "local",
+    "step": "draft"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "local",
+    "step": "escalate_last"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "local",
+    "step": "coordinator_pro"
+   }
+  }
+ },
+ {
+  "domain": "ai_profile",
+  "method": "ai_profile_step",
+  "params": {
+   "req": {
+    "profile": "test_none",
+    "step": "fix"
+   }
+  }
+ }
+]

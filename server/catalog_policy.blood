@@ -1,0 +1,173 @@
+/// What a caller may reach, and what a call may do: from the contract of the method, else from its name, and changed by the
+/// overlays that the owner of this Hero keeps.
+namespace reflex.catalog
+
+/// Who asks. This Hero and its administrators are `trusted`; somebody else has no claims.
+pub struct Caller {
+    pub trusted: bool = false,
+    pub claims: Vec<str> = [],
+    pub subject: str = "",
+    /// May call nothing that changes something, or may do so.
+    pub read_only: bool = false,
+    /// The services it may reach. None named: all.
+    pub services: Vec<str> = [],
+    /// Lists of globs, and each list must let a call through. A list says nothing about a service it does not name.
+    pub methods: Vec<Vec<str>> = [],
+    /// When this is there, these AI services may not be called at all.
+    pub sealed: Option<AiServices> = .None,
+}
+
+/// The caller of the call that is answered now.
+pub fn caller() -> Caller needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    let subject: str = if who.user_key is .Some(k) { k.clone() } else if who.router_key is .Some(k) { k.clone() } else { "" }
+    Caller { trusted: who.box || who.admin, subject }
+}
+
+pub fn Caller.limited(c: Caller) -> bool { c.read_only || !c.services.is_empty() || !c.methods.is_empty() }
+
+/// The entry of the AI services that refuses this method, for a sealed caller.
+pub fn Caller.sealed_from(c: Caller, method_id: str) -> Option<str> { match c.sealed { .Some(s) => s.matches(method_id), .None => .None } }
+
+pub fn Caller.reaches(c: Caller, method_id: str) -> bool {
+    if c.limited() && escapes_fence(method_id) { return false }
+    let r#service = segment(method_id, 0)
+    if !c.services.is_empty() && !c.services.contains(r#service) { return false }
+    for fence in c.methods {
+        let named = false
+        let through = false
+        for p in fence {
+            if segment(p, 0) != r#service { continue }
+            named = true
+            if glob(p, method_id) { through = true }
+        }
+        if named && !through { return false }
+    }
+    true
+}
+
+pub fn Caller.covers(c: Caller, needed: Vec<str>) -> bool {
+    if c.trusted { return true }
+    for n in needed {
+        let has = false
+        for k in c.claims { if claim_covers(k, n) { has = true } }
+        if !has { return false }
+    }
+    true
+}
+
+/// Part `n` of `service/domain/method`, or "".
+pub fn segment(id: str, n: u64) -> str { let parts = id.split("/"); if n < parts.len() { parts[n].clone() } else { "" } }
+
+/// Our own methods, except for the catalog: such a call would come back to us as a new one, without its limits.
+pub fn escapes_fence(method_id: str) -> bool { segment(method_id, 0) == "hero_reflex" && segment(method_id, 1) != "research" }
+
+/// `admin` and `*` cover all; `proc.*` covers `proc.write`.
+pub fn claim_covers(claim: str, needed: str) -> bool {
+    if claim == needed || claim == "admin" || claim == "*" { return true }
+    claim.ends_with(".*") && needed.starts_with(claim[0..claim.len() - 1])
+}
+
+/// `*` stays within one part of an id, `**` goes over parts.
+pub fn glob(pattern: str, text: str) -> bool { glob_from(pattern, 0, text, 0) }
+
+priv fn glob_from(p: str, at: u64, t: str, from: u64) -> bool {
+    if at >= p.len() { return from >= t.len() }
+    if p.byte(at) != '*' { return from < t.len() && t.byte(from) == p.byte(at) && glob_from(p, at + 1, t, from + 1) }
+    let wide = at + 1 < p.len() && p.byte(at + 1) == '*'
+    let next = if wide { at + 2 } else { at + 1 }
+    let i = from
+    while true {
+        if glob_from(p, next, t, i) { return true }
+        if i >= t.len() || (!wide && t.byte(i) == '/') { return false }
+        i += 1
+    }
+    false
+}
+
+// What a call may do.
+
+/// Words in a name that change something. One is enough, whatever else the name says.
+priv const WRITE_WORDS: [str; 136] = [
+    "set", "create", "delete", "del", "remove", "rm", "update", "add", "new", "put", "save", "write", "store", "insert", "upsert", "edit", "patch",
+    "modify", "rename", "move", "copy", "duplicate", "upload", "import", "export", "seed", "apply", "start", "stop", "restart", "kill", "signal",
+    "run", "exec", "execute", "submit", "trigger", "dispatch", "spawn", "launch", "enable", "disable", "reboot", "shutdown", "wipe", "clear", "purge",
+    "clean", "reset", "flush", "push", "pull", "clone", "commit", "merge", "build", "install", "deploy", "generate", "regen", "refine", "fix",
+    "repair", "send", "publish", "notify", "invite", "approve", "deny", "revoke", "release", "accept", "reject", "decline", "forget", "withdraw",
+    "close", "open", "click", "type", "press", "hover", "navigate", "resize", "attach", "detach", "takeover", "ack", "incr", "incrby", "decr",
+    "decrby", "lpush", "rpush", "lpop", "rpop", "spop", "sadd", "srem", "hset", "hmset", "hdel", "hincrby", "mset", "setnx", "expire", "lset", "lrem",
+    "append", "sync", "rotate", "cancel", "lock", "unlock", "assign", "register", "announce", "join", "leave", "subscribe", "unsubscribe", "drop",
+    "prune", "archive", "restore", "mkdir", "handover", "quick", "load", "enqueue", "retry", "rerun", "abort", "pause", "resume", "reindex",
+]
+
+/// Words that only read. Those that compute (translate, summarize) are in neither list: some services keep what comes out.
+priv const READ_WORDS: [str; 111] = [
+    "list", "get", "find", "search", "query", "logs", "log", "tail", "status", "stats", "info", "show", "count", "exists", "is", "has", "ping",
+    "health", "tree", "graph", "why", "elapsed", "read", "fetch", "lookup", "children", "url", "capabilities", "screen", "scrollback", "title",
+    "content", "snapshot", "preview", "check", "validate", "verify", "diff", "blame", "overview", "sources", "coverage", "match", "keys", "len",
+    "size", "peers", "echo", "whoami", "current", "dbsize", "smembers", "scard", "sismember", "hget", "hgetall", "hkeys", "hvals", "hlen", "hexists",
+    "mget", "lrange", "lindex", "llen", "strlen", "getrange", "ttl", "scan", "neighbors", "path", "traverse", "inspect", "mine", "all", "page",
+    "catalog", "offers", "available", "resolved", "result", "events", "report", "stream", "follow", "watch", "attempts", "outgoing", "incoming",
+    "remotes", "grants", "state", "performance", "stale", "waiting", "wait", "blocked", "running", "audit", "references", "bytes", "tab", "tabs",
+    "accessibility", "console", "network", "requests", "cookies", "activity", "sessions", "history", "value",
+]
+
+/// What the name says, when the contract says nothing. A guess to the safe side.
+pub fn infer_effect(name: str) -> reflex.research.Effect {
+    let words: Vec<str> = [w.clone() for w in name.replace(".", "_").split("_") if !w.is_empty()]
+    // `<work>_result` reads how work ended that was started before.
+    if words.len() > 1 && words[words.len() - 1] == "result" { return .ReadOnly }
+    for w in words { for x in WRITE_WORDS { if w == x { return .Mutating } } }
+    for w in words { for x in READ_WORDS { if w == x { return .ReadOnly } } }
+    .Unknown
+}
+
+/// The policy of a method without overlays. `crud` is "" for a method that is not made from a row.
+pub fn default_policy(crud: str) -> reflex.research.MethodPolicy {
+    match crud {
+        "" => reflex.research.MethodPolicy { effect: .Unknown, idempotency: .Unknown },
+        "get" | "list" | "list_full" | "exists" | "find" | "page" | "page_full" | "plan" => reflex.research.MethodPolicy { effect: .ReadOnly, idempotency: .Idempotent },
+        "set" => reflex.research.MethodPolicy { effect: .Mutating, idempotency: .Keyed, idempotency_param: "data" },
+        "delete" => reflex.research.MethodPolicy { effect: .Mutating, idempotency: .Idempotent },
+        _ => reflex.research.MethodPolicy { effect: .Mutating, idempotency: .Unknown },
+    }
+}
+
+pub fn base_policy(crud: str, name: str, declared: Option<reflex.research.Effect>) -> reflex.research.MethodPolicy {
+    let p = default_policy(crud)
+    if declared is .Some(e) { p.effect = e } else if crud.is_empty() { p.effect = infer_effect(name) }
+    p
+}
+
+/// Every overlay that fits, the lowest priority first, field by field.
+pub fn apply_overlays(base: reflex.research.MethodPolicy, method_id: str, overlays: Vec<reflex.research.PolicyOverlay>) -> reflex.research.MethodPolicy {
+    let p = base.clone()
+    let order: Vec<(u32, u64)> = []
+    for i in 0..overlays.len() { if glob(overlays[i].pattern, method_id) { order.push((overlays[i].priority, i)) } }
+    order.sort()
+    for (_, i) in order {
+        let o = overlays[i].clone()
+        if !o.capabilities.is_empty() { p.capabilities = o.capabilities.clone() }
+        if o.effect is .Some(e) { p.effect = e }
+        if o.idempotency is .Some(x) { p.idempotency = x }
+        if !o.idempotency_param.is_empty() { p.idempotency_param = o.idempotency_param.clone() }
+        if o.timeout_ms > 0 { p.timeout_ms = o.timeout_ms }
+        if o.retry_attempts > 0 { p.retry_attempts = o.retry_attempts }
+        if o.max_concurrency > 0 { p.max_concurrency = o.max_concurrency }
+        if o.restore.is_some() { p.restore = o.restore.clone() }
+        for x in o.redact { if !p.redact.contains(x) { p.redact.push(x.clone()) } }
+    }
+    p
+}
+
+/// Whether the caller may know of the method at all.
+pub fn visible(who: Caller, overlays: Vec<reflex.research.PolicyOverlay>, method_id: str) -> bool {
+    who.trusted || who.covers(apply_overlays(default_policy(""), method_id, overlays).capabilities)
+}
+
+/// An effect that is not known counts as a change.
+pub fn is_mutating(p: reflex.research.MethodPolicy) -> bool { p.effect != .ReadOnly }
+
+pub fn retry_safe(p: reflex.research.MethodPolicy, key_bound: bool) -> bool {
+    p.effect == .ReadOnly || p.idempotency == .Idempotent || (p.idempotency == .Keyed && key_bound)
+}

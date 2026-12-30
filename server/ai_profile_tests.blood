@@ -1,0 +1,43 @@
+/// Profiles as text: what may be left out, and what is kept.
+namespace reflex.ai_profile
+
+test "an old key is ignored, and what is not said is empty" {
+    let p: AiStepParams = std.json.decode<AiStepParams>("{\"gone\":3,\"models\":[\"a\"],\"temperature\":0}")?
+    assert p.models == .Some(["a"]) && p.temperature == .Some(0.0) && p.passes == .None
+    assert std.json.decode<AiStepName>("\"escalate_last\"")? == .EscalateLast
+}
+
+test "every premade profile is read, and reads the same after it is written" {
+    let all = premade()
+    assert all.len() == 7
+    for (name, text) in all {
+        let p = parse(text)?
+        assert p.name == name && !p.steps.is_empty()
+        assert std.json.encode(parse(render(p))?) == std.json.encode(p)
+    }
+}
+
+test "a small file takes the rest from the profile and from us" {
+    let p = parse("name = \"x\"\n[defaults]\nmax_tokens = 9\n[[steps]]\nstep = \"draft\"\nparams = { temperature = 0.5 }\n")?
+    provide { NoModels } {
+        let k = ask_router()
+        let r = resolve_with(p, mut k, .Draft)
+        assert r.temperature == 0.5 && r.max_tokens == 9 && r.rounds == 3 && r.models == ["reflex_flow"] && r.timeout_s == 300
+        assert r.warnings == ["`reflex_flow`: hero_router is unreachable"]
+        assert resolve_with(p, mut k, .Intent).json
+    }
+}
+
+test "a step that is listed twice is refused" {
+    let p = parse("name = \"x\"\n[[steps]]\nstep = \"draft\"\n[[steps]]\nstep = \"draft\"\n")?
+    let said = provide { NoModels } { try { validate(p)?; "" } catch { Trouble { text } => text } }
+    assert said == "step `draft` is listed twice"
+}
+
+/// A hero_router that does not answer.
+priv layer NoModels: reflex.aimodels.AimodelsCalls {
+    fn ai_connection_list_full() -> std.Vec<reflex.aimodels.AiConnection> fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_model_list_full() -> std.Vec<reflex.aimodels.AiModel> fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_alias_list_full() -> std.Vec<reflex.aimodels.AiAlias> fails { rpcbin.Fault } { fail store.refused("down") }
+    fn ai_resolve(req: reflex.aimodels.AiResolveArgs) -> reflex.aimodels.AiResolution fails { rpcbin.Fault } { fail store.refused("down") }
+}

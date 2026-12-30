@@ -1,0 +1,144 @@
+/// AI profiles as TOML files, one for each name. People edit them, so each use reads them again.
+namespace reflex.ai_profile
+
+pub struct Trouble { pub text: str }
+
+/// The profile that is used when nothing says otherwise.
+priv const USUAL: str = "reflex"
+
+priv const HEAD: str = "# hero_reflex AI profile. Edit freely: hero_reflex reads this file on every use.\n# Format: hero_reflex oschema `ai_profile` (crates/hero_reflex_server/oschema/ai_profile).\n\n"
+
+priv fn path_of(name: str) -> str needs { reflex.Folders } { "${reflex.Folders.profiles()}/$name.toml" }
+
+priv fn check_name(name: str) fails { Trouble } {
+    if !reflex.plain_name(name) || name.contains("..") { fail Trouble { text: "profile name `$name` must match [a-z0-9][a-z0-9_.-]*" } }
+}
+
+priv fn premade_text(name: str) -> Option<str> {
+    for (n, text) in premade() { if n == name { return .Some(text.clone()) } }
+    .None
+}
+
+// Reading.
+
+/// A part of a file as one of our types. What it leaves out is empty.
+priv fn piece<T: std.Json>(v: toml.Value) -> T fails { Trouble } {
+    std.json.decode<T>(toml.encode_json(v, false)) catch { std.json.Bad { .. } => fail Trouble { text: "a field has a wrong type or value" } }
+}
+
+pub fn parse(text: str) -> AiProfile fails { Trouble } {
+    let v = toml.parse(text) catch { e => fail Trouble { text: "it is not valid TOML" } }
+    let out = AiProfile { name: v.get_str("name") ?? "", description: v.get_str("description") ?? "", defaults: AiStepParams {} }
+    if v.get_table("defaults") is .Some(d) { out.defaults = piece<AiStepParams>(d)? }
+    for s in v.get_array("steps") ?? [] {
+        let step = AiStep { step: .Intent, description: s.get_str("description") ?? "", params: AiStepParams {} }
+        if s.get("step") is .Some(name) { step.step = piece<AiStepName>(name)? }
+        if s.get_table("params") is .Some(p) { step.params = piece<AiStepParams>(p)? }
+        out.steps.push(step)
+    }
+    out
+}
+
+pub fn read(name: str) -> AiProfile needs { std.sys.Fs, reflex.Folders } fails { Trouble } {
+    check_name(name)?
+    let path = path_of(name)
+    let text = reflex.read_file(path) catch { reflex.FileTrouble { text } => fail Trouble { text: "profile `$name` ($path): $text" } }
+    let p = parse(text) catch { Trouble { text } => fail Trouble { text: "$path: $text" } }
+    p.name = name.clone()
+    p
+}
+
+priv fn names() -> Vec<str> needs { std.sys.Fs, reflex.Folders } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(reflex.Folders.profiles()) ?? [] { if e.name.ends_with(".toml") { out.push(e.name[0..e.name.len() - 5].clone()) } }
+    out.sort()
+    out
+}
+
+/// The one in `.active`, else the usual one, else the first.
+pub fn active() -> str needs { std.sys.Fs, reflex.Folders } {
+    let set = std.text.trim(reflex.read_file("${reflex.Folders.profiles()}/.active") ?? "")
+    let all = names()
+    if !set.is_empty() && all.contains(set) { return set }
+    if all.contains(USUAL) { return USUAL.clone() }
+    if all.is_empty() { "" } else { all[0].clone() }
+}
+
+/// The profile of that name, or the active one for "".
+pub fn load(name: str) -> AiProfile needs { std.sys.Fs, reflex.Folders } fails { Trouble } {
+    if !name.is_empty() { return read(name)? }
+    let a = active()
+    if a.is_empty() { fail Trouble { text: "no AI profile in ${reflex.Folders.profiles()}" } }
+    read(a)?
+}
+
+// Writing.
+
+priv fn quoted(xs: Vec<str>) -> str { "[${std.text.join([toml.format_toml_string(x) for x in xs], ", ")}]" }
+
+/// An enum as its word in the file.
+priv fn word<T: std.Json>(x: T) -> str { std.json.encode(x) }
+
+/// A number that TOML reads as one with a fraction.
+priv fn real(x: f64) -> str { let s = "$x"; if s.contains(".") || s.contains("e") { s } else { "$s.0" } }
+
+priv fn put_params(p: AiStepParams, at: str, mut out: str) {
+    if p.models is .Some(x) { out.push("models = ${quoted(x)}\n") }
+    if p.passes is .Some(x) { out.push("passes = $x\n") }
+    if p.merge is .Some(x) { out.push("merge = ${word(x)}\n") }
+    if p.rounds is .Some(x) { out.push("rounds = $x\n") }
+    if p.temperature is .Some(x) { out.push("temperature = ${real(x)}\n") }
+    if p.top_p is .Some(x) { out.push("top_p = ${real(x)}\n") }
+    if p.max_tokens is .Some(x) { out.push("max_tokens = $x\n") }
+    if p.thinking is .Some(x) { out.push("thinking = ${word(x)}\n") }
+    if p.json is .Some(x) { out.push("json = $x\n") }
+    if p.timeout_s is .Some(x) { out.push("timeout_s = $x\n") }
+    let .Some(checks) = p.verify else { return }
+    if checks.is_empty() { out.push("verify = []\n") }
+    for v in checks {
+        out.push("\n[[$at.verify]]\nname = ${toml.format_toml_string(v.name)}\nkind = ${word(v.kind)}\n")
+        if v.models is .Some(x) { out.push("models = ${quoted(x)}\n") }
+        if v.passes is .Some(x) { out.push("passes = $x\n") }
+        if v.accept is .Some(x) { out.push("accept = ${word(x)}\n") }
+        if v.prompt is .Some(x) { out.push("prompt = ${toml.format_toml_string(x)}\n") }
+        if v.temperature is .Some(x) { out.push("temperature = ${real(x)}\n") }
+        if v.max_tokens is .Some(x) { out.push("max_tokens = $x\n") }
+        if v.thinking is .Some(x) { out.push("thinking = ${word(x)}\n") }
+        if v.on_fail is .Some(x) { out.push("on_fail = ${word(x)}\n") }
+        if v.escalate_to is .Some(x) { out.push("escalate_to = ${word(x)}\n") }
+    }
+}
+
+/// A profile as the text of its file.
+pub fn render(p: AiProfile) -> str {
+    let out = "${HEAD}name = ${toml.format_toml_string(p.name)}\ndescription = ${toml.format_toml_string(p.description)}\n\n[defaults]\n"
+    put_params(p.defaults, "defaults", mut out)
+    for s in p.steps {
+        out.push("\n[[steps]]\nstep = ${word(s.step)}\ndescription = ${toml.format_toml_string(s.description)}\n\n[steps.params]\n")
+        put_params(s.params, "steps.params", mut out)
+    }
+    out
+}
+
+priv fn write(name: str, text: str) needs { std.sys.Fs, reflex.Folders } fails { Trouble } {
+    std.sys.Fs.make_dir_all(reflex.Folders.profiles()) ?? ()
+    reflex.write_file(path_of(name), text) catch { reflex.FileTrouble { text } => fail Trouble { text: "write profile `$name`: $text" } }
+}
+
+priv fn set_active(name: str) needs { std.sys.Fs, reflex.Folders } fails { Trouble } {
+    reflex.write_file("${reflex.Folders.profiles()}/.active", "$name\n") catch { reflex.FileTrouble { text } => fail Trouble { text } }
+}
+
+/// Puts the premade profiles there that never were. One that was changed or taken away stays so.
+pub fn unpack() needs { std.sys.Fs, reflex.Folders, std.sys.Stdio } {
+    let list = "${reflex.Folders.profiles()}/.unpacked"
+    let done = (reflex.read_file(list) ?? "").lines()
+    for (name, text) in premade() {
+        if done.contains(name) { continue }
+        if !reflex.has_file(path_of(name)) {
+            write(name, text) catch { Trouble { text } => { std.sys.Stdio.eprintln("ai profiles: $text"); continue } }
+        }
+        done.push(name.clone())
+    }
+    reflex.write_file(list, "${std.text.join(done, "\n")}\n") ?? ()
+}

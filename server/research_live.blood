@@ -1,9 +1,83 @@
-/// What the domain `research` does. This file is yours: `oschema` made it once, and never writes it again.
+/// What this Hero and the others can do. hero_router keeps the catalog; here is only who may see what of it.
 namespace reflex.research
 
-pub layer ResearchApi.Live: ResearchApi {
-    fn catalog_tree(path: str) -> std.Vec<TreeEntry> fails { rpcbin.Fault } { rpcbin.not_made("catalog_tree")? }
-    fn catalog_search(query: CatalogQuery) -> CatalogSearchResult fails { rpcbin.Fault } { rpcbin.not_made("catalog_search")? }
+priv fn away(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: "hero_router: $text" } }
+
+priv fn tree_of(path: str) -> std.Vec<TreeEntry> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let parts: Vec<str> = [p.clone() for p in path.split("/") if !p.is_empty()]
+    let at = std.text.join(parts, "/")
+    let node: str = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let r#service: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let domain: str = if parts.len() > 2 { parts[2].clone() } else { "" }
+    let out: Vec<TreeEntry> = []
+    match parts.len() {
+        0 => {
+            let all = reflex.router_catalog.CatalogCalls.location_list() catch { rpcbin.Fault { code, text, .. } => fail away("RPC error $code: $text") }
+            for l in all {
+                let summary = if l.error.is_empty() { "${l.services} services, ${l.methods} methods" } else { l.error.clone() }
+                out.push(TreeEntry { path: l.location.clone(), name: l.location.clone(), level: .Node, summary, children: l.services })
+            }
+        }
+        1 => {
+            let all = reflex.router_catalog.CatalogCalls.catalog_service_list(reflex.router_catalog.LocationRef { location: node }) catch { rpcbin.Fault { code, text, .. } => fail reflex.missing("RPC error $code: $text") }
+            for s in all {
+                out.push(TreeEntry { path: "$at/${s.r#service}", name: s.r#service.clone(), level: .Service, summary: s.description.clone(), children: s.domains.len().to_u32() })
+            }
+        }
+        2 => {
+            let all = reflex.router_catalog.CatalogCalls.catalog_domain_list(reflex.router_catalog.ServiceRef { location: node, r#service }) catch { rpcbin.Fault { code, text, .. } => fail reflex.missing("RPC error $code: $text") }
+            for d in all {
+                out.push(TreeEntry { path: "$at/${d.domain}", name: d.domain.clone(), level: .Domain, summary: d.summary.clone(), children: d.methods.len().to_u32() })
+            }
+        }
+        3 => {
+            let who = reflex.catalog.caller()
+            let overlays = store.all<PolicyOverlay>()?
+            let all = reflex.router_catalog.CatalogCalls.catalog_method_list(reflex.router_catalog.DomainRef { location: node, r#service: r#service.clone(), domain: domain.clone() }) catch { rpcbin.Fault { code, text, .. } => fail reflex.missing("RPC error $code: $text") }
+            for m in all {
+                let id = "${r#service}/$domain/${m.method}"
+                if !reflex.catalog.visible(who, overlays, id) { continue }
+                out.push(TreeEntry { path: "$at/${m.method}", name: m.method.clone(), level: .Method, summary: m.summary.clone(), method_id: id, deprecated: m.deprecated })
+            }
+        }
+        _ => fail reflex.missing("'$path' is not a tree path: <node>[/<service>[/<domain>]]"),
+    }
+    out
+}
+
+priv fn search(q: CatalogQuery) -> CatalogSearchResult needs { reflex.router_catalog.IntentCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let limit: u32 = if q.limit == 0 { 10 } else { std.num.min(q.limit, 50) }
+    let ask = reflex.router_catalog.IntentMatchArgs { query: q.text.clone(), r#scope: "method", module: q.r#service.clone(), domain: q.domain.clone(), limit }
+    let hits = reflex.router_catalog.IntentCalls.intent_match(ask) catch { rpcbin.Fault { code, text, .. } => fail away("RPC error $code: $text") }
+    let who = reflex.catalog.caller()
+    let overlays = store.all<PolicyOverlay>()?
+    let out = CatalogSearchResult {}
+    for h in hits {
+        let method: str = h.method.clone() ?? ""
+        let method_id = "${h.module}/${h.domain.clone() ?? ""}/$method"
+        if method.is_empty() || !reflex.catalog.visible(who, overlays, method_id) { continue }
+        out.results.push(MethodSummary { method_id, summary: h.summary.clone(), matched: h.matched.clone(), score: h.score.to_f32(), redirect: h.redirect.clone() ?? "" })
+    }
+    out.total = out.results.len().to_u32()
+    out
+}
+
+/// A session at hero_router.
+priv fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } { reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail away(text) } }
+
+pub layer ResearchApi.Live: ResearchApi needs { sql.Db, store.Place, std.sys.Net, reflex.Router, rpcbin.Caller } {
+    fn catalog_tree(path: str) -> std.Vec<TreeEntry> fails { rpcbin.Fault } {
+        let peer = router_at()?
+        let out: Result<Vec<TreeEntry>, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { tree_of(path)? } }
+        reflex.close_at(peer)
+        out?
+    }
+    fn catalog_search(query: CatalogQuery) -> CatalogSearchResult fails { rpcbin.Fault } {
+        let peer = router_at()?
+        let out: Result<CatalogSearchResult, rpcbin.Fault> = try { provide { reflex.router_catalog.IntentCalls.Remote(peer) } { search(query)? } }
+        reflex.close_at(peer)
+        out?
+    }
     fn catalog_describe(req: DescribeArgs) -> MethodContracts fails { rpcbin.Fault } { rpcbin.not_made("catalog_describe")? }
     fn domain_candidates(query: DomainQuery) -> DomainCandidates fails { rpcbin.Fault } { rpcbin.not_made("domain_candidates")? }
     fn domain_index_status() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_status")? }

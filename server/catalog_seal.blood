@@ -1,0 +1,64 @@
+/// The services that send what they are given to a model, and how the data of a sealed run stays away from them.
+namespace reflex.catalog
+
+priv const USUAL_AI: str = "hero_broker_ai,hero_router.aimodels,hero_reflex.compose,hero_reflex.coordinator,hero_reflex.research,hero_reflex.intent_gen,hero_agent,hero_research"
+
+/// The code of a call that is refused for this, also in front of the error of its step.
+pub const SEALED_CODE: str = "AI_SERVICE_SEALED"
+pub const SEALED_ERROR_CODE: i64 = -32040
+
+/// Entries of one to three parts: service, domain, method.
+pub struct AiServices { priv entries: Vec<Vec<str>> }
+
+/// The setting REFLEX_AI_SERVICES as a list; ours when it is empty.
+pub fn ai_services(setting: str) -> AiServices { let s = std.text.trim(setting); parse_ai(if s.is_empty() { USUAL_AI } else { s }) }
+
+/// Commas, semicolons or new lines between entries, `.` or `/` in them. An entry that is no such thing is left out.
+priv fn parse_ai(text: str) -> AiServices {
+    let entries: Vec<Vec<str>> = []
+    for raw in text.replace("\n", ",").replace(";", ",").split(",") {
+        let e = std.text.trim(raw)
+        if e.is_empty() || e.starts_with("#") { continue }
+        let parts: Vec<str> = [std.text.trim(p).clone() for p in e.replace("/", ".").split(".")]
+        if parts.len() > 3 || parts.contains("") || entries.contains(parts) { continue }
+        entries.push(parts)
+    }
+    AiServices { entries }
+}
+
+pub fn AiServices.entries(s: AiServices) -> Vec<str> { [std.text.join(e, ".") for e in s.entries] }
+
+/// The entry that a call to `service/domain/method` falls under.
+pub fn AiServices.matches(s: AiServices, method_id: str) -> Option<str> {
+    let parts = method_id.replace("/", ".").split(".")
+    for e in s.entries {
+        if e.len() > parts.len() { continue }
+        let same = true
+        for i in 0..e.len() { if e[i] != parts[i] { same = false } }
+        if same { return .Some(std.text.join(e, ".")) }
+    }
+    .None
+}
+
+pub fn AiServices.covers_domain(s: AiServices, r#service: str, domain: str) -> bool {
+    for e in s.entries { if e[0] == r#service && (e.len() == 1 || (e.len() == 2 && e[1] == domain)) { return true } }
+    false
+}
+
+pub fn AiServices.covers_service(s: AiServices, r#service: str) -> bool {
+    for e in s.entries { if e.len() == 1 && e[0] == r#service { return true } }
+    false
+}
+
+pub fn sealed_message(method_id: str, entry: str) -> str {
+    "$SEALED_CODE: $method_id sends what it is given to a model ($entry is an AI service), and this run is sealed: no data of it may reach a model, so the call is refused and nothing is sent"
+}
+
+/// A step that failed, as a model may read it: never its message, which can have values of the run in it.
+pub fn run_error_for_model(step_id: str, method_id: str, class: str, code: i64) -> str {
+    let step = if step_id.is_empty() { "?" } else { step_id }
+    let method = if method_id.is_empty() { "" } else { " ($method_id)" }
+    let kind = if class.is_empty() { "unknown" } else { class }
+    let number = if code == 0 { "" } else { " (code $code)" }
+    "step `$step`$method failed: $kind error$number — message withheld: this run is sealed (contract only)"
+}

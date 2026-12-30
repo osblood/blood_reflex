@@ -1,0 +1,43 @@
+# hero_reflex AI profile — DeepSeek V4.1 Flash for every first step, V4 Pro for
+# the last escalation. Edit freely: hero_reflex reads this file on every use.
+# Format: hero_reflex oschema `ai_profile` (crates/hero_reflex_server/oschema/ai_profile).
+# Models it needs in hero_router's aimodels (hero_reflex defines none): pro, expert.
+
+name = "deepseek"
+description = "DeepSeek V4.1 Flash on OpenRouter for every first step, V4 Pro for the last escalation."
+
+[defaults]
+models = ["pro"]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 300
+
+[[steps]]
+step = "intent"
+description = "Cut the request into parts and pick service + domains, one call."
+params = { json = true }
+
+[[steps]]
+step = "draft"
+description = "Write the flow; the checker sends errors back up to three times."
+params = { rounds = 5, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation."
+
+[[steps]]
+step = "escalate"
+description = "A fresh draft when draft + fix were refused: the same model, thinking off, temperature 0.6 so the draft differs, five fix rounds. With thinking (medium or low) it ran to max_tokens (16384) and was cut off (hero_reflex#35)."
+params = { thinking = "off", temperature = 0.6, rounds = 5, max_tokens = 8192, timeout_s = 120 }
+
+[[steps]]
+step = "escalate_last"
+description = "The last escalation: DeepSeek V4 Pro."
+params = { models = ["expert"], thinking = "off", rounds = 2, max_tokens = 16384 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome against what was asked. Thinking off: with thinking the verdict was cut off at 2048 tokens (hero_reflex#34)."
+params = { thinking = "off", max_tokens = 4096 }

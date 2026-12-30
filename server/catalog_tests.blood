@@ -1,0 +1,57 @@
+/// The tests of the Rust catalog for names, policy, callers and sealing.
+namespace reflex.catalog
+
+test "names are split, and their words mean the same" {
+    assert split_name("job_stats_get", "get") == ("job_stats", "get")
+    assert split_name("job_list_full", "") == ("job", "list_full")
+    assert split_name("service_restart_handover", "") == ("service", "restart_handover")
+    assert canonical_action("kill") == .Some("stop") && canonical_action("restart_handover") == .Some("restart")
+    assert canonical_action("list_full") == .Some("list") && canonical_action("frobnicate") == .None
+    assert singular("jobs") == "job" && singular("processes") == "process" && singular("policies") == "policy" && singular("redis") == "redis"
+    assert tokens("Restart the failed jobs!") == ["restart", "failed", "job"]
+}
+
+test "globs and claims" {
+    assert glob("hero_proc/jobs/*", "hero_proc/jobs/job_list") && !glob("hero_proc/*", "hero_proc/jobs/job_list")
+    assert glob("hero_proc/**", "hero_proc/jobs/job_list") && glob("*/*/*_list", "a/b/job_list")
+    assert claim_covers("proc.*", "proc.write") && !claim_covers("proc.*", "process.write")
+    assert Caller { claims: ["admin"] }.covers(["x"]) && !Caller { claims: ["a"] }.covers(["b"])
+}
+
+test "a limited caller cannot start work of our own" {
+    let open = Caller { trusted: true }
+    let reader = Caller { trusted: true, read_only: true }
+    let fenced = Caller { trusted: true, services: ["hero_reflex", "hero_proc"], methods: [["hero_reflex/compose/compose_ask"]] }
+    for m in ["hero_reflex/compose/compose_ask", "hero_reflex/run/run_start", "hero_reflex/define/flow_import"] {
+        assert open.reaches(m) && !reader.reaches(m) && !fenced.reaches(m)
+    }
+    assert reader.reaches("hero_reflex/research/catalog_search") && fenced.reaches("hero_proc/jobs/service_status")
+    assert !fenced.reaches("hero_db/kvs/x")
+}
+
+test "what a name does" {
+    for n in ["service_logs", "offers", "services_status_all", "terminal_wait", "container_create_result"] { assert infer_effect(n) == .ReadOnly }
+    for n in ["job_restart", "page_screenshot_save", "result_set"] { assert infer_effect(n) == .Mutating }
+    assert infer_effect("frobnicate") == .Unknown && is_mutating(default_policy(""))
+    assert retry_safe(default_policy("get"), false) && !retry_safe(default_policy("set"), false) && retry_safe(default_policy("set"), true)
+}
+
+test "the overlay with the highest priority counts" {
+    let low = reflex.research.PolicyOverlay { pattern: "s/**", priority: 1, effect: .Some(.Mutating) }
+    let high = reflex.research.PolicyOverlay { pattern: "s/d/*", priority: 10, effect: .Some(.ReadOnly) }
+    assert apply_overlays(default_policy(""), "s/d/m_list", [high, low]).effect == .ReadOnly
+}
+
+test "an entry of the AI services covers a service, a domain or a method" {
+    let l = ai_services("hero_broker_ai, hero_router.aimodels\nhero_x/jobs/run_it, a.b.c.d, x..y")
+    assert l.entries() == ["hero_broker_ai", "hero_router.aimodels", "hero_x.jobs.run_it"]
+    assert l.matches("hero_broker_ai/chat/complete") == .Some("hero_broker_ai") && l.matches("hero_x.jobs.run_it").is_some()
+    for m in ["hero_router/catalog/location_list", "hero_x/jobs/run_other", "hero_broker_ai2/chat/complete", "hero_router/aimodels2/x"] { assert l.matches(m) == .None }
+    assert l.covers_domain("hero_router", "aimodels") && !l.covers_domain("hero_x", "jobs") && !l.covers_service("hero_router")
+    assert ai_services(" ").matches("hero_agent/agent/ask").is_some()
+}
+
+test "a model never reads the message of an error" {
+    assert run_error_for_model("list", "a/b/c", "application", -32602) == "step `list` (a/b/c) failed: application error (code -32602) — message withheld: this run is sealed (contract only)"
+    assert run_error_for_model("", "", "", 0).starts_with("step `?` failed: unknown error —")
+}

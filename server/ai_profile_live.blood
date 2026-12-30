@@ -1,18 +1,121 @@
-/// What the domain `ai_profile` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The AI profiles: which models each step of the pipeline uses, and how they are called.
 namespace reflex.ai_profile
 
-pub layer AiProfileApi.Live: AiProfileApi {
-    fn ai_profile_list() -> std.Vec<AiProfileInfo> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_list")? }
-    fn ai_profile_get(name: str) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_get")? }
-    fn ai_profile_set(profile: AiProfile) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_set")? }
-    fn ai_profile_rename(req: AiProfileRenameArgs) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_rename")? }
-    fn ai_profile_delete(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_delete")? }
-    fn ai_profile_toml_get(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_toml_get")? }
-    fn ai_profile_toml_set(req: AiProfileTomlSetArgs) -> AiProfile fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_toml_set")? }
-    fn ai_profile_default_toml(name: str) -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_default_toml")? }
-    fn ai_profile_step(req: AiProfileStepArgs) -> AiStepResolved fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_step")? }
-    fn ai_profile_steps(name: str) -> std.Vec<AiStepResolved> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_steps")? }
-    fn ai_profile_active_get() -> str fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_active_get")? }
-    fn ai_profile_active_set(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_active_set")? }
-    fn ai_profile_seed(replace: bool) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("ai_profile_seed")? }
+priv fn bad(t: Trouble) -> rpcbin.Fault { store.refused(t.text) }
+
+priv fn broken(t: Trouble) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: t.text.clone() } }
+
+/// A session at hero_router for its models. When there is none, the calls fail and the router counts as out of reach.
+priv fn models_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } { reflex.open_at("hero_router") catch { rpcbin.Fault { .. } => reflex.Router.peer() } }
+
+priv fn checked(p: AiProfile) needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    let peer = models_at()
+    let said: Option<str> = provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { try { validate(p)?; .None } catch { Trouble { text } => .Some(text) } }
+    reflex.close_at(peer)
+    if said is .Some(text) { fail store.refused(text) }
+}
+
+/// One step of a profile ("" is the active one), as it would be called now.
+pub fn resolve(profile: str, step: AiStepName) -> AiStepResolved needs { std.sys.Fs, std.sys.Net, reflex.Folders, reflex.Router } fails { Trouble } {
+    let p = load(profile)?
+    let peer = models_at()
+    let out = provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { let k = ask_router(); resolve_with(p, mut k, step) }
+    reflex.close_at(peer)
+    out
+}
+
+pub layer AiProfileApi.Live: AiProfileApi needs { std.sys.Fs, std.sys.Net, reflex.Folders, reflex.Router, rpcbin.Caller } {
+    fn ai_profile_list() -> std.Vec<AiProfileInfo> fails { rpcbin.Fault } {
+        let now = active()
+        let out: Vec<AiProfileInfo> = []
+        for name in names() {
+            let path = path_of(name)
+            let text = reflex.read_file(path) ?? ""
+            let made = premade_text(name)
+            let info = AiProfileInfo { name: name.clone(), active: name == now, premade: made.is_some(), path }
+            if made is .Some(m) { info.modified = std.text.trim(m) != std.text.trim(text) }
+            try {
+                let p = parse(text)?
+                info.description = p.description.clone()
+                info.steps = [step_word(s.step) for s in p.steps]
+            } catch { Trouble { text } => info.error = text }
+            out.push(info)
+        }
+        out
+    }
+    fn ai_profile_get(name: str) -> AiProfile fails { rpcbin.Fault } { load(name) catch { Trouble { text } => fail store.refused(text) } }
+    fn ai_profile_set(profile: AiProfile) -> AiProfile fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        checked(profile)?
+        write(profile.name, render(profile)) catch { Trouble { text } => fail broken(Trouble { text }) }
+        profile.clone()
+    }
+    fn ai_profile_rename(req: AiProfileRenameArgs) -> AiProfile fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        check_name(req.to) catch { Trouble { text } => fail store.refused(text) }
+        if reflex.has_file(path_of(req.to)) { fail store.refused("profile `${req.to}` already exists") }
+        let p = read(req.r#from) catch { Trouble { text } => fail store.refused(text) }
+        p.name = req.to.clone()
+        let was_active = active() == req.r#from
+        try {
+            write(req.to, render(p))?
+            std.sys.Fs.remove(path_of(req.r#from)) catch { std.sys.IoError { kind, .. } => fail Trouble { text: "$kind" } }
+            if was_active { set_active(req.to)? }
+        } catch { Trouble { text } => fail broken(Trouble { text }) }
+        p
+    }
+    fn ai_profile_delete(name: str) -> bool fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        check_name(name) catch { Trouble { text } => fail store.refused(text) }
+        if active() == name { fail store.refused("`$name` is the active profile: make another one active first") }
+        if !reflex.has_file(path_of(name)) { return false }
+        std.sys.Fs.remove(path_of(name)) catch { std.sys.IoError { kind, .. } => fail broken(Trouble { text: "$kind" }) }
+        true
+    }
+    fn ai_profile_toml_get(name: str) -> str fails { rpcbin.Fault } {
+        let n = if name.is_empty() { active() } else { name.clone() }
+        check_name(n) catch { Trouble { text } => fail store.refused(text) }
+        reflex.read_file(path_of(n)) catch { reflex.FileTrouble { text } => fail store.refused("profile `$n`: $text") }
+    }
+    fn ai_profile_toml_set(req: AiProfileTomlSetArgs) -> AiProfile fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let p = parse(req.r#toml) catch { Trouble { text } => fail store.refused(text) }
+        if !p.name.is_empty() && p.name != req.name { fail store.refused("the text names profile `${p.name}`, not `${req.name}`") }
+        p.name = req.name.clone()
+        checked(p)?
+        // The text as it was given, with its comments.
+        write(req.name, req.r#toml) catch { Trouble { text } => fail broken(Trouble { text }) }
+        p
+    }
+    fn ai_profile_default_toml(name: str) -> str fails { rpcbin.Fault } { premade_text(name) ?? "" }
+    fn ai_profile_step(req: AiProfileStepArgs) -> AiStepResolved fails { rpcbin.Fault } { resolve(req.profile, req.step) catch { Trouble { text } => fail store.refused(text) } }
+    fn ai_profile_steps(name: str) -> std.Vec<AiStepResolved> fails { rpcbin.Fault } {
+        let p = load(name) catch { Trouble { text } => fail store.refused(text) }
+        let peer = models_at()
+        let out: Vec<AiStepResolved> = []
+        provide { reflex.aimodels.AimodelsCalls.Remote(peer) } {
+            let k = ask_router()
+            for s in p.steps { out.push(resolve_with(p, mut k, s.step)) }
+        }
+        reflex.close_at(peer)
+        out
+    }
+    fn ai_profile_active_get() -> str fails { rpcbin.Fault } { active() }
+    fn ai_profile_active_set(name: str) -> bool fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let _ = read(name) catch { Trouble { text } => fail store.refused(text) }
+        set_active(name) catch { Trouble { text } => fail broken(Trouble { text }) }
+        true
+    }
+    fn ai_profile_seed(replace: bool) -> std.Vec<str> fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let out: Vec<str> = []
+        for (name, text) in premade() {
+            let now: Option<str> = try reflex.read_file(path_of(name))
+            if now is .Some(t) { if !replace || std.text.trim(t) == std.text.trim(text) { continue } }
+            write(name, text) catch { Trouble { text } => fail broken(Trouble { text }) }
+            out.push(name.clone())
+        }
+        out
+    }
 }

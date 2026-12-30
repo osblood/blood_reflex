@@ -1,0 +1,41 @@
+# hero_reflex AI profile — every step on the router's roles: `fastprompt` by
+# default (thinking off), `pro` on escalation. Intent detection in one call
+# (service and domains together).
+# Edit freely: hero_reflex reads this file on every use.
+# Every name is a role of hero_router's `aimodels` (hero_router docs
+# 13_llm_models): the router picks the model, fails over, measures and keeps
+# the prompt cache warm; change a role there, not here.
+
+name = "local"
+description = "Every step on the router's roles (fastprompt by default); intent detection in one step."
+
+[defaults]
+temperature = 0.0
+thinking = "off"
+max_tokens = 4096
+timeout_s = 600
+
+[[steps]]
+step = "intent"
+description = "One call: cut the request into parts and pick service + domains."
+params = { json = true }
+
+[[steps]]
+step = "draft"
+description = "Write the flow; the checker sends errors back up to three times."
+params = { rounds = 3, verify = [{ name = "hflow_check", kind = "checker", on_fail = "retry" }] }
+
+[[steps]]
+step = "fix"
+description = "Repair a draft from the checker's errors, same conversation. pro (DeepSeek Flash) when fastprompt does not answer: the broker ignores a JSON schema, which autofix asks for."
+params = { models = ["fastprompt", "pro"] }
+
+[[steps]]
+step = "escalate"
+description = "A fresh draft, the same model thinking."
+params = { thinking = "off", rounds = 3, max_tokens = 16384 }
+
+[[steps]]
+step = "verify"
+description = "Judge the flow and its outcome."
+params = { thinking = "off", max_tokens = 2048 }

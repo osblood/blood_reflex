@@ -1,0 +1,177 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex.aimodels
+
+/// 0 in latency/throughput=no requirement.
+@derive(rpcbin.Wire, std.Json)
+pub struct AiAlias {
+    /// unique across models+aliases
+    pub name: str = "",
+    /// AiModel names in failover order; >=1, same kind, unique
+    pub models: std.Vec<str> = [],
+    /// ms TTFT (<1000 tok prompt)
+    pub latency_max: u32 = 0,
+    /// tok/s (>=1000 tok prompt)
+    pub throughput_min_prompt: u32 = 0,
+    /// tok/s (completion only)
+    pub throughput_min_output: u32 = 0,
+    /// ""=model default | "off" | "low" | "medium" | "high"
+    pub thinking: std.Option<str> = .None,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// One route (model or model@provider) considered for an alias with its verdict
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCandidate {
+    /// "<model>" or "<model>@<provider>"
+    pub route: str = "",
+    pub model: str = "",
+    /// ""=unpinned
+    pub provider: str = "",
+    /// pass/fail against alias bounds
+    pub verdict: AiCandidateVerdict,
+    /// ""=pass
+    pub reason: str = "",
+    /// ?=none
+    pub source: std.Option<AiVerdictSource> = .None,
+    /// when the benchmark ran
+    pub benchmark_at: std.Option<rpcbin.Time> = .None,
+    /// ms (live if >=3 samples else fresh bench); 0=none
+    pub latency_ms: u32 = 0,
+    /// tok/s; 0=none
+    pub throughput_prompt: u32 = 0,
+    /// tok/s (completion only); 0=none
+    pub throughput_output: u32 = 0,
+    /// preferred upstream tag for prompt cache; ""=none
+    pub sticky: str = "",
+}
+
+/// pass=meets alias bounds, fail=too slow or failing, untested=no data, stale=data older than max_age_s, error=last test errored
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiCandidateVerdict {
+    Pass,
+    Fail,
+    Untested,
+    Stale,
+    Error,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct AiConnection {
+    /// [a-z0-9][a-z0-9_.-]*
+    pub name: str = "",
+    /// http(s) URL | unix://<path>.sock/v1 | service:<svc>/<sock> | ""=local broker/hero_voice
+    pub endpoint: str = "",
+    /// wire protocol, decides which kinds work
+    pub protocol: AiConnectionType,
+    /// secret [A-Z0-9_]*; ""=no auth
+    pub key_name: str = "",
+    /// ""=none
+    pub description: str = "",
+    /// true=never called (ai_resolve verdict error)
+    pub disabled: bool = false,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// openai=REST(no decision) | openrouter=openai+decisions+provider routing+cost | anthropic=chat only | hero_voice=stt/tts
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiConnectionType {
+    Openai,
+    Openrouter,
+    Anthropic,
+    HeroVoice,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct AiModel {
+    /// unique across models+aliases
+    pub name: str = "",
+    /// must be served by connection.protocol
+    pub kind: AiModelType,
+    /// provider-native id (free label for web)
+    pub model: str = "",
+    /// AiConnection.name
+    pub connection: str = "",
+    /// openrouter completion only: pinned tags in order (<name>@<tag>); []=unpinned
+    pub providers: std.Vec<str> = [],
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// web=MCP <endpoint>/mcp (__hero_web_search/__hero_web_fetch)
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiModelType {
+    Completion,
+    Decision,
+    Embedding,
+    Rerank,
+    Stt,
+    Tts,
+    Image,
+    Video,
+    Realtime,
+    Web,
+}
+
+/// Result of ai_resolve
+@derive(rpcbin.Wire, std.Json)
+pub struct AiResolution {
+    pub name: str = "",
+    /// false=single model
+    pub alias: bool = false,
+    /// failover order (pass→untested/stale→fail→error; outage last; disabled omitted)
+    pub chain: std.Vec<str> = [],
+    /// alias/provider order
+    pub candidates: std.Vec<AiCandidate> = [],
+}
+
+/// Which alias/model to resolve and whether to benchmark first
+@derive(rpcbin.Wire, std.Json)
+pub struct AiResolveArgs {
+    /// AiAlias or AiModel name
+    pub name: str = "",
+    /// true=run ai_model_test on untested/stale/error (SLOW, admin)
+    pub r#test: bool = false,
+    /// s; 0=86400
+    pub max_age_s: u32 = 0,
+}
+
+/// where the numbers come from: live=recent real calls, benchmark=ai_model_test, mixed=both
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiVerdictSource {
+    Live,
+    Benchmark,
+    Mixed,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "aimodels")
+pub shareable service AimodelsCalls {
+    @rpcbin.Op(reads: true)
+    fn ai_connection_list_full() -> std.Vec<AiConnection> fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn ai_model_list_full() -> std.Vec<AiModel> fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn ai_alias_list_full() -> std.Vec<AiAlias> fails { rpcbin.Fault }
+    fn ai_resolve(req: AiResolveArgs) -> AiResolution fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 4] = [("aimodels", "ai_connection_list_full", "faceb1fe4e712245"), ("aimodels", "ai_model_list_full", "a43b3d43ae8ae260"), ("aimodels", "ai_alias_list_full", "c6e818f92bd01a68"), ("aimodels", "ai_resolve", "6effc38bf4da8788")]
