@@ -29,7 +29,7 @@ priv const LOG_MEMORY: u64 = 8
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
 /// Whether a call may keep a transaction open. Not when it waits for another service, and not when it only writes files.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/compose/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !m.full.contains("/define/flow_check") && !asks_embedder(m) && !is_session(m) && !m.full.ends_with("/schedule_trigger") && !is_change(m) && !reflex.intents.is_work(m) }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !m.full.contains("/ai_profile/") && !m.full.contains("/system/") && !m.full.contains("/logging/") && !m.full.contains("/compose/") && !m.full.contains("/check/check_") && !m.full.contains("/run/run_") && !m.full.contains("/define/flow_check") && !asks_embedder(m) && !is_session(m) && !m.full.ends_with("/schedule_trigger") && !is_change(m) && !reflex.intents.is_work(m) }
 
 /// The cache asks for vectors, and writes a row at a time.
 priv fn asks_embedder(m: rpcbin.Method) -> bool { m.full.ends_with("/cache/cache_lookup") || m.full.ends_with("/cache/cache_retire") || m.full.ends_with("/cache/cache_clear") }
