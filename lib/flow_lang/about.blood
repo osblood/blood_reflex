@@ -1,0 +1,4 @@
+/// See package.blood.
+namespace flow_lang
+
+pub const VERSION: str = "0.1.0"

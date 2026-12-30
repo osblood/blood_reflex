@@ -1,0 +1,5 @@
+/// The expressions of a flow: parsed, type-checked and computed. Pure.
+Package {
+    name: "cel"
+    deps: [Dep { name: "flow_types", source: .Path { path: "../flow_types" } }]
+}

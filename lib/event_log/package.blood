@@ -1,0 +1,5 @@
+/// The log of a Hero: lines and events kept in files, asked and cleaned.
+Package {
+    name: "event_log"
+    deps: []
+}

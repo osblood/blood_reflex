@@ -1,0 +1,5 @@
+/// The text of a flow: hflow read, written, coloured and completed. Pure.
+Package {
+    name: "flow_lang"
+    deps: [Dep { name: "cel", source: .Path { path: "../cel" } }]
+}

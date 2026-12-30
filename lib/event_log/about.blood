@@ -1,0 +1,4 @@
+/// See package.blood.
+namespace event_log
+
+pub const VERSION: str = "0.1.0"
