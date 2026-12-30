@@ -210,14 +210,37 @@ priv fn prepare_call(sockets: str, a: Ask) -> Result<Ready, Got> needs { Links, 
     match session_for(a) { .Ok(session) => .Ok(Ready { path, kind, session, packed }), .Err(g) => .Err(g) }
 }
 
+/// After hero_router started again, the socket of a service on another Hero can be there with nobody behind it. The router makes
+/// it again for a new session. Only when the service saw nothing of the call: else it could be done twice.
+priv fn wants_new_socket(node: str, g: Got) -> bool {
+    !is_here(node) && (match g { .Transport { sent, .. } => !sent, _ => false })
+}
+
+test "a refused connection: once more for another Hero, when nothing was sent" {
+    let refused = Got.Transport { sent: false, message: "refused" }
+    assert wants_new_socket("far", refused)
+    assert !wants_new_socket("local", refused) && !wants_new_socket("", refused)
+    assert !wants_new_socket("far", .Transport { sent: true, message: "closed" }) && !wants_new_socket("far", .TimedOut { sent: true })
+}
+
 priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys.Net, std.tasks.Tasks } {
     let session = r.session.clone()
     let packed = Packed { id: r.packed.id.clone(), params: r.packed.params.clone() }
     let renews = true
-    for attempt in 0..3 {
+    let reopens = true
+    for attempt in 0..4 {
         let m = rpcbin.call_head(rpcbin.KIND_CALL, session, packed.id)
         m.append_copy(packed.params)
-        let reply = match over_socket(r.path, m, a.timeout_ms) { .Ok(x) => x, .Err(g) => return g }
+        let reply = match over_socket(r.path, m, a.timeout_ms) {
+            .Ok(x) => x,
+            .Err(g) => {
+                if !reopens || !wants_new_socket(a.node, g) { return g }
+                reopens = false
+                Links.drop_pass(wanted(a).1)
+                match session_for(a) { .Ok(id) => session = id, .Err(why) => return why }
+                continue
+            },
+        }
         if reply.status == 0 {
             return match Links.show(r.kind, a.method, reply.result) {
                 .Ok(text) => { let v: Option<std.json.Value> = try std.json.Value.parse(text); if v is .Some(x) { Got.Ok { value: flow_types.canonical(x) } } else { Got.Protocol { message: "unpack reply failed: not JSON" } } },
@@ -231,7 +254,7 @@ priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys
             continue
         }
         // It does not know the call in this form, so it did not run.
-        if renews && attempt < 2 && (reply.status == 14 || reply.status == 15) {
+        if renews && (reply.status == 14 || reply.status == 15) {
             renews = false
             if renewed(a) { if Links.pack(r.kind, a.method, a.params) is .Ok(p) { packed = p; continue } }
         }
