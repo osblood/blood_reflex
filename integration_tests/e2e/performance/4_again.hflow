@@ -1,0 +1,34 @@
+# The second round of 3_load: C B A A B C.
+flow blood_reflex_perf_again "The same load again, in the other order"
+input musl: string
+input glibc: string
+input blood: string
+input seconds: string
+
+cases = ['ping 1', 'ping 32', 'flow_get 8', 'list 8', 'events 8', 'check 1', 'check 8', 'import 8', 'log_insert 8', 'log_find 8', 'run_math 1', 'run_math 16', 'run_calls 1', 'run_calls 16', 'run_each 1', 'run_each 8']
+
+rounds = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
+    label "Every case"
+    parallel 1
+    max 20
+
+output rounds = rounds
+
+flow case_turn "One case on all three"
+input musl: string
+input glibc: string
+input blood: string
+input what: string
+input seconds: string
+a = blood_reflex_e2e_sh(box=blood, script='measure.sh run blood ' + what + ' ' + seconds)
+b = blood_reflex_e2e_sh(box=glibc, script='measure.sh run glibc ' + what + ' ' + seconds)
+    after a
+c = blood_reflex_e2e_sh(box=musl, script='measure.sh run musl ' + what + ' ' + seconds)
+    after b
+d = blood_reflex_e2e_sh(box=musl, script='measure.sh run musl ' + what + ' ' + seconds)
+    after c
+e = blood_reflex_e2e_sh(box=glibc, script='measure.sh run glibc ' + what + ' ' + seconds)
+    after d
+f = blood_reflex_e2e_sh(box=blood, script='measure.sh run blood ' + what + ' ' + seconds)
+    after e
+output lines = a.stdout + '\n' + b.stdout + '\n' + c.stdout + '\n' + d.stdout + '\n' + e.stdout + '\n' + f.stdout

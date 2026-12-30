@@ -38,6 +38,10 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 
 The comparisons need a running hero_reflex and hero_router, and `../blood_router/target/hrouter`. They start this service as `test_blood_reflex` with a new database and remove that again.
 
+## Fast enough?
+
+Side by side with two release builds of the Rust service: [docs/performance.md](docs/performance.md), written by `integration_tests/e2e/performance/report.py` (some 15 minutes). In short: the same speed for a ping and a log line, 1.2 to 5.5 times as many runs per second, and less than a third of the memory of the glibc build after the load, more than that of the musl build.
+
 ## Where it differs from Rust
 
 - The text of an error in broken JSON or OTOML, and of a word that is not one of a list, is shorter. Code and place are the same.

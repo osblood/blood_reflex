@@ -1,5 +1,6 @@
-# Requests per second, time per answer, processor time and memory, for each case on the three programs in turns: A B C C B A,
-# and that twice. What else the machine does then hits all alike. A wrong or missing answer fails the test.
+# Requests per second, time per answer, processor time and memory, for each case on the three programs in turns: A B C C B A.
+# What else the machine does then hits all alike. A wrong or missing answer fails the test. 4_again does it in the other order:
+# one flow may take ten minutes.
 flow blood_reflex_perf_load "The same load on all three"
 input musl: string
 input glibc: string
@@ -8,17 +9,12 @@ input seconds: string
 
 cases = ['ping 1', 'ping 32', 'flow_get 8', 'list 8', 'events 8', 'check 1', 'check 8', 'import 8', 'log_insert 8', 'log_find 8', 'run_math 1', 'run_math 16', 'run_calls 1', 'run_calls 16', 'run_each 1', 'run_each 8']
 
-first = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
-    label "First round"
-    parallel 1
-    max 20
-second = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
-    label "Second round"
-    after first
+rounds = each cases -> case_turn(musl=musl, glibc=glibc, blood=blood, what=item, seconds=seconds)
+    label "Every case"
     parallel 1
     max 20
 
-output rounds = [first, second]
+output rounds = rounds
 
 flow case_turn "One case on all three"
 input musl: string

@@ -6,13 +6,14 @@ input network: string
 input box: string
 input hero_proc: string
 input hero_router: string
+input hreflex: string
 
 old = blood_reflex_e2e_down(boxes=[box], network=network)
 net = hero_system_sal.container.network_create(req={name=network, internal=true, labels={'test': 'blood_reflex'}})
     label "A network without a way out"
     after old
     no retry
-up = blood_reflex_e2e_box(box=box, image=image + ':' + tag, network=network, processors='0-3', programs=[hero_proc, hero_router])
+up = blood_reflex_e2e_box(box=box, image=image + ':' + tag, network=network, processors='0-3', programs=[hero_proc, hero_router, hreflex])
     after net
 
 script = """sh
@@ -20,6 +21,11 @@ script = """sh
     hero_proc -q service add hero_router
     hero_proc -q service add-job hero_router hero_router --exec 'exec /opt/hero/bin/hero_router --server' --restart always
     hero_proc -q service start hero_router
+    S=$HOME/hero/var/sockets/local/hero_router/rpc.sock
+    for _ in $(seq 200); do curl -s -m 2 --unix-socket $S http://x/health >/dev/null && break; sleep 0.1; done
+    # On its own: its first start on an empty disk is what this tests.
+    hreflex --start
+    hreflex --status
     """
 started = blood_reflex_e2e_sh(box=box, script=script)
     after up

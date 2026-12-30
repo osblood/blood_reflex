@@ -1,14 +1,20 @@
-# The service in the box answers through the router in the box.
+# The service in the box answers through the router in the box: it takes a flow, runs it, and still knows it after a restart.
 flow blood_reflex_e2e_one_answers "It answers"
 input box: string
 script = """sh
     S=$HOME/hero/var/sockets/local/hero_router/rpc.sock
-    for _ in $(seq 200); do
-      got=$(curl -sS -m 5 --unix-socket $S http://x/local/hero_proc/api/system/rpc -d '{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}' 2>/dev/null || true)
-      [ "$(jq -r .result <<<"$got" 2>/dev/null)" = true ] && { echo "$got"; exit 0; }
-      sleep 0.1
-    done
-    echo "no answer: $got" >&2; exit 1
+    call() { jq -nc --arg m "$2" --argjson p "$3" '{jsonrpc:"2.0",id:1,method:$m,params:$p}' | curl -sS -m 30 --unix-socket $S http://x/local/blood_reflex/api/$1/rpc -H 'Content-Type: application/json' --data-binary @-; }
+    await() { for _ in $(seq 200); do [ "$(call system system_ping '{}' 2>/dev/null | jq -r .result 2>/dev/null)" = pong ] && return; sleep 0.1; done; echo "no answer: $(call system system_ping '{}')" >&2; hreflex --logs >&2; exit 1; }
+    await
+    text=$(printf 'flow test_one_box "In a box"\ninput n: int = 4\n\na = n * 2\np = hero_proc.system.ping()\n    after a\noutput a\noutput p\n')
+    sid=$(call define flow_import "$(jq -nc --arg c "$text" '{req:{format:"hflow",content:$c,overwrite:true,note:""}}')" | jq -er .result.flow_sid)
+    run=$(call run run_flow "$(jq -nc --arg s "$sid" '{req:{flow_sid:$s}}')" | jq -er .result.run_sid)
+    got=$(call run run_wait "$(jq -nc --arg r "$run" '{req:{run_sid:$r,timeout_ms:20000}}')")
+    [ "$(jq -r .result.status <<<"$got")" = succeeded ] || { echo "the run: $got" >&2; exit 1; }
+    hreflex --restart
+    await
+    [ "$(call run run_inspect "$(jq -nc --arg r "$run" '{run_sid:$r}')" | jq -r .result.run.status)" = succeeded ] || { echo "the run is gone after a restart" >&2; exit 1; }
+    echo "$got"
     """
 said = blood_reflex_e2e_sh(box=box, script=script)
 output answer = said.stdout
