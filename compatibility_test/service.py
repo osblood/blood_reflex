@@ -58,7 +58,7 @@ def running():
             if not left:
                 sys.exit(f"{NAME} is in use by another test")
             time.sleep(1)
-    base = data / f"compare_{os.getpid()}.sqlite"
+    base = own = data / f"compare_{os.getpid()}.sqlite"
     (data / "compare.log").write_text("")
     try:
         start()
@@ -68,7 +68,7 @@ def running():
             server.terminate()
             server.wait(20)
         shutil.rmtree(home / f"hero/cfg/{NAME}_ai_profiles", ignore_errors=True)
-        shutil.rmtree(str(base).removesuffix(".sqlite") + "_log", ignore_errors=True)
+        shutil.rmtree(str(own).removesuffix(".sqlite") + "_log", ignore_errors=True)
         shutil.rmtree(data / "runs", ignore_errors=True)
-        for f in [*data.glob(base.name + "*"), data / "limits.json", data / "plan_reuse.json"]:
+        for f in [*data.glob(own.name + "*"), data / "limits.json", data / "plan_reuse.json"]:
             f.unlink(missing_ok=True)

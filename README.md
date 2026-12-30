@@ -1,6 +1,6 @@
 # blood_reflex
 
-hero_reflex written in Blood: it turns a request into a checked flow and runs it. It has the same schemas, method ids and stored rows as the Rust service, so callers cannot tell them apart. **It is not finished: do not run it in place of hero_reflex yet.**
+hero_reflex written in Blood: it turns a request into a checked flow and runs it. It has the same schemas, method ids and stored rows as the Rust service, so callers cannot tell them apart. It can take the place of hero_reflex: see [below](#in-the-place-of-hero_reflex).
 
 | Domain | State |
 |---|---|
@@ -40,7 +40,19 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 
 ## Fast enough?
 
-Side by side with two release builds of the Rust service: [docs/performance.md](docs/performance.md), written by `integration_tests/e2e/performance/report.py` (some 15 minutes). In short: the same speed for a ping and a log line, 1.2 to 5.5 times as many runs per second, and less than a third of the memory of the glibc build after the load, more than that of the musl build.
+Side by side with two release builds of the Rust service:
+
+- [docs/performance.md](docs/performance.md), by `integration_tests/e2e/performance/report.py` (some 15 minutes): the same speed for a ping, 1.3 to 10 times as many runs per second, and a third of the memory of the glibc build after the load, but more than the musl build.
+- [docs/stability.md](docs/stability.md), by `integration_tests/e2e/stability/report.py` (some 30 minutes): a long mixed load, `kill -9` under load, too many callers. No wrong answer and no lost flow. The low number for 128 pings at once there did not come back when both were measured in turns on the same machine: then they were equal.
+
+## In the place of hero_reflex
+
+    compatibility_test/takeover.py      # first: the same on a copy of all live files
+    make take-over                      # and make give-back for the way back
+
+A program file with the name `hero_reflex` is that service: its name, its sockets, its rows (`osis/hero_reflex.sqlite`), its log and its `plan.key`. `lab service hero_reflex --restart` then restarts this one. What installs hero_reflex again (`lab build hero_reflex --restart`, `lab service hero_reflex update`) brings the Rust program back.
+
+Not carried over: event rules (triggers, watchdogs). Rust keeps those in `osis/hero_logger.sqlite`, this service keeps them with its other rows. There is no `rpc.sock`: HTTP goes through hero_router.
 
 ## Where it differs from Rust
 

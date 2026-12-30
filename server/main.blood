@@ -10,6 +10,9 @@ pub const CONTRACT: str = "hero_reflex"
 
 priv const OWN: str = "
   --server NAME FILE   run the server here under another name, with another database: for tests
+  --server NAME FOLDER the same on a folder that is laid out as ~/hero/var with the files of hero_reflex
+
+  When this program file is called hero_reflex, it is that service: its name, its sockets and all its files.
 
   run [--open] [--depth N] [--committed] [--vault <vid|name>] <flows/x.hflow> [key=value ...]
   run --check          from a checkout with config.toml: store what changed, run one flow and
@@ -275,34 +278,63 @@ priv fn run_server(server: rpcbin.Server, log_files: event_log.Files, start: eve
     code
 }
 
+/// The Rust service. A program file with this name takes its place, on the same files.
+priv const RUST: str = "hero_reflex"
+
+/// Where all that this service keeps is.
+priv struct Files { file: str, data: str, logs: event_log.Files }
+
+/// Everything next to one database file.
+priv fn beside(file: str) -> Files { Files { file: file.clone(), data: std.path.parent(file) ?? ".", logs: event_log.files_beside(file) } }
+
+/// As hero_reflex has it in `shared`, which is ~/hero/var.
+priv fn as_rust(shared: str) -> Files {
+    Files {
+        file: "$shared/osis/$RUST.sqlite",
+        data: "$shared/$RUST",
+        logs: event_log.Files { control: "$shared/osis/hero_logger.sqlite", days: "$shared/hero_logger/days", fallback: "$shared/logs" },
+    }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
+
+priv fn takes_rust_place() -> bool needs { std.sys.Process } { (std.sys.Process.self_path() ?? "").ends_with("/$RUST") }
+
+test "in the place of hero_reflex: the key, the rows and the log are where that has them" {
+    let k = as_rust("/v")
+    assert k.file == "/v/osis/hero_reflex.sqlite" && k.data == "/v/hero_reflex"
+    assert k.logs.control == "/v/osis/hero_logger.sqlite" && k.logs.days == "/v/hero_logger/days" && k.logs.fallback == "/v/logs"
+    assert beside("/x/a.sqlite").data == "/x"
+}
+
 /// `--server`: opens the rows and serves until it is told to stop.
-priv fn serve(name: str, file: str, about: command_line.About) -> u8
+priv fn serve(name: str, at: Files, about: command_line.About) -> u8
     needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
-    let key = reflex.compiler.load_or_make_key("${std.path.parent(file) ?? "."}/plan.key") catch {
+    let key = reflex.compiler.load_or_make_key("${at.data}/plan.key") catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: plan.key: $kind"); return 1 },
         std.os.Errno { .. } => { std.sys.Stdio.eprintln("$name: no random numbers for plan.key"); return 1 },
     }
     let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(nothing_kept(now(), key))
-    let code = serve_with(kept, name, file, about)
+    let code = serve_with(kept, name, at, about)
     let _ = std.sync.Mutex.into_inner(move kept)
     code
 }
 
 /// A layer can only lend what came in as a param.
-priv fn serve_with(kept: std.sync.Mutex<Kept>, name: str, file: str, about: command_line.About) -> u8
+priv fn serve_with(kept: std.sync.Mutex<Kept>, name: str, at: Files, about: command_line.About) -> u8
     needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
     let home = std.sys.Env.var("HOME") ?? ""
     let cfg = std.sys.Env.var("PATH_CFG") ?? "$home/hero/cfg"
-    let folder = std.path.parent(file) ?? "."
+    let file = at.file.clone()
     try {
-        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Folders.At("$cfg/${name}_ai_profiles", folder, std.sys.Env.var("PATH_VAR") ?? "$home/hero/var"), Memory.Of(kept), reflex.intents.Desk.On(std.sys.Env.var("PATH_CODE") ?? "$home/hero/code") } {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Folders.At("$cfg/${name}_ai_profiles", at.data, std.sys.Env.var("PATH_VAR") ?? "$home/hero/var"), Memory.Of(kept), reflex.intents.Desk.On(std.sys.Env.var("PATH_CODE") ?? "$home/hero/code") } {
             reflex.ai_profile.unpack()
             store.make_tables()?
             open_all()?
-            let log_files = event_log.files_beside(file)
+            let log_files = at.logs.clone()
             let start = event_log.open(log_files)?
             run_server(server, log_files, start)?
         }
@@ -313,9 +345,11 @@ priv fn serve_with(kept: std.sync.Mutex<Kept>, name: str, file: str, about: comm
     }
 }
 
+priv fn shared_folder() -> str needs { std.sys.Env } { std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var" }
+
 /// The usual database. Its folder is made when it is not there.
 priv fn usual_file() -> str needs { std.sys.Env, std.sys.Fs } {
-    let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
+    let folder = "${shared_folder()}/$NAME"
     std.sys.Fs.make_dir_all(folder) ?? ()
     "$folder/$NAME.sqlite"
 }
@@ -325,6 +359,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         // All of services/hero_reflex is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })
+        let in_place = takes_rust_place()
+        if in_place { about.name = RUST.clone() }
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args[0] == "run" || args[0] == "lib" { return reflex.itenv.command(args) }
@@ -333,7 +369,10 @@ pub fn main() -> u8 {
         provide { Allocator } { keep_little() }
         let usual = args.len() == 1
         let name = if usual { NAME.clone() } else { args[1].clone() }
-        let file = if usual { usual_file() } else { args[2].clone() }
-        provide { std.sys.Signals.Live } { serve(name, file, about) }
+        if usual && in_place { name = RUST.clone() }
+        let at = if usual { if in_place { as_rust(shared_folder()) } else { beside(usual_file()) } }
+            else if is_folder(args[2]) { as_rust(args[2]) } else { beside(args[2]) }
+        std.sys.Fs.make_dir_all(at.data) ?? ()
+        provide { std.sys.Signals.Live } { serve(name, at, about) }
     }
 }

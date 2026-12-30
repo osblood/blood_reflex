@@ -52,7 +52,7 @@ def plain(v, names):
         return [plain(x, names) for x in v]
     if isinstance(v, str):
         for a, b in names:
-            v = v.replace(a, b)
+            v = re.sub(rf"(?<![0-9A-Za-z]){re.escape(a)}(?![0-9A-Za-z])", lambda _: b, v)  # a short id can also stand inside a hash
         v = re.sub(r"plan [0-9a-f]{64}", "plan HASH", v)
         # How long a call took, in a text.
         return re.sub(r"\b\d+ ms\b", "N ms", v)
