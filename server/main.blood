@@ -361,6 +361,7 @@ pub fn main() -> u8 {
         let about = about(provide { Inside } { carried() })
         let in_place = takes_rust_place()
         if in_place { about.name = RUST.clone() }
+        if in_place && args.len() == 1 && args[0] == "--info" { std.sys.Stdio.write_out("${lab_info(COMMIT)}\n") catch { std.sys.IoError { .. } => return 1 }; return 0 }
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args[0] == "run" || args[0] == "lib" { return reflex.itenv.command(args) }
