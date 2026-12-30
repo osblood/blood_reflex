@@ -130,13 +130,19 @@ priv fn listen_on(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalW
     }
 }
 
-/// Serves, with the task that brings the log to its files.
+/// Serves, with the tasks of the log: to its files, from its socket, and cleaning.
 priv fn listen_with_log(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
     needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, Router, Folders, Memory, event_log.Log }
 {
+    // Where programs send their lines: next to our own socket.
+    let ingest = "${std.path.parent(server.path) ?? "."}/ingest.sock"
     scope {
         let writer = fork { event_log.keep_writing() }
+        let lines = fork { reflex.logging.serve_lines(ingest) }
+        let cleaner = fork { reflex.logging.clean_hourly() }
         let code = serve_calls(server, bus, watch)
+        std.tasks.Task.cancel(move cleaner)
+        std.tasks.Task.cancel(move lines)
         std.tasks.Task.cancel(move writer)
         code
     }

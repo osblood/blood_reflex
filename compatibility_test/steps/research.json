@@ -146,5 +146,2614 @@
    }
   },
   "clock": true
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/jobs/job_get",
+     "hero_proc/jobs/job_set",
+     "hero_proc/jobs/job_delete",
+     "hero_proc/jobs/job_list",
+     "hero_proc/jobs/job_list_full",
+     "hero_proc/jobs/job_exists",
+     "hero_proc/jobs/job_find",
+     "hero_proc/jobs/job_page",
+     "hero_proc/jobs/job_page_full",
+     "hero_proc/jobs/job_stats_get",
+     "hero_proc/jobs/job_stats_set",
+     "hero_proc/jobs/job_stats_delete",
+     "hero_proc/jobs/job_stats_list",
+     "hero_proc/jobs/job_stats_list_full",
+     "hero_proc/jobs/job_stats_exists",
+     "hero_proc/jobs/job_stats_find",
+     "hero_proc/jobs/job_stats_page",
+     "hero_proc/jobs/job_stats_page_full",
+     "hero_proc/jobs/run_get",
+     "hero_proc/jobs/run_set",
+     "hero_proc/jobs/run_delete",
+     "hero_proc/jobs/run_list",
+     "hero_proc/jobs/run_list_full",
+     "hero_proc/jobs/run_exists",
+     "hero_proc/jobs/run_find",
+     "hero_proc/jobs/run_page",
+     "hero_proc/jobs/run_page_full",
+     "hero_proc/jobs/schedule_get",
+     "hero_proc/jobs/schedule_set",
+     "hero_proc/jobs/schedule_delete",
+     "hero_proc/jobs/schedule_list",
+     "hero_proc/jobs/schedule_list_full",
+     "hero_proc/jobs/schedule_exists",
+     "hero_proc/jobs/schedule_find",
+     "hero_proc/jobs/schedule_page",
+     "hero_proc/jobs/schedule_page_full",
+     "hero_proc/jobs/service_get",
+     "hero_proc/jobs/service_set",
+     "hero_proc/jobs/service_delete",
+     "hero_proc/jobs/service_list",
+     "hero_proc/jobs/service_list_full",
+     "hero_proc/jobs/service_exists",
+     "hero_proc/jobs/service_find",
+     "hero_proc/jobs/service_page",
+     "hero_proc/jobs/service_page_full",
+     "hero_proc/jobs/service_quick_submit",
+     "hero_proc/jobs/service_set_status",
+     "hero_proc/jobs/service_start",
+     "hero_proc/jobs/service_stop",
+     "hero_proc/jobs/service_stop_one",
+     "hero_proc/jobs/service_running_dependents",
+     "hero_proc/jobs/service_restart",
+     "hero_proc/jobs/service_restart_handover",
+     "hero_proc/jobs/service_kill",
+     "hero_proc/jobs/service_status",
+     "hero_proc/jobs/service_wait",
+     "hero_proc/jobs/service_status_full",
+     "hero_proc/jobs/service_stats",
+     "hero_proc/jobs/service_is_running",
+     "hero_proc/jobs/service_children",
+     "hero_proc/jobs/service_why_blocked",
+     "hero_proc/jobs/service_logs",
+     "hero_proc/jobs/service_process_list",
+     "hero_proc/jobs/service_status_all",
+     "hero_proc/jobs/service_start_all",
+     "hero_proc/jobs/service_stop_all",
+     "hero_proc/jobs/service_restart_failed",
+     "hero_proc/jobs/service_tree",
+     "hero_proc/jobs/job_create",
+     "hero_proc/jobs/job_query",
+     "hero_proc/jobs/job_query_count",
+     "hero_proc/jobs/job_query_info",
+     "hero_proc/jobs/job_stop_matching",
+     "hero_proc/jobs/job_delete_matching",
+     "hero_proc/jobs/job_info",
+     "hero_proc/jobs/job_wait",
+     "hero_proc/jobs/job_logs",
+     "hero_proc/jobs/job_stop",
+     "hero_proc/jobs/job_restart",
+     "hero_proc/jobs/job_purge",
+     "hero_proc/jobs/job_clean",
+     "hero_proc/jobs/job_is_running",
+     "hero_proc/jobs/job_elapsed_ms",
+     "hero_proc/jobs/job_process_stats",
+     "hero_proc/jobs/job_why_waiting",
+     "hero_proc/jobs/job_graph",
+     "hero_proc/jobs/job_graph_for",
+     "hero_proc/jobs/run_quick_submit",
+     "hero_proc/jobs/run_start",
+     "hero_proc/jobs/run_stop",
+     "hero_proc/jobs/run_kill",
+     "hero_proc/jobs/run_status",
+     "hero_proc/jobs/run_stats",
+     "hero_proc/jobs/run_jobs",
+     "hero_proc/jobs/run_logs",
+     "hero_proc/jobs/run_export_prompt",
+     "hero_proc/jobs/run_job_add",
+     "hero_proc/jobs/run_job_remove",
+     "hero_proc/jobs/run_job_stop",
+     "hero_proc/jobs/run_job_kill",
+     "hero_proc/jobs/run_job_info",
+     "hero_proc/jobs/run_admin_url",
+     "hero_proc/jobs/run_clean",
+     "hero_proc/jobs/run_retry_failed",
+     "hero_proc/jobs/schedule_enable",
+     "hero_proc/jobs/schedule_disable",
+     "hero_proc/jobs/schedule_trigger",
+     "hero_proc/jobs/schedule_trigger_job",
+     "hero_proc/jobs/schedule_clean",
+     "hero_proc/jobs/schedule_next",
+     "hero_proc/jobs/cron_check",
+     "hero_proc/jobs/services_status_all",
+     "hero_proc/jobs/services_start_all",
+     "hero_proc/jobs/services_stop_all",
+     "hero_proc/jobs/services_restart_failed",
+     "hero_proc/jobs/services_tree",
+     "hero_proc/jobs/jobs_find",
+     "hero_proc/jobs/jobs_stop",
+     "hero_proc/jobs/jobs_delete",
+     "hero_proc/jobs/export",
+     "hero_proc/jobs/seed",
+     "hero_proc/jobs/apply",
+     "hero_proc/jobs/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/logs/log_find",
+     "hero_proc/logs/log_find_content",
+     "hero_proc/logs/log_tail",
+     "hero_proc/logs/log_insert",
+     "hero_proc/logs/log_insert_batch",
+     "hero_proc/logs/log_count",
+     "hero_proc/logs/log_sources",
+     "hero_proc/logs/log_sources_children",
+     "hero_proc/logs/log_delete",
+     "hero_proc/logs/log_stream_job",
+     "hero_proc/logs/log_stream"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/pty/pty_capabilities",
+     "hero_proc/pty/pty_open",
+     "hero_proc/pty/pty_list",
+     "hero_proc/pty/pty_info",
+     "hero_proc/pty/pty_attach",
+     "hero_proc/pty/pty_takeover",
+     "hero_proc/pty/pty_detach",
+     "hero_proc/pty/pty_write",
+     "hero_proc/pty/pty_resize",
+     "hero_proc/pty/pty_read",
+     "hero_proc/pty/pty_ack",
+     "hero_proc/pty/pty_signal",
+     "hero_proc/pty/pty_close",
+     "hero_proc/pty/pty_stats",
+     "hero_proc/pty/pty_subscribe"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/ssh/ssh_key_list",
+     "hero_proc/ssh/ssh_key_get",
+     "hero_proc/ssh/ssh_key_generate",
+     "hero_proc/ssh/ssh_key_import",
+     "hero_proc/ssh/ssh_key_ensure",
+     "hero_proc/ssh/ssh_key_set_default",
+     "hero_proc/ssh/ssh_key_delete",
+     "hero_proc/ssh/ssh_key_authorize",
+     "hero_proc/ssh/ssh_known_host_list",
+     "hero_proc/ssh/ssh_known_host_delete",
+     "hero_proc/ssh/ssh_test",
+     "hero_proc/ssh/ssh_run",
+     "hero_proc/ssh/ssh_run_result",
+     "hero_proc/ssh/ssh_exec",
+     "hero_proc/ssh/ssh_copy",
+     "hero_proc/ssh/ssh_tunnel_open",
+     "hero_proc/ssh/ssh_tunnel_list",
+     "hero_proc/ssh/ssh_tunnel_close"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/system/ping",
+     "hero_proc/system/info",
+     "hero_proc/system/shutdown",
+     "hero_proc/system/reboot",
+     "hero_proc/system/stats",
+     "hero_proc/system/performance",
+     "hero_proc/system/upgrade",
+     "hero_proc/system/prepare_restart",
+     "hero_proc/system/wipe_all",
+     "hero_proc/system/state",
+     "hero_proc/system/process_tree",
+     "hero_proc/system/job_counts",
+     "hero_proc/system/system_job_stats",
+     "hero_proc/system/wipe_all_stream"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/terminal/terminal_list",
+     "hero_proc/terminal/terminal_tree",
+     "hero_proc/terminal/terminal_get",
+     "hero_proc/terminal/terminal_create",
+     "hero_proc/terminal/terminal_split",
+     "hero_proc/terminal/terminal_duplicate",
+     "hero_proc/terminal/terminal_rename",
+     "hero_proc/terminal/terminal_kill",
+     "hero_proc/terminal/terminal_signal",
+     "hero_proc/terminal/terminal_write",
+     "hero_proc/terminal/terminal_send_keys",
+     "hero_proc/terminal/terminal_resize",
+     "hero_proc/terminal/terminal_screen",
+     "hero_proc/terminal/terminal_scrollback",
+     "hero_proc/terminal/terminal_wait",
+     "hero_proc/terminal/terminal_stats",
+     "hero_proc/terminal/terminal_dev_catalog",
+     "hero_proc/terminal/terminal_tail"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/aimodels/ai_alias_get",
+     "hero_router/aimodels/ai_alias_set",
+     "hero_router/aimodels/ai_alias_delete",
+     "hero_router/aimodels/ai_alias_list",
+     "hero_router/aimodels/ai_alias_list_full",
+     "hero_router/aimodels/ai_alias_exists",
+     "hero_router/aimodels/ai_alias_find",
+     "hero_router/aimodels/ai_alias_page",
+     "hero_router/aimodels/ai_alias_page_full",
+     "hero_router/aimodels/ai_connection_get",
+     "hero_router/aimodels/ai_connection_set",
+     "hero_router/aimodels/ai_connection_delete",
+     "hero_router/aimodels/ai_connection_list",
+     "hero_router/aimodels/ai_connection_list_full",
+     "hero_router/aimodels/ai_connection_exists",
+     "hero_router/aimodels/ai_connection_find",
+     "hero_router/aimodels/ai_connection_page",
+     "hero_router/aimodels/ai_connection_page_full",
+     "hero_router/aimodels/ai_model_get",
+     "hero_router/aimodels/ai_model_set",
+     "hero_router/aimodels/ai_model_delete",
+     "hero_router/aimodels/ai_model_list",
+     "hero_router/aimodels/ai_model_list_full",
+     "hero_router/aimodels/ai_model_exists",
+     "hero_router/aimodels/ai_model_find",
+     "hero_router/aimodels/ai_model_page",
+     "hero_router/aimodels/ai_model_page_full",
+     "hero_router/aimodels/ai_catalog_get",
+     "hero_router/aimodels/ai_catalog_refresh",
+     "hero_router/aimodels/ai_catalog_add",
+     "hero_router/aimodels/ai_role_list",
+     "hero_router/aimodels/ai_roles_health",
+     "hero_router/aimodels/ai_defaults_plan",
+     "hero_router/aimodels/ai_defaults_reset",
+     "hero_router/aimodels/ai_model_test",
+     "hero_router/aimodels/ai_benchmark_list",
+     "hero_router/aimodels/ai_resolve",
+     "hero_router/aimodels/ai_chat",
+     "hero_router/aimodels/ai_chat_start",
+     "hero_router/aimodels/ai_call_get",
+     "hero_router/aimodels/ai_call_list",
+     "hero_router/aimodels/ai_call_count",
+     "hero_router/aimodels/ai_call_totals",
+     "hero_router/aimodels/ai_model_live",
+     "hero_router/aimodels/ai_call_report",
+     "hero_router/aimodels/ai_chat_follow",
+     "hero_router/aimodels/ai_embed",
+     "hero_router/aimodels/ai_rerank",
+     "hero_router/aimodels/ai_transcribe",
+     "hero_router/aimodels/ai_listen_start",
+     "hero_router/aimodels/ai_listen_push",
+     "hero_router/aimodels/ai_listen_end",
+     "hero_router/aimodels/ai_speak",
+     "hero_router/aimodels/ai_speak_start",
+     "hero_router/aimodels/ai_image",
+     "hero_router/aimodels/ai_image_start",
+     "hero_router/aimodels/ai_video_start",
+     "hero_router/aimodels/ai_video_get",
+     "hero_router/aimodels/ai_video_content",
+     "hero_router/aimodels/ai_realtime_start",
+     "hero_router/aimodels/ai_realtime_connect",
+     "hero_router/aimodels/ai_web_search",
+     "hero_router/aimodels/ai_web_fetch",
+     "hero_router/aimodels/ai_media_follow",
+     "hero_router/aimodels/export",
+     "hero_router/aimodels/seed",
+     "hero_router/aimodels/apply",
+     "hero_router/aimodels/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/catalog/location_list",
+     "hero_router/catalog/location_get",
+     "hero_router/catalog/location_rescan",
+     "hero_router/catalog/location_check",
+     "hero_router/catalog/location_drop",
+     "hero_router/catalog/location_rescan_repos",
+     "hero_router/catalog/catalog_service_declare",
+     "hero_router/catalog/catalog_purge_remotes",
+     "hero_router/catalog/location_repos_drop",
+     "hero_router/catalog/catalog_service_list",
+     "hero_router/catalog/catalog_service_list_all",
+     "hero_router/catalog/catalog_service_get",
+     "hero_router/catalog/catalog_service_wait",
+     "hero_router/catalog/catalog_domain_list",
+     "hero_router/catalog/catalog_domain_get",
+     "hero_router/catalog/catalog_domain_openrpc",
+     "hero_router/catalog/catalog_domain_openrpc_expanded",
+     "hero_router/catalog/catalog_find",
+     "hero_router/catalog/catalog_method_by_id",
+     "hero_router/catalog/catalog_version_list",
+     "hero_router/catalog/catalog_version_compare",
+     "hero_router/catalog/catalog_method_shape",
+     "hero_router/catalog/catalog_type_list",
+     "hero_router/catalog/catalog_query",
+     "hero_router/catalog/catalog_method_list",
+     "hero_router/catalog/catalog_method_get",
+     "hero_router/catalog/catalog_method_input_schema",
+     "hero_router/catalog/catalog_method_output_schema",
+     "hero_router/catalog/catalog_method_description",
+     "hero_router/catalog/catalog_modules",
+     "hero_router/catalog/catalog_module",
+     "hero_router/catalog/catalog_module_domain"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/codegen/python_client",
+     "hero_router/codegen/python_interface",
+     "hero_router/codegen/js_client",
+     "hero_router/codegen/js_interface",
+     "hero_router/codegen/hflow_interface",
+     "hero_router/codegen/hflow_instructions",
+     "hero_router/codegen/hflow_instructions_naked",
+     "hero_router/codegen/hflow_code",
+     "hero_router/codegen/jsflow_interface",
+     "hero_router/codegen/jsflow_instructions",
+     "hero_router/codegen/jsflow_instructions_naked",
+     "hero_router/codegen/jsflow_code",
+     "hero_router/codegen/pyflow_interface",
+     "hero_router/codegen/pyflow_instructions",
+     "hero_router/codegen/pyflow_instructions_naked",
+     "hero_router/codegen/pyflow_code"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/deployer/deploy_node_get",
+     "hero_router/deployer/deploy_node_set",
+     "hero_router/deployer/deploy_node_delete",
+     "hero_router/deployer/deploy_node_list",
+     "hero_router/deployer/deploy_node_list_full",
+     "hero_router/deployer/deploy_node_exists",
+     "hero_router/deployer/deploy_node_find",
+     "hero_router/deployer/deploy_node_page",
+     "hero_router/deployer/deploy_node_page_full",
+     "hero_router/deployer/deploy_pool_get",
+     "hero_router/deployer/deploy_pool_set",
+     "hero_router/deployer/deploy_pool_delete",
+     "hero_router/deployer/deploy_pool_list",
+     "hero_router/deployer/deploy_pool_list_full",
+     "hero_router/deployer/deploy_pool_exists",
+     "hero_router/deployer/deploy_pool_find",
+     "hero_router/deployer/deploy_pool_page",
+     "hero_router/deployer/deploy_pool_page_full",
+     "hero_router/deployer/deploy_record_get",
+     "hero_router/deployer/deploy_record_set",
+     "hero_router/deployer/deploy_record_delete",
+     "hero_router/deployer/deploy_record_list",
+     "hero_router/deployer/deploy_record_list_full",
+     "hero_router/deployer/deploy_record_exists",
+     "hero_router/deployer/deploy_record_find",
+     "hero_router/deployer/deploy_record_page",
+     "hero_router/deployer/deploy_record_page_full",
+     "hero_router/deployer/deploy_stack_get",
+     "hero_router/deployer/deploy_stack_set",
+     "hero_router/deployer/deploy_stack_delete",
+     "hero_router/deployer/deploy_stack_list",
+     "hero_router/deployer/deploy_stack_list_full",
+     "hero_router/deployer/deploy_stack_exists",
+     "hero_router/deployer/deploy_stack_find",
+     "hero_router/deployer/deploy_stack_page",
+     "hero_router/deployer/deploy_stack_page_full",
+     "hero_router/deployer/deploy_node_add",
+     "hero_router/deployer/deploy_node_update",
+     "hero_router/deployer/deploy_node_bootstrap",
+     "hero_router/deployer/deploy_node_repair",
+     "hero_router/deployer/deploy_node_probe",
+     "hero_router/deployer/deploy_node_stop",
+     "hero_router/deployer/deploy_node_remove",
+     "hero_router/deployer/deploy_node_claim",
+     "hero_router/deployer/deploy_node_warm",
+     "hero_router/deployer/deploy_parent_check",
+     "hero_router/deployer/deploy_pool_configure",
+     "hero_router/deployer/deploy_pool_remove",
+     "hero_router/deployer/deploy_pool_status",
+     "hero_router/deployer/stack_list",
+     "hero_router/deployer/stack_resolve",
+     "hero_router/deployer/deploy",
+     "hero_router/deployer/deploy_stop",
+     "hero_router/deployer/deploy_status",
+     "hero_router/deployer/deploy_forget",
+     "hero_router/deployer/deploy_node_login",
+     "hero_router/deployer/deploy_node_logout",
+     "hero_router/deployer/export",
+     "hero_router/deployer/seed",
+     "hero_router/deployer/apply",
+     "hero_router/deployer/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/droppool/known_pool_get",
+     "hero_router/droppool/known_pool_set",
+     "hero_router/droppool/known_pool_delete",
+     "hero_router/droppool/known_pool_list",
+     "hero_router/droppool/known_pool_list_full",
+     "hero_router/droppool/known_pool_exists",
+     "hero_router/droppool/known_pool_find",
+     "hero_router/droppool/known_pool_page",
+     "hero_router/droppool/known_pool_page_full",
+     "hero_router/droppool/member_get",
+     "hero_router/droppool/member_set",
+     "hero_router/droppool/member_delete",
+     "hero_router/droppool/member_list",
+     "hero_router/droppool/member_list_full",
+     "hero_router/droppool/member_exists",
+     "hero_router/droppool/member_find",
+     "hero_router/droppool/member_page",
+     "hero_router/droppool/member_page_full",
+     "hero_router/droppool/pool_get",
+     "hero_router/droppool/pool_set",
+     "hero_router/droppool/pool_delete",
+     "hero_router/droppool/pool_list",
+     "hero_router/droppool/pool_list_full",
+     "hero_router/droppool/pool_exists",
+     "hero_router/droppool/pool_find",
+     "hero_router/droppool/pool_page",
+     "hero_router/droppool/pool_page_full",
+     "hero_router/droppool/pool_invitation_get",
+     "hero_router/droppool/pool_invitation_set",
+     "hero_router/droppool/pool_invitation_delete",
+     "hero_router/droppool/pool_invitation_list",
+     "hero_router/droppool/pool_invitation_list_full",
+     "hero_router/droppool/pool_invitation_exists",
+     "hero_router/droppool/pool_invitation_find",
+     "hero_router/droppool/pool_invitation_page",
+     "hero_router/droppool/pool_invitation_page_full",
+     "hero_router/droppool/store_config_get",
+     "hero_router/droppool/store_config_set",
+     "hero_router/droppool/store_config_delete",
+     "hero_router/droppool/store_config_list",
+     "hero_router/droppool/store_config_list_full",
+     "hero_router/droppool/store_config_exists",
+     "hero_router/droppool/store_config_find",
+     "hero_router/droppool/store_config_page",
+     "hero_router/droppool/store_config_page_full",
+     "hero_router/droppool/pool_create",
+     "hero_router/droppool/pool_introduce",
+     "hero_router/droppool/pool_info",
+     "hero_router/droppool/pool_destroy",
+     "hero_router/droppool/member_mine",
+     "hero_router/droppool/member_view_list",
+     "hero_router/droppool/node_quota_set",
+     "hero_router/droppool/pool_invitation_accept",
+     "hero_router/droppool/pool_invitation_decline",
+     "hero_router/droppool/drop_exists",
+     "hero_router/droppool/drop_locate",
+     "hero_router/droppool/drop_write",
+     "hero_router/droppool/drop_delete",
+     "hero_router/droppool/drop_get",
+     "hero_router/droppool/store_info",
+     "hero_router/droppool/drop_add",
+     "hero_router/droppool/drop_add_file",
+     "hero_router/droppool/drop_read",
+     "hero_router/droppool/drop_local",
+     "hero_router/droppool/local_drop_get",
+     "hero_router/droppool/transfer_list",
+     "hero_router/droppool/sync_status",
+     "hero_router/droppool/sync_now",
+     "hero_router/droppool/log_read",
+     "hero_router/droppool/export",
+     "hero_router/droppool/seed",
+     "hero_router/droppool/apply",
+     "hero_router/droppool/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/intent/intent_match",
+     "hero_router/intent/intent_coverage",
+     "hero_router/intent/intent_reindex"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/lazy/lazy_list",
+     "hero_router/lazy/lazy_events",
+     "hero_router/lazy/lazy_events_clear",
+     "hero_router/lazy/lazy_wake",
+     "hero_router/lazy/lazy_sleep",
+     "hero_router/lazy/wake_plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/messages/message_publish",
+     "hero_router/messages/message_receive",
+     "hero_router/messages/message_reply",
+     "hero_router/messages/message_status",
+     "hero_router/messages/topic_list",
+     "hero_router/messages/topic_subscribe",
+     "hero_router/messages/topic_unsubscribe",
+     "hero_router/messages/topic_watch"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/mycelium/node_status",
+     "hero_router/mycelium/node_enable",
+     "hero_router/mycelium/node_disable",
+     "hero_router/mycelium/config_get",
+     "hero_router/mycelium/config_set",
+     "hero_router/mycelium/peer_list",
+     "hero_router/mycelium/echo",
+     "hero_router/mycelium/net_test",
+     "hero_router/mycelium/route_list",
+     "hero_router/mycelium/address_resolve"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/remoting/access_grant_get",
+     "hero_router/remoting/access_grant_set",
+     "hero_router/remoting/access_grant_delete",
+     "hero_router/remoting/access_grant_list",
+     "hero_router/remoting/access_grant_list_full",
+     "hero_router/remoting/access_grant_exists",
+     "hero_router/remoting/access_grant_find",
+     "hero_router/remoting/access_grant_page",
+     "hero_router/remoting/access_grant_page_full",
+     "hero_router/remoting/admin_invite_get",
+     "hero_router/remoting/admin_invite_set",
+     "hero_router/remoting/admin_invite_delete",
+     "hero_router/remoting/admin_invite_list",
+     "hero_router/remoting/admin_invite_list_full",
+     "hero_router/remoting/admin_invite_exists",
+     "hero_router/remoting/admin_invite_find",
+     "hero_router/remoting/admin_invite_page",
+     "hero_router/remoting/admin_invite_page_full",
+     "hero_router/remoting/remote_router_get",
+     "hero_router/remoting/remote_router_set",
+     "hero_router/remoting/remote_router_delete",
+     "hero_router/remoting/remote_router_list",
+     "hero_router/remoting/remote_router_list_full",
+     "hero_router/remoting/remote_router_exists",
+     "hero_router/remoting/remote_router_find",
+     "hero_router/remoting/remote_router_page",
+     "hero_router/remoting/remote_router_page_full",
+     "hero_router/remoting/router_profile_get",
+     "hero_router/remoting/router_profile_set",
+     "hero_router/remoting/router_profile_delete",
+     "hero_router/remoting/router_profile_list",
+     "hero_router/remoting/router_profile_list_full",
+     "hero_router/remoting/router_profile_exists",
+     "hero_router/remoting/router_profile_find",
+     "hero_router/remoting/router_profile_page",
+     "hero_router/remoting/router_profile_page_full",
+     "hero_router/remoting/info_get",
+     "hero_router/remoting/info_set",
+     "hero_router/remoting/pairing_begin",
+     "hero_router/remoting/pairing_finish",
+     "hero_router/remoting/pairing_connect",
+     "hero_router/remoting/pairing_code_new",
+     "hero_router/remoting/pairing_code_show",
+     "hero_router/remoting/pairing_last",
+     "hero_router/remoting/pairing_history",
+     "hero_router/remoting/admin_invite_new",
+     "hero_router/remoting/admin_invite_revoke",
+     "hero_router/remoting/access_list",
+     "hero_router/remoting/remote_view_list",
+     "hero_router/remoting/remote_view_get",
+     "hero_router/remoting/connection_open",
+     "hero_router/remoting/connection_list",
+     "hero_router/remoting/access_check",
+     "hero_router/remoting/access_mine",
+     "hero_router/remoting/access_refresh",
+     "hero_router/remoting/export",
+     "hero_router/remoting/seed",
+     "hero_router/remoting/apply",
+     "hero_router/remoting/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/router/router_status",
+     "hero_router/router/router_info",
+     "hero_router/router/router_upgrade",
+     "hero_router/router/router_restart",
+     "hero_router/router/router_shutdown",
+     "hero_router/router/router_whoami",
+     "hero_router/router/whoami",
+     "hero_router/router/drive_get",
+     "hero_router/router/drive_open",
+     "hero_router/router/drive_close",
+     "hero_router/router/sse_status",
+     "hero_router/router/surface_get",
+     "hero_router/router/surface_list",
+     "hero_router/router/pages_mine",
+     "hero_router/router/mcp_endpoint_list",
+     "hero_router/router/mcp_log_list",
+     "hero_router/router/mcp_log_brief_list",
+     "hero_router/router/mcp_log_get",
+     "hero_router/router/mcp_log_clear",
+     "hero_router/router/routing_log_list",
+     "hero_router/router/routing_log_clear"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/secrets/secret_get",
+     "hero_router/secrets/secret_set",
+     "hero_router/secrets/secret_delete",
+     "hero_router/secrets/secret_list",
+     "hero_router/secrets/secret_list_full",
+     "hero_router/secrets/secret_exists",
+     "hero_router/secrets/secret_find",
+     "hero_router/secrets/secret_page",
+     "hero_router/secrets/secret_page_full",
+     "hero_router/secrets/secret_get_by_key",
+     "hero_router/secrets/secret_query",
+     "hero_router/secrets/secret_key_list",
+     "hero_router/secrets/secret_export",
+     "hero_router/secrets/secret_import",
+     "hero_router/secrets/secret_references",
+     "hero_router/secrets/secret_references_all",
+     "hero_router/secrets/secret_rotate",
+     "hero_router/secrets/secret_details_set",
+     "hero_router/secrets/secret_revoke",
+     "hero_router/secrets/secret_scope_set",
+     "hero_router/secrets/secret_give",
+     "hero_router/secrets/secret_take_back",
+     "hero_router/secrets/setting_get",
+     "hero_router/secrets/secret_status",
+     "hero_router/secrets/secret_unlock_code",
+     "hero_router/secrets/secret_audit",
+     "hero_router/secrets/secret_share_status",
+     "hero_router/secrets/secret_share_add",
+     "hero_router/secrets/secret_share_remove",
+     "hero_router/secrets/secret_share_leave",
+     "hero_router/secrets/secret_share_sync",
+     "hero_router/secrets/secret_share_conflicts",
+     "hero_router/secrets/secret_share_resolve",
+     "hero_router/secrets/export",
+     "hero_router/secrets/seed",
+     "hero_router/secrets/apply",
+     "hero_router/secrets/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/servicedir/catalog_get",
+     "hero_router/servicedir/catalog_page",
+     "hero_router/servicedir/entry_get",
+     "hero_router/servicedir/tag_list",
+     "hero_router/servicedir/selector_resolve",
+     "hero_router/servicedir/deployment_list",
+     "hero_router/servicedir/deployment_get",
+     "hero_router/servicedir/catalog_refresh",
+     "hero_router/servicedir/detail_get",
+     "hero_router/servicedir/stat_list",
+     "hero_router/servicedir/currency_list",
+     "hero_router/servicedir/action_run",
+     "hero_router/servicedir/active_run_list",
+     "hero_router/servicedir/job_list",
+     "hero_router/servicedir/job_get",
+     "hero_router/servicedir/job_wait",
+     "hero_router/servicedir/job_cancel",
+     "hero_router/servicedir/job_lines",
+     "hero_router/servicedir/job_watch",
+     "hero_router/servicedir/freshness_list",
+     "hero_router/servicedir/ensure_run",
+     "hero_router/servicedir/ensure_get",
+     "hero_router/servicedir/ensure_wait",
+     "hero_router/servicedir/core_deps_status"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/services/service_list",
+     "hero_router/services/service_find",
+     "hero_router/services/service_brief_find",
+     "hero_router/services/service_get",
+     "hero_router/services/service_openrpc",
+     "hero_router/services/service_probe",
+     "hero_router/services/service_markdown",
+     "hero_router/services/service_html",
+     "hero_router/services/service_kill",
+     "hero_router/services/discovery_scan",
+     "hero_router/services/discovery_clean",
+     "hero_router/services/discovery_stale_list",
+     "hero_router/services/metadata_list",
+     "hero_router/services/metadata_get",
+     "hero_router/services/metadata_openrpc",
+     "hero_router/services/metadata_pack",
+     "hero_router/services/metadata_file_list",
+     "hero_router/services/metadata_file",
+     "hero_router/services/manifest_sync",
+     "hero_router/services/manifest_sync_status"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/sessions/session_get",
+     "hero_router/sessions/session_in_group",
+     "hero_router/sessions/session_may",
+     "hero_router/sessions/session_open_local",
+     "hero_router/sessions/session_close"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/signing/master_list",
+     "hero_router/signing/master_get",
+     "hero_router/signing/master_create",
+     "hero_router/signing/master_create_mnemonic",
+     "hero_router/signing/master_import_mnemonic",
+     "hero_router/signing/master_delete",
+     "hero_router/signing/master_purge",
+     "hero_router/signing/master_retire",
+     "hero_router/signing/master_unlock",
+     "hero_router/signing/master_lock",
+     "hero_router/signing/master_certificate",
+     "hero_router/signing/remote_master_list",
+     "hero_router/signing/remote_master_add",
+     "hero_router/signing/remote_master_remove",
+     "hero_router/signing/master_export",
+     "hero_router/signing/master_import",
+     "hero_router/signing/master_export_file",
+     "hero_router/signing/master_import_list",
+     "hero_router/signing/master_import_file",
+     "hero_router/signing/working_create",
+     "hero_router/signing/working_list",
+     "hero_router/signing/working_get",
+     "hero_router/signing/working_tag",
+     "hero_router/signing/working_set_default",
+     "hero_router/signing/working_revoke",
+     "hero_router/signing/working_delete",
+     "hero_router/signing/working_enrollment_list",
+     "hero_router/signing/working_approve",
+     "hero_router/signing/working_approve_remote",
+     "hero_router/signing/working_enroll_remote",
+     "hero_router/signing/working_activate_remote",
+     "hero_router/signing/working_activate_guest",
+     "hero_router/signing/key_copy_check",
+     "hero_router/signing/key_copy_secret_make",
+     "hero_router/signing/sign_request",
+     "hero_router/signing/sign_verify",
+     "hero_router/signing/sign_profile_list",
+     "hero_router/signing/verify_for_person",
+     "hero_router/signing/person_certificate",
+     "hero_router/signing/signing_request_create",
+     "hero_router/signing/signing_request_approve",
+     "hero_router/signing/signing_request_list",
+     "hero_router/signing/signing_request_get",
+     "hero_router/signing/signing_request_cancel",
+     "hero_router/signing/encrypt",
+     "hero_router/signing/decrypt",
+     "hero_router/signing/policy_get",
+     "hero_router/signing/policy_status",
+     "hero_router/signing/policy_set_local",
+     "hero_router/signing/policy_sign",
+     "hero_router/signing/policy_push",
+     "hero_router/signing/policy_targets_list",
+     "hero_router/signing/policy_targets_set",
+     "hero_router/signing/policy_distribute",
+     "hero_router/signing/remote_hello",
+     "hero_router/signing/remote_call",
+     "hero_router/signing/remote_device_create",
+     "hero_router/signing/remote_device_send",
+     "hero_router/signing/remote_device_sync",
+     "hero_router/signing/remote_incoming_list",
+     "hero_router/signing/remote_incoming_decide",
+     "hero_router/signing/bond_offer",
+     "hero_router/signing/bond_connect",
+     "hero_router/signing/bond_sync",
+     "hero_router/signing/bond_confirm",
+     "hero_router/signing/bond_enrollment_set",
+     "hero_router/signing/bond_cancel",
+     "hero_router/signing/bond_list",
+     "hero_router/signing/bond_wire",
+     "hero_router/signing/chain_key_create",
+     "hero_router/signing/chain_key_import",
+     "hero_router/signing/chain_key_list",
+     "hero_router/signing/chain_key_get",
+     "hero_router/signing/chain_key_find",
+     "hero_router/signing/chain_key_set_account",
+     "hero_router/signing/chain_key_tag",
+     "hero_router/signing/chain_key_retire",
+     "hero_router/signing/chain_key_activate",
+     "hero_router/signing/chain_key_delete",
+     "hero_router/signing/chain_key_password_change",
+     "hero_router/signing/chain_sign",
+     "hero_router/signing/chain_key_export",
+     "hero_router/signing/chain_key_import_envelope",
+     "hero_router/signing/chain_key_reveal",
+     "hero_router/signing/signing_status",
+     "hero_router/signing/signing_audit_list",
+     "hero_router/signing/signing_audit_verify",
+     "hero_router/signing/signing_reset_all"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/sshkeys/sshkey_list",
+     "hero_router/sshkeys/sshkey_add",
+     "hero_router/sshkeys/sshkey_delete"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/uicache/ui_cache_list",
+     "hero_router/uicache/ui_cache_clear",
+     "hero_router/uicache/ui_cache_clear_for"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/usage/usage_keys",
+     "hero_router/usage/usage_detail",
+     "hero_router/usage/usage_by_service",
+     "hero_router/usage/usage_events",
+     "hero_router/usage/usage_clear",
+     "hero_router/usage/caller_list",
+     "hero_router/usage/caller_get",
+     "hero_router/usage/caller_event_list",
+     "hero_router/usage/caller_clear"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/users/user_get",
+     "hero_router/users/user_set",
+     "hero_router/users/user_delete",
+     "hero_router/users/user_list",
+     "hero_router/users/user_list_full",
+     "hero_router/users/user_exists",
+     "hero_router/users/user_find",
+     "hero_router/users/user_page",
+     "hero_router/users/user_page_full",
+     "hero_router/users/user_connect",
+     "hero_router/users/user_connect_out",
+     "hero_router/users/user_connect_to",
+     "hero_router/users/user_device_remove",
+     "hero_router/users/user_mine",
+     "hero_router/users/user_of",
+     "hero_router/users/user_caller_take",
+     "hero_router/users/user_caller_set",
+     "hero_router/users/user_guest_pass",
+     "hero_router/users/user_view_list",
+     "hero_router/users/user_view_get",
+     "hero_router/users/export",
+     "hero_router/users/seed",
+     "hero_router/users/apply",
+     "hero_router/users/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_router/vault/vault_list",
+     "hero_router/vault/vault_get",
+     "hero_router/vault/vault_create",
+     "hero_router/vault/vault_update",
+     "hero_router/vault/vault_archive",
+     "hero_router/vault/vault_unarchive",
+     "hero_router/vault/vault_remove",
+     "hero_router/vault/vault_contents",
+     "hero_router/vault/vault_preview",
+     "hero_router/vault/vault_osis",
+     "hero_router/vault/vault_collections",
+     "hero_router/vault/vault_instance_create",
+     "hero_router/vault/vault_foundry_repos",
+     "hero_router/vault/vault_foundry_remote",
+     "hero_router/vault/vault_foundry_create",
+     "hero_router/vault/vault_repo_add",
+     "hero_router/vault/vault_reset",
+     "hero_router/vault/vault_router_check",
+     "hero_router/vault/vault_watch",
+     "hero_router/vault/vault_share",
+     "hero_router/vault/vault_unshare",
+     "hero_router/vault/vault_shares",
+     "hero_router/vault/vault_incoming",
+     "hero_router/vault/vault_follow",
+     "hero_router/vault/vault_copy",
+     "hero_router/vault/vault_decline"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_db/graphdb/graph_node_add",
+     "hero_db/graphdb/graph_node_add_batch",
+     "hero_db/graphdb/graph_node_get",
+     "hero_db/graphdb/graph_node_set",
+     "hero_db/graphdb/graph_node_del",
+     "hero_db/graphdb/graph_node_find",
+     "hero_db/graphdb/graph_node_count",
+     "hero_db/graphdb/graph_edge_add",
+     "hero_db/graphdb/graph_edge_add_batch",
+     "hero_db/graphdb/graph_edge_get",
+     "hero_db/graphdb/graph_edge_set",
+     "hero_db/graphdb/graph_edge_del",
+     "hero_db/graphdb/graph_edge_find",
+     "hero_db/graphdb/graph_edge_count",
+     "hero_db/graphdb/graph_neighbors",
+     "hero_db/graphdb/graph_traverse",
+     "hero_db/graphdb/graph_path",
+     "hero_db/graphdb/graph_node_scan",
+     "hero_db/graphdb/graph_edge_scan",
+     "hero_db/graphdb/graph_stats",
+     "hero_db/graphdb/graph_clear",
+     "hero_db/graphdb/graph_node_purge_by_prop",
+     "hero_db/graphdb/graph_edge_purge_by_prop"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_db/kvs/database_create",
+     "hero_db/kvs/database_list",
+     "hero_db/kvs/database_info",
+     "hero_db/kvs/database_delete",
+     "hero_db/kvs/redis_exec",
+     "hero_db/kvs/command_exec",
+     "hero_db/kvs/redis_info",
+     "hero_db/kvs/redis_keys",
+     "hero_db/kvs/redis_get",
+     "hero_db/kvs/redis_set",
+     "hero_db/kvs/redis_del",
+     "hero_db/kvs/redis_exists",
+     "hero_db/kvs/redis_exists_many",
+     "hero_db/kvs/redis_expire",
+     "hero_db/kvs/redis_ttl",
+     "hero_db/kvs/redis_key_type",
+     "hero_db/kvs/redis_incr",
+     "hero_db/kvs/redis_decr",
+     "hero_db/kvs/redis_incrby",
+     "hero_db/kvs/redis_decrby",
+     "hero_db/kvs/redis_append",
+     "hero_db/kvs/redis_strlen",
+     "hero_db/kvs/redis_getrange",
+     "hero_db/kvs/redis_setnx",
+     "hero_db/kvs/redis_mset",
+     "hero_db/kvs/redis_mget",
+     "hero_db/kvs/redis_scan",
+     "hero_db/kvs/redis_ping",
+     "hero_db/kvs/redis_hset",
+     "hero_db/kvs/redis_hget",
+     "hero_db/kvs/redis_hgetall",
+     "hero_db/kvs/redis_hdel",
+     "hero_db/kvs/redis_hmset",
+     "hero_db/kvs/redis_hmget",
+     "hero_db/kvs/redis_hexists",
+     "hero_db/kvs/redis_hlen",
+     "hero_db/kvs/redis_hkeys",
+     "hero_db/kvs/redis_hvals",
+     "hero_db/kvs/redis_hincrby",
+     "hero_db/kvs/redis_lpush",
+     "hero_db/kvs/redis_rpush",
+     "hero_db/kvs/redis_lpop",
+     "hero_db/kvs/redis_rpop",
+     "hero_db/kvs/redis_lrange",
+     "hero_db/kvs/redis_llen",
+     "hero_db/kvs/redis_lindex",
+     "hero_db/kvs/redis_lset",
+     "hero_db/kvs/redis_lrem",
+     "hero_db/kvs/redis_sadd",
+     "hero_db/kvs/redis_srem",
+     "hero_db/kvs/redis_smembers",
+     "hero_db/kvs/redis_scard",
+     "hero_db/kvs/redis_sismember",
+     "hero_db/kvs/redis_spop",
+     "hero_db/kvs/redis_sunion",
+     "hero_db/kvs/redis_sinter",
+     "hero_db/kvs/redis_sdiff",
+     "hero_db/kvs/redis_zadd",
+     "hero_db/kvs/redis_zcard",
+     "hero_db/kvs/redis_zrange",
+     "hero_db/kvs/redis_zrem",
+     "hero_db/kvs/redis_zscore",
+     "hero_db/kvs/redis_dbsize",
+     "hero_db/kvs/redis_flushdb",
+     "hero_db/kvs/stream_add",
+     "hero_db/kvs/stream_range",
+     "hero_db/kvs/stream_len",
+     "hero_db/kvs/stream_trim",
+     "hero_db/kvs/stream_info",
+     "hero_db/kvs/stream_delete"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_db/ontologydb/ontology_load",
+     "hero_db/ontologydb/ontology_load_default",
+     "hero_db/ontologydb/ontology_use",
+     "hero_db/ontologydb/ontology_get",
+     "hero_db/ontologydb/ontology_list",
+     "hero_db/ontologydb/ontology_delete",
+     "hero_db/ontologydb/ontology_strict",
+     "hero_db/ontologydb/ontology_create"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_db/system/perf_batch",
+     "hero_db/system/perf_batch_db",
+     "hero_db/system/perf_batch_latency",
+     "hero_db/system/perf_batch_native",
+     "hero_db/system/server_compact",
+     "hero_db/system/server_shutdown",
+     "hero_db/system/server_memory",
+     "hero_db/system/server_health",
+     "hero_db/system/server_ping",
+     "hero_db/system/server_dbsize",
+     "hero_db/system/server_flushdb",
+     "hero_db/system/server_info",
+     "hero_db/system/server_config_get",
+     "hero_db/system/server_config_set"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_db/vectordb/vector_create",
+     "hero_db/vectordb/vector_add",
+     "hero_db/vectordb/vector_add_multi",
+     "hero_db/vectordb/vector_get",
+     "hero_db/vectordb/vector_del",
+     "hero_db/vectordb/vector_search",
+     "hero_db/vectordb/vector_search_by_id",
+     "hero_db/vectordb/vector_build",
+     "hero_db/vectordb/vector_info",
+     "hero_db/vectordb/vector_list",
+     "hero_db/vectordb/vector_drop",
+     "hero_db/vectordb/vector_clear",
+     "hero_db/vectordb/vector_exists",
+     "hero_db/vectordb/vector_len"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/ai_profile/ai_profile_list",
+     "hero_reflex/ai_profile/ai_profile_get",
+     "hero_reflex/ai_profile/ai_profile_set",
+     "hero_reflex/ai_profile/ai_profile_rename",
+     "hero_reflex/ai_profile/ai_profile_delete",
+     "hero_reflex/ai_profile/ai_profile_toml_get",
+     "hero_reflex/ai_profile/ai_profile_toml_set",
+     "hero_reflex/ai_profile/ai_profile_default_toml",
+     "hero_reflex/ai_profile/ai_profile_step",
+     "hero_reflex/ai_profile/ai_profile_steps",
+     "hero_reflex/ai_profile/ai_profile_active_get",
+     "hero_reflex/ai_profile/ai_profile_active_set",
+     "hero_reflex/ai_profile/ai_profile_seed"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/cache/cache_entry_get",
+     "hero_reflex/cache/cache_entry_set",
+     "hero_reflex/cache/cache_entry_delete",
+     "hero_reflex/cache/cache_entry_list",
+     "hero_reflex/cache/cache_entry_list_full",
+     "hero_reflex/cache/cache_entry_exists",
+     "hero_reflex/cache/cache_entry_find",
+     "hero_reflex/cache/cache_entry_page",
+     "hero_reflex/cache/cache_entry_page_full",
+     "hero_reflex/cache/cache_lookup",
+     "hero_reflex/cache/cache_stats",
+     "hero_reflex/cache/cache_retire",
+     "hero_reflex/cache/cache_clear",
+     "hero_reflex/cache/export",
+     "hero_reflex/cache/seed",
+     "hero_reflex/cache/apply",
+     "hero_reflex/cache/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/check/plan_get",
+     "hero_reflex/check/plan_set",
+     "hero_reflex/check/plan_delete",
+     "hero_reflex/check/plan_list",
+     "hero_reflex/check/plan_list_full",
+     "hero_reflex/check/plan_exists",
+     "hero_reflex/check/plan_find",
+     "hero_reflex/check/plan_page",
+     "hero_reflex/check/plan_page_full",
+     "hero_reflex/check/check_flow",
+     "hero_reflex/check/check_document",
+     "hero_reflex/check/check_expression",
+     "hero_reflex/check/check_compat",
+     "hero_reflex/check/check_codes",
+     "hero_reflex/check/check_autofix",
+     "hero_reflex/check/check_complete",
+     "hero_reflex/check/export",
+     "hero_reflex/check/seed",
+     "hero_reflex/check/apply",
+     "hero_reflex/check/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/compose/compose_scoped",
+     "hero_reflex/compose/compose_bench_prompts",
+     "hero_reflex/compose/compose_personas",
+     "hero_reflex/compose/compose_persona",
+     "hero_reflex/compose/compose_verify",
+     "hero_reflex/compose/compose_ask",
+     "hero_reflex/compose/compose_trace",
+     "hero_reflex/compose/compose_find",
+     "hero_reflex/compose/compose_intent",
+     "hero_reflex/compose/compose_draft",
+     "hero_reflex/compose/compose_run"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/coordinator/coord_plan_get",
+     "hero_reflex/coordinator/coord_plan_set",
+     "hero_reflex/coordinator/coord_plan_delete",
+     "hero_reflex/coordinator/coord_plan_list",
+     "hero_reflex/coordinator/coord_plan_list_full",
+     "hero_reflex/coordinator/coord_plan_exists",
+     "hero_reflex/coordinator/coord_plan_find",
+     "hero_reflex/coordinator/coord_plan_page",
+     "hero_reflex/coordinator/coord_plan_page_full",
+     "hero_reflex/coordinator/coord_session_get",
+     "hero_reflex/coordinator/coord_session_set",
+     "hero_reflex/coordinator/coord_session_delete",
+     "hero_reflex/coordinator/coord_session_list",
+     "hero_reflex/coordinator/coord_session_list_full",
+     "hero_reflex/coordinator/coord_session_exists",
+     "hero_reflex/coordinator/coord_session_find",
+     "hero_reflex/coordinator/coord_session_page",
+     "hero_reflex/coordinator/coord_session_page_full",
+     "hero_reflex/coordinator/coord_run",
+     "hero_reflex/coordinator/coord_start",
+     "hero_reflex/coordinator/coord_plan",
+     "hero_reflex/coordinator/coord_approve",
+     "hero_reflex/coordinator/coord_cancel",
+     "hero_reflex/coordinator/coord_events",
+     "hero_reflex/coordinator/coord_follow",
+     "hero_reflex/coordinator/export",
+     "hero_reflex/coordinator/seed",
+     "hero_reflex/coordinator/apply",
+     "hero_reflex/coordinator/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/define/checked_flow_get",
+     "hero_reflex/define/checked_flow_set",
+     "hero_reflex/define/checked_flow_delete",
+     "hero_reflex/define/checked_flow_list",
+     "hero_reflex/define/checked_flow_list_full",
+     "hero_reflex/define/checked_flow_exists",
+     "hero_reflex/define/checked_flow_find",
+     "hero_reflex/define/checked_flow_page",
+     "hero_reflex/define/checked_flow_page_full",
+     "hero_reflex/define/flow_get",
+     "hero_reflex/define/flow_set",
+     "hero_reflex/define/flow_delete",
+     "hero_reflex/define/flow_list",
+     "hero_reflex/define/flow_list_full",
+     "hero_reflex/define/flow_exists",
+     "hero_reflex/define/flow_find",
+     "hero_reflex/define/flow_page",
+     "hero_reflex/define/flow_page_full",
+     "hero_reflex/define/flow_revision_get",
+     "hero_reflex/define/flow_revision_set",
+     "hero_reflex/define/flow_revision_delete",
+     "hero_reflex/define/flow_revision_list",
+     "hero_reflex/define/flow_revision_list_full",
+     "hero_reflex/define/flow_revision_exists",
+     "hero_reflex/define/flow_revision_find",
+     "hero_reflex/define/flow_revision_page",
+     "hero_reflex/define/flow_revision_page_full",
+     "hero_reflex/define/flow_import",
+     "hero_reflex/define/flow_export",
+     "hero_reflex/define/flow_convert",
+     "hero_reflex/define/flow_clone",
+     "hero_reflex/define/flow_rename",
+     "hero_reflex/define/flow_remove",
+     "hero_reflex/define/flow_caller_list",
+     "hero_reflex/define/flow_revision_list_by_flow",
+     "hero_reflex/define/flow_step_upsert",
+     "hero_reflex/define/flow_step_remove",
+     "hero_reflex/define/flow_step_rename",
+     "hero_reflex/define/flow_layout_set",
+     "hero_reflex/define/flow_tag",
+     "hero_reflex/define/subflow_promote",
+     "hero_reflex/define/flow_schema",
+     "hero_reflex/define/flow_check",
+     "hero_reflex/define/flow_checked_list",
+     "hero_reflex/define/flow_checked_match",
+     "hero_reflex/define/flow_overview",
+     "hero_reflex/define/export",
+     "hero_reflex/define/seed",
+     "hero_reflex/define/apply",
+     "hero_reflex/define/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/eventmgt/event_get",
+     "hero_reflex/eventmgt/event_set",
+     "hero_reflex/eventmgt/event_delete",
+     "hero_reflex/eventmgt/event_list",
+     "hero_reflex/eventmgt/event_list_full",
+     "hero_reflex/eventmgt/event_exists",
+     "hero_reflex/eventmgt/event_find",
+     "hero_reflex/eventmgt/event_page",
+     "hero_reflex/eventmgt/event_page_full",
+     "hero_reflex/eventmgt/silence_get",
+     "hero_reflex/eventmgt/silence_set",
+     "hero_reflex/eventmgt/silence_delete",
+     "hero_reflex/eventmgt/silence_list",
+     "hero_reflex/eventmgt/silence_list_full",
+     "hero_reflex/eventmgt/silence_exists",
+     "hero_reflex/eventmgt/silence_find",
+     "hero_reflex/eventmgt/silence_page",
+     "hero_reflex/eventmgt/silence_page_full",
+     "hero_reflex/eventmgt/trigger_get",
+     "hero_reflex/eventmgt/trigger_set",
+     "hero_reflex/eventmgt/trigger_delete",
+     "hero_reflex/eventmgt/trigger_list",
+     "hero_reflex/eventmgt/trigger_list_full",
+     "hero_reflex/eventmgt/trigger_exists",
+     "hero_reflex/eventmgt/trigger_find",
+     "hero_reflex/eventmgt/trigger_page",
+     "hero_reflex/eventmgt/trigger_page_full",
+     "hero_reflex/eventmgt/watch_get",
+     "hero_reflex/eventmgt/watch_set",
+     "hero_reflex/eventmgt/watch_delete",
+     "hero_reflex/eventmgt/watch_list",
+     "hero_reflex/eventmgt/watch_list_full",
+     "hero_reflex/eventmgt/watch_exists",
+     "hero_reflex/eventmgt/watch_find",
+     "hero_reflex/eventmgt/watch_page",
+     "hero_reflex/eventmgt/watch_page_full",
+     "hero_reflex/eventmgt/watchdog_get",
+     "hero_reflex/eventmgt/watchdog_set",
+     "hero_reflex/eventmgt/watchdog_delete",
+     "hero_reflex/eventmgt/watchdog_list",
+     "hero_reflex/eventmgt/watchdog_list_full",
+     "hero_reflex/eventmgt/watchdog_exists",
+     "hero_reflex/eventmgt/watchdog_find",
+     "hero_reflex/eventmgt/watchdog_page",
+     "hero_reflex/eventmgt/watchdog_page_full",
+     "hero_reflex/eventmgt/event_raise",
+     "hero_reflex/eventmgt/event_ack",
+     "hero_reflex/eventmgt/event_resolve",
+     "hero_reflex/eventmgt/event_suppress",
+     "hero_reflex/eventmgt/event_reopen",
+     "hero_reflex/eventmgt/event_note",
+     "hero_reflex/eventmgt/event_search",
+     "hero_reflex/eventmgt/event_occurrences",
+     "hero_reflex/eventmgt/event_summary",
+     "hero_reflex/eventmgt/event_follow",
+     "hero_reflex/eventmgt/trigger_evaluate",
+     "hero_reflex/eventmgt/trigger_test",
+     "hero_reflex/eventmgt/watchdog_ping",
+     "hero_reflex/eventmgt/watchdog_pause",
+     "hero_reflex/eventmgt/watchdog_resume",
+     "hero_reflex/eventmgt/watchdog_check_due",
+     "hero_reflex/eventmgt/export",
+     "hero_reflex/eventmgt/seed",
+     "hero_reflex/eventmgt/apply",
+     "hero_reflex/eventmgt/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/intent_gen/intent_run_get",
+     "hero_reflex/intent_gen/intent_run_set",
+     "hero_reflex/intent_gen/intent_run_delete",
+     "hero_reflex/intent_gen/intent_run_list",
+     "hero_reflex/intent_gen/intent_run_list_full",
+     "hero_reflex/intent_gen/intent_run_exists",
+     "hero_reflex/intent_gen/intent_run_find",
+     "hero_reflex/intent_gen/intent_run_page",
+     "hero_reflex/intent_gen/intent_run_page_full",
+     "hero_reflex/intent_gen/intent_status",
+     "hero_reflex/intent_gen/intent_check",
+     "hero_reflex/intent_gen/intent_plan",
+     "hero_reflex/intent_gen/intent_generate",
+     "hero_reflex/intent_gen/intent_cancel",
+     "hero_reflex/intent_gen/intent_active",
+     "hero_reflex/intent_gen/intent_progress",
+     "hero_reflex/intent_gen/intent_log",
+     "hero_reflex/intent_gen/intent_quality",
+     "hero_reflex/intent_gen/intent_index",
+     "hero_reflex/intent_gen/intent_follow",
+     "hero_reflex/intent_gen/export",
+     "hero_reflex/intent_gen/seed",
+     "hero_reflex/intent_gen/apply",
+     "hero_reflex/intent_gen/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/logging/log_insert",
+     "hero_reflex/logging/log_insert_batch",
+     "hero_reflex/logging/log_find",
+     "hero_reflex/logging/log_count",
+     "hero_reflex/logging/log_get",
+     "hero_reflex/logging/log_sources",
+     "hero_reflex/logging/log_follow",
+     "hero_reflex/logging/dict_names",
+     "hero_reflex/logging/dict_latest",
+     "hero_reflex/logging/dict_history",
+     "hero_reflex/logging/day_list",
+     "hero_reflex/logging/day_drop",
+     "hero_reflex/logging/log_cleanup",
+     "hero_reflex/logging/stats"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/research/policy_overlay_get",
+     "hero_reflex/research/policy_overlay_set",
+     "hero_reflex/research/policy_overlay_delete",
+     "hero_reflex/research/policy_overlay_list",
+     "hero_reflex/research/policy_overlay_list_full",
+     "hero_reflex/research/policy_overlay_exists",
+     "hero_reflex/research/policy_overlay_find",
+     "hero_reflex/research/policy_overlay_page",
+     "hero_reflex/research/policy_overlay_page_full",
+     "hero_reflex/research/catalog_tree",
+     "hero_reflex/research/catalog_search",
+     "hero_reflex/research/catalog_describe",
+     "hero_reflex/research/domain_candidates",
+     "hero_reflex/research/domain_index_status",
+     "hero_reflex/research/domain_index_sync",
+     "hero_reflex/research/knowledge_graph",
+     "hero_reflex/research/knowledge_sync",
+     "hero_reflex/research/knowledge_links",
+     "hero_reflex/research/export",
+     "hero_reflex/research/seed",
+     "hero_reflex/research/apply",
+     "hero_reflex/research/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/run/run_get",
+     "hero_reflex/run/run_set",
+     "hero_reflex/run/run_delete",
+     "hero_reflex/run/run_list",
+     "hero_reflex/run/run_list_full",
+     "hero_reflex/run/run_exists",
+     "hero_reflex/run/run_find",
+     "hero_reflex/run/run_page",
+     "hero_reflex/run/run_page_full",
+     "hero_reflex/run/step_run_get",
+     "hero_reflex/run/step_run_set",
+     "hero_reflex/run/step_run_delete",
+     "hero_reflex/run/step_run_list",
+     "hero_reflex/run/step_run_list_full",
+     "hero_reflex/run/step_run_exists",
+     "hero_reflex/run/step_run_find",
+     "hero_reflex/run/step_run_page",
+     "hero_reflex/run/step_run_page_full",
+     "hero_reflex/run/run_start",
+     "hero_reflex/run/run_flow",
+     "hero_reflex/run/run_cancel",
+     "hero_reflex/run/run_kill",
+     "hero_reflex/run/run_rerun",
+     "hero_reflex/run/run_remove",
+     "hero_reflex/run/run_query",
+     "hero_reflex/run/run_inspect",
+     "hero_reflex/run/run_step",
+     "hero_reflex/run/run_events",
+     "hero_reflex/run/run_payload",
+     "hero_reflex/run/run_log",
+     "hero_reflex/run/run_report",
+     "hero_reflex/run/run_wait",
+     "hero_reflex/run/run_visualize",
+     "hero_reflex/run/run_overview",
+     "hero_reflex/run/run_follow",
+     "hero_reflex/run/export",
+     "hero_reflex/run/seed",
+     "hero_reflex/run/apply",
+     "hero_reflex/run/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/schedule/schedule_get",
+     "hero_reflex/schedule/schedule_set",
+     "hero_reflex/schedule/schedule_delete",
+     "hero_reflex/schedule/schedule_list",
+     "hero_reflex/schedule/schedule_list_full",
+     "hero_reflex/schedule/schedule_exists",
+     "hero_reflex/schedule/schedule_find",
+     "hero_reflex/schedule/schedule_page",
+     "hero_reflex/schedule/schedule_page_full",
+     "hero_reflex/schedule/schedule_save",
+     "hero_reflex/schedule/schedule_remove",
+     "hero_reflex/schedule/schedule_enable",
+     "hero_reflex/schedule/schedule_disable",
+     "hero_reflex/schedule/schedule_trigger",
+     "hero_reflex/schedule/schedule_clean",
+     "hero_reflex/schedule/schedule_next",
+     "hero_reflex/schedule/cron_check",
+     "hero_reflex/schedule/export",
+     "hero_reflex/schedule/seed",
+     "hero_reflex/schedule/apply",
+     "hero_reflex/schedule/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/skills/skill_record_get",
+     "hero_reflex/skills/skill_record_set",
+     "hero_reflex/skills/skill_record_delete",
+     "hero_reflex/skills/skill_record_list",
+     "hero_reflex/skills/skill_record_list_full",
+     "hero_reflex/skills/skill_record_exists",
+     "hero_reflex/skills/skill_record_find",
+     "hero_reflex/skills/skill_record_page",
+     "hero_reflex/skills/skill_record_page_full",
+     "hero_reflex/skills/skill_list",
+     "hero_reflex/skills/skill_get",
+     "hero_reflex/skills/skill_match",
+     "hero_reflex/skills/skill_load_dir",
+     "hero_reflex/skills/skill_reload",
+     "hero_reflex/skills/export",
+     "hero_reflex/skills/seed",
+     "hero_reflex/skills/apply",
+     "hero_reflex/skills/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_reflex/system/system_ping",
+     "hero_reflex/system/system_status",
+     "hero_reflex/system/system_limits",
+     "hero_reflex/system/system_limits_set",
+     "hero_reflex/system/system_stats",
+     "hero_reflex/system/system_recover",
+     "hero_reflex/system/system_agent_guide",
+     "hero_reflex/system/system_settings",
+     "hero_reflex/system/system_setting_set",
+     "hero_reflex/system/system_reset",
+     "hero_reflex/system/model_request_list",
+     "hero_reflex/system/model_request_scan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_foundry/issues/project_list",
+     "hero_foundry/issues/project_get",
+     "hero_foundry/issues/project_create",
+     "hero_foundry/issues/project_update",
+     "hero_foundry/issues/issue_list",
+     "hero_foundry/issues/issue_get",
+     "hero_foundry/issues/issue_create",
+     "hero_foundry/issues/issue_update",
+     "hero_foundry/issues/issue_delete",
+     "hero_foundry/issues/comment_list",
+     "hero_foundry/issues/comment_create",
+     "hero_foundry/issues/comment_delete",
+     "hero_foundry/issues/milestone_list",
+     "hero_foundry/issues/milestone_set",
+     "hero_foundry/issues/milestone_delete",
+     "hero_foundry/issues/board_list",
+     "hero_foundry/issues/board_set",
+     "hero_foundry/issues/board_delete",
+     "hero_foundry/issues/label_list",
+     "hero_foundry/issues/label_set",
+     "hero_foundry/issues/label_delete"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_foundry/repo/repo_list_files",
+     "hero_foundry/repo/repo_recent_files",
+     "hero_foundry/repo/repo_read_file",
+     "hero_foundry/repo/repo_read_file_b64",
+     "hero_foundry/repo/repo_read_files_b64",
+     "hero_foundry/repo/repo_list_commits",
+     "hero_foundry/repo/repo_get_commit",
+     "hero_foundry/repo/repo_get_commit_diff",
+     "hero_foundry/repo/repo_list_files_at_commit",
+     "hero_foundry/repo/repo_read_file_at_commit",
+     "hero_foundry/repo/repo_read_file_at_commit_b64",
+     "hero_foundry/repo/repo_list_branches",
+     "hero_foundry/repo/repo_get_branch",
+     "hero_foundry/repo/repo_create_branch",
+     "hero_foundry/repo/repo_delete_branch",
+     "hero_foundry/repo/repo_list_tags",
+     "hero_foundry/repo/repo_get_tag",
+     "hero_foundry/repo/repo_create_tag",
+     "hero_foundry/repo/repo_delete_tag",
+     "hero_foundry/repo/repo_write_file",
+     "hero_foundry/repo/repo_delete_file",
+     "hero_foundry/repo/repo_create_directory",
+     "hero_foundry/repo/repo_delete_directory",
+     "hero_foundry/repo/repo_move_file",
+     "hero_foundry/repo/repo_copy_file",
+     "hero_foundry/repo/repo_find_files",
+     "hero_foundry/repo/repo_stat_file",
+     "hero_foundry/repo/repo_create_commit",
+     "hero_foundry/repo/repo_merge_branches",
+     "hero_foundry/repo/repo_stage",
+     "hero_foundry/repo/repo_flush",
+     "hero_foundry/repo/repo_staging_info",
+     "hero_foundry/repo/repo_staged_paths",
+     "hero_foundry/repo/repo_get_users",
+     "hero_foundry/repo/repo_set_users",
+     "hero_foundry/repo/repo_access_set",
+     "hero_foundry/repo/repo_get_settings",
+     "hero_foundry/repo/repo_set_settings",
+     "hero_foundry/repo/repo_list_signatures",
+     "hero_foundry/repo/repo_get_signing_policy",
+     "hero_foundry/repo/repo_set_signing_policy",
+     "hero_foundry/repo/repo_get_signing_health",
+     "hero_foundry/repo/repo_verify_commit",
+     "hero_foundry/repo/repo_get_commit_manifest",
+     "hero_foundry/repo/repo_sync_push",
+     "hero_foundry/repo/repo_sync_pull",
+     "hero_foundry/repo/repo_get_sync_keys",
+     "hero_foundry/repo/repo_set_sync_keys",
+     "hero_foundry/repo/repo_get_sync_peers",
+     "hero_foundry/repo/repo_set_sync_peers",
+     "hero_foundry/repo/repo_get_replication_targets",
+     "hero_foundry/repo/repo_set_replication_targets",
+     "hero_foundry/repo/repo_share_grant",
+     "hero_foundry/repo/repo_share_join",
+     "hero_foundry/repo/repo_share_revoke",
+     "hero_foundry/repo/repo_share_set_edit",
+     "hero_foundry/repo/repo_share_list",
+     "hero_foundry/repo/repo_sync_with_hero",
+     "hero_foundry/repo/repo_stop_sync_with_hero",
+     "hero_foundry/repo/repo_trash_file",
+     "hero_foundry/repo/repo_trash_restore",
+     "hero_foundry/repo/repo_trash_list",
+     "hero_foundry/repo/repo_trash_empty",
+     "hero_foundry/repo/repo_get_info",
+     "hero_foundry/repo/repo_rebuild_metadata",
+     "hero_foundry/repo/repo_get_health",
+     "hero_foundry/repo/repo_get_sync_completeness",
+     "hero_foundry/repo/repo_get_sync_health",
+     "hero_foundry/repo/repo_list_write_locks",
+     "hero_foundry/repo/repo_export",
+     "hero_foundry/repo/repo_import",
+     "hero_foundry/repo/repo_init",
+     "hero_foundry/repo/repo_open",
+     "hero_foundry/repo/repo_reset"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_foundry/server/server_list_repositories",
+     "hero_foundry/server/server_register_repository",
+     "hero_foundry/server/server_unregister_repository",
+     "hero_foundry/server/server_open_repository",
+     "hero_foundry/server/server_close_repository",
+     "hero_foundry/server/server_create_repository",
+     "hero_foundry/server/server_delete_repository",
+     "hero_foundry/server/server_set_repository_aside",
+     "hero_foundry/server/server_join_repository",
+     "hero_foundry/server/server_discover_repositories",
+     "hero_foundry/server/server_get_storage_stats",
+     "hero_foundry/server/server_ping",
+     "hero_foundry/server/server_get_sync_identity",
+     "hero_foundry/server/server_get_signing_identity",
+     "hero_foundry/server/server_list_remotes",
+     "hero_foundry/server/server_set_remote",
+     "hero_foundry/server/server_remove_remote",
+     "hero_foundry/server/server_probe_remote"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_foundry/vfs/vfs_list",
+     "hero_foundry/vfs/vfs_get",
+     "hero_foundry/vfs/dir_list",
+     "hero_foundry/vfs/entry_get",
+     "hero_foundry/vfs/file_read",
+     "hero_foundry/vfs/file_blocks",
+     "hero_foundry/vfs/upload_blocks",
+     "hero_foundry/vfs/change_list",
+     "hero_foundry/vfs/file_put",
+     "hero_foundry/vfs/upload_open",
+     "hero_foundry/vfs/upload_write",
+     "hero_foundry/vfs/upload_commit",
+     "hero_foundry/vfs/upload_abort",
+     "hero_foundry/vfs/dir_create",
+     "hero_foundry/vfs/path_move",
+     "hero_foundry/vfs/path_copy",
+     "hero_foundry/vfs/path_delete",
+     "hero_foundry/vfs/lock_take",
+     "hero_foundry/vfs/lock_renew",
+     "hero_foundry/vfs/lock_release"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_foundry/websync/websync_config_set",
+     "hero_foundry/websync/websync_config_get",
+     "hero_foundry/websync/websync_config_delete",
+     "hero_foundry/websync/websync_filter_preview",
+     "hero_foundry/websync/websync_expose_path",
+     "hero_foundry/websync/websync_list_repos",
+     "hero_foundry/websync/websync_list_tree",
+     "hero_foundry/websync/websync_sessions_list",
+     "hero_foundry/websync/websync_stats"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_indexer/db/db_list",
+     "hero_indexer/db/db_create",
+     "hero_indexer/db/db_delete",
+     "hero_indexer/db/db_close",
+     "hero_indexer/db/db_info",
+     "hero_indexer/db/db_schema_get",
+     "hero_indexer/db/db_seed_sample"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_indexer/docs/doc_add",
+     "hero_indexer/docs/doc_add_batch",
+     "hero_indexer/docs/doc_delete",
+     "hero_indexer/docs/doc_upsert",
+     "hero_indexer/docs/index_commit",
+     "hero_indexer/docs/index_reload",
+     "hero_indexer/docs/doc_search",
+     "hero_indexer/docs/doc_count"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_indexer/system/ping",
+     "hero_indexer/system/system_stats",
+     "hero_indexer/system/system_shutdown"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/build_flow/run_status",
+     "hero_code/build_flow/run_list",
+     "hero_code/build_flow/run_logs",
+     "hero_code/build_flow/build",
+     "hero_code/build_flow/session_sync",
+     "hero_code/build_flow/artifacts_install"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/code/coderoot_get",
+     "hero_code/code/list",
+     "hero_code/code/fetch_all",
+     "hero_code/code/remote_list",
+     "hero_code/code/hide",
+     "hero_code/code/unhide",
+     "hero_code/code/tag_set",
+     "hero_code/code/tag_get",
+     "hero_code/code/delete",
+     "hero_code/code/add",
+     "hero_code/code/push",
+     "hero_code/code/pull",
+     "hero_code/code/buildinstall",
+     "hero_code/code/buildrestart",
+     "hero_code/code/build",
+     "hero_code/code/check",
+     "hero_code/code/ci_fix",
+     "hero_code/code/infocheck",
+     "hero_code/code/bulk",
+     "hero_code/code/search",
+     "hero_code/code/import",
+     "hero_code/code/tree"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/collections/collection_get",
+     "hero_code/collections/collection_set",
+     "hero_code/collections/collection_delete",
+     "hero_code/collections/collection_list",
+     "hero_code/collections/collection_list_full",
+     "hero_code/collections/collection_exists",
+     "hero_code/collections/collection_find",
+     "hero_code/collections/collection_page",
+     "hero_code/collections/collection_page_full",
+     "hero_code/collections/scan",
+     "hero_code/collections/list_types",
+     "hero_code/collections/list",
+     "hero_code/collections/elements",
+     "hero_code/collections/registered",
+     "hero_code/collections/get",
+     "hero_code/collections/find",
+     "hero_code/collections/conflicts",
+     "hero_code/collections/export",
+     "hero_code/collections/seed",
+     "hero_code/collections/apply",
+     "hero_code/collections/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/context/context_get",
+     "hero_code/context/context_set",
+     "hero_code/context/context_delete",
+     "hero_code/context/context_list",
+     "hero_code/context/context_list_full",
+     "hero_code/context/context_exists",
+     "hero_code/context/context_find",
+     "hero_code/context/context_page",
+     "hero_code/context/context_page_full",
+     "hero_code/context/context_render",
+     "hero_code/context/context_estimate",
+     "hero_code/context/export",
+     "hero_code/context/seed",
+     "hero_code/context/apply",
+     "hero_code/context/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/dav/list",
+     "hero_code/dav/resolve",
+     "hero_code/dav/deck_slides"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/docs_build/ensure",
+     "hero_code/docs_build/rebuild",
+     "hero_code/docs_build/status",
+     "hero_code/docs_build/overview",
+     "hero_code/docs_build/book_create",
+     "hero_code/docs_build/book_get",
+     "hero_code/docs_build/book_meta_set",
+     "hero_code/docs_build/chapter_add",
+     "hero_code/docs_build/chapter_rename",
+     "hero_code/docs_build/chapter_reorder",
+     "hero_code/docs_build/book_search",
+     "hero_code/docs_build/book_share"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/file/dir_list",
+     "hero_code/file/file_find",
+     "hero_code/file/file_grep",
+     "hero_code/file/file_read",
+     "hero_code/file/file_stat",
+     "hero_code/file/file_write",
+     "hero_code/file/file_copy",
+     "hero_code/file/file_move",
+     "hero_code/file/file_rename",
+     "hero_code/file/dir_create",
+     "hero_code/file/dir_archive",
+     "hero_code/file/file_delete"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/git_flow/push",
+     "hero_code/git_flow/pull",
+     "hero_code/git_flow/merge_branch",
+     "hero_code/git_flow/switch_branch",
+     "hero_code/git_flow/worktree_create",
+     "hero_code/git_flow/worktree_merge",
+     "hero_code/git_flow/push_many",
+     "hero_code/git_flow/pull_many",
+     "hero_code/git_flow/ai_status"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/job/list",
+     "hero_code/job/get",
+     "hero_code/job/logs",
+     "hero_code/job/submit",
+     "hero_code/job/watch",
+     "hero_code/job/cancel",
+     "hero_code/job/purge",
+     "hero_code/job/delete",
+     "hero_code/job/clear"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/logs/insert",
+     "hero_code/logs/get",
+     "hero_code/logs/count",
+     "hero_code/logs/sources",
+     "hero_code/logs/delete"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/mcp/mcp_selection_get",
+     "hero_code/mcp/mcp_selection_set",
+     "hero_code/mcp/mcp_selection_delete",
+     "hero_code/mcp/mcp_selection_list",
+     "hero_code/mcp/mcp_selection_list_full",
+     "hero_code/mcp/mcp_selection_exists",
+     "hero_code/mcp/mcp_selection_find",
+     "hero_code/mcp/mcp_selection_page",
+     "hero_code/mcp/mcp_selection_page_full",
+     "hero_code/mcp/list",
+     "hero_code/mcp/add",
+     "hero_code/mcp/update",
+     "hero_code/mcp/delete",
+     "hero_code/mcp/export",
+     "hero_code/mcp/export_full",
+     "hero_code/mcp/import",
+     "hero_code/mcp/test",
+     "hero_code/mcp/test_entry",
+     "hero_code/mcp/endpoints",
+     "hero_code/mcp/seed",
+     "hero_code/mcp/apply",
+     "hero_code/mcp/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/mdedit/doc_open",
+     "hero_code/mdedit/doc_close",
+     "hero_code/mdedit/doc_edit",
+     "hero_code/mdedit/doc_diff",
+     "hero_code/mdedit/doc_check",
+     "hero_code/mdedit/doc_resolve",
+     "hero_code/mdedit/doc_save",
+     "hero_code/mdedit/doc_watch",
+     "hero_code/mdedit/tree_watch_start",
+     "hero_code/mdedit/tree_unwatch",
+     "hero_code/mdedit/tree_watch"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/oschema/scan",
+     "hero_code/oschema/scan_summary",
+     "hero_code/oschema/check",
+     "hero_code/oschema/scope",
+     "hero_code/oschema/definition",
+     "hero_code/oschema/generate"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/publish/publish_inspect",
+     "hero_code/publish/publish_expose_and_announce"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/repair/open",
+     "hero_code/repair/get",
+     "hero_code/repair/renew",
+     "hero_code/repair/park",
+     "hero_code/repair/takeover",
+     "hero_code/repair/close",
+     "hero_code/repair/diff",
+     "hero_code/repair/grant",
+     "hero_code/repair/act",
+     "hero_code/repair/job",
+     "hero_code/repair/stop",
+     "hero_code/repair/revoke"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/repo/list",
+     "hero_code/repo/info",
+     "hero_code/repo/create",
+     "hero_code/repo/delete",
+     "hero_code/repo/rename",
+     "hero_code/repo/search",
+     "hero_code/repo/clone",
+     "hero_code/repo/user",
+     "hero_code/repo/branches",
+     "hero_code/repo/default_branch_set",
+     "hero_code/repo/branch_push",
+     "hero_code/repo/web_url",
+     "hero_code/repo/commit_status",
+     "hero_code/repo/commit_status_many"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/scratchpad/list",
+     "hero_code/scratchpad/scan",
+     "hero_code/scratchpad/find",
+     "hero_code/scratchpad/update",
+     "hero_code/scratchpad/tag_set",
+     "hero_code/scratchpad/tag_get",
+     "hero_code/scratchpad/create",
+     "hero_code/scratchpad/delete",
+     "hero_code/scratchpad/path_delete",
+     "hero_code/scratchpad/resolve",
+     "hero_code/scratchpad/tree",
+     "hero_code/scratchpad/meta",
+     "hero_code/scratchpad/explorer_url",
+     "hero_code/scratchpad/mcp",
+     "hero_code/scratchpad/share_create",
+     "hero_code/scratchpad/share_revoke",
+     "hero_code/scratchpad/share_list"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/skills/skills_selection_get",
+     "hero_code/skills/skills_selection_set",
+     "hero_code/skills/skills_selection_delete",
+     "hero_code/skills/skills_selection_list",
+     "hero_code/skills/skills_selection_list_full",
+     "hero_code/skills/skills_selection_exists",
+     "hero_code/skills/skills_selection_find",
+     "hero_code/skills/skills_selection_page",
+     "hero_code/skills/skills_selection_page_full",
+     "hero_code/skills/checkout",
+     "hero_code/skills/list",
+     "hero_code/skills/get",
+     "hero_code/skills/save",
+     "hero_code/skills/tag_set",
+     "hero_code/skills/validate",
+     "hero_code/skills/fix",
+     "hero_code/skills/sync",
+     "hero_code/skills/export",
+     "hero_code/skills/seed",
+     "hero_code/skills/apply",
+     "hero_code/skills/plan"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_code/system/ping",
+     "hero_code/system/whoami",
+     "hero_code/system/shutdown",
+     "hero_code/system/stats",
+     "hero_code/system/engine_info",
+     "hero_code/system/autoupdate_get",
+     "hero_code/system/autoupdate_set",
+     "hero_code/system/autoupdate_run",
+     "hero_code/system/autoupdate_tick"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/jobs/job_list"
+    ],
+    "node": "",
+    "full": false
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/jobs/nope",
+     "x",
+     "a/b/c",
+     "hero_proc/jobs/job_get"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/nope/x"
+    ],
+    "node": "",
+    "full": true
+   }
+  }
+ },
+ {
+  "domain": "research",
+  "method": "catalog_describe",
+  "params": {
+   "req": {
+    "method_ids": [
+     "hero_proc/jobs/job_get"
+    ],
+    "node": "nope",
+    "full": true
+   }
+  }
  }
 ]

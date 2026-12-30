@@ -1,0 +1,63 @@
+/// The contracts that one request works with: read from hero_router for the methods that a flow calls, and dropped when
+/// the request ends. We keep no catalog of our own.
+namespace reflex.catalog
+
+/// What a node serves of a domain when that differs from the contract that all share.
+pub struct NodeSpec { pub spec_hash: str, pub types: Vec<str> }
+
+pub struct Catalog {
+    pub nodes: Map<str, reflex.research.CatalogNode>,
+    /// By `<service>/<domain>`.
+    pub domains: Map<str, reflex.research.CatalogDomain>,
+    /// By `<service>/<domain>/<method>`.
+    pub methods: Map<str, reflex.research.CatalogMethod>,
+    pub graph: flow_types.TypeGraph,
+    pub overlays: Vec<reflex.research.PolicyOverlay>,
+    /// By node, then by method: only what differs there from the shared contract. Its types end in `@<node>`.
+    pub node_methods: Map<str, Map<str, reflex.research.CatalogMethod>>,
+    /// By `<node>/<service>/<domain>`.
+    pub node_specs: Map<str, NodeSpec>,
+}
+
+pub fn Catalog.new(overlays: Vec<reflex.research.PolicyOverlay>) -> Catalog {
+    Catalog { nodes: Map.new(), domains: Map.new(), methods: Map.new(), graph: flow_types.TypeGraph.with_builtins(), overlays: overlays.clone(), node_methods: Map.new(), node_specs: Map.new() }
+}
+
+pub fn to_wire(t: flow_types.TypeRef) -> reflex.research.TypeRef { reflex.research.TypeRef { type_id: t.id.clone(), nullable: t.nullable } }
+pub fn from_wire(t: reflex.research.TypeRef) -> flow_types.TypeRef { flow_types.TypeRef { id: t.type_id.clone(), nullable: t.nullable } }
+
+/// The keys of a map in order: every list and hash that is made of one has to be the same each time.
+pub fn sorted<T>(m: Map<str, T>) -> Vec<str> { let k: Vec<str> = [x.clone() for x in m.keys()]; k.sort(); k }
+
+/// The method as `node` has it, else the shared one. The policy is always the shared one: a node cannot make a retry safe.
+pub fn Catalog.method_on(c: Catalog, id: str, node: str) -> Option<reflex.research.CatalogMethod> {
+    let shared: Option<reflex.research.CatalogMethod> = match c.methods.get_view_str(id) { .Some(m) => .Some(m.to_owned()), .None => .None }
+    if c.node_methods.get_view_str(node) is .Some(own) {
+        if own.get_view_str(id) is .Some(m) {
+            let out = m.to_owned()
+            if shared is .Some(s) { out.policy = s.policy.clone() }
+            return .Some(out)
+        }
+    }
+    shared
+}
+
+/// Of every contract and policy: a plan says with it what it was made with.
+pub fn Catalog.hash(c: Catalog) -> str {
+    let all = ""
+    for id in sorted(c.methods) {
+        let .Some(m) = c.methods.get_view_str(id) else { continue }
+        all.push(id); all.push(m.schema_hash); all.push(std.text.join(m.nodes, ",")); all.push(std.json.encode(m.policy))
+    }
+    for node in sorted(c.node_methods) {
+        let .Some(ms) = c.node_methods.get_view_str(node) else { continue }
+        for id in sorted(ms) {
+            let .Some(m) = ms.get_view_str(id) else { continue }
+            all.push("$node:$id"); all.push(m.schema_hash); all.push(std.json.encode(m.policy))
+        }
+    }
+    half_hash(all)
+}
+
+/// The first half of the SHA-256, in hex.
+pub fn half_hash(text: str) -> str { reflex.compiler.content_hash(text)[0..32].clone() }

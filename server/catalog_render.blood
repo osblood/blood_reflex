@@ -1,0 +1,103 @@
+/// Contracts as text for who writes a flow, and as data for who draws a form.
+namespace reflex.catalog
+
+/// `job_list(filter: JobFilter) -> [Job]`
+pub fn signature(g: flow_types.TypeGraph, m: reflex.research.CatalogMethod) -> str {
+    let params: Vec<str> = ["${p.name}${if p.required { "" } else { "?" }}: ${g.render(from_wire(p.type_ref))}" for p in m.params]
+    let result = if m.result.type_id == "void" { "" } else { " -> ${g.render(from_wire(m.result))}" }
+    let parts = m.method_id.split("/")
+    "${parts[parts.len() - 1]}(${std.text.join(params, ", ")})$result"
+}
+
+/// Every type that the methods reach: that of a param or result, then what is in it.
+priv fn reached(g: flow_types.TypeGraph, methods: Vec<reflex.research.CatalogMethod>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for m in methods {
+        let roots: Vec<str> = [p.type_ref.type_id.clone() for p in m.params]
+        roots.push(m.result.type_id.clone())
+        for root in roots {
+            let stack: Vec<str> = [root.clone()]
+            while !stack.is_empty() {
+                let id = stack[stack.len() - 1].clone()
+                stack.truncate(stack.len() - 1)
+                if !seen.insert(id.clone()) { continue }
+                let .Some(d) = g.get(id) else { continue }
+                out.push(id.clone())
+                let kids = flow_types.children(d.kind)
+                for i in 0..kids.len() { stack.push(kids[kids.len() - 1 - i].id.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// At most 140 bytes of the first line.
+priv fn short_line(s: str) -> str {
+    let l: str = std.text.trim(s.split("\n")[0]).clone()
+    if l.len() <= 140 { return l }
+    let out = ""
+    for c in l.chars() { if out.len() >= 137 { break }; out.push_char(c) }
+    "$out…"
+}
+
+/// A line for each method, then each type with a name once.
+pub fn contracts_text(g: flow_types.TypeGraph, methods: Vec<reflex.research.CatalogMethod>) -> str {
+    let out = ""
+    for m in methods {
+        let effect = match m.policy.effect { .ReadOnly => "read_only", .Mutating => "mutating", .Unknown => "effect unknown" }
+        out.push("${signature(g, m)}  # ${m.method_id} [$effect]")
+        if !m.summary.is_empty() && m.summary != m.rpc_name { out.push(" — ${short_line(m.summary)}") }
+        else if !m.description.is_empty() { out.push(" — ${short_line(m.description)}") }
+        out.push("\n")
+        if !m.supported { out.push("  ! unsupported: ${m.unsupported}\n") }
+    }
+    let first = true
+    for id in reached(g, methods) {
+        if id.contains("#") || id.starts_with("[") || id.starts_with("{") || flow_types.is_builtin(id) { continue }
+        if first { out.push("\n"); first = false }
+        out.push("${flow_types.render_def(g, id, true)}\n")
+    }
+    out
+}
+
+priv fn range(a: Option<str>, b: Option<str>, unit: str, mut out: Vec<str>) {
+    let u = if unit.is_empty() { "" } else { " $unit" }
+    match (a, b) {
+        (.Some(x), .Some(y)) => out.push("$x to $y$u"),
+        (.Some(x), .None) => out.push("at least $x$u"),
+        (.None, .Some(y)) => out.push("at most $y$u"),
+        (.None, .None) => (),
+    }
+}
+
+priv fn limits(c: flow_types.Constraints) -> str {
+    let out: Vec<str> = []
+    range(match c.min_int { .Some(n) => .Some("$n"), .None => .None }, match c.max_int { .Some(n) => .Some("$n"), .None => .None }, "", mut out)
+    range(match c.min_num { .Some(n) => .Some(flow_types.show_f64(n)), .None => .None }, match c.max_num { .Some(n) => .Some(flow_types.show_f64(n)), .None => .None }, "", mut out)
+    range(match c.min_len { .Some(n) => .Some("$n"), .None => .None }, match c.max_len { .Some(n) => .Some("$n"), .None => .None }, "characters", mut out)
+    range(match c.min_items { .Some(n) => .Some("$n"), .None => .None }, match c.max_items { .Some(n) => .Some("$n"), .None => .None }, "items", mut out)
+    std.text.join(out, ", ")
+}
+
+pub fn shapes(g: flow_types.TypeGraph, methods: Vec<reflex.research.CatalogMethod>) -> Vec<reflex.research.TypeShape> {
+    let out: Vec<reflex.research.TypeShape> = []
+    for id in reached(g, methods) {
+        let .Some(d) = g.get(id) else { continue }
+        let s = reflex.research.TypeShape {
+            type_id: id.clone(), name: d.name.clone(), kind: d.kind.name(), description: d.description.clone(),
+            format: d.constraints.format.clone() ?? d.constraints.pattern.clone() ?? "", limits: limits(d.constraints),
+        }
+        match d.kind {
+            .Record { fields, .. } => { for f in fields { s.fields.push(reflex.research.FieldShape { name: f.name.clone(), type_id: f.ty.id.clone(), required: f.required, nullable: f.ty.nullable, description: f.description.clone(), r#default: f.default.clone() }) } }
+            .Enum { values } => { s.options = values.clone() }
+            .Union { variants, .. } => { s.options = [v.id.clone() for v in variants] }
+            .List { elem } => { s.elem = elem.id.clone() }
+            .Map { value } => { s.elem = value.id.clone() }
+            .Nominal { base } => { s.elem = base.id.clone() }
+            _ => (),
+        }
+        out.push(s)
+    }
+    out
+}

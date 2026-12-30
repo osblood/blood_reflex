@@ -1,0 +1,70 @@
+/// Asks hero_router for the contracts of the methods that a flow calls.
+namespace reflex.catalog
+
+/// The contracts, and a line for everything that could not be read.
+pub struct Contracts { pub catalog: Catalog, pub errors: Vec<str> }
+
+/// A service as a node lists it. `.None`: it does not serve it, which the check says for each call.
+priv fn domains_on(node: str, r#service: str, mut errors: Vec<str>) -> Option<Vec<str>> needs { reflex.router_catalog.CatalogCalls } {
+    let which = reflex.router_catalog.ServiceRef { location: node.clone(), r#service: r#service.clone() }
+    let got: Result<reflex.router_catalog.CatalogService, rpcbin.Fault> = try reflex.router_catalog.CatalogCalls.catalog_service_get(which)
+    // The catalog of another Hero is made when it is used first.
+    if got is .Err(e) { if e.text.contains("has no catalog yet") {
+        let _ = reflex.router_catalog.CatalogCalls.location_rescan(reflex.router_catalog.LocationRef { location: node.clone() }) catch {
+            rpcbin.Fault { code, text, .. } => { errors.push("catalog.location_rescan $node: RPC error $code: $text"); return .None }
+        }
+        got = try reflex.router_catalog.CatalogCalls.catalog_service_get(which)
+    } }
+    match got {
+        .Ok(s) => .Some(s.domains.clone()),
+        .Err(e) => { if !e.text.contains("no service") { errors.push("$node/${r#service} catalog.catalog_service_get: RPC error ${e.code}: ${e.text}") }; .None }
+    }
+}
+
+priv fn read_domain(mut c: Contracts, node: str, r#service: str, domain: str) needs { reflex.router_catalog.CatalogCalls } {
+    let place = "$node/${r#service}/$domain"
+    let which = reflex.router_catalog.DomainRef { location: node.clone(), r#service: r#service.clone(), domain: domain.clone() }
+    let text = reflex.router_catalog.CatalogCalls.catalog_domain_openrpc(which) catch { rpcbin.Fault { code, text, .. } => { c.errors.push("$place catalog.catalog_domain_openrpc: RPC error $code: $text"); return () } }
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => { c.errors.push("$place: spec is not JSON"); return () } }
+    if c.catalog.import_domain(node, r#service, domain, doc) { c.errors.push("$place: drift — spec differs from local; calls placed on $node are checked against its own") }
+}
+
+/// `targets`: `(node, method id)` of every call.
+pub fn contracts(targets: Vec<(str, str)>, overlays: Vec<reflex.research.PolicyOverlay>) -> Contracts needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } {
+    let c = Contracts { catalog: Catalog.new(overlays), errors: [] }
+    if targets.is_empty() { return c }
+    c.catalog.nodes.insert(LOCAL.clone(), reflex.research.CatalogNode { name: LOCAL, enabled: true, health: .Healthy, last_sync: rpcbin.Time { secs: 0 } })
+    let listed = true
+    let remotes: Vec<reflex.router_catalog.RemoteView> = reflex.router_catalog.RemotingCalls.remote_view_list() catch { rpcbin.Fault { code, text, .. } => { c.errors.push("remoting.remote_view_list: RPC error $code: $text"); listed = false; [] } }
+    // An admin key without a row has no name: that is no node.
+    for r in remotes { if !r.remote.name.is_empty() {
+        c.catalog.nodes.insert(r.remote.name.clone(), reflex.research.CatalogNode { name: r.remote.name.clone(), destination: r.remote.pubkey.clone(), enabled: true, health: .Healthy, last_sync: rpcbin.Time { secs: 0 } })
+    } }
+    let services: Vec<str> = []
+    for t in targets { let s = segment(t.1, 0); if t.1.contains("/") && !services.contains(s) { services.push(s) } }
+    services.sort()
+    for r#service in services {
+        let domains: Vec<str> = []
+        let nodes: Vec<str> = []
+        for t in targets { if segment(t.1, 0) == r#service {
+            let d = segment(t.1, 1)
+            if !domains.contains(d) { domains.push(d) }
+            if t.0 != LOCAL && !nodes.contains(t.0) { nodes.push(t.0.clone()) }
+        } }
+        domains.sort()
+        nodes.sort()
+        // `local` first: its contract is the shared one, wherever the call goes.
+        let order: Vec<str> = [LOCAL.clone()]
+        for n in nodes { order.push(n.clone()) }
+        for node in order {
+            // Not a Hero that we know: the check refuses the call, and to ask would start a scan.
+            if listed && c.catalog.nodes.get_view_str(node) is .None { continue }
+            let .Some(there) = domains_on(node, r#service, mut c.errors) else { continue }
+            let names: Vec<str> = [d.clone() for d in domains if there.contains(d)]
+            // One that it does not have: read them all, to say which name was meant.
+            if names.len() < domains.len() { names = there.clone() }
+            for d in names { read_domain(mut c, node, r#service, d) }
+        }
+    }
+    c
+}

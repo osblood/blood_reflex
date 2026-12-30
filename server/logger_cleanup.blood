@@ -1,0 +1,46 @@
+/// Removes old days of the log at the start and then every hour. How many days are kept is the secret
+/// `HERO_LOGGER_KEEP_DAYS` of hero_router: 7 when it is not set, and 0 keeps all.
+namespace reflex.logging
+
+priv const SETTING: str = "HERO_LOGGER_KEEP_DAYS"
+priv const HOUR_NS: u64 = 3600000000000
+priv const MINUTE_NS: u64 = 60000000000
+
+/// The setting as it was said; `.None` when it is not set. hero_router has no code for that, only this text.
+pub fn setting_of(said: Result<reflex.router_secrets.Secret, rpcbin.Fault>) -> std.Option<str> fails { rpcbin.Fault } {
+    let s = match said {
+        .Ok(s) => s.clone(),
+        .Err(f) => {
+            if f.text == "secret '$SETTING' not found" { return .None }
+            fail f.clone()
+        }
+    }
+    if s.value.trim().len() == 0 { .None } else { .Some(s.value.clone()) }
+}
+
+priv fn read_setting() -> std.Option<str> needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    let peer = reflex.open_at("hero_router")?
+    let said: Result<reflex.router_secrets.Secret, rpcbin.Fault> = try { provide { reflex.router_secrets.SecretsCalls.Remote(peer) } { reflex.router_secrets.SecretsCalls.secret_get_by_key(SETTING)? } }
+    reflex.close_at(peer)
+    setting_of(said)?
+}
+
+/// Runs until its task is cancelled. When the setting cannot be read, nothing is removed: the usual number
+/// of days could remove what the owner keeps.
+pub fn clean_hourly() needs { event_log.Log, reflex.Router, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
+        let until = std.tasks.scope_token()
+        let told = false
+        let pause: u64 = 0
+        while !until.wait_timeout(pause) {
+            pause = HOUR_NS
+            try { event_log.sweep(event_log.keep_days_of(read_setting()?))? } catch { rpcbin.Fault { text, .. } => {
+                if !told { std.sys.Stdio.eprintln("log: old days are not removed: $text") }
+                told = true
+                pause = MINUTE_NS
+                continue
+            } }
+            told = false
+        }
+    }
+}

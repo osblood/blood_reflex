@@ -1,0 +1,289 @@
+/// Reads the OpenRPC document of a domain, as hero_router has it, into the catalog of a request.
+namespace reflex.catalog
+
+/// Changes when the same document gives other types.
+priv const IMPORT_REV: str = "-i3"
+pub const LOCAL: str = "local"
+/// What the generator writes when a result has no text.
+priv const NO_TEXT: str = "Method result"
+
+/// What stands at a key, or null.
+priv fn at(v: std.json.Value, key: str) -> std.json.Value { match v.get_view(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn word(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+priv fn yes(v: std.json.Value, key: str) -> bool { match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false } }
+priv fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(x) { for i in 0..x.len() { if x.at_view(i) is .Some(e) { out.push(e.to_owned()) } } }
+    out
+}
+
+priv fn declared_effect(m: std.json.Value) -> Option<reflex.research.Effect> {
+    if yes(m, "x-readonly") { return .Some(.ReadOnly) }
+    let v = if m.get_view("x-effect").is_some() { word(m, "x-effect") } else { word(m, "x-hero-effect") }
+    match v { "read_only" | "readonly" | "read" => .Some(.ReadOnly), "mutating" | "write" => .Some(.Mutating), _ => .None }
+}
+
+/// How the method says that its change is taken back; only when it says all of it.
+priv fn declared_restore(m: std.json.Value) -> Option<reflex.research.RestoreSpec> {
+    let o = at(m, "x-reflex-restore")
+    let r = reflex.research.RestoreSpec {
+        id_param: word(o, "id_param"), read_method: word(o, "read_method"), version_field: word(o, "version_field"), restore_method: word(o, "restore_method"),
+        restore_id_param: word(o, "restore_id_param"), restore_version_param: word(o, "restore_version_param"), restore_wrap: word(o, "restore_wrap"),
+    }
+    let whole = !r.id_param.is_empty() && !r.read_method.is_empty() && !r.version_field.is_empty() && !r.restore_method.is_empty() && !r.restore_id_param.is_empty() && !r.restore_version_param.is_empty()
+    if whole { .Some(r) } else { .None }
+}
+
+priv fn first_line(s: str) -> str { let lines = std.text.trim(s).split("\n"); std.text.trim(lines[0]).clone() }
+priv fn has_space(s: str) -> bool { s.contains(" ") || s.contains("\t") || s.contains("\n") || s.contains("\r") }
+
+/// One line. A summary that is only the name says nothing: then it is the first sentence of the description.
+priv fn summary_of(name: str, summary: str, description: str) -> str {
+    let s: str = std.text.trim(summary).clone()
+    if !s.is_empty() && (has_space(s) || !name.contains(s)) { return s }
+    let line = first_line(description)
+    if line.starts_with("wire:") {
+        let rest: str = line[5..].clone()
+        let dash: Option<u64> = try rest.find("—")
+        line = match dash { .Some(i) => std.text.trim(rest[i + "—".len()..]).clone(), .None => std.text.trim(rest).clone() }
+    }
+    let end: Option<u64> = try line.find(". ")
+    let sentence: str = match end { .Some(i) => line[0..i].clone(), .None => line.clone() }
+    if sentence.is_empty() { s } else { sentence }
+}
+
+/// Of the params, the result and every type that they reach, with the ids of those types.
+priv fn method_hash(g: flow_types.TypeGraph, params: Vec<reflex.research.ParamSpec>, result: flow_types.TypeRef) -> (str, Vec<str>) {
+    let roots: Vec<flow_types.TypeRef> = [from_wire(p.type_ref) for p in params]
+    roots.push(result.clone())
+    let seen: Set<str> = Set.new()
+    let deps: Vec<str> = []
+    for r in roots { for id in g.closure(r.id) { if seen.insert(id.clone()) { deps.push(id.clone()) } } }
+    deps.sort()
+    let sig: Vec<str> = ["${p.name}:${p.required}:${p.type_ref.type_id}" for p in params]
+    (half_hash("${std.text.join(sig, ",")}${g.closure_hash(roots)}"), deps)
+}
+
+/// A method of a document, with its types in `g`. Which nodes serve it is not known here.
+priv fn build(mut g: flow_types.TypeGraph, mut im: flow_types.Importer, key: str, r#service: str, m: std.json.Value, version: str, overlays: Vec<reflex.research.PolicyOverlay>) -> Option<reflex.research.CatalogMethod> {
+    if m.get_view("name") is .None { return .None }
+    let name = word(m, "name")
+    let id = "$key/$name"
+    let crud = word(m, "x-crud-kind")
+    let (subject, action) = split_name(name, crud)
+    let bad = ""
+    let params: Vec<reflex.research.ParamSpec> = []
+    let all = list(m, "params")
+    for i in 0..all.len() {
+        let p = all[i].clone()
+        let pname = word(p, "name")
+        let t = im.import(mut g, "$id#params.$pname", at(p, "schema")) catch { e => { if bad.is_empty() { bad = "param $pname: ${e.message()}" }; flow_types.TypeRef.void() } }
+        params.push(reflex.research.ParamSpec { name: pname, position: i.to_u32(), type_ref: to_wire(t), required: yes(p, "required"), description: word(p, "description") })
+    }
+    let answer = at(m, "result")
+    let schema: std.json.Value = match answer.get_view("schema") { .Some(s) => s.to_owned(), .None => { let o = std.json.object(); o.push("type", .Str { value: "null" }); o.finish() } }
+    let result = im.import(mut g, "$id#result", schema) catch { e => { if bad.is_empty() { bad = "result: ${e.message()}" }; flow_types.TypeRef.void() } }
+    let (schema_hash, deps) = method_hash(g, params, result)
+    let base = base_policy(crud, name, declared_effect(m))
+    base.restore = declared_restore(m)
+    let tags: Vec<str> = []
+    for t in list(m, "tags") { if t.as_str() is .Some(s) { tags.push(s) } else if t.get_view("name") is .Some(n) { if n.as_str() is .Some(s) { tags.push(s) } } }
+    let errors: Vec<reflex.research.ErrorSpec> = []
+    for e in list(m, "errors") { errors.push(reflex.research.ErrorSpec { code: match e.get_view("code") { .Some(c) => c.as_i64() ?? 0, .None => 0 }, message: word(e, "message") }) }
+    let examples: Vec<reflex.research.ExampleSpec> = []
+    for e in list(m, "examples") {
+        examples.push(reflex.research.ExampleSpec {
+            name: word(e, "name"),
+            params_json: match e.get_view("params") { .Some(x) => flow_types.canonical(x).encode(), .None => "" },
+            result_json: match e.get_view("result") { .Some(x) => flow_types.canonical(x).encode(), .None => "" },
+        })
+    }
+    let about = word(answer, "description")
+    let description = word(m, "description")
+    .Some(reflex.research.CatalogMethod {
+        method_id: id, r#service: r#service.clone(), domain_key: key.clone(), subject, action, crud: !crud.is_empty(), rpc_name: name.clone(),
+        summary: summary_of(name, word(m, "summary"), description), description, tags, param_style: if word(m, "paramStructure") == "by-position" { .ByPosition } else { .ByName },
+        params, result: to_wire(result), result_description: if about == NO_TEXT { "" } else { about }, errors, examples, type_deps: deps, api_version: version.clone(),
+        schema_hash, deprecated: yes(m, "deprecated"), supported: bad.is_empty(), unsupported: bad, policy: apply_overlays(base, id, overlays),
+    })
+}
+
+/// Reads the document of `<service>/<domain>` on `node`. Who comes first makes the contract, so read `local` first. The
+/// answer is whether this node has another contract than the others.
+pub fn Catalog.import_domain(mut c: Catalog, node: str, r#service: str, domain: str, doc: std.json.Value) -> bool {
+    let key = "${r#service}/$domain"
+    let spec_hash = "${half_hash(flow_types.canonical(doc).encode())}$IMPORT_REV"
+    if c.domains.get_view_str(key) is .Some(found) {
+        let d = found.to_owned()
+        if d.spec_hash == spec_hash {
+            if !d.nodes.contains(node) {
+                d.nodes.push(node.clone())
+                c.domains.insert(key.clone(), d)
+                for id in sorted(c.methods) { if id.starts_with("$key/") { serve_also(mut c, id, node) } }
+            }
+            return false
+        }
+        d.drift.push(node.clone())
+        c.domains.insert(key.clone(), d)
+        import_other(mut c, node, key, r#service, doc, spec_hash)
+        return true
+    }
+    let components = at(at(doc, "components"), "schemas")
+    let version = word(at(doc, "info"), "version")
+    let im = flow_types.Importer.new(key, components)
+    let subjects: Vec<str> = []
+    let all = list(doc, "methods")
+    for m in all {
+        if build(mut c.graph, mut im, key, r#service, m, version, c.overlays) is .Some(b) {
+            let x = b.clone()
+            x.nodes = [node.clone()]
+            if !x.subject.is_empty() && !subjects.contains(x.subject) { subjects.push(x.subject.clone()) }
+            c.methods.insert(x.method_id.clone(), x)
+        }
+    }
+    // Also the types that no method names: some answer JSON as text, and `validate` makes such a type of it.
+    if components is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let o = std.json.object()
+            o.push("$$ref", .Str { value: "#/components/schemas/${keys.get(i)}" })
+            let _ = try im.import(mut c.graph, "$key#components.${keys.get(i)}", o.finish())
+        }
+    }
+    subjects.sort()
+    c.domains.insert(key.clone(), reflex.research.CatalogDomain {
+        domain_key: key, r#service: r#service.clone(), domain: domain.clone(), description: word(at(doc, "info"), "description"), api_version: version,
+        spec_hash, nodes: [node.clone()], subjects, method_count: all.len().to_u32(),
+    })
+    false
+}
+
+priv fn serve_also(mut c: Catalog, id: str, node: str) {
+    let .Some(found) = c.methods.get_view_str(id) else { return () }
+    let m = found.to_owned()
+    if !m.nodes.contains(node) { m.nodes.push(node.clone()); c.methods.insert(id.clone(), m) }
+}
+
+// A node with another version of a domain. What has the same form there stays shared, so a value of the one node goes to
+// the other. Only what differs gets a row and types of its own.
+
+priv fn bare(k: flow_types.TypeKind) -> flow_types.TypeKind {
+    match k {
+        .Record { fields, closed } => .Record { fields: [flow_types.Field.new(f.name, f.ty, f.required) for f in fields], closed },
+        _ => k.clone(),
+    }
+}
+
+priv fn same_form(a: flow_types.TypeDef, b: flow_types.TypeDef) -> bool { a.name == b.name && a.constraints == b.constraints && bare(a.kind) == bare(b.kind) }
+
+/// A list or map without a name is named by what is in it.
+priv fn is_plain(d: flow_types.TypeDef) -> bool {
+    let holds = match d.kind { .List { .. } | .Map { .. } => true, _ => false }
+    holds && (d.id.starts_with("[") || d.id.starts_with("{string: "))
+}
+
+priv fn renamed(r: flow_types.TypeRef, names: Map<str, str>) -> flow_types.TypeRef {
+    match names.get_view_str(r.id) { .Some(n) => flow_types.TypeRef { id: n.to_owned(), nullable: r.nullable }, .None => r.clone() }
+}
+
+priv fn with_names(k: flow_types.TypeKind, names: Map<str, str>) -> flow_types.TypeKind {
+    match k {
+        .Record { fields, closed } => {
+            let out: Vec<flow_types.Field> = []
+            for f in fields { let x = f.clone(); x.ty = renamed(f.ty, names); out.push(x) }
+            .Record { fields: out, closed }
+        }
+        .List { elem } => .List { elem: renamed(elem, names) },
+        .Tuple { slots } => .Tuple { slots: [renamed(s, names) for s in slots] },
+        .Map { value } => .Map { value: renamed(value, names) },
+        .Nominal { base } => .Nominal { base: renamed(base, names) },
+        .Union { variants, discriminator } => .Union { variants: [renamed(v, names) for v in variants], discriminator: discriminator.clone() },
+        _ => k.clone(),
+    }
+}
+
+/// The id of a node's own version of a type.
+priv fn own_id(g: flow_types.TypeGraph, differ: Set<str>, node: str, id: str, mut names: Map<str, str>, depth: u64) -> str {
+    if names.get_view_str(id) is .Some(n) { return n.to_owned() }
+    let out = "$id@$node"
+    if depth < 16 { if g.get(id) is .Some(d) { if is_plain(d) {
+        let inner: Option<flow_types.TypeRef> = match d.kind { .List { elem } => .Some(elem.clone()), .Map { value } => .Some(value.clone()), _ => .None }
+        if inner is .Some(r) {
+            let x = r.clone()
+            if differ.contains(x.id) { x.id = own_id(g, differ, node, x.id, mut names, depth + 1) }
+            out = if id.starts_with("[") { "[${flow_types.ref_key(x)}]" } else { "{string: ${flow_types.ref_key(x)}}" }
+        }
+    } } }
+    names.insert(id.clone(), out.clone())
+    out
+}
+
+priv fn same_call(a: reflex.research.CatalogMethod, b: reflex.research.CatalogMethod) -> bool {
+    if a.deprecated || a.param_style != b.param_style || from_wire(a.result) != from_wire(b.result) || a.params.len() != b.params.len() { return false }
+    for i in 0..a.params.len() {
+        let (x, y) = (a.params[i].clone(), b.params[i].clone())
+        if x.name != y.name || x.required != y.required || from_wire(x.type_ref) != from_wire(y.type_ref) { return false }
+    }
+    true
+}
+
+priv fn import_other(mut c: Catalog, node: str, key: str, r#service: str, doc: std.json.Value, spec_hash: str) {
+    // First under the shared ids in a graph of its own, to compare each type with the shared one.
+    let g = flow_types.TypeGraph.with_builtins()
+    let im = flow_types.Importer.new(key, at(at(doc, "components"), "schemas"))
+    let built: Vec<reflex.research.CatalogMethod> = []
+    for m in list(doc, "methods") { if build(mut g, mut im, key, r#service, m, word(at(doc, "info"), "version"), c.overlays) is .Some(b) { built.push(b.clone()) } }
+    let ids = g.ids()
+    let differ: Set<str> = Set.new()
+    for id in ids {
+        let .Some(d) = g.get(id) else { continue }
+        if flow_types.is_builtin(id) || is_plain(d) { continue }
+        let same = match c.graph.get(id) { .Some(s) => same_form(s, d), .None => false }
+        if !same { differ.insert(id.clone()) }
+    }
+    // What reaches one that differs, differs too.
+    let more = true
+    while more {
+        more = false
+        for id in ids {
+            if differ.contains(id) { continue }
+            let .Some(d) = g.get(id) else { continue }
+            for k in flow_types.children(d.kind) { if differ.contains(k.id) { differ.insert(id.clone()); more = true; break } }
+        }
+    }
+    let names: Map<str, str> = Map.new()
+    for id in ids { if differ.contains(id) { let _ = own_id(g, differ, node, id, mut names, 0) } }
+    let types: Vec<str> = []
+    for id in ids {
+        let .Some(found) = g.get(id) else { continue }
+        let d = found.to_owned()
+        if !differ.contains(id) { if is_plain(d) && !c.graph.contains(id) { c.graph.insert(d) }; continue }
+        d.id = renamed(flow_types.TypeRef.of(id), names).id
+        // A short name of its own, so that `Job` is still the shared one.
+        if !id.contains("#") && !id.starts_with("[") && !id.starts_with("{") { d.name = "${d.name}@$node" }
+        d.kind = with_names(d.kind, names)
+        types.push(d.id.clone())
+        c.graph.insert(d)
+    }
+    let own: Map<str, reflex.research.CatalogMethod> = match c.node_methods.get_view_str(node) { .Some(m) => m.to_owned(), .None => Map.new() }
+    for b in built {
+        let m = b.clone()
+        let reaches = false
+        let roots: Vec<str> = [p.type_ref.type_id.clone() for p in m.params]
+        roots.push(m.result.type_id.clone())
+        for r in roots { for id in g.closure(r) { if differ.contains(id) { reaches = true } } }
+        let shared = match c.methods.get_view_str(m.method_id) { .Some(s) => !reaches && same_call(s, m), .None => false }
+        if shared { serve_also(mut c, m.method_id, node); continue }
+        let params: Vec<reflex.research.ParamSpec> = []
+        for p in m.params { let x = p.clone(); x.type_ref = to_wire(renamed(from_wire(p.type_ref), names)); params.push(x) }
+        m.params = params
+        let result = renamed(from_wire(m.result), names)
+        m.result = to_wire(result)
+        let (h, deps) = method_hash(c.graph, m.params, result)
+        m.schema_hash = h
+        m.type_deps = deps
+        m.nodes = [node.clone()]
+        own.insert(m.method_id.clone(), m)
+    }
+    if own.len() > 0 { c.node_methods.insert(node.clone(), own) }
+    c.node_specs.insert("$node/$key", NodeSpec { spec_hash: spec_hash.clone(), types })
+}

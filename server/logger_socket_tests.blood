@@ -1,0 +1,106 @@
+/// Tests of the ingest socket over a pair of sockets without a name, and of the setting of the cleanup.
+namespace reflex.logging
+
+/// Nobody listens to the live streams here.
+priv layer Deaf: rpcbin.Live {
+    fn publish(topic: str, name: str, json: str) { () }
+    fn finish(topic: str, name: str, json: str) { () }
+}
+
+priv const FILES: event_log.Files = event_log.Files { control: "/test_log/control.sqlite", days: "/test_log/days", fallback: "/test_log/texts" }
+
+priv fn line_on(move fd: std.os.Fd) -> Line { Line { raw: std.os.into_raw(move fd), talk: event_log.Talk.with(.Some(7)), out: [], reading: .None, over: false } }
+
+/// What the program at the other end gets now.
+priv fn got_at(fd: std.os.Fd) -> std.Vec<u8> needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.with_capacity(READ_BYTES)
+    let _ = std.sys.Net.recv_upto(fd, mut rx, READ_BYTES) ?? 0
+    rx.view_of().to_vec()
+}
+
+priv fn entry(src: str, level: event_log.LogLevel) -> event_log.Sent { event_log.Sent { ctx: 0, entry: event_log.LogEntryIn { src: src.clone(), level } } }
+
+test "logger: a program sends lines, asks how far we are, and leaves" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8) } {
+            let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }
+            defer std.sys.Net.close_quiet(move theirs)
+            let l = line_on(move ours)
+            defer std.sys.Net.close_quiet(std.os.from_raw(l.raw))
+            let all: std.Vec<u8> = [1]
+            all.append_copy(event_log.hello_frame(event_log.Hello { name: "hero_db", ctx: 3, pid: 12 }))
+            all.append_copy(event_log.logs_frame([entry("a", .Info), entry("Bad", .Info), entry("b", .Info)]))
+            all.append_copy(event_log.flush_frame())
+            // In two parts, cut in the middle of a frame.
+            std.sys.Net.send(theirs, all[0..30].to_vec())?
+            read_line(mut l)
+            assert event_log.Log.last_seq() == 0 && !l.over
+            std.sys.Net.send(theirs, all[30..].to_vec())?
+            read_line(mut l)
+            tell_line(mut l)
+            assert got_at(theirs) == event_log.ack_frame(2)
+            assert if event_log.Log.get(1)? is .Some(e) { e.actor == "uid:7/hero_db" && e.ctx == 3 } else { false }
+            // Nothing there is no end; a peer that closed is.
+            read_line(mut l)
+            assert !l.over
+            std.sys.Net.shutdown_write(theirs)?
+            read_line(mut l)
+            assert l.over
+        }
+    }
+}
+
+test "logger: a follower gets what it asked for, once, and hears what it missed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8) } {
+            let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }
+            defer std.sys.Net.close_quiet(move theirs)
+            let l = line_on(move ours)
+            defer std.sys.Net.close_quiet(std.os.from_raw(l.raw))
+            let _ = event_log.Log.insert([entry("a", .Error), entry("a", .Error)], "", "")
+            let ask: std.Vec<u8> = [1]
+            ask.append_copy(event_log.sub_frame(event_log.Sub { stream: event_log.SUB_LOGS, level_min: .Some(.Warning), after: 1, src: "a", tags: [] }))
+            std.sys.Net.send(theirs, ask)?
+            read_line(mut l)
+            tell_line(mut l)
+            assert event_log.Log.stats().subscribers == 1
+            let first = got_at(theirs)
+            assert [e.seq for e in event_log.read_batch(first[5..].to_vec())?] == [2]
+            tell_line(mut l)
+            assert got_at(theirs).len() == 0
+            let _ = event_log.Log.insert([entry("a.b", .Critical), entry("a", .Info), entry("ab", .Error)], "", "")
+            tell_line(mut l)
+            let next = got_at(theirs)
+            assert [e.seq for e in event_log.read_batch(next[5..].to_vec())?] == [3]
+        }
+    }
+}
+
+test "logger: a browser at the ingest socket is sent away" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8) } {
+            let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }
+            defer std.sys.Net.close_quiet(move theirs)
+            let l = line_on(move ours)
+            defer std.sys.Net.close_quiet(std.os.from_raw(l.raw))
+            std.sys.Net.send(theirs, std.bytes.of_str("GET /heroservice.json HTTP/1.1\r\n\r\n"))?
+            read_line(mut l)
+            tell_line(mut l)
+            assert got_at(theirs) == std.bytes.of_str("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            assert l.over && event_log.Log.stats().dropped_invalid == 0
+        }
+    }
+}
+
+test "logger: a setting that is not set is not one that cannot be read" {
+    let secret = reflex.router_secrets.Secret { key: SETTING, value: "30" }
+    assert setting_of(.Ok(secret.clone()))? == .Some("30")
+    secret.value = " "
+    assert setting_of(.Ok(secret))? == .None
+    assert setting_of(.Err(rpcbin.Fault { status: 1, code: -32002, text: "secret 'HERO_LOGGER_KEEP_DAYS' not found" }))? == .None
+    let said = try { let _ = setting_of(.Err(rpcbin.Fault { status: 1, code: -32603, text: "the vault is locked" }))?; "" } catch { rpcbin.Fault { text, .. } => text }
+    assert said == "the vault is locked"
+}

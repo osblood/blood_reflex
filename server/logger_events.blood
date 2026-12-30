@@ -1,0 +1,146 @@
+/// Events: a thing that went wrong or asks for attention. The same one again is folded into the first: it
+/// gets a higher count, not a new row. Each time is kept as an occurrence in the log.
+namespace reflex.eventmgt
+
+/// An event that was resolved or closed this long ago is still the same one.
+priv const FOLD_SECS: i64 = 3600
+
+/// Who raises an event, when it is not the caller of a method.
+pub struct Raiser {
+    pub ctx: u32
+    pub actor: str
+    pub watchdog: std.Option<str> = .None
+    /// How many triggers led to it.
+    pub depth: u64 = 0
+}
+
+/// The caller of this method as the one who raises.
+pub fn caller_raises() -> Raiser needs { rpcbin.Caller } { Raiser { ctx: rpcbin.Caller.who().vid.to_u32(), actor: reflex.logging.actor() } }
+
+/// `info` is 0 and `p1_critical` is 4.
+priv fn weight(s: EventSeverity) -> u64 { match s { .Info => 0, .P4Low => 1, .P3Medium => 2, .P2High => 3, .P1Critical => 4 } }
+
+priv fn usual_severity(k: EventKind) -> EventSeverity {
+    match k { .Error | .Attention => .P2High, .Warning | .Perf => .P3Medium, .Notice | .Recovery => .Info }
+}
+
+/// The state of a new event: a warning is only written down, an error stays open until someone acts.
+priv fn first_state(k: EventKind) -> EventState {
+    match k { .Error | .Attention => .Open, .Warning | .Perf | .Notice => .Closed, .Recovery => .Resolved }
+}
+
+pub fn is_open(e: Event) -> bool { e.state == .Open || e.state == .Acked }
+
+/// Saves an event and tells its followers. As in Rust the times of the row are those from before.
+pub fn save_event(mut e: Event, name: str) needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    e.sid = .Some(store.sent<Event>(e)?)
+    event_log.Log.tell(.Some(e.src.clone()), name, std.json.encode(e))
+}
+
+/// Raises an event: a new one, or one more time of an old one. `recovery` resolves those that are open.
+pub fn raise(input: EventRaise, by: Raiser) -> EventRaiseResult needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    if !event_log.valid_src(input.src) { fail store.refused("invalid src '${input.src}': expected 1..=6 dotted [a-z0-9_] segments") }
+    if input.title.trim().len() == 0 { fail store.refused("event title cannot be blank") }
+    let title = event_log.cut(input.title, event_log.MAX_TITLE_BYTES)
+    let message = event_log.message_of(input.message ?? "")
+    let tags = (input.tags ?? []).clone()
+    if message.was is .Some(n) { tags.push("truncated:$n") }
+    let given = input.fingerprint ?? ""
+    let o = Occurrence {
+        seq: event_log.Log.next_seq(), at: input.at ?? reflex.at(reflex.now()), event_sid: "", kind: input.kind, severity: input.severity ?? usual_severity(input.kind),
+        src: input.src.clone(), ctx: by.ctx, title: title.clone(), message: message.text.clone(), dict: (input.dict ?? std.Map.new()).clone(), tags, actor: by.actor.clone(), node: (input.node ?? "").clone(),
+    }
+    let mark = if given.trim().len() > 0 { given.clone() } else { event_log.fingerprint(store.word(input.kind), input.src, title) }
+    let alike = [e.clone() for e in store.having<Event>([store.word_cell("fingerprint", mark)])? if e.fingerprint == mark && e.ctx == by.ctx]
+    if input.kind == .Recovery { return recover(o, alike)? }
+    fold(o, mark, alike, by)?
+}
+
+/// An occurrence that cannot be written does not stop the event, as in Rust.
+priv fn keep(o: Occurrence) needs { event_log.Log } {
+    try { event_log.Log.occurred(reflex.logging.same<Occurrence, event_log.Occurrence>(o)?)? } catch { _ => () }
+}
+
+/// All is well again: every open event of the kind is resolved.
+priv fn recover(o: Occurrence, alike: std.Vec<Event>) -> EventRaiseResult needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let o = o.clone()
+    let count: u64 = 1
+    for e in alike {
+        if !is_open(e) { continue }
+        let e = e.clone()
+        e.state = .Resolved
+        e.resolved_by = "recovery:${o.seq}"
+        e.last_at = o.at
+        e.last_seq = o.seq
+        if o.message.len() > 0 { e.last_message = o.message.clone() }
+        save_event(mut e, "event.changed")?
+        o.event_sid = (e.sid ?? "").clone()
+        count = e.count
+    }
+    keep(o)
+    EventRaiseResult { seq: o.seq, event_sid: o.event_sid.clone(), folded: true, count, state: .Resolved }
+}
+
+priv fn is_same_still(e: Event, now: i64) -> bool {
+    match e.state { .Open | .Acked | .Suppressed => true, .Resolved | .Closed => now - e.last_at.secs <= FOLD_SECS }
+}
+
+priv fn fold(o: Occurrence, mark: str, alike: std.Vec<Event>, by: Raiser) -> EventRaiseResult needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let o = o.clone()
+    let quiet = is_silenced(o)?
+    let old: std.Option<Event> = .None
+    for e in alike { if old is .None && is_same_still(e, o.at.secs) { old = .Some(e.clone()) } }
+    let folded = old is .Some(_)
+    let e = match old {
+        .Some(e) => again(e, o, quiet),
+        .None => Event {
+            fingerprint: mark.clone(), kind: o.kind, severity: o.severity, state: if quiet { .Suppressed } else { first_state(o.kind) }, src: o.src.clone(), node: o.node.clone(), ctx: o.ctx,
+            title: o.title.clone(), last_message: o.message.clone(), dict: o.dict.clone(), tags: o.tags.clone(), first_at: o.at, last_at: o.at, count: 1, first_seq: o.seq, last_seq: o.seq,
+            watchdog_sid: by.watchdog.clone(),
+        },
+    }
+    e.sid = .Some(store.sent<Event>(e)?)
+    o.event_sid = (e.sid ?? "").clone()
+    keep(o)
+    event_log.Log.tell(.Some(e.src.clone()), if folded { "event.changed" } else { "event.raised" }, std.json.encode(e))
+    let fired: std.Vec<str> = []
+    if !quiet && by.depth < 2 {
+        // A trigger that does not work is no reason to refuse the event.
+        try { fired = [m.trigger_sid.clone() for m in evaluate(e, false, by.depth)?.matched_triggers] } catch { _ => () }
+    }
+    EventRaiseResult { seq: o.seq, event_sid: o.event_sid.clone(), folded, suppressed: quiet, count: e.count, state: e.state, triggered_rule_sids: fired }
+}
+
+/// The event after it happened once more.
+priv fn again(old: Event, o: Occurrence, quiet: bool) -> Event {
+    let e = old.clone()
+    e.count += 1
+    e.last_at = o.at
+    e.last_seq = o.seq
+    if o.message.len() > 0 { e.last_message = o.message.clone() }
+    if weight(o.severity) > weight(e.severity) { e.severity = o.severity }
+    for (k, v) in o.dict.entries() { e.dict.insert(k.clone(), v.clone()) }
+    for t in o.tags { if !e.tags.contains(t) { e.tags.push(t.clone()) } }
+    if quiet { e.state = .Suppressed } else if (e.state == .Resolved || e.state == .Closed) && (o.kind == .Error || o.kind == .Attention) {
+        e.state = .Open
+        e.resolved_by = ""
+    }
+    e
+}
+
+/// Whether someone asked not to hear about this now.
+priv fn is_silenced(o: Occurrence) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for s in store.all<Silence>()? {
+        if !s.active || o.at.secs < s.starts_at.secs || o.at.secs > s.ends_at.secs { continue }
+        if s.ctx != 0 && s.ctx != o.ctx { continue }
+        if s.node.len() > 0 && s.node != o.node { continue }
+        if s.kinds.len() > 0 && !s.kinds.contains(o.kind) { continue }
+        if event_log.src_under(o.src, s.src_prefix) && event_log.has_tags(o.tags, s.tags) { return true }
+    }
+    false
+}
+
+/// A note of the caller. An empty one is none.
+pub fn add_note(mut e: Event, text: str) needs { rpcbin.Caller, std.sys.Clock } {
+    e.notes.push(EventNote { at: reflex.at(reflex.now()), actor: reflex.logging.actor(), text: event_log.cut(text, event_log.MAX_NOTE_BYTES) })
+}

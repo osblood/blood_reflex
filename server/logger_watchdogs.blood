@@ -1,0 +1,144 @@
+/// Watchdogs: each waits for a sign of life, and raises an event when it does not come. The sign is a ping,
+/// a line in the log, that there are no errors, or a number that stays within its limits.
+namespace reflex.eventmgt
+
+priv fn sid_of(w: Watchdog) -> str { (w.sid ?? w.name).clone() }
+
+priv fn tell(t: WatchdogTransition) needs { event_log.Log } { event_log.Log.tell(.None, "event.watchdog", std.json.encode(t)) }
+
+/// Resolves the event that this watchdog raised, when it still is open. Gives its sid.
+priv fn resolve(mut w: Watchdog, now: rpcbin.Time) -> std.Option<str> needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } {
+    if w.state != .Missed || !w.recovery_auto_resolve { return .None }
+    let .Some(sid) = w.active_event_sid.clone() else { return .None }
+    let .Some(found) = store.find<Event>(sid) ?? .None else { return .None }
+    if !is_open(found) { return .None }
+    let e = found.clone()
+    e.state = .Resolved
+    e.resolved_by = "watchdog:${w.name}"
+    e.last_at = now
+    let _ = try store.sent<Event>(e)
+    event_log.Log.tell(.Some(e.src.clone()), "event.changed", std.json.encode(e))
+    w.active_event_sid = .None
+    .Some(sid)
+}
+
+/// The watchdog is well again. What changed is told to the followers.
+priv fn heal(mut w: Watchdog, now: rpcbin.Time) -> WatchdogTransition needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let before = w.state
+    let resolved = resolve(mut w, now)
+    w.state = .Healthy
+    w.last_seen_at = .Some(now)
+    w.consecutive_misses = 0
+    let _ = store.sent<Watchdog>(w)?
+    let t = WatchdogTransition { watchdog_sid: sid_of(w), watchdog_name: w.name.clone(), previous_state: before, current_state: .Healthy, event_sid: resolved }
+    tell(t)
+    t
+}
+
+/// A sign of life.
+pub fn ping(args: WatchdogPingArgs, actor: str) -> WatchdogPingResult needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let found: std.Option<Watchdog> = .None
+    for w in store.all<Watchdog>()? { if found is .None && w.name == args.name { found = .Some(w.clone()) } }
+    let .Some(w) = found else { fail reflex.missing("watchdog '${args.name}' not found") }
+    let now = args.at ?? reflex.at(reflex.now())
+    let sid = sid_of(w)
+    event_log.Log.set_beat(event_log.WatchdogBeat { watchdog_sid: sid.clone(), last_seen_at: now, actor: actor.clone(), detail: (args.detail ?? std.Map.new()).clone() })?
+    let before = w.state
+    if before == .Paused || before == .Healthy { return WatchdogPingResult { watchdog_sid: sid, previous_state: before, current_state: before } }
+    let w = w.clone()
+    WatchdogPingResult { watchdog_sid: sid, previous_state: before, current_state: .Healthy, resolved_event_sid: heal(mut w, now)?.event_sid }
+}
+
+/// Changes the state by hand. As in Rust the times of the row are those from before.
+pub fn set_state(sid: str, state: WatchdogState) -> Watchdog needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let w = store.get<Watchdog>(sid)?
+    w.state = state
+    if state == .Pending { w.consecutive_misses = 0 }
+    w.sid = .Some(store.sent<Watchdog>(w)?)
+    w
+}
+
+/// Whether the sign that this watchdog waits for was there in time.
+priv fn is_well(w: Watchdog, now: i64) -> bool needs { sql.Db, store.Place, event_log.Log } {
+    let gap = w.expected_interval_secs.to_i64() + w.grace_secs.to_i64()
+    match w.kind {
+        .Heartbeat => {
+            let beat = event_log.Log.beat(sid_of(w)) ?? .None
+            let seen: std.Option<rpcbin.Time> = if beat is .Some(b) { .Some(b.last_seen_at) } else { w.last_seen_at }
+            if seen is .Some(t) { now - t.secs <= gap } else { false }
+        }
+        .LogActivity => {
+            let last: i64 = 0
+            for s in event_log.Log.sources(w.src) { last = std.num.max(last, s.last_at.secs) }
+            last > 0 && now - last <= gap
+        }
+        .EventAbsence => {
+            for e in store.all<Event>() ?? [] {
+                if event_log.src_under(e.src, w.src) && (e.kind == .Error || e.kind == .Attention) && now - e.last_at.secs <= gap { return false }
+            }
+            true
+        }
+        .MetricThreshold => within_limits(w)
+    }
+}
+
+/// A number that is not there, or is none, raises no alarm.
+priv fn within_limits(w: Watchdog) -> bool needs { event_log.Log } {
+    let .Some(name) = w.dict_name.clone() else { return true }
+    let .Some(key) = w.metric_key.clone() else { return true }
+    let who = event_log.Reader { ctx: w.ctx, admin: false }
+    let dicts = event_log.Log.dict_latest(event_log.DictLatestArgs { names: .Some([name]) }, who) ?? []
+    if dicts.len() == 0 { return true }
+    let .Some(raw) = dicts[0].values.get_cloned(key) else { return true }
+    let v = std.num.parse_f64(raw.trim()) catch { _ => return true }
+    if w.metric_max is .Some(m) && v > m { return false }
+    if w.metric_min is .Some(m) && v < m { return false }
+    true
+}
+
+/// The event for a watchdog that has waited too long.
+priv fn missed(w: Watchdog, now: i64) -> EventRaise {
+    let dict: std.Map<str, str> = std.Map.new()
+    dict.insert("watchdog", w.name.clone())
+    dict.insert("consecutive_misses", "${w.consecutive_misses}")
+    EventRaise {
+        kind: .Error, src: w.src.clone(), title: "watchdog missed: ${w.name}", severity: .Some(w.severity), message: .Some("watchdog '${w.name}' missed ${w.consecutive_misses} consecutive check(s)"),
+        dict: .Some(dict), tags: .Some(["watchdog:${w.name}", "watchdog_kind:${store.word(w.kind)}"]), fingerprint: .Some("watchdog:${w.name}"),
+        node: if w.node.len() == 0 { .None } else { .Some(w.node.clone()) }, at: .Some(reflex.at(now)),
+    }
+}
+
+/// Looks at every watchdog, and gives those whose state changed.
+pub fn check_all() -> std.Vec<WatchdogTransition> needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let now = reflex.now()
+    let out: std.Vec<WatchdogTransition> = []
+    for row in store.all<Watchdog>()? {
+        if !row.enabled || row.state == .Paused { continue }
+        let w = row.clone()
+        if !is_well(w, now) {
+            if miss(mut w, now) is .Some(t) { out.push(t) }
+        } else if w.state != .Healthy {
+            // A row that cannot be saved stays as it was, and the others go on.
+            try { out.push(heal(mut w, reflex.at(now))?) } catch { _ => () }
+        }
+    }
+    out
+}
+
+priv fn miss(mut w: Watchdog, now: i64) -> std.Option<WatchdogTransition> needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } {
+    let before = w.state
+    w.consecutive_misses += 1
+    let state: WatchdogState = if w.consecutive_misses >= std.num.max(w.miss_threshold, 1) { .Missed } else { .Late }
+    if state == .Missed && before != .Missed {
+        try {
+            let r = raise(missed(w, now), Raiser { ctx: w.ctx, actor: "watchdog:${w.name}", watchdog: .Some(sid_of(w)) })?
+            w.active_event_sid = .Some(r.event_sid.clone())
+        } catch { _ => () }
+    }
+    w.state = state
+    let _ = try store.sent<Watchdog>(w)
+    if state == before { return .None }
+    let t = WatchdogTransition { watchdog_sid: sid_of(w), watchdog_name: w.name.clone(), previous_state: before, current_state: state, consecutive_misses: w.consecutive_misses, event_sid: w.active_event_sid.clone() }
+    tell(t)
+    .Some(t)
+}

@@ -62,6 +62,22 @@ priv fn search(q: CatalogQuery) -> CatalogSearchResult needs { reflex.router_cat
     out
 }
 
+priv fn describe(req: DescribeArgs) -> MethodContracts needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = reflex.catalog.caller()
+    let node: str = if req.node.is_empty() { "local" } else { req.node.clone() }
+    let c = reflex.catalog.contracts([(node.clone(), id.clone()) for id in req.method_ids], store.all<PolicyOverlay>()?)
+    let found: Vec<CatalogMethod> = []
+    let missing: Vec<str> = []
+    for id in req.method_ids {
+        let m = c.catalog.method_on(id, node)
+        if m is .Some(x) { if who.covers(x.policy.capabilities) { found.push(x.clone()); continue } }
+        missing.push(id.clone())
+    }
+    let compact = reflex.catalog.contracts_text(c.catalog.graph, found)
+    if !req.full { return MethodContracts { compact, missing } }
+    MethodContracts { compact, types: reflex.catalog.shapes(c.catalog.graph, found), methods: found, missing }
+}
+
 /// A session at hero_router.
 priv fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } { reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail away(text) } }
 
@@ -78,7 +94,12 @@ pub layer ResearchApi.Live: ResearchApi needs { sql.Db, store.Place, std.sys.Net
         reflex.close_at(peer)
         out?
     }
-    fn catalog_describe(req: DescribeArgs) -> MethodContracts fails { rpcbin.Fault } { rpcbin.not_made("catalog_describe")? }
+    fn catalog_describe(req: DescribeArgs) -> MethodContracts fails { rpcbin.Fault } {
+        let peer = router_at()?
+        let out: Result<MethodContracts, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { describe(req)? } }
+        reflex.close_at(peer)
+        out?
+    }
     fn domain_candidates(query: DomainQuery) -> DomainCandidates fails { rpcbin.Fault } { rpcbin.not_made("domain_candidates")? }
     fn domain_index_status() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_status")? }
     fn domain_index_sync() -> DomainIndexStatus fails { rpcbin.Fault } { rpcbin.not_made("domain_index_sync")? }

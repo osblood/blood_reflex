@@ -1,0 +1,339 @@
+/// Tests of the events, triggers and watchdogs, and that this service and its library `event_log` agree on
+/// every type. The library has the tests of the lines themselves.
+namespace reflex.eventmgt
+
+/// Keeps what is published, as one text for each event.
+priv service Told { fn all() -> std.Vec<str> }
+priv layer Told.Kept: Told, rpcbin.Live {
+    let kept: std.sync.Mutex<std.Vec<str>> = std.sync.Mutex.new([])
+    fn publish(topic: str, name: str, json: str) { kept.with { mut a => a.push("$name|$json") } }
+    fn finish(topic: str, name: str, json: str) { kept.with { mut a => a.push("$name|$json|end") } }
+    fn all() -> std.Vec<str> { kept.with { mut a => a.clone() } }
+}
+
+/// A clock that a test sets.
+priv service Hand { fn set(secs: i64) }
+priv layer Hand.Clock: Hand, std.sys.Clock {
+    let at: std.sync.Mutex<i64> = std.sync.Mutex.new(1798632000)
+    fn set(secs: i64) { at.with { mut a => a = secs } }
+    fn now() -> u64 { at.with { mut a => a.to_u64() * 1000000000 } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: at.with { mut a => a * 1000000000 } } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { () }
+}
+
+priv const NOON: i64 = 1798632000
+priv const FILES: event_log.Files = event_log.Files { control: "/test_log/control.sqlite", days: "/test_log/days", fallback: "/test_log/texts" }
+
+priv fn hero() -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, ends_at: reflex.at(0) } }
+priv fn guest(vid: u64) -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, user_key: .Some("ab12"), vid, ends_at: reflex.at(0) } }
+
+priv fn bad(src: str, title: str) -> EventRaise { EventRaise { kind: .Error, src: src.clone(), title: title.clone() } }
+priv fn of_kind(kind: EventKind) -> EventRaise { let e = bad("svc.a", "t"); e.kind = kind; e }
+
+priv fn start_rows() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { sql.Error, rpcbin.Fault } {
+    store.make_tables()?
+    let _ = open_rows()?
+}
+
+test "the types of the library have the same form" {
+    assert rpcbin.shape_of<event_log.LogEntryIn>() == rpcbin.shape_of<reflex.logging.LogEntryIn>()
+    assert rpcbin.shape_of<event_log.LogEntry>() == rpcbin.shape_of<reflex.logging.LogEntry>()
+    assert rpcbin.shape_of<event_log.LogInsertResult>() == rpcbin.shape_of<reflex.logging.LogInsertResult>()
+    assert rpcbin.shape_of<event_log.LogQuery>() == rpcbin.shape_of<reflex.logging.LogQuery>()
+    assert rpcbin.shape_of<event_log.LogPage>() == rpcbin.shape_of<reflex.logging.LogPage>()
+    assert rpcbin.shape_of<event_log.SourceInfo>() == rpcbin.shape_of<reflex.logging.SourceInfo>()
+    assert rpcbin.shape_of<event_log.DictName>() == rpcbin.shape_of<reflex.logging.DictName>()
+    assert rpcbin.shape_of<event_log.NamedDict>() == rpcbin.shape_of<reflex.logging.NamedDict>()
+    assert rpcbin.shape_of<event_log.DictNamesArgs>() == rpcbin.shape_of<reflex.logging.DictNamesArgs>()
+    assert rpcbin.shape_of<event_log.DictLatestArgs>() == rpcbin.shape_of<reflex.logging.DictLatestArgs>()
+    assert rpcbin.shape_of<event_log.DictHistoryArgs>() == rpcbin.shape_of<reflex.logging.DictHistoryArgs>()
+    assert rpcbin.shape_of<event_log.DictPage>() == rpcbin.shape_of<reflex.logging.DictPage>()
+    assert rpcbin.shape_of<event_log.DayInfo>() == rpcbin.shape_of<reflex.logging.DayInfo>()
+    assert rpcbin.shape_of<event_log.DayDropResult>() == rpcbin.shape_of<reflex.logging.DayDropResult>()
+    assert rpcbin.shape_of<event_log.LogCleanupArgs>() == rpcbin.shape_of<reflex.logging.LogCleanupArgs>()
+    assert rpcbin.shape_of<event_log.LogCleanupResult>() == rpcbin.shape_of<reflex.logging.LogCleanupResult>()
+    assert rpcbin.shape_of<event_log.IngestStats>() == rpcbin.shape_of<reflex.logging.IngestStats>()
+    assert rpcbin.shape_of<event_log.Occurrence>() == rpcbin.shape_of<Occurrence>()
+    assert rpcbin.shape_of<event_log.OccurrenceQuery>() == rpcbin.shape_of<OccurrenceQuery>()
+    assert rpcbin.shape_of<event_log.OccurrencePage>() == rpcbin.shape_of<OccurrencePage>()
+    assert rpcbin.shape_of<event_log.EventRaise>() == rpcbin.shape_of<EventRaise>()
+    assert rpcbin.shape_of<event_log.WatchdogPingArgs>() == rpcbin.shape_of<WatchdogPingArgs>()
+}
+
+test "logger: the same event again is folded, and recovery resolves it" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
+            let _ = EventmgtApi.event_follow(EventFollowArgs {})?
+            let a = EventmgtApi.event_raise(bad("svc.a", "disk full"))?
+            assert a.seq == 1 && !a.folded && !a.suppressed && a.count == 1 && a.state == .Open
+            let again = bad("svc.a", "disk full")
+            again.severity = .Some(.P1Critical)
+            again.message = .Some("now 99%")
+            again.tags = .Some(["x"])
+            let b = EventmgtApi.event_raise(again)?
+            assert b.event_sid == a.event_sid && b.folded && b.count == 2 && b.seq == 2
+            let e = store.get<Event>(a.event_sid)?
+            assert e.severity == .P1Critical && e.last_message == "now 99%" && e.tags == ["x"] && e.first_seq == 1 && e.last_seq == 2
+            assert EventmgtApi.event_raise(bad("svc.b", "disk full"))?.event_sid != a.event_sid
+            // The fingerprint of a recovery is of its own kind, so it must name the one it is about.
+            let well = bad("svc.a", "disk full")
+            well.kind = .Recovery
+            assert EventmgtApi.event_raise(well)?.event_sid == ""
+            well.fingerprint = .Some(e.fingerprint.clone())
+            let r = EventmgtApi.event_raise(well)?
+            assert r.event_sid == a.event_sid && r.state == .Resolved && r.folded && r.count == 2
+            assert store.get<Event>(a.event_sid)?.resolved_by == "recovery:5"
+            // Within the hour it is the same one, and it opens again; after it, it is a new one.
+            Hand.set(NOON + 3600)
+            let c = EventmgtApi.event_raise(bad("svc.a", "disk full"))?
+            assert c.event_sid == a.event_sid && c.state == .Open && c.count == 3
+            let _ = EventmgtApi.event_resolve(EventResolveArgs { event_sid: a.event_sid.clone() })?
+            Hand.set(NOON + 7201)
+            assert EventmgtApi.event_raise(bad("svc.a", "disk full"))?.event_sid != a.event_sid
+            let p = EventmgtApi.event_occurrences(OccurrenceQuery { event_sid: .Some(a.event_sid.clone()) })?
+            assert [o.seq for o in p.occurrences] == [6, 5, 2, 1]
+            let names = [t[0..t.find("|")?].clone() for t in Told.all()]
+            assert names.len() == 7 && names[0] == "event.raised" && names[1] == "event.changed" && names[2] == "event.raised"
+        } }
+    }
+}
+
+priv fn refusal(e: EventRaise) -> str needs { EventmgtApi } {
+    try { let _ = EventmgtApi.event_raise(e)?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+}
+
+test "logger: which events are refused, and the first state of each kind" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
+            assert refusal(bad("Svc", "t")) == "-32602 invalid src 'Svc': expected 1..=6 dotted [a-z0-9_] segments"
+            assert refusal(bad("svc", "  ")) == "-32602 event title cannot be blank"
+            for (kind, state, severity) in [(EventKind.Error, EventState.Open, EventSeverity.P2High), (.Attention, .Open, .P2High), (.Warning, .Closed, .P3Medium), (.Perf, .Closed, .P3Medium), (.Notice, .Closed, .Info)] {
+                let r = EventmgtApi.event_raise(of_kind(kind))?
+                assert r.state == state && store.get<Event>(r.event_sid)?.severity == severity
+            }
+            let r = EventmgtApi.event_raise(bad("svc", "x".repeat(300)))?
+            assert store.get<Event>(r.event_sid)?.title.len() == 200
+        } }
+    }
+}
+
+test "logger: a silence keeps an event quiet, for its time and its sources" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let _ = store.set<Silence>(Silence { name: "night", reason: "work", src_prefix: "svc.a", starts_at: reflex.at(NOON - 10), ends_at: reflex.at(NOON + 10) })?
+        let _ = store.set<Trigger>(Trigger { name: "all", source_kind: .Event, action_kind: .RunHflow })?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
+            let r = EventmgtApi.event_raise(bad("svc.a.b", "t"))?
+            assert r.suppressed && r.state == .Suppressed && r.triggered_rule_sids.len() == 0
+            assert EventmgtApi.trigger_test(r.event_sid)?.suppressed
+            let r = EventmgtApi.event_raise(bad("svc.b", "t"))?
+            assert !r.suppressed && r.triggered_rule_sids.len() == 1
+            Hand.set(NOON + 11)
+            assert !EventmgtApi.event_raise(bad("svc.a.c", "t"))?.suppressed
+        } }
+    }
+}
+
+test "logger: what a person does with an event" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(0)) } { provide { EventmgtApi.Live } {
+            let sid = EventmgtApi.event_raise(bad("svc", "t"))?.event_sid
+            let e = EventmgtApi.event_ack(EventAckArgs { event_sid: sid.clone(), note: .Some(" ") })?
+            assert e.state == .Acked && e.owner == "ab12" && e.notes.len() == 0
+            let e = EventmgtApi.event_suppress(EventSuppressArgs { event_sid: sid.clone(), reason: "known" })?
+            assert e.state == .Suppressed && e.notes[0].text == "suppressed: known" && e.notes[0].actor == "ab12" && e.notes[0].at.secs == NOON
+            let e = EventmgtApi.event_resolve(EventResolveArgs { event_sid: sid.clone(), note: .Some("done") })?
+            assert e.state == .Resolved && e.resolved_by == "ab12" && e.notes[1].text == "done"
+            let e = EventmgtApi.event_reopen(EventReopenArgs { event_sid: sid.clone(), reason: .Some("not done") })?
+            assert e.state == .Open && e.resolved_by == "" && e.notes[2].text == "reopened: not done"
+            let e = EventmgtApi.event_note(EventNoteArgs { event_sid: sid.clone(), text: "y".repeat(5000) })?
+            assert e.notes[3].text.len() == 4096 && store.get<Event>(sid)?.notes.len() == 4
+            let f = try { let _ = EventmgtApi.event_note(EventNoteArgs { event_sid: "zzzz", text: "" })?; 0 } catch { rpcbin.Fault { code, .. } => code }
+            assert f == -32002
+        } }
+    }
+}
+
+priv fn titles(q: EventQuery) -> str needs { EventmgtApi } fails { rpcbin.Fault } { std.text.join([e.title.clone() for e in EventmgtApi.event_search(q)?], " ") }
+
+test "logger: events are searched and counted" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let _ = store.set<Watch>(Watch { name: "mine", src: "svc", kinds: [.Perf], ctx: 3 })?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(3)) } { provide { EventmgtApi.Live } {
+            let old = bad("svc.a.x", "one")
+            old.at = .Some(reflex.at(NOON - 86401))
+            let _ = EventmgtApi.event_raise(old)?
+            let two = bad("svc.a.y", "two")
+            two.kind = .Perf
+            two.node = .Some("n")
+            let _ = EventmgtApi.event_raise(two)?
+            let three = bad("svc.b", "three")
+            three.severity = .Some(.P1Critical)
+            let _ = EventmgtApi.event_raise(three)?
+            assert titles(EventQuery {})? == "three two one"
+            assert titles(EventQuery { limit: .Some(1), offset: .Some(1) })? == "two"
+            assert titles(EventQuery { offset: .Some(9) })? == ""
+            assert titles(EventQuery { src: .Some("svc.a") })? == "two one"
+            assert titles(EventQuery { states: .Some([.Open]) })? == "three one"
+            assert titles(EventQuery { node: .Some("n") })? == "two"
+            assert titles(EventQuery { watch: .Some("mine") })? == "two"
+            assert titles(EventQuery { severities: .Some([.P1Critical]) })? == "three"
+            assert titles(EventQuery { r#from: .Some(reflex.at(NOON)) })? == "three two"
+            for (q, want) in [(EventQuery { watch: .Some("no") }, "-32002 watch 'no' not found"), (EventQuery { ctx: .Some(4) }, "-32602 cannot query another tenant ctx")] {
+                let f = try { let _ = titles(q)?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+                assert f == want
+            }
+            let n = EventmgtApi.event_summary(EventSummaryArgs {})?
+            assert n.len() == 2 && n[0].src == "svc.a" && n[1].src == "svc.b"
+            assert n[0].open == 1 && n[0].errors_24h == 0 && n[0].perf_24h == 1 && n[0].last_at.secs == NOON
+            assert n[1].open == 1 && n[1].p1_open == 1 && n[1].errors_24h == 1
+            assert EventmgtApi.event_summary(EventSummaryArgs { depth: 1 })?.len() == 1
+        } }
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(0)) } { provide { EventmgtApi.Live } { assert titles(EventQuery {})? == "" } }
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } { assert titles(EventQuery {})? == "three two one" } }
+    }
+}
+
+test "logger: a trigger fires after enough times, rests, and can raise an event once" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let inputs: std.Map<str, str> = std.Map.new()
+        inputs.insert("room", "ops")
+        let flow = store.set<Trigger>(Trigger { name: "flow", source_kind: .Event, priority: 200, text_contains: .Some("DISK"), threshold_count: 2, window_secs: 60, cooldown_secs: 100, action_kind: .RunHflow, hflow_name: .Some("page"), hflow_inputs: inputs })?
+        let rais = store.set<Trigger>(Trigger { name: "up", source_kind: .Event, priority: 1, event_kinds: [.Perf], cooldown_secs: 0, action_kind: .RaiseEvent })?
+        let _ = store.set<Trigger>(Trigger { name: "dog", source_kind: .Watchdog, action_kind: .RunHflow })?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
+            let first = EventmgtApi.event_raise(bad("svc", "disk full"))?
+            assert first.triggered_rule_sids.len() == 0
+            assert EventmgtApi.event_raise(bad("svc", "disk full"))?.triggered_rule_sids == [flow]
+            Hand.set(NOON + 50)
+            assert EventmgtApi.event_raise(bad("svc", "disk full"))?.triggered_rule_sids.len() == 0
+            // Its rest is over, but the window started too long ago: it counts from one again.
+            Hand.set(NOON + 101)
+            assert EventmgtApi.event_raise(bad("svc", "disk full"))?.triggered_rule_sids.len() == 0
+            let t = EventmgtApi.trigger_test(first.event_sid)?
+            assert t.matched_triggers.len() == 1 && t.matched_triggers[0].hflow_name == .Some("page")
+            let got = t.matched_triggers[0].hflow_inputs
+            assert got.get("room")? == "ops" && got.get("severity")? == "p2_high" && got.get("src")? == "svc" && got.get("event_sid")? == first.event_sid
+            let slow = bad("svc.p", "slow")
+            slow.kind = .Perf
+            assert EventmgtApi.event_raise(slow)?.triggered_rule_sids == [rais]
+            assert titles(EventQuery { src: .Some("svc.p"), kinds: .Some([.Attention]) })? == "trigger:up: slow"
+        } }
+    }
+}
+
+priv fn dog(name: str, kind: WatchdogKind) -> Watchdog { Watchdog { name: name.clone(), kind, src: "svc.$name", expected_interval_secs: 50, grace_secs: 10, miss_threshold: 2 } }
+
+priv fn changes() -> str needs { EventmgtApi } fails { rpcbin.Fault } {
+    std.text.join([("${t.watchdog_name}:${store.word(t.previous_state)}>${store.word(t.current_state)}:${t.consecutive_misses}") for t in EventmgtApi.watchdog_check_due()?], " ")
+}
+
+test "logger: a watchdog is late, then missed, and a ping resolves its event" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let sid = store.set<Watchdog>(dog("beat", .Heartbeat))?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live } {
+            let r = EventmgtApi.watchdog_ping(WatchdogPingArgs { name: "beat" })?
+            assert r.previous_state == .Pending && r.current_state == .Healthy
+            Hand.set(NOON + 60)
+            assert changes()? == ""
+            Hand.set(NOON + 61)
+            assert changes()? == "beat:healthy>late:1"
+            assert changes()? == "beat:late>missed:2"
+            assert changes()? == ""
+            let w = store.get<Watchdog>(sid)?
+            let event = (w.active_event_sid ?? "").clone()
+            let e = store.get<Event>(event)?
+            assert e.title == "watchdog missed: beat" && e.last_message == "watchdog 'beat' missed 2 consecutive check(s)" && e.tags == ["watchdog:beat", "watchdog_kind:heartbeat"]
+            assert e.watchdog_sid == .Some(sid.clone()) && e.fingerprint == "watchdog:beat" && w.consecutive_misses == 3
+            let r = EventmgtApi.watchdog_ping(WatchdogPingArgs { name: "beat" })?
+            assert r.previous_state == .Missed && r.resolved_event_sid == .Some(event.clone())
+            assert store.get<Event>(event)?.resolved_by == "watchdog:beat"
+            assert EventmgtApi.watchdog_pause(sid)?.state == .Paused
+            assert EventmgtApi.watchdog_ping(WatchdogPingArgs { name: "beat" })?.current_state == .Paused
+            Hand.set(NOON + 999)
+            assert changes()? == ""
+            assert EventmgtApi.watchdog_resume(sid)?.state == .Pending
+            let f = try { let _ = EventmgtApi.watchdog_ping(WatchdogPingArgs { name: "cat" })?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" }
+            assert f == "-32002 watchdog 'cat' not found"
+        } }
+    }
+}
+
+test "logger: watchdogs on lines, on errors and on a number" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let _ = store.set<Watchdog>(dog("lines", .LogActivity))?
+        let _ = store.set<Watchdog>(dog("quiet", .EventAbsence))?
+        let m = dog("load", .MetricThreshold)
+        m.dict_name = .Some("cpu")
+        m.metric_key = .Some("load")
+        m.metric_max = .Some(5.0)
+        m.metric_min = .Some(1.0)
+        let _ = store.set<Watchdog>(m)?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(hero()) } { provide { EventmgtApi.Live, reflex.logging.LoggingApi.Live } {
+            assert changes()? == "lines:pending>late:1 quiet:pending>healthy:0 load:pending>healthy:0"
+            for (load, want) in [("9", "lines:late>healthy:0 load:healthy>late:1"), ("3", "load:late>healthy:0"), ("0.5", "load:healthy>late:1"), ("much", "load:late>healthy:0")] {
+                let values: std.Map<str, str> = std.Map.new()
+                values.insert("load", load.clone())
+                let _ = reflex.logging.LoggingApi.log_insert(reflex.logging.LogEntryIn { src: "svc.lines", level: .Info, dict_name: .Some("cpu"), dict: .Some(values) })?
+                assert changes()? == want
+            }
+            let _ = EventmgtApi.event_raise(bad("svc.quiet", "t"))?
+            assert changes()? == "quiet:healthy>late:1"
+        } }
+    }
+}
+
+test "logger: what a caller of logging may do" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept } {
+        let start = event_log.open(FILES)?
+        provide { event_log.Log.On(FILES, start, 8), rpcbin.Caller.Is(guest(5)) } { provide { reflex.logging.LoggingApi.Live } {
+            let line = reflex.logging.LogEntryIn { src: "svc", level: .Info, message: "m" }
+            assert reflex.logging.LoggingApi.log_insert(line)? == 1
+            assert reflex.logging.LoggingApi.log_insert_batch([line.clone(), line.clone()])?.first_seq == 2
+            assert reflex.logging.LoggingApi.log_get(2)?.ctx == 5
+            let texts: std.Vec<str> = []
+            texts.push(try { let _ = reflex.logging.LoggingApi.day_drop("2020-01-01")?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            texts.push(try { let _ = reflex.logging.LoggingApi.log_cleanup(reflex.logging.LogCleanupArgs {})?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            texts.push(try { let _ = reflex.logging.LoggingApi.log_get(9)?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            texts.push(try { let _ = reflex.logging.LoggingApi.log_insert(reflex.logging.LogEntryIn { src: "S", level: .Info })?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            texts.push(try { let _ = reflex.logging.LoggingApi.log_insert_batch([line.clone() for _ in 0u64..10001])?; "" } catch { rpcbin.Fault { code, text, .. } => "$code $text" })
+            assert texts == ["-32602 day_drop requires admin ctx=0", "-32602 log_cleanup requires admin ctx=0", "-32002 log entry seq=9 not found", "-32602 invalid log entry (bad src or dict)", "-32602 log_insert_batch max 10000 entries per call"]
+        } }
+    }
+}
+
+test "logger: what the ingest socket hears is done" {
+    provide { std.sys.MemFs, Hand.Clock, std.sys.Stdio.Capture, Told.Kept, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+        start_rows()?
+        let start = event_log.open(FILES)?
+        let sid = store.set<Watchdog>(dog("beat", .Heartbeat))?
+        provide { event_log.Log.On(FILES, start, 8) } {
+            let _ = reflex.logging.obey(event_log.Heard.Lines { sent: [event_log.Sent { ctx: 2, entry: event_log.LogEntryIn { src: "a", level: .Info } }], actor: "uid:1/x", node: "" })
+            let _ = reflex.logging.obey(event_log.Heard.Event { ctx: 2, event: event_log.EventRaise { kind: .Error, src: "a", title: "t" }, actor: "uid:1/x" })
+            let _ = reflex.logging.obey(event_log.Heard.Ping { ping: event_log.WatchdogPingArgs { name: "beat" }, actor: "uid:1/x" })
+            let _ = reflex.logging.obey(event_log.Heard.Bad { what: "json" })
+            assert reflex.logging.obey(.Flush).answer == event_log.ack_frame(2)
+            assert reflex.logging.obey(event_log.Heard.Bye { answer: "no" }).over
+            assert store.all<Event>()?[0].ctx == 2
+            assert store.get<Watchdog>(sid)?.state == .Healthy
+            assert if event_log.Log.beat(sid)? is .Some(b) { b.actor == "uid:1/x" } else { false }
+            assert event_log.Log.stats().dropped_invalid == 1 && event_log.Log.stats().received == 1
+        }
+    }
+}

@@ -1,0 +1,199 @@
+/// The ingest socket: where the programs of a Hero send many lines without a call for each. What their
+/// bytes mean is in `event_log.Talk`; here are the connections.
+///
+/// One task tends all of them. It never waits for one: a follower that does not read is dropped.
+namespace reflex.logging
+
+priv const MOST_CONNECTIONS: u64 = 192
+priv const LISTENER: u64 = 1
+priv const READ_BYTES: u64 = 262144
+/// What a follower may leave unread before it is dropped.
+priv const MOST_UNSENT: u64 = 16777216
+/// How long is waited for something new: short while someone follows, for the news.
+priv const TICK_NS: u64 = 50000000
+priv const IDLE_NS: u64 = 500000000
+
+/// A follower of the lines, and how far it is.
+priv struct Reading {
+    priv sub: event_log.Sub
+    priv after: u64
+    /// The oldest number in memory when it was last looked at; 0: there was none.
+    priv first: u64
+    priv fresh: bool
+}
+
+priv struct Line { priv raw: i32, priv talk: event_log.Talk, priv out: std.Vec<u8>, priv reading: std.Option<Reading>, priv over: bool }
+
+/// What one message leads to: something to answer, a follower, or the end.
+pub struct Told { pub answer: std.Vec<u8> = [], pub follow: std.Option<event_log.Sub> = .None, pub over: bool = false }
+
+/// Does what a message says. An event that is refused is only not there, as in Rust.
+pub fn obey(h: event_log.Heard) -> Told needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } {
+    match h {
+        .Lines { sent, actor, node } => { let _ = event_log.Log.insert(sent, actor, node); Told {} }
+        .Event { ctx, event, actor } => { raise_from(event, ctx, actor); Told {} }
+        .Ping { ping, actor } => { ping_from(ping, actor); Told {} }
+        .Bad { what } => { event_log.Log.reject(what); Told {} }
+        .Flush => Told { answer: event_log.ack_frame(event_log.Log.last_seq()) },
+        .Follow { sub } => Told { follow: .Some(sub.clone()) },
+        .Bye { answer } => Told { answer: std.bytes.of_str(answer), over: true },
+        .More => Told {},
+    }
+}
+
+/// One transaction, as for a call.
+priv fn raise_from(event: event_log.EventRaise, ctx: u32, actor: str) needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } {
+    try {
+        let e = same<event_log.EventRaise, reflex.eventmgt.EventRaise>(event)?
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { let _ = reflex.eventmgt.raise(e, reflex.eventmgt.Raiser { ctx, actor: actor.clone() })? } }?
+    } catch { _ => () }
+}
+
+priv fn ping_from(ping: event_log.WatchdogPingArgs, actor: str) needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } {
+    try {
+        let p = same<event_log.WatchdogPingArgs, reflex.eventmgt.WatchdogPingArgs>(ping)?
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { let _ = reflex.eventmgt.ping(p, actor)? } }?
+    } catch { _ => () }
+}
+
+priv fn is_wanted(e: event_log.LogEntry, s: event_log.Sub) -> bool {
+    event_log.src_under(e.src, s.src) && event_log.has_tags(e.tags, s.tags) && if s.level_min is .Some(l) { event_log.rank(e.level) >= event_log.rank(l) } else { true }
+}
+
+/// The frames with what came since the last time.
+priv fn news_of(mut r: Reading) -> std.Vec<u8> needs { event_log.Log } {
+    let out: std.Vec<u8> = []
+    let got = event_log.Log.since(r.after)
+    if got.first > r.after + 1 && r.after > 0 && (r.fresh || r.first > 0) { out.append_copy(event_log.lagged_frame(got.first - 1)) }
+    r.fresh = false
+    r.first = got.first
+    if got.entries.len() == 0 { return out }
+    r.after = got.entries[got.entries.len() - 1].seq
+    let mine = [e.clone() for e in got.entries if is_wanted(e, r.sub)]
+    if mine.len() > 0 { out.append_copy(event_log.batch_frame(mine)) }
+    out
+}
+
+/// Starts to follow: from a number, or from now.
+priv fn start_reading(sub: event_log.Sub) -> Reading needs { event_log.Log } {
+    event_log.Log.subscribers(true)
+    let after = if sub.after > 0 { sub.after } else { event_log.Log.last_seq() }
+    Reading { after, first: 0, fresh: sub.after > 0, sub: sub.clone() }
+}
+
+/// Takes in what is there on the connection.
+priv fn read_line(mut l: Line) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, event_log.Log } {
+    let fd = std.os.from_raw(l.raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let rx = std.bytes.Bytes.with_capacity(READ_BYTES)
+    let got = try { std.sys.Net.recv_upto(fd, mut rx, READ_BYTES)? } catch { e => { if e.kind != .WouldBlock { l.over = true }; return } }
+    // A follower only listens; what it still says is not looked at.
+    if l.reading is .Some(_) { if got == 0 { l.over = true }; return }
+    if got > 0 { l.talk.hear(rx.view_of().to_vec()) }
+    while !l.over && l.reading is .None {
+        let h = if got > 0 { l.talk.next() } else { l.talk.last() }
+        // Of who has closed its side the last thing is always `Bye`.
+        if h is .More { return }
+        let t = obey(h)
+        l.out.append_copy(t.answer)
+        l.over = t.over
+        if t.follow is .Some(s) { l.reading = .Some(start_reading(s)) }
+    }
+}
+
+/// Sends what the connection takes now, and keeps the rest.
+priv fn send_line(mut l: Line) needs { std.sys.Net } {
+    if l.out.len() == 0 { return }
+    let fd = std.os.from_raw(l.raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let tx = std.bytes.Bytes.from_vec(l.out.clone())
+    let at: u64 = 0
+    while at < l.out.len() {
+        at += try { std.sys.Net.send_from(fd, tx, at)? } catch { e => { if e.kind != .WouldBlock { l.over = true }; break } }
+    }
+    l.out = l.out[at..].to_vec()
+    if l.out.len() > MOST_UNSENT { l.over = true }
+}
+
+/// Serves the socket at `path` until its task is cancelled. A program that already serves there keeps it.
+pub fn serve_lines(path: str) needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } {
+    try { serve_at(path)? } catch { e => std.sys.Stdio.eprintln("log: cannot serve $path: ${e.kind}") }
+}
+
+priv fn serve_at(path: str) needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
+    let at = path.rfind("/") ?? 0
+    if at > 0 { std.sys.Fs.make_dir_all(path[0..at].clone())? }
+    if std.sys.Fs.exists(path)? {
+        let alive = try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }); true } catch { _ => false }
+        if alive { std.sys.Stdio.eprintln("log: $path is already served by a live process"); return }
+        std.sys.Fs.remove(path)?
+    }
+    // Only programs of the user of this Hero: a sender says itself which tenant it writes for.
+    let listener = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(path, 1024, 0o600)? }
+    defer {
+        std.sys.Net.close_quiet(move listener)
+        try { std.sys.Fs.remove(path)? } catch { _ => () }
+    }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    tend_lines(mut p, listener)?
+}
+
+priv fn tend_lines(mut p: std.sys.Poller, listener: std.os.Fd) needs { sql.Db, store.Place, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
+    scope {
+        let until = std.tasks.scope_token()
+        let lines: std.Map<u64, Line> = std.Map.new()
+        let last = LISTENER
+        let events: std.Vec<std.sys.PollEvent> = []
+        watch(mut p, LISTENER, listener.borrow().raw_fd())?
+        while !until.is_cancelled() {
+            let busy = lines.values_view().any(|l| l.reading is .Some(_) || l.out.len() > 0)
+            let _ = std.sys.Poll.wait(mut p, mut events, .Some(if busy { TICK_NS } else { IDLE_NS }))?
+            for e in events {
+                let id = e.token.raw
+                if id == LISTENER {
+                    if take_line(listener) is .Some(l) {
+                        if lines.len() >= MOST_CONNECTIONS { std.sys.Net.close_quiet(std.os.from_raw(l.raw)); continue }
+                        last += 1
+                        watch(mut p, last, l.raw)?
+                        event_log.Log.connections(true)
+                        lines.insert(last, l)
+                    }
+                } else { let _ = lines.modify(id, |mut l| read_line(mut l)) }
+            }
+            for id in lines.keys() {
+                let _ = lines.modify(id, |mut l| tell_line(mut l))
+                if lines.get_view(id) is .Some(l) && l.over { if lines.remove(id) is .Some(l) { drop_line(mut p, l) } }
+            }
+        }
+        for id in lines.keys() { if lines.remove(id) is .Some(l) { drop_line(mut p, l) } }
+    }
+}
+
+priv fn watch(mut p: std.sys.Poller, id: u64, raw: i32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut p, raw, std.sys.Token { raw: id }, std.sys.Interest.of(.Readable))?
+}
+
+priv fn take_line(listener: std.os.Fd) -> std.Option<Line> needs { std.sys.Net } {
+    let fd = std.sys.Net.accept(listener) catch { _ => return .None }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let uid: std.Option<u32> = try { .Some(provide { std.sys.Unix.Live } { std.sys.Unix.peer(fd)? }.uid()) } catch { _ => .None }
+    .Some(Line { raw: std.os.into_raw(move fd), talk: event_log.Talk.with(uid), out: [], reading: .None, over: false })
+}
+
+priv fn tell_line(mut l: Line) needs { std.sys.Net, event_log.Log } {
+    if l.reading is .Some(r) {
+        let r = r.clone()
+        l.out.append_copy(news_of(mut r))
+        l.reading = .Some(r)
+    }
+    send_line(mut l)
+}
+
+priv fn drop_line(mut p: std.sys.Poller, l: Line) needs { std.sys.Net, std.sys.Poll, event_log.Log } {
+    std.sys.Poll.deregister(mut p, l.raw) ?? ()
+    std.sys.Net.close_quiet(std.os.from_raw(l.raw))
+    event_log.Log.connections(false)
+    if l.reading is .Some(_) { event_log.Log.subscribers(false) }
+}

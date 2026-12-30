@@ -1,0 +1,76 @@
+/// Asks for events: a list with filters, and how many there are for each source.
+namespace reflex.eventmgt
+
+/// The tenant whose events are asked; `.None`: of all.
+priv fn asked(ctx: std.Option<u32>) -> std.Option<u32> needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = reflex.logging.reader()
+    match ctx {
+        .Some(c) => {
+            if c != who.ctx && !who.admin { fail store.refused("cannot query another tenant ctx") }
+            .Some(c)
+        }
+        .None => if who.admin { .None } else { .Some(who.ctx) }
+    }
+}
+
+/// Whether `x` is one of those that are asked; an empty list asks for all.
+priv fn one_of<T: std.Eq>(asked: std.Vec<T>, x: T) -> bool { asked.len() == 0 || asked.contains(x) }
+
+priv fn seen_by(w: Watch, e: Event) -> bool {
+    event_log.src_under(e.src, w.src) && one_of(w.kinds, e.kind) && one_of(w.severities, e.severity) && one_of(w.states, e.state) && (w.ctx == 0 || e.ctx == w.ctx)
+}
+
+priv fn is_asked(q: EventQuery, e: Event) -> bool {
+    let node = q.node ?? ""
+    let owner = q.owner ?? ""
+    event_log.src_under(e.src, q.src ?? "") && (node.len() == 0 || e.node == node) && (owner.len() == 0 || e.owner == owner)
+        && one_of(q.kinds ?? [], e.kind) && one_of(q.severities ?? [], e.severity) && one_of(q.states ?? [], e.state)
+        && event_log.has_tags(e.tags, q.tags ?? []) && event_log.in_time(e.last_at, q.r#from, q.to)
+}
+
+/// The events that are asked, the one that happened last first.
+pub fn search(q: EventQuery) -> std.Vec<Event> needs { sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let ctx = asked(q.ctx)?
+    let name = q.watch ?? ""
+    let watch: std.Option<Watch> = .None
+    if name.len() > 0 {
+        for w in store.all<Watch>()? { if watch is .None && w.name == name { watch = .Some(w.clone()) } }
+        if watch is .None { fail reflex.missing("watch '$name' not found") }
+    }
+    let found: std.Vec<Event> = []
+    for e in store.all<Event>()? {
+        if ctx is .Some(c) && e.ctx != c { continue }
+        if watch is .Some(w) && !seen_by(w, e) { continue }
+        if is_asked(q, e) { found.push(e.clone()) }
+    }
+    found.sort_by(|a, b| if a.last_at.secs != b.last_at.secs { if a.last_at.secs > b.last_at.secs { .Less } else { .Greater } } else if a.last_seq != b.last_seq { if a.last_seq > b.last_seq { .Less } else { .Greater } } else { .Equal })
+    let from = std.num.min((q.offset ?? 0).to_u64(), found.len())
+    let to = std.num.min(from + std.num.clamp(q.limit ?? 100, 1, 1000).to_u64(), found.len())
+    found[from..to].to_vec()
+}
+
+/// The numbers for each source, cut to `depth` parts, by name.
+pub fn summary(args: EventSummaryArgs) -> std.Vec<EventCount> needs { sql.Db, store.Place, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    let ctx = asked(args.ctx)?
+    let day_ago = reflex.now() - 86400
+    let groups: std.Map<str, EventCount> = std.Map.new()
+    for e in store.all<Event>()? {
+        if ctx is .Some(c) && e.ctx != c { continue }
+        if !event_log.src_under(e.src, args.src ?? "") { continue }
+        let src = event_log.src_at_depth(e.src, args.depth.to_u64())
+        let n = groups.remove(src) ?? EventCount { src: src.clone(), last_at: reflex.at(0) }
+        match e.state {
+            .Open => { n.open += 1; if e.severity == .P1Critical { n.p1_open += 1 } }
+            .Acked => { n.acked += 1 }
+            .Suppressed => { n.suppressed += 1 }
+            .Resolved | .Closed => ()
+        }
+        if e.last_at.secs >= day_ago && e.kind == .Error { n.errors_24h += 1 }
+        if e.last_at.secs >= day_ago && e.kind == .Perf { n.perf_24h += 1 }
+        if e.last_at.secs > n.last_at.secs { n.last_at = e.last_at }
+        groups.insert(src, n)
+    }
+    let out = [n.clone() for n in groups.values_view()]
+    out.sort_by(|a, b| std.text.cmp(a.src, b.src))
+    out
+}

@@ -1,19 +1,61 @@
-/// What the domain `logging` does. This file is yours: `oschema` made it once, and never writes it again.
+/// What the domain `logging` does: the lines that every service of a Hero writes, kept by day, and found again.
+/// The work is in the library `event_log`. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.logging
 
-pub layer LoggingApi.Live: LoggingApi {
-    fn log_insert(entry: LogEntryIn) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("log_insert")? }
-    fn log_insert_batch(entries: std.Vec<LogEntryIn>) -> LogInsertResult fails { rpcbin.Fault } { rpcbin.not_made("log_insert_batch")? }
-    fn log_find(query: LogQuery) -> LogPage fails { rpcbin.Fault } { rpcbin.not_made("log_find")? }
-    fn log_count(query: LogQuery) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("log_count")? }
-    fn log_get(seq: u64) -> LogEntry fails { rpcbin.Fault } { rpcbin.not_made("log_get")? }
-    fn log_sources(prefix: str) -> std.Vec<SourceInfo> fails { rpcbin.Fault } { rpcbin.not_made("log_sources")? }
-    fn log_follow(args: LogFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("log_follow")? }
-    fn dict_names(args: DictNamesArgs) -> std.Vec<DictName> fails { rpcbin.Fault } { rpcbin.not_made("dict_names")? }
-    fn dict_latest(args: DictLatestArgs) -> std.Vec<NamedDict> fails { rpcbin.Fault } { rpcbin.not_made("dict_latest")? }
-    fn dict_history(args: DictHistoryArgs) -> DictPage fails { rpcbin.Fault } { rpcbin.not_made("dict_history")? }
-    fn day_list() -> std.Vec<DayInfo> fails { rpcbin.Fault } { rpcbin.not_made("day_list")? }
-    fn day_drop(date: str) -> DayDropResult fails { rpcbin.Fault } { rpcbin.not_made("day_drop")? }
-    fn log_cleanup(args: LogCleanupArgs) -> LogCleanupResult fails { rpcbin.Fault } { rpcbin.not_made("log_cleanup")? }
-    fn stats() -> IngestStats fails { rpcbin.Fault } { rpcbin.not_made("stats")? }
+priv const MOST_LINES: u64 = 10000
+
+/// Only an administrator of this Hero removes lines.
+priv fn must_admin(what: str) needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    if !reader().admin { fail store.refused("$what requires admin ctx=0") }
+}
+
+pub layer LoggingApi.Live: LoggingApi needs { event_log.Log, rpcbin.Caller } {
+    fn log_insert(entry: LogEntryIn) -> u64 fails { rpcbin.Fault } {
+        let line = event_log.Sent { ctx: reader().ctx, entry: same<LogEntryIn, event_log.LogEntryIn>(entry)? }
+        let r = event_log.Log.insert([line], "", "")
+        if r.accepted == 0 { fail store.refused("invalid log entry (bad src or dict)") }
+        r.first_seq
+    }
+    fn log_insert_batch(entries: std.Vec<LogEntryIn>) -> LogInsertResult fails { rpcbin.Fault } {
+        if entries.len() > MOST_LINES { fail store.refused("log_insert_batch max 10000 entries per call") }
+        let ctx = reader().ctx
+        let lines: std.Vec<event_log.Sent> = []
+        for e in entries { lines.push(event_log.Sent { ctx, entry: same<LogEntryIn, event_log.LogEntryIn>(e)? }) }
+        same<event_log.LogInsertResult, LogInsertResult>(event_log.Log.insert(lines, "", ""))?
+    }
+    fn log_find(query: LogQuery) -> LogPage fails { rpcbin.Fault } {
+        same<event_log.LogPage, LogPage>(event_log.Log.find(same<LogQuery, event_log.LogQuery>(query)?, reader())?)?
+    }
+    fn log_count(query: LogQuery) -> u64 fails { rpcbin.Fault } { event_log.Log.count(same<LogQuery, event_log.LogQuery>(query)?, reader())? }
+    fn log_get(seq: u64) -> LogEntry fails { rpcbin.Fault } {
+        let .Some(e) = event_log.Log.get(seq)? else { fail reflex.missing("log entry seq=$seq not found") }
+        same<event_log.LogEntry, LogEntry>(e)?
+    }
+    fn log_sources(prefix: str) -> std.Vec<SourceInfo> fails { rpcbin.Fault } {
+        same<std.Vec<event_log.SourceInfo>, std.Vec<SourceInfo>>(event_log.Log.sources(prefix))?
+    }
+    fn log_follow(args: LogFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let level_min: std.Option<event_log.LogLevel> = if args.level_min is .Some(l) { .Some(same<LogLevel, event_log.LogLevel>(l)?) } else { .None }
+        let tags = [t.trim() for t in args.tags ?? [] if t.trim().len() > 0]
+        rpcbin.Follow { topic: event_log.Log.follow_lines(event_log.Wanted { src: (args.src ?? "").clone(), level_min, tags, after: args.after_seq ?? 0 }) }
+    }
+    fn dict_names(args: DictNamesArgs) -> std.Vec<DictName> fails { rpcbin.Fault } {
+        same<std.Vec<event_log.DictName>, std.Vec<DictName>>(event_log.Log.dict_names(same<DictNamesArgs, event_log.DictNamesArgs>(args)?))?
+    }
+    fn dict_latest(args: DictLatestArgs) -> std.Vec<NamedDict> fails { rpcbin.Fault } {
+        same<std.Vec<event_log.NamedDict>, std.Vec<NamedDict>>(event_log.Log.dict_latest(same<DictLatestArgs, event_log.DictLatestArgs>(args)?, reader())?)?
+    }
+    fn dict_history(args: DictHistoryArgs) -> DictPage fails { rpcbin.Fault } {
+        same<event_log.DictPage, DictPage>(event_log.Log.dict_history(same<DictHistoryArgs, event_log.DictHistoryArgs>(args)?)?)?
+    }
+    fn day_list() -> std.Vec<DayInfo> fails { rpcbin.Fault } { same<std.Vec<event_log.DayInfo>, std.Vec<DayInfo>>(event_log.Log.days()?)? }
+    fn day_drop(date: str) -> DayDropResult fails { rpcbin.Fault } {
+        must_admin("day_drop")?
+        same<event_log.DayDropResult, DayDropResult>(event_log.Log.drop_day(date)?)?
+    }
+    fn log_cleanup(args: LogCleanupArgs) -> LogCleanupResult fails { rpcbin.Fault } {
+        must_admin("log_cleanup")?
+        same<event_log.LogCleanupResult, LogCleanupResult>(event_log.Log.cleanup(same<LogCleanupArgs, event_log.LogCleanupArgs>(args)?)?)?
+    }
+    fn stats() -> IngestStats fails { rpcbin.Fault } { same<event_log.IngestStats, IngestStats>(event_log.Log.stats())? }
 }

@@ -1,0 +1,22 @@
+/// Between the types of the library `event_log` and those of this service. They have the same fields, so
+/// the same bytes: a test holds them against each other.
+namespace reflex.logging
+
+pub fn same<A: rpcbin.Wire, B: rpcbin.Wire>(x: A) -> B fails { rpcbin.Fault } {
+    rpcbin.unpack<B>(rpcbin.pack<A>(x)) catch { rpcbin.Malformed { what } => fail event_log.internal("log: $what") }
+}
+
+/// Who asks for lines. An administrator of this Hero sees all tenants, but not from inside a vault.
+pub fn reader() -> event_log.Reader needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    event_log.Reader { ctx: who.vid.to_u32(), admin: who.vid == 0 && (who.box || who.admin) }
+}
+
+/// The name of the caller where one is written down; `system` for this Hero itself.
+pub fn actor() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { return "system" }
+    if who.user_key is .Some(k) && k.trim().len() > 0 { return k.clone() }
+    if who.router_key is .Some(k) && k.trim().len() > 0 { return k.clone() }
+    "system"
+}

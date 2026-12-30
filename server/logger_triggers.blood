@@ -1,0 +1,73 @@
+/// Triggers: what must happen when an event comes that fits. One can raise another event at once, or name
+/// a flow; the flow itself is started by who called.
+namespace reflex.eventmgt
+
+priv fn fits(t: Trigger, e: Event) -> bool {
+    if !t.enabled || t.source_kind == .Log || (t.source_kind == .Watchdog && e.watchdog_sid is .None) { return false }
+    if t.ctx != 0 && t.ctx != e.ctx { return false }
+    if !event_log.src_under(e.src, t.src_prefix) || !event_log.has_tags(e.tags, t.tags) { return false }
+    if (t.event_kinds.len() > 0 && !t.event_kinds.contains(e.kind)) || (t.severities.len() > 0 && !t.severities.contains(e.severity)) { return false }
+    let text = t.text_contains ?? ""
+    text.len() == 0 || std.text.ascii_lower_str("${e.title} ${e.last_message}").contains(std.text.ascii_lower_str(text))
+}
+
+/// Counts that the trigger fits once more, and says whether it fires: not in its pause, and only after
+/// enough times within its window.
+priv fn fires(t: Trigger, sid: str, now: i64) -> bool needs { event_log.Log } {
+    let none = event_log.TriggerState { trigger_sid: sid.clone(), window_start: reflex.at(now), last_fired_at: reflex.at(0) }
+    let s = (event_log.Log.trigger_state(sid) ?? .None) ?? none
+    if t.cooldown_secs > 0 && s.last_fired_at.secs > 0 && now - s.last_fired_at.secs < t.cooldown_secs.to_i64() { return false }
+    let enough = true
+    if t.threshold_count > 1 {
+        if now - s.window_start.secs > t.window_secs.to_i64() {
+            s.window_start = reflex.at(now)
+            s.window_count = 1
+        } else { s.window_count += 1 }
+        enough = s.window_count >= t.threshold_count
+        if enough {
+            s.window_count = 0
+            s.window_start = reflex.at(now)
+        }
+    }
+    if enough {
+        s.last_fired_at = reflex.at(now)
+        s.total_fires += 1
+    }
+    event_log.Log.set_trigger_state(s) ?? ()
+    enough
+}
+
+/// The event that a trigger raises about `e`.
+priv fn raised_by(t: Trigger, e: Event, now: i64) -> EventRaise {
+    let title = t.raise_title ?? ""
+    EventRaise {
+        kind: t.raise_kind ?? .Attention, src: e.src.clone(), title: if title.trim().len() > 0 { title.clone() } else { "trigger:${t.name}: ${e.title}" },
+        severity: .Some(t.raise_severity ?? e.severity), message: .Some("synthesized by trigger '${t.name}' from event ${e.sid ?? ""}"),
+        dict: .Some(e.dict.clone()), tags: .Some(e.tags.clone()), node: if e.node.len() == 0 { .None } else { .Some(e.node.clone()) }, at: .Some(reflex.at(now)),
+    }
+}
+
+/// The triggers that fit the event, the lowest priority number first. `dry`: only look, count nothing.
+pub fn evaluate(e: Event, dry: bool, depth: u64) -> TriggerEvalResult needs { sql.Db, store.Place, std.sys.Clock, event_log.Log } fails { rpcbin.Fault } {
+    let out = TriggerEvalResult { event_sid: (e.sid ?? "").clone(), suppressed: e.state == .Suppressed }
+    if out.suppressed { return out }
+    let all = store.all<Trigger>()?
+    all.sort_by_key(|t| t.priority)
+    let now = reflex.now()
+    for t in all {
+        if !fits(t, e) { continue }
+        let sid = (t.sid ?? t.name).clone()
+        if !dry {
+            if !fires(t, sid, now) { continue }
+            if t.action_kind == .RaiseEvent && depth < 1 {
+                try { let _ = raise(raised_by(t, e, now), Raiser { ctx: e.ctx, actor: "trigger:${t.name}", depth: depth + 1 })? } catch { _ => () }
+            }
+        }
+        let inputs = t.hflow_inputs.clone()
+        inputs.insert("event_sid", (e.sid ?? "").clone())
+        inputs.insert("src", e.src.clone())
+        inputs.insert("severity", store.word(e.severity))
+        out.matched_triggers.push(TriggerMatch { trigger_sid: sid, trigger_name: t.name.clone(), action_kind: t.action_kind, hflow_name: t.hflow_name.clone(), hflow_inputs: inputs })
+    }
+    out
+}

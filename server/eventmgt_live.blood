@@ -1,21 +1,59 @@
-/// What the domain `eventmgt` does. This file is yours: `oschema` made it once, and never writes it again.
+/// What the domain `eventmgt` does: events, the triggers on them and the watchdogs. The work is in the files
+/// `logger_*.blood`. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.eventmgt
 
-pub layer EventmgtApi.Live: EventmgtApi {
-    fn event_raise(event: EventRaise) -> EventRaiseResult fails { rpcbin.Fault } { rpcbin.not_made("event_raise")? }
-    fn event_ack(args: EventAckArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_ack")? }
-    fn event_resolve(args: EventResolveArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_resolve")? }
-    fn event_suppress(args: EventSuppressArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_suppress")? }
-    fn event_reopen(args: EventReopenArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_reopen")? }
-    fn event_note(args: EventNoteArgs) -> Event fails { rpcbin.Fault } { rpcbin.not_made("event_note")? }
-    fn event_search(query: EventQuery) -> std.Vec<Event> fails { rpcbin.Fault } { rpcbin.not_made("event_search")? }
-    fn event_occurrences(query: OccurrenceQuery) -> OccurrencePage fails { rpcbin.Fault } { rpcbin.not_made("event_occurrences")? }
-    fn event_summary(args: EventSummaryArgs) -> std.Vec<EventCount> fails { rpcbin.Fault } { rpcbin.not_made("event_summary")? }
-    fn event_follow(args: EventFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("event_follow")? }
-    fn trigger_evaluate(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { rpcbin.not_made("trigger_evaluate")? }
-    fn trigger_test(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { rpcbin.not_made("trigger_test")? }
-    fn watchdog_ping(args: WatchdogPingArgs) -> WatchdogPingResult fails { rpcbin.Fault } { rpcbin.not_made("watchdog_ping")? }
-    fn watchdog_pause(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { rpcbin.not_made("watchdog_pause")? }
-    fn watchdog_resume(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { rpcbin.not_made("watchdog_resume")? }
-    fn watchdog_check_due() -> std.Vec<WatchdogTransition> fails { rpcbin.Fault } { rpcbin.not_made("watchdog_check_due")? }
+priv fn says(note: std.Option<str>) -> bool { (note ?? "").trim().len() > 0 }
+
+pub layer EventmgtApi.Live: EventmgtApi needs { sql.Db, store.Place, std.sys.Clock, event_log.Log, rpcbin.Caller } {
+    fn event_raise(event: EventRaise) -> EventRaiseResult fails { rpcbin.Fault } { raise(event, caller_raises())? }
+    fn event_ack(args: EventAckArgs) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(args.event_sid)?
+        e.state = .Acked
+        if e.owner.len() == 0 { e.owner = reflex.logging.actor() }
+        if says(args.note) { add_note(mut e, args.note ?? "") }
+        save_event(mut e, "event.changed")?
+        e
+    }
+    fn event_resolve(args: EventResolveArgs) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(args.event_sid)?
+        e.state = .Resolved
+        e.resolved_by = reflex.logging.actor()
+        if says(args.note) { add_note(mut e, args.note ?? "") }
+        save_event(mut e, "event.changed")?
+        e
+    }
+    fn event_suppress(args: EventSuppressArgs) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(args.event_sid)?
+        e.state = .Suppressed
+        add_note(mut e, "suppressed: ${args.reason}")
+        save_event(mut e, "event.changed")?
+        e
+    }
+    fn event_reopen(args: EventReopenArgs) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(args.event_sid)?
+        e.state = .Open
+        e.resolved_by = ""
+        if says(args.reason) { add_note(mut e, "reopened: ${args.reason ?? ""}") }
+        save_event(mut e, "event.changed")?
+        e
+    }
+    fn event_note(args: EventNoteArgs) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(args.event_sid)?
+        add_note(mut e, args.text)
+        save_event(mut e, "event.changed")?
+        e
+    }
+    fn event_search(query: EventQuery) -> std.Vec<Event> fails { rpcbin.Fault } { search(query)? }
+    fn event_occurrences(query: OccurrenceQuery) -> OccurrencePage fails { rpcbin.Fault } {
+        reflex.logging.same<event_log.OccurrencePage, OccurrencePage>(event_log.Log.occurrences(reflex.logging.same<OccurrenceQuery, event_log.OccurrenceQuery>(query)?)?)?
+    }
+    fn event_summary(args: EventSummaryArgs) -> std.Vec<EventCount> fails { rpcbin.Fault } { summary(args)? }
+    /// Only `src` narrows the stream, as in Rust.
+    fn event_follow(args: EventFollowArgs) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.Follow { topic: event_log.Log.follow_events(args.src ?? "") } }
+    fn trigger_evaluate(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { evaluate(store.get<Event>(event_sid)?, false, 0)? }
+    fn trigger_test(event_sid: str) -> TriggerEvalResult fails { rpcbin.Fault } { evaluate(store.get<Event>(event_sid)?, true, 0)? }
+    fn watchdog_ping(args: WatchdogPingArgs) -> WatchdogPingResult fails { rpcbin.Fault } { ping(args, reflex.logging.actor())? }
+    fn watchdog_pause(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { set_state(watchdog_sid, .Paused)? }
+    fn watchdog_resume(watchdog_sid: str) -> Watchdog fails { rpcbin.Fault } { set_state(watchdog_sid, .Pending)? }
+    fn watchdog_check_due() -> std.Vec<WatchdogTransition> fails { rpcbin.Fault } { check_all()? }
 }
