@@ -1,0 +1,42 @@
+namespace cel
+
+test "a compiled expression survives JSON, with its helpers and what it knows of time" {
+    let m = made_with("total(xs) > 5 ? t + d : t", "")?
+    let j = m.c.to_json()
+    let back = Compiled.from_json(js(j.encode()))?
+    assert back.to_json() == j
+    assert computed(back, library_values(), Limits {}) == "\"2026-10-10T14:04:56Z\""
+    // Without helpers and time there are no fields for them.
+    let plain = made_with("n + 1", "")?.c.to_json().encode()
+    assert plain == r#"{"source":"n + 1","result":{"id":"int","nullable":false},"optional":false,"static_cost":3,"refs":["n"]}"#
+}
+
+test "a result that may be absent, and one that may not" {
+    let m = made_with("m[?'z']", "")?
+    assert m.c.optional
+    assert computed(m.c, library_values(), Limits {}) == "absent"
+    let r = made_with("m[?'z'].orValue(0)", "")?
+    assert !r.c.optional
+    assert computed(r.c, library_values(), Limits {}) == "0"
+}
+
+test "a guard that holds for the whole expression proves what it proves" {
+    let g = job_graph()
+    let vars: Vec<Var> = [Var.new("job", flow_types.TypeRef.of("hero_proc/jobs/Job"))]
+    let text = Expected.of(flow_types.TypeRef.string())
+    let without = try { compile_guarded(mut g, "job.sid", vars, [], text, Limits {}, .None)?; "" } catch { e => told(e) }
+    assert without.starts_with("OPTIONAL_VALUE")
+    assert compile_guarded(mut g, "job.sid", vars, [], text, Limits {}, .Some("has(job.sid)"))?.source == "job.sid"
+    // The graph is given back, also after a refusal.
+    assert g.contains("hero_proc/jobs/Job")
+}
+
+test "a helper sees its parameters, not the names of who calls it" {
+    // The checker refuses such a body, so it is put in by hand.
+    let m = made_with("[7].map(inner, double_it(inner))", "")?
+    assert computed(m.c, library_values(), Limits {}) == "[14]"
+    m.c.functions[0].body = "inner"
+    assert computed(m.c, library_values(), Limits {}) == "CEL_RUNTIME: in double_it(): 'inner' is not bound"
+    m.c.functions[0].body = "n"
+    assert computed(m.c, library_values(), Limits {}) == "CEL_RUNTIME: in double_it(): 'n' is not bound"
+}

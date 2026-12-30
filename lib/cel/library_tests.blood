@@ -1,15 +1,85 @@
 namespace cel
 
+/// A compiled expression, with the graph that has its types.
+priv struct Made { priv g: flow_types.TypeGraph, priv c: Compiled }
+
+priv fn library_vars(mut g: flow_types.TypeGraph) -> Vec<Var> {
+    let ints = g.list_of(flow_types.TypeRef.int())
+    [
+        Var.new("jobs", g.list_of(flow_types.TypeRef.of("hero_proc/jobs/Job"))),
+        Var.new("xs", ints),
+        Var.new("fs", g.list_of(flow_types.TypeRef.number())),
+        Var.new("words", g.list_of(flow_types.TypeRef.string())),
+        Var.new("nested", g.list_of(ints)),
+        Var.new("m", g.map_of(flow_types.TypeRef.int())),
+        Var.new("s", flow_types.TypeRef.string()),
+        Var.new("n", flow_types.TypeRef.int()),
+        Var.new("x", flow_types.TypeRef.number()),
+        Var.new("t", flow_types.TypeRef.timestamp()),
+        Var.new("d", flow_types.TypeRef.duration()),
+        Var.new("durs", g.list_of(flow_types.TypeRef.duration())),
+    ]
+}
+
+/// `total` calls `double_it`.
+priv fn library_helpers(mut g: flow_types.TypeGraph) -> Vec<Function> {
+    let int = flow_types.TypeRef.int()
+    [
+        Function { name: "double_it", params: [Var.new("v", int)], result: int.clone(), body: "v * 2" },
+        Function { name: "total", params: [Var.new("vs", g.list_of(int))], result: int.clone(), body: "vs.reduce(acc, v, 0, acc + double_it(v))" },
+    ]
+}
+
+/// `want` is the type that is asked for, or empty.
+priv fn made_with(src: str, want: str) -> Made fails { CelErrors } {
+    let g = job_graph()
+    let vars = library_vars(mut g)
+    let helpers = library_helpers(mut g)
+    let expected = if want == "" { Expected.infer() } else { Expected.of(flow_types.parse_type(mut g, want) catch { _ => flow_types.TypeRef.void() }) }
+    let c = compile_with(mut g, src, vars, helpers, expected, Limits {})?
+    Made { g, c }
+}
+
+/// The type that was found.
+priv fn typed(src: str) -> str {
+    let m = made_with(src, "") catch { e => return "refused: ${told(e)}" }
+    m.g.render(m.c.result)
+}
+
+/// Why it is refused, where `want` is asked for.
+priv fn unfit_as(src: str, want: str) -> str {
+    try { made_with(src, want)?; "it fits" } catch { e => told(e) }
+}
+
+priv fn unfit(src: str) -> str { unfit_as(src, "") }
+
+priv fn library_values() -> Values {
+    Values.of(js("{\"jobs\": [${a_job("j1", "failed", 13)}, ${a_job("j2", "running", 11)}, ${a_job("j3", "failed", 12)}], ${LIBRARY_VALUES}}"))
+}
+
+priv const LIBRARY_VALUES: str = r#""xs": [3, 1, 2, 3], "fs": [1.5, 2.5], "words": ["b", "a", "c"],
+    "nested": [[1, 2], [3]], "m": {"a": 1, "b": 2}, "s": "hello world", "n": 4, "x": 2.5,
+    "t": "2026-10-10T12:34:56Z", "d": "5400s", "durs": ["1h", "30m"]"#
+
+/// The value as JSON.
+priv fn run(src: str) -> str {
+    let m = made_with(src, "") catch { e => return "refused: ${told(e)}" }
+    computed(m.c, library_values(), Limits {})
+}
+
+/// The error when it is computed.
+priv fn fails_with(src: str) -> str {
+    let r = run(src)
+    if r.starts_with("CEL_RUNTIME: ") { r } else { "no error: $r" }
+}
+
 test "json writes any value as one line" {
     assert typed("json(xs)") == "string"
-    // TODO assert_eq!(
-    //         run("json(xs)"),
-    //         json!(serde_json::to_string(&values()["xs"]).unwrap())
-    //     );
+    assert run("json(xs)") == "\"[3,1,2,3]\""
     assert run("json({'name': s, 'n': n, 'ok': true, 'tags': ['a b', 'c']})") == "\"{\\\"n\\\":4,\\\"name\\\":\\\"hello world\\\",\\\"ok\\\":true,\\\"tags\\\":[\\\"a b\\\",\\\"c\\\"]}\""
     assert run("json('say \"hi\"')") == "\"\\\"say \\\\\\\"hi\\\\\\\"\\\"\""
-    refused("json()")
-    refused("json(xs, xs)")
+    assert unfit("json()").contains("json() takes one value")
+    assert unfit("json(xs, xs)").contains("json() takes one value")
 }
 
 test "strings extension" {
@@ -28,9 +98,9 @@ test "strings extension" {
     assert run("s.count('l')") == "3"
     assert run("'%s has %d items, %.2f avg'.format([s, n, x])") == "\"hello world has 4 items, 2.50 avg\""
     assert run("'%x|%o|%b|%%'.format([255, 8, 5])") == "\"ff|10|101|%\""
-    assert refused("'%s %s'.format([s])").contains("2 directive")
+    assert unfit("'%s %s'.format([s])").contains("2 directive")
     assert run("s.substring(0, 99)") == run("s")
-    assert fails("s.substring(3, 1)").contains("out of range")
+    assert fails_with("s.substring(3, 1)").contains("out of range")
     assert typed("s.charAt(0)") == "string"
 }
 
@@ -47,14 +117,14 @@ test "lists extension" {
     assert run("jobs.sortBy(j, j.pid).map(j, j.pid)") == "[11,12,13]"
     assert typed("jobs.sortBy(j, j.pid)") == "[Job]"
     assert typed("nested.flatten()") == "[int]"
-    assert refused("jobs.sort()").contains("sortBy")
-    assert refused("xs.count('a')").contains("can never be in")
+    assert unfit("jobs.sort()").contains("sortBy")
+    assert unfit("xs.count('a')").contains("can never be in")
     // slice cuts to the length: "the first ten" of a shorter list is all of it.
     assert run("size(xs.slice(2, 9))") == "2"
     assert run("size(xs.slice(0, 99))") == run("size(xs)")
-    assert fails("xs.slice(2, 1)").contains("out of range")
+    assert fails_with("xs.slice(2, 1)").contains("out of range")
     // first/last may be absent unless the list is known non-empty.
-    assert refused_required("xs.last()").contains("OPTIONAL_VALUE")
+    assert unfit_as("xs.last()", "int").contains("OPTIONAL_VALUE")
     assert run("size(xs) > 0 ? xs.last() : 0") == "3"
     assert run("xs.first().orValue(-1)") == "3"
     // `map` with a filter is filter + map.
@@ -80,10 +150,10 @@ test "math extension" {
     assert run("math.sum(jobs.map(j, j.pid))") == "36"
     assert run("math.sum(durs)") == "\"5400s\""
     assert typed("math.sum(fs)") == "number"
-    assert refused("math.greatest(n, x)").contains("no implicit conversion")
-    assert refused("math.pow(x, 2)").contains("no implicit conversion")
-    assert refused("math.sum(words)").contains("numbers or durations")
-    assert fails("math.greatest(xs.filter(v, v > 9))").contains("empty list")
+    assert unfit("math.greatest(n, x)").contains("no implicit conversion")
+    assert unfit("math.pow(x, 2)").contains("no implicit conversion")
+    assert unfit("math.sum(words)").contains("numbers or durations")
+    assert fails_with("math.greatest(xs.filter(v, v > 9))").contains("empty list")
 }
 
 test "sets extension" {
@@ -91,7 +161,7 @@ test "sets extension" {
     assert run("sets.contains(xs, [7])") == "false"
     assert run("sets.intersects(xs, [7, 3])") == "true"
     assert run("sets.equivalent([1, 2, 3], xs)") == "true"
-    assert refused("sets.contains(xs, words)").contains("same element type")
+    assert unfit("sets.contains(xs, words)").contains("same element type")
 }
 
 test "optional values" {
@@ -102,7 +172,7 @@ test "optional values" {
     assert run("m.?a.orValue(5)") == "1"
     assert typed("m[?'a'].orValue(0)") == "int"
     // An absent value cannot fill a required slot.
-    assert refused_required("m[?'a']").contains("OPTIONAL_VALUE")
+    assert unfit_as("m[?'a']", "int").contains("OPTIONAL_VALUE")
 }
 
 test "bind and comprehensions" {
@@ -118,15 +188,15 @@ test "bind and comprehensions" {
     assert run("m.filter(k, k != 'a')") == "[\"b\"]"
     assert run("m.transformList(k, v, v)") == "[1,2]"
     assert typed("m.transformMap(k, v, string(v))") == "{string: string}"
-    assert refused("xs.transformMap(i, v, v)").contains("transformMapEntry")
-    assert fails("jobs.transformMapEntry(i, j, {j.status: j.pid})").contains("duplicate key")
+    assert unfit("xs.transformMap(i, v, v)").contains("transformMapEntry")
+    assert fails_with("jobs.transformMapEntry(i, j, {j.status: j.pid})").contains("duplicate key")
 }
 
 test "reduce is a typed left fold" {
     assert run("xs.reduce(acc, v, 0, acc + v)") == "9"
     assert run("words.reduce(acc, w, '', acc + w)") == "\"bac\""
     assert run("jobs.reduce(acc, j, 0, j.status == 'failed' ? acc + 1 : acc)") == "2"
-    assert refused("xs.reduce(acc, v, 0, acc + 0.5)").contains("CEL_TYPE")
+    assert unfit("xs.reduce(acc, v, 0, acc + 0.5)").contains("CEL_TYPE")
 }
 
 test "timestamps and durations" {
@@ -147,73 +217,55 @@ test "timestamps and durations" {
     assert run("t.getDayOfWeek()") == "6"
     assert run("t.getHours('+02:00')") == "14"
     assert run("d.getMinutes()") == "90"
-    // TODO assert_eq!(run("int(t)"), json!(1_791_635_696));
+    assert run("int(t)") == "1791635696"
     assert run("string(d)") == "\"5400s\""
     assert run("timestamp(0)") == "\"1970-01-01T00:00:00Z\""
     // A timestamp still fills a text slot (RFC 3339), text never fills a time.
-    // TODO assert!(compile("t", Some("string")).is_ok());
-    // TODO assert!(compile("s", Some("timestamp")).is_err());
-    assert refused("t + s").contains("timestamp('…')")
-    assert refused("t + t").contains("CEL_TYPE")
-    assert refused("timestamp('yesterday')").contains("LITERAL_INVALID")
-    assert refused("t.getHours('Europe/Brussels')").contains("offset")
-    assert refused("t.startsWith('2026')").contains("does not apply to timestamp")
+    assert unfit_as("t", "string") == "it fits"
+    assert unfit_as("s", "timestamp") != "it fits"
+    assert unfit("t + s").contains("timestamp('…')")
+    assert unfit("t + t").contains("CEL_TYPE")
+    assert unfit("timestamp('yesterday')").contains("LITERAL_INVALID")
+    assert unfit("t.getHours('Europe/Brussels')").contains("offset")
+    assert unfit("t.startsWith('2026')").contains("does not apply to timestamp")
 }
 
 test "flow helpers" {
     assert run("double_it(n)") == "8"
     assert run("total(xs)") == "18"
-    // TODO let (_, c) = compile("total(xs)", None).unwrap();
-    // The plan carries both helpers (total calls double_it).
-    // TODO let names: Vec<&str> = c.functions.iter().map(|f| f.name.as_str()).collect();
-    // TODO assert_eq!(names, ["double_it", "total"]);
-    assert refused("double_it(s)").contains("not assignable")
-    assert refused("double_it(1, 2)").contains("takes 1 argument")
-    assert refused("nope(1)").contains("CEL_UNKNOWN_FUNCTION")
+    // The plan carries both helpers: `total` calls `double_it`.
+    let m = made_with("total(xs)", "")?
+    assert m.c.functions.len() == 2
+    assert m.c.functions[0].name == "double_it"
+    assert m.c.functions[1].name == "total"
+    assert unfit("double_it(s)").contains("not assignable")
+    assert unfit("double_it(1, 2)").contains("takes 1 argument")
+    assert unfit("nope(1)").contains("CEL_UNKNOWN_FUNCTION")
     // A helper body sees only its parameters and earlier helpers.
-    // TODO let mut g = graph();
-    // TODO let f = Function {
-    //         name: "bad".into(),
-    //         params: vec![Var::new("v", TypeRef::int())],
-    //         result: TypeRef::int(),
-    //         body: "v + n".into(),
-    //     };
-    // TODO assert!(hero_reflex_cel::check_function(&mut g, &[], &f, &Limits::default()).is_err());
-    // TODO let rec = Function {
-    //         name: "rec".into(),
-    //         params: vec![Var::new("v", TypeRef::int())],
-    //         result: TypeRef::int(),
-    //         body: "rec(v)".into(),
-    //     };
-    // TODO assert!(hero_reflex_cel::check_function(&mut g, &[], &rec, &Limits::default()).is_err());
+    let g = job_graph()
+    let int = flow_types.TypeRef.int()
+    let bad = Function { name: "bad", params: [Var.new("v", int)], result: int.clone(), body: "v + n" }
+    let no = try { check_function(mut g, [], bad, Limits {})?; "it fits" } catch { e => told(e) }
+    assert no.contains("unknown identifier 'n'")
+    let rec = Function { name: "rec", params: [Var.new("v", int)], result: int.clone(), body: "rec(v)" }
+    let again = try { check_function(mut g, [], rec, Limits {})?; "it fits" } catch { e => told(e) }
+    assert again.contains("unknown function 'rec'")
 }
 
 test "library work is metered" {
-    // TODO let (_, c) = compile("lists.range(100000).map(i, i * 2)", None).unwrap();
-    // TODO let tight = Limits {
-    //         max_cost: 10_000,
-    //         ..Limits::default()
-    //     };
-    // TODO let e = HeroCel.evaluate(&c, &values(), &tight).unwrap_err();
-    // TODO assert_eq!(e.code, "CEL_COST");
+    let m = made_with("lists.range(100000).map(i, i * 2)", "")?
+    assert computed(m.c, library_values(), Limits { max_cost: 10000 }).starts_with("CEL_COST: ")
 }
 
 test "long operator chains check in linear time" {
-    // TODO let chain = vec!["n"; 30].join(" + ");
-    // TODO let started = std::time::Instant::now();
-    // TODO assert_eq!(typed(&chain), "int");
-    // TODO let times = vec!["d"; 30].join(" + ");
-    // TODO assert_eq!(typed(&times), "duration");
-    // TODO assert!(
-    //         started.elapsed().as_millis() < 500,
-    //         "{:?}",
-    //         started.elapsed()
-    //     );
+    // There is no clock here. When each side is checked twice, 30 of them never end.
+    assert typed("n${" + n".repeat(29)}") == "int"
+    assert typed("d${" + d".repeat(29)}") == "duration"
 }
 
 test "an unknown function names the one to write instead" {
-    assert refused("s.lower()").contains("lowerAscii")
-    assert refused("xs.fold(0, a, a)").contains("distinct")
+    assert unfit("s.lower()").contains("lowerAscii")
+    assert unfit("xs.fold(0, a, a)").contains("distinct")
 }
 
 test "log level is a checked text method" {
@@ -232,12 +284,11 @@ test "merge changes fields of a record" {
     assert run("{'n': 1}.merge({'n': m.?nope})") == "{\"n\":1}"
     // A map takes a key that is worked out.
     assert run("m.merge({'a' + 'b': 9})['ab']") == "9"
-    assert refused("jobs.map(j, j.merge({'nope': 1}))").contains("UNKNOWN_FIELD")
-    // TODO let wrong = refused("jobs.map(j, j.merge({'pid': 'x'}))");
-    // TODO assert!(wrong.contains("not assignable"), "{wrong}");
-    assert refused("jobs.map(j, j.merge(j))").contains("written out")
-    assert refused("xs.merge({'a': 1})").contains("does not accept")
-    assert refused("m.with({'a': 1})").contains("row.merge")
+    assert unfit("jobs.map(j, j.merge({'nope': 1}))").contains("UNKNOWN_FIELD")
+    assert unfit("jobs.map(j, j.merge({'pid': 'x'}))").contains("not assignable")
+    assert unfit("jobs.map(j, j.merge(j))").contains("written out")
+    assert unfit("xs.merge({'a': 1})").contains("does not accept")
+    assert unfit("m.with({'a': 1})").contains("row.merge")
 }
 
 test "count by counts each key once" {
@@ -247,8 +298,48 @@ test "count by counts each key once" {
     assert run("xs.filter(v, false).countBy(v, v)") == "[]"
     // Rows are records: chained straight into the usual sort and cut.
     assert run("xs.countBy(v, v).sortBy(r, r.key).map(r, r.key)") == "[1,2,3]"
-    assert refused("jobs.countBy(j, j)").contains("countBy key")
+    assert unfit("jobs.countBy(j, j)").contains("countBy key")
     // The flow guide's lookup of one list's names in the counts: the guarded first element,
     // never `filter(...)[0]` (refused: the filter may be empty).
     assert run("[1, 2, 5].map(k, cel.bind(hit, xs.countBy(v, v).filter(c, c.key == k), size(hit) > 0 ? hit[0].n : 0))") == "[1,1,0]"
+}
+
+test "texts are split, turned and written as JSON as in Rust" {
+    assert run("'a,b,,'.split(',')") == r#"["a","b","",""]"#
+    assert run("''.split(',')") == r#"[""]"#
+    assert run("''.split('')") == "[]"
+    assert run("'aXbX'.split('X').join('-')") == "\"a-b-\""
+    assert run("'abc'.replace('', '-')") == "\"-a-b-c-\""
+    assert run("'abc'.replace('', '-', 2)") == "\"-a-bc\""
+    assert run("'aaa'.replace('a', 'b', 0)") == "\"aaa\""
+    // serde writes these two as they are, and other signs below a space as codes.
+    assert run("json('\u{7f}/é')") == "\"\\\"\u{7f}/é\\\"\""
+    assert run("json('\u{1}\u{8}')") == r#""\"\\u0001\\b\"""#
+}
+
+test "numbers are computed and written as in Rust" {
+    assert run("9223372036854775807 + 1") == "CEL_RUNTIME: integer overflow"
+    assert run("7 / -2") == "-3"
+    assert run("-7 % 3") == "-1"
+    assert run("7 % 0") == "CEL_RUNTIME: modulo by zero"
+    assert run("1.0 / 0.0") == "CEL_RUNTIME: result is not a finite number"
+    assert run("0.1 + 0.2") == "0.30000000000000004"
+    assert run("string(1e21)") == "\"1e+21\""
+    assert run("double(3)") == "3.0"
+    assert run("int(-2.9)") == "-2"
+    assert run("int(' 42 ')") == "42"
+    assert run("int('4x')") == "CEL_RUNTIME: int('4x') is not an integer"
+    assert run("double('1e3')") == "1000.0"
+    assert run("math.pow(2, 63)") == "CEL_RUNTIME: integer overflow"
+    assert run("math.pow(-1, 1000001)") == "-1"
+    assert run("math.sqrt(-1)") == "CEL_RUNTIME: math.sqrt() of a negative number"
+}
+
+test "a length of time below zero is cut off towards zero" {
+    assert run("duration('-90m').getHours()") == "-1"
+    assert run("duration('-1.5s').getSeconds()") == "-1"
+    assert run("duration('-1.5s').getMilliseconds()") == "-1500"
+    assert run("duration('-500ms').getSeconds()") == "0"
+    assert run("-duration('-1.5s')") == "\"1.5s\""
+    assert run("t - duration('0.5s')") == "\"2026-10-10T12:34:55.5Z\""
 }

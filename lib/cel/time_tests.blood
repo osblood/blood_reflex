@@ -1,0 +1,54 @@
+namespace cel
+
+priv fn civil(days: i64) -> (i64, i64, i64) {
+    let c = civil_from_days(days)
+    (c.year, c.month, c.day)
+}
+
+/// The moment written again, or why it is none.
+priv fn moment(s: str) -> str { try { format_timestamp(parse_timestamp(s)?) } catch { Wrong { why } => "wrong: $why" } }
+
+priv fn is_wrong_length(s: str) -> bool { try { parse_duration(s)?; false } catch { Wrong { .. } => true } }
+
+test "civil from days known dates" {
+    assert civil(0) == (1970, 1, 1)
+    assert civil(-1) == (1969, 12, 31)
+    assert civil(11016) == (2000, 2, 29)
+    assert civil(20810) == (2026, 12, 23)
+}
+
+test "timestamps round trip" {
+    for s in [
+        "1970-01-01T00:00:00Z", "2026-10-10T12:34:56Z", "2024-02-29T23:59:59.5Z", "0001-01-01T00:00:00Z",
+        "9999-12-31T23:59:59.999999999Z",
+    ] { assert moment(s) == s }
+    assert moment("2026-10-10T14:00:00+02:00") == "2026-10-10T12:00:00Z"
+    assert moment("2023-02-29T00:00:00Z").starts_with("wrong: ")
+    assert moment("2026-10-10").starts_with("wrong: ")
+    assert moment("2026-10-10T12:00:00").starts_with("wrong: ")
+}
+
+test "durations" {
+    assert parse_duration("1h30m")? == Time { secs: 5400, nanos: 0 }
+    assert parse_duration("1.5s")? == Time { secs: 1, nanos: 500000000 }
+    // Below zero the seconds are the whole number under it.
+    assert parse_duration("-250ms")? == Time { secs: -1, nanos: 750000000 }
+    assert parse_duration("0")? == Time { secs: 0, nanos: 0 }
+    assert format_duration(Time { secs: 5400, nanos: 0 }) == "5400s"
+    assert format_duration(Time { secs: -2, nanos: 500000000 }) == "-1.5s"
+    assert is_wrong_length("1d")
+    assert is_wrong_length("h")
+}
+
+test "calendar parts" {
+    let p = parts(parse_timestamp("2026-10-10T12:34:56.789Z")?, 0)
+    assert (p.year, p.month, p.day) == (2026, 10, 10)
+    // A Saturday.
+    assert p.weekday == 6
+    assert p.yearday == 282
+    assert (p.hour, p.minute, p.second, p.milli) == (12, 34, 56, 789)
+    let q = parts(parse_timestamp("2026-10-10T23:30:00Z")?, 3600)
+    assert (q.day, q.hour) == (11, 0)
+    assert parse_offset("+05:30")? == 19800
+    assert (try { parse_offset("Europe/Brussels")?; "" } catch { Wrong { why } => why }) != ""
+}

@@ -1,0 +1,43 @@
+namespace cel
+
+test "log level reads the level never the message" {
+    assert log_level("[WARN] cancel requested") == "warn"
+    assert log_level("[INFO] WebSocket protocol error") == "info"
+    assert log_level("\u{1b}[2m2026-11-16T08:47:15.382Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m herolib_router: x") == "warn"
+    assert log_level("2026-11-16T09:11:13Z  INFO hero_agent_coder_remote::ws: protocol error") == "info"
+    assert log_level("2026-11-12T09:19:32Z WRN The user running cloudflared") == "warn"
+    assert log_level("time=2026-11-16T10:00:00Z level=error msg=boom") == "error"
+    assert log_level("error: connection refused") == "error"
+    assert log_level("connection error while reading") == ""
+    assert log_level("") == ""
+}
+
+priv fn formatted(f: str, v: str) -> str {
+    let args = js(v)
+    if args is .List { items } { return try { format_with(f, items)? } catch { Wrong { why } => "wrong: $why" } }
+    "no list"
+}
+
+test "doubles are written with the digits that are asked for" {
+    // Halfway is never exact in binary, except where it is: then the even digit.
+    assert formatted("%.0f %.0f %.1f", "[0.5, 1.5, 0.25]") == "0 2 0.2"
+    assert formatted("%f", "[3]") == "3.000000"
+    assert formatted("%.2f", "[-0.001]") == "-0.00"
+    assert formatted("%.20f", "[0.1]") == "0.10000000000000000555"
+    assert formatted("%.3e", "[1500.0]") == "1.500e3"
+    assert formatted("%.2e", "[0.00999999]") == "1.00e-2"
+    assert formatted("%.0e", "[12345]") == "1e4"
+    assert formatted("%e", "[0]") == "0.000000e0"
+    assert formatted("%.1f", "[1e300]").len() == 303
+}
+
+test "ints in other bases, and texts that are no format" {
+    assert formatted("%x %X %o %b", "[-1, 255, 8, 5]") == "ffffffffffffffff FF 10 101"
+    assert formatted("%s %s", "[{\"a\": 1}, true]") == "{\"a\":1} true"
+    assert formatted("100%", "[]") == "wrong: format string ends after '%'"
+    assert formatted("%q", "[1]") == "wrong: format verb '%q' is not supported (s d f e x X o b)"
+    assert formatted("%.2d", "[1]") == "wrong: format verb '%d' takes no precision"
+    assert formatted("%d", "[1.5]") == "wrong: expected int, got double"
+    assert formatted("%d", "[]") == "wrong: format: too few arguments"
+    assert formatted("a", "[1]") == "wrong: format: too many arguments"
+}

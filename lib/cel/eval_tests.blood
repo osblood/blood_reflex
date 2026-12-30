@@ -1,94 +1,120 @@
 namespace cel
 
+priv fn evaluated(src: str) -> (Out, u64) fails { CelError } {
+    let values = Values.of(js(r#"{
+        "a": {"b": {"c": "deep"}, "none": null}, "o": {"items": [1, 2], "k": 1},
+        "xs": [{"n": 1}, {"n": 2}, {"n": 3}], "ys": [2, 3, 9]}"#))
+    let e = Evaluator.new(1000000)
+    let out = e.run(values, parse(src, 64)?)?
+    (out, e.cost())
+}
+
+/// The value as JSON.
+priv fn json_of(src: str) -> str {
+    let (out, _) = evaluated(src) catch { CelError { message, .. } => return "error: $message" }
+    match out { .Val { value } => value.encode(), .Absent { what } => "absent: $what" }
+}
+
+priv fn is_absent(src: str) -> bool { json_of(src).starts_with("absent: ") }
+
+priv fn error_of(src: str) -> str {
+    let v = json_of(src)
+    if v.starts_with("error: ") { v[7..].clone() } else { "no error: $v" }
+}
+
+priv fn cost_of(src: str) -> u64 {
+    let (_, n) = evaluated(src) catch { _ => return 0 }
+    n
+}
+
 test "a path reads what it always read" {
-    assert val("a.b.c") == "\"deep\""
-    assert val("a.?b.?c") == "\"deep\""
-    assert val("a.none") == "null"
-    assert absent("a.x")
-    assert absent("a.?x")
-    assert absent("a.?x.?y")
-    assert absent("a.none.?y")
-    assert val("a.?x.orValue(5)") == "5"
-    assert val("has(a.b)") == "true"
-    assert val("has(a.x)") == "false"
+    assert json_of("a.b.c") == "\"deep\""
+    assert json_of("a.?b.?c") == "\"deep\""
+    assert json_of("a.none") == "null"
+    assert is_absent("a.x")
+    assert is_absent("a.?x")
+    assert is_absent("a.?x.?y")
+    assert is_absent("a.none.?y")
+    assert json_of("a.?x.orValue(5)") == "5"
+    assert json_of("has(a.b)") == "true"
+    assert json_of("has(a.x)") == "false"
 }
 
 test "a path that fails says what it always said" {
-    assert error("a.none.y") == "cannot select 'y' on null"
-    assert error("a.b.c.d") == "cannot select 'd' on string"
-    assert error("nope.x") == "'nope' is not bound"
-    assert error("a.x.y") == "field 'x' is absent"
+    assert error_of("a.none.y") == "cannot select 'y' on null"
+    assert error_of("a.b.c.d") == "cannot select 'd' on string"
+    assert error_of("nope.x") == "'nope' is not bound"
+    assert error_of("a.x.y") == "field 'x' is absent"
 }
 
 test "a loop gives the same over held and made lists" {
-    assert val("xs.map(x, x.n)") == "[1,2,3]"
-    assert val("xs.filter(x, x.n > 1)") == "[{\"n\":2},{\"n\":3}]"
-    assert val("[1, 2].map(x, x + 1)") == "[2,3]"
-    assert val("xs.filter(x, x.n > 1).map(y, y.n)") == "[2,3]"
-    assert val("o.items.map(i, i * 2)") == "[2,4]"
-    assert val("xs.exists(x, x.n == 2)") == "true"
-    assert val("xs.all(x, x.n == 2)") == "false"
+    assert json_of("xs.map(x, x.n)") == "[1,2,3]"
+    assert json_of("xs.filter(x, x.n > 1)") == "[{\"n\":2},{\"n\":3}]"
+    assert json_of("[1, 2].map(x, x + 1)") == "[2,3]"
+    assert json_of("xs.filter(x, x.n > 1).map(y, y.n)") == "[2,3]"
+    assert json_of("o.items.map(i, i * 2)") == "[2,4]"
+    assert json_of("xs.exists(x, x.n == 2)") == "true"
+    assert json_of("xs.all(x, x.n == 2)") == "false"
 }
 
 test "a loop over a map gives its keys" {
-    assert val("o.map(k, k)") == "[\"items\",\"k\"]"
+    assert json_of("o.map(k, k)") == "[\"items\",\"k\"]"
 }
 
 test "the innermost name wins" {
     // A loop's variable hides a global of the same name, in a held loop too.
-    assert val("xs.map(o, o.n)") == "[1,2,3]"
-    assert val("xs.map(x, xs.map(x, x.n))")[0] == "[1,2,3]"
+    assert json_of("xs.map(o, o.n)") == "[1,2,3]"
+    assert json_of("xs.map(x, xs.map(x, x.n))") == "[[1,2,3],[1,2,3],[1,2,3]]"
     // A variable holding a made value is not mistaken for a held one.
-    assert val("[[7]].map(ys, ys.map(y, y))") == "[[7]]"
+    assert json_of("[[7]].map(ys, ys.map(y, y))") == "[[7]]"
 }
 
 test "an inner loop reads the outer item" {
-    assert val("xs.map(x, ys.filter(y, y == x.n))") == "[[],[2],[3]]"
-    assert val("xs.map(x, [x.n].map(y, y + x.n))") == "[[2],[4],[6]]"
+    assert json_of("xs.map(x, ys.filter(y, y == x.n))") == "[[],[2],[3]]"
+    assert json_of("xs.map(x, [x.n].map(y, y + x.n))") == "[[2],[4],[6]]"
 }
 
 test "size and in read in place" {
-    assert val("xs.size()") == "3"
-    assert val("size(xs)") == "3"
-    assert val("a.b.c.size()") == "4"
-    assert val("9 in ys") == "true"
-    assert val("4 in ys") == "false"
-    assert val("'k' in o") == "true"
-    assert val("'ee' in a.b.c") == "true"
-    assert error("1 in o.k") == "'in' needs a list, map or text"
+    assert json_of("xs.size()") == "3"
+    assert json_of("size(xs)") == "3"
+    assert json_of("a.b.c.size()") == "4"
+    assert json_of("9 in ys") == "true"
+    assert json_of("4 in ys") == "false"
+    assert json_of("'k' in o") == "true"
+    assert json_of("'ee' in a.b.c") == "true"
+    assert error_of("1 in o.k") == "'in' needs a list, map or text"
 }
 
 test "an index reads in place" {
-    assert val("ys[1]") == "3"
-    assert val("o['k']") == "1"
-    assert val("xs[1].n") == "2"
-    assert error("ys[9]") == "index 9 out of range (size 3)"
-    assert absent("o['zz']")
-    // TODO assert_eq!(eval("ys[1]").1, 3);
+    assert json_of("ys[1]") == "3"
+    assert json_of("o['k']") == "1"
+    assert json_of("xs[1].n") == "2"
+    assert error_of("ys[9]") == "index 9 out of range (size 3)"
+    assert is_absent("o['zz']")
+    assert cost_of("ys[1]") == 3
 }
 
 test "a list says where a value is" {
-    assert val("ys.indexOf(3)") == "1"
-    assert val("ys.indexOf(4)") == "-1"
-    assert val("[2, 2].indexOf(2)") == "0"
-    assert val("a.b.c.indexOf('e')") == "1"
+    assert json_of("ys.indexOf(3)") == "1"
+    assert json_of("ys.indexOf(4)") == "-1"
+    assert json_of("[2, 2].indexOf(2)") == "0"
+    assert json_of("a.b.c.indexOf('e')") == "1"
 }
 
 test "two paths compare like two values" {
-    assert val("a.b.c == a.b.c") == "true"
-    assert val("a.b.c != a.b.c") == "false"
-    assert val("xs.filter(x, x.n == o.k)") == "[{\"n\":1}]"
+    assert json_of("a.b.c == a.b.c") == "true"
+    assert json_of("a.b.c != a.b.c") == "false"
+    assert json_of("xs.filter(x, x.n == o.k)") == "[{\"n\":1}]"
     // A path that is not there still fails the way it did.
-    assert error("a.x == a.b") == "field 'x' is absent"
+    assert error_of("a.x == a.b") == "field 'x' is absent"
 }
 
 test "reading in place costs what copying cost" {
-    // TODO let cost = |src: &str| eval(src).1;
-    assert cost("a.b.c") == 3
-    assert cost("a.?b.?c") == 3
-    assert cost("has(a.b)") == 2
-    assert cost("xs.size()") == 5
-    assert cost("xs.map(x, x.n)") == 8
-    assert cost("'k' in o") == 3
-    assert cost("a.b.c == a.b.c") == 7
+    assert cost_of("a.b.c") == 3
+    assert cost_of("a.?b.?c") == 3
+    assert cost_of("has(a.b)") == 2
+    assert cost_of("xs.size()") == 5
+    assert cost_of("xs.map(x, x.n)") == 8
+    assert cost_of("'k' in o") == 3
+    assert cost_of("a.b.c == a.b.c") == 7
 }

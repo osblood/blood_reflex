@@ -1,0 +1,28 @@
+namespace cel
+
+/// The type of `src`, where `m` is money: `["eur", 8000000]`. With `as_money` that is also asked for.
+priv fn slot_type(src: str, as_money: bool) -> str {
+    let g = flow_types.TypeGraph.with_builtins()
+    let m = narrow_import(mut g, "svc/dom/m#money", r#"{"type": "array", "minItems": 2, "maxItems": 2,
+        "prefixItems": [{"type": "string"}, {"type": "integer"}]}"#)
+    let expected = if as_money { Expected.of(m) } else { Expected.infer() }
+    try { let c = compile(mut g, src, [Var.new("m", m)], expected, Limits {})?; g.render(c.result) } catch { e => told(e) }
+}
+
+test "a slot has its own type" {
+    assert slot_type("m[0]", false) == "string"
+    assert slot_type("m[1]", false) == "int"
+    assert slot_type("m[1] + 1", false) == "int"
+}
+
+test "a literal is checked slot by slot" {
+    assert slot_type("[\"eur\", 5000000]", true) == "[string, int]"
+    assert slot_type("[m[0], m[1] * 2]", true) == "[string, int]"
+    let e = slot_type("[\"eur\", \"5000000\"]", true)
+    assert e.starts_with("TYPE_MISMATCH") || e.starts_with("CEL_TYPE")
+    assert slot_type("[\"eur\"]", true).starts_with("LITERAL_INVALID")
+}
+
+test "an index that is not written out or past the end is refused" {
+    assert slot_type("m[2]", false).contains("no [2]")
+}

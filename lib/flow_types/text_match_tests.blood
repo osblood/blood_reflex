@@ -1,0 +1,28 @@
+namespace flow_types
+
+priv fn found(p: str, s: str) -> bool { text_matches(p, s) catch { _ => false } }
+priv fn is_refused(p: str) -> bool { try { check_pattern(p)?; false } catch { BadPattern { .. } => true } }
+
+test "a pattern is read as Rust reads it" {
+    // The end is the end: not before a last newline.
+    assert !found("a$$", "a\n")
+    assert found("(?m)a$$", "a\nb")
+    assert !found("a.b", "a\nb")
+    // Digits, letters and spaces of all languages.
+    assert found("^\\d$$", "٣")
+    assert found("^\\w+$$", "grün")
+    assert found("^\\s$$", "\u{a0}")
+    // `a++` is a repeat of a repeat and gives back.
+    assert found("^a++a$$", "aaa")
+    // Look for it anywhere.
+    assert found("b", "abc")
+    assert found("(?i)STRASSE", "strasse")
+}
+
+test "what Rust refuses is refused" {
+    for p in ["(?=a)", "(?<!a)", "(?>a)", "(a)\\1", "\\0", "[\\0]", "\\p{^L}", "[a", "a{3,1}", "\\q"] { assert is_refused(p) }
+    // These only look like it.
+    assert !is_refused("[(?=]")
+    assert !is_refused("\\(?=a")
+    assert !is_refused("\\\\0")
+}

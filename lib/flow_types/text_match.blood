@@ -13,10 +13,24 @@ pub fn text_matches(pattern: str, s: str) -> bool fails { BadPattern } { regex.i
 pub fn check_pattern(pattern: str) fails { BadPattern } { let _ = compiled(pattern)? }
 
 priv fn compiled(pattern: str) -> regex.Matcher fails { BadPattern } {
+    if escapes_wrong(pattern) { fail BadPattern { why: "unrecognized escape: a digit, or `^` in the name of a property" } }
     if looks_around(pattern) { fail BadPattern { why: "look-around, including look-ahead and look-behind, is not supported" } }
     regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true, budget: .Runtime }) catch {
         regex.Refused { from, why, .. } => fail BadPattern { why: "$why at $from" },
     }
+}
+
+/// `\0` and `\p{^L}`: Blood's `regex` reads them and Rust's does not.
+priv fn escapes_wrong(p: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < p.len() {
+        if p.byte(i) != '\\' { i += 1; continue }
+        let c = p.byte(i + 1)
+        if c >= '0' && c <= '9' { return true }
+        if (c == 'p' || c == 'P') && p[i + 2..].starts_with("{^") { return true }
+        i += 2
+    }
+    false
 }
 
 /// Blood's `regex` knows these and Rust's does not.

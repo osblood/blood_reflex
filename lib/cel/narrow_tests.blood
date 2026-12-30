@@ -1,0 +1,66 @@
+namespace cel
+
+/// Money as a contract declares it: the code of a currency, and an int.
+priv const MONEY: str = r#"{"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [
+    {"type": "string", "minLength": 1, "maxLength": 5, "pattern": "^[a-z0-9]+$"}, {"type": "integer"}]}"#
+
+priv const LINES: str = r#"{"type": "array", "items": {"type": "object", "properties": {
+    "desc": {"type": "string"}, "micro": {"type": "integer"}}, "required": ["desc", "micro"]}}"#
+
+priv fn narrow_import(mut g: flow_types.TypeGraph, id: str, schema: str) -> flow_types.TypeRef {
+    let im = flow_types.Importer.new("svc/dom", js("{}"))
+    im.import(mut g, id, js(schema)) catch { _ => flow_types.TypeRef.void() }
+}
+
+/// What is wrong when `target` is asked for, or nothing.
+priv fn wrong_for(src: str, target: str) -> str {
+    let g = flow_types.TypeGraph.with_builtins()
+    let t = narrow_import(mut g, "svc/dom/m#target", target)
+    let vars: Vec<Var> = [
+        Var.new("f_cur", flow_types.TypeRef.string()), Var.new("f_n", flow_types.TypeRef.int()),
+        Var.new("lines", narrow_import(mut g, "svc/dom/m#lines", LINES)),
+    ]
+    try { compile(mut g, src, vars, Expected.of(t), Limits {})?; "" } catch { e => told(e) }
+}
+
+test "a guarded string fits the currency slot" {
+    for src in [
+        // A pattern within that of the slot, which bounds the length by itself.
+        "[f_cur.matches('^[a-z0-9]{1,5}$$') ? f_cur : 'eur', f_n]",
+        // The pattern of the slot, and bounds on the size.
+        "[f_cur.matches('^[a-z0-9]+$$') && size(f_cur) >= 1 && size(f_cur) <= 5 ? f_cur : 'eur', f_n]",
+        // Bounds the other way round, and a guard that is turned over.
+        "[f_cur.matches('^[a-z0-9]+$$') && 0 < size(f_cur) && 6 > size(f_cur) ? f_cur : 'eur', f_n]",
+        "[!f_cur.matches('^[a-z]{3}$$') ? 'eur' : f_cur, f_n]",
+        // A name of `cel.bind` is narrowed as a variable is.
+        "[cel.bind(c, f_cur, c.matches('^[a-z]{3}$$') ? c : 'eur'), f_n]",
+    ] { assert wrong_for(src, MONEY) == "" }
+}
+
+test "an unproven string is still refused" {
+    assert wrong_for("[f_cur, f_n]", MONEY).contains("source range not inside target range")
+    // A pattern that lets capitals through.
+    assert wrong_for("[f_cur.matches('^[A-Za-z]{1,5}$$') ? f_cur : 'eur', f_n]", MONEY).contains("cannot prove pattern containment")
+    for src in [
+        "[f_cur, f_n]",
+        "[f_cur.matches('^[A-Za-z]{1,5}$$') ? f_cur : 'eur', f_n]",
+        // No upper bound on the length.
+        "[f_cur.matches('^[a-z0-9]+$$') ? f_cur : 'eur', f_n]",
+        // The guard holds in the other branch.
+        "[f_cur.matches('^[a-z0-9]{1,5}$$') ? 'eur' : f_cur, f_n]",
+        // Without anchors it says only what the text contains.
+        "[f_cur.matches('[a-z0-9]{1,5}') ? f_cur : 'eur', f_n]",
+        // It says nothing of a call on the name.
+        "[f_cur.matches('^[a-z0-9]{1,5}$$') ? f_cur.lowerAscii() : 'eur', f_n]",
+    ] { assert wrong_for(src, MONEY).starts_with("CONSTRAINT_WIDER") }
+}
+
+test "a tuple literal in a map result is checked slot by slot" {
+    let quote = "{\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"desc\": {\"type\": \"string\"}, \"amount\": $MONEY}, \"required\": [\"desc\", \"amount\"]}}"
+    assert wrong_for("lines.map(l, {'desc': l.desc, 'amount': ['eur', l.micro]})", quote) == ""
+    // A guard counts in the loop too.
+    assert wrong_for("lines.map(l, {'desc': l.desc, 'amount': [l.desc.matches('^[a-z]{3}$$') ? l.desc : 'eur', l.micro]})", quote) == ""
+    assert wrong_for("lines.map(l, {'desc': l.desc, 'amount': ['eur', l.desc]})", quote).contains("not assignable")
+    assert wrong_for("lines.map(l, {'desc': l.desc, 'amount': ['EURO!!', l.micro]})", quote).starts_with("LITERAL_INVALID")
+    assert wrong_for("lines.map(l, {'desc': l.desc, 'amount': ['eur', l.micro], 'x': 1})", quote).starts_with("UNKNOWN_FIELD")
+}
