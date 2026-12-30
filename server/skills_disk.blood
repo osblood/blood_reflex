@@ -1,0 +1,87 @@
+/// Skills read from a folder: `<category>/<name>/<name>.md` with a TOML file beside it, or `<name>/SKILL.md` as they are installed.
+namespace reflex.skills
+
+pub struct Trouble { pub text: str }
+
+priv struct Found { docs: Vec<SkillDoc>, errors: Vec<str> }
+
+/// Folders of a skill that hold no skills.
+priv fn is_inner(name: str) -> bool { match name { "references" | "scripts" | "examples" | "resources" => true, _ => false } }
+
+priv fn texts(v: toml.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_array(key) is .Some(items) { for i in items { if i is .Str { v: text } { out.push(text.clone()) } } }
+    out
+}
+
+/// The description in the head of a `SKILL.md`, and the text below that head.
+priv fn without_head(raw: str) -> (str, str) {
+    let t = std.text.trim_start(raw)
+    if !t.starts_with("---") { return ("", raw.clone()) }
+    let rest = t[3..].clone()
+    let end = rest.find("\n---") catch { _ => return ("", raw.clone()) }
+    let about = ""
+    for line in rest[0..end].clone().lines() {
+        let l = std.text.trim(line)
+        if l.starts_with("description:") { about = std.text.trim_matches(std.text.trim_matches(std.text.trim(l[12..]), "\""), "'"); break }
+    }
+    (about, std.text.trim_start(rest[end + 4..]))
+}
+
+priv fn read_folder(root: str) -> Found needs { std.sys.Fs } fails { Trouble } {
+    if !is_folder(root) { fail Trouble { text: "skills path '$root' is not a directory" } }
+    let found = Found { docs: [], errors: [] }
+    look_in(root, root, mut found)
+    found.docs.sort_by() { a, b => std.text.cmp(a.name, b.name) }
+    found
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.list(path)).is_ok() }
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.exists(path) ?? false) && !is_folder(path) }
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { text: "$kind" },
+        std.Malformed { .. } => fail Trouble { text: "stream did not contain valid UTF-8" },
+    }
+}
+
+priv fn look_in(root: str, dir: str, mut found: Found) needs { std.sys.Fs } {
+    let name = std.path.file_name(dir) ?? ""
+    if !name.is_empty() && !name.starts_with(".") && !is_inner(name) { take(root, dir, name, mut found) }
+    let entries = std.sys.Fs.list(dir) ?? return
+    // Also below a folder that is no skill itself, as in Rust.
+    for e in entries { if e.kind is .Dir { look_in(root, "$dir/${e.name}", mut found) } }
+}
+
+priv fn take(root: str, dir: str, name: str, mut found: Found) needs { std.sys.Fs } {
+    let up = std.path.parent(dir) ?? ""
+    let category = if up.len() > root.len() + 1 && up.starts_with("$root/") { up[root.len() + 1..].clone() } else { "disk" }
+    let own = "$dir/$name.md"
+    let installed = "$dir/SKILL.md"
+    if is_file(own) {
+        let body = text_of(own) catch { Trouble { text } => { found.errors.push("$own: $text"); return } }
+        let doc = SkillDoc { name: name.clone(), category, body, source: .Disk, origin_path: dir.clone() }
+        let file = "$dir/$name.toml"
+        if is_file(file) {
+            let text = text_of(file) catch { Trouble { text } => { found.errors.push("$file: read error: $text"); "" } }
+            let v: Option<toml.Value> = try toml.parse(text)
+            match v {
+                .Some(m) => {
+                    doc.description = m.get_str("description") ?? ""
+                    doc.tags = texts(m, "tags")
+                    doc.technology = texts(m, "technology")
+                    doc.links = texts(m, "links")
+                    doc.purposes = texts(m, "purposes")
+                }
+                .None => found.errors.push("$file: invalid TOML")
+            }
+        }
+        found.docs.push(doc)
+    } else if is_file(installed) {
+        let raw = text_of(installed) catch { Trouble { text } => { found.errors.push("$installed: $text"); return } }
+        let (about, body) = without_head(raw)
+        found.docs.push(SkillDoc { name: name.replace("-", "_"), category, description: about, body, source: .Disk, origin_path: dir.clone() })
+    }
+}

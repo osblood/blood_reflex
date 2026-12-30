@@ -1,0 +1,58 @@
+/// The skills: which one fits, what is included, and what a folder gives.
+namespace reflex.skills
+
+priv fn doc(name: str, body: str) -> SkillDoc { SkillDoc { name: name.clone(), body: body.clone(), source: .Embedded, origin_path: "" } }
+
+priv fn names(docs: Vec<SkillDoc>) -> Vec<str> { [d.name.clone() for d in docs] }
+
+test "the skills in the program are whole and sorted" {
+    let all = embedded()
+    assert all.len() == 7
+    let sorted = names(all)
+    sorted.sort()
+    assert sorted == names(all)
+    for d in all { assert !d.body.is_empty() && !d.description.is_empty() && !d.category.is_empty() }
+}
+
+test "other words for a thing lead to its skill" {
+    assert best(embedded(), "make a pitch deck", [], 4, 10240)[0].name == "presentations_and_slides"
+    assert best(embedded(), "write an hflow with a subflow", [], 4, 10240)[0].name == "hflow_and_hview"
+    assert best(embedded(), "deck", [], 1, 10240).len() == 1
+}
+
+test "words that say nothing are left out, and each word is there once" {
+    assert words_of("Make the Report, the report and a x") == ["report"]
+}
+
+test "an include is replaced once, also in a circle" {
+    let all: Vec<SkillDoc> = [doc("a", "one\n!!include:b-c\nend"), doc("b_c", "two\n!!include:a")]
+    assert expanded(all, "a") == "one\ntwo\nend"
+    assert expanded(all, "b_c") == "two\none\nend"
+}
+
+test "what does not fit is made short, and then it ends" {
+    let long = doc("deck_long", "deck ${std.text.join(Vec.filled(400u64, "word"), " ")}")
+    long.description = "about a deck"
+    long.purposes = ["to show"]
+    let all: Vec<SkillDoc> = [long.clone()]
+    let got = best(all, "deck", [], 4, 300)
+    assert got[0].body == "about a deck\n\nPurposes:\n- to show\n"
+    assert best(all, "deck", [], 4, 199).is_empty()
+}
+
+test "a folder gives skills in both forms" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/ops/one")?
+        std.sys.Fs.make_dir_all("/s/ops/one/references")?
+        std.sys.Fs.make_dir_all("/s/two-b")?
+        std.sys.Fs.write("/s/ops/one/one.md", std.bytes.of_str("body"))?
+        std.sys.Fs.write("/s/ops/one/one.toml", std.bytes.of_str("description = \"d\"\ntags = [\"x\", \"y\"]\n"))?
+        std.sys.Fs.write("/s/ops/one/references/references.md", std.bytes.of_str("no skill"))?
+        std.sys.Fs.write("/s/two-b/SKILL.md", std.bytes.of_str("---\nname: two-b\ndescription: \"of two\"\n---\n\nText"))?
+        let found = read_folder("/s")?
+        assert names(found.docs) == ["one", "two_b"]
+        assert found.docs[0].category == "ops" && found.docs[0].tags == ["x", "y"] && found.docs[0].description == "d"
+        assert found.docs[1].category == "disk" && found.docs[1].description == "of two" && found.docs[1].body == "Text"
+        assert (try read_folder("/none")).is_err()
+    }
+}

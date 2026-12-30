@@ -1,0 +1,11 @@
+description = "Operational tips for orchestrating hero_proc, hero_logger, hero_router, and hero_reflex diagnostics and recovery flows."
+technology = ["hero_proc", "hero_router", "openrpc"]
+links = ["coordinator_planning_patterns"]
+tags = ["core", "infra", "tool"]
+
+purposes = [
+  "Select hero_proc, hero_logger, hero_router, and hero_reflex domains for service health and incident triage.",
+  "Inspect service status and recent logs in parallel before proposing restarts or remediation.",
+  "Protect mutating service operations with read-only fences and idempotency checks.",
+  "Use hero_reflex.research for live service topology and catalog discovery.",
+]

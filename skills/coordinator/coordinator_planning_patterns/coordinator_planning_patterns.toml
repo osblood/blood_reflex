@@ -1,0 +1,12 @@
+description = "Core planning patterns for Hero Reflex Coordinator: choosing direct vs static_dag vs adaptive_waves, keeping subflows focused, and wiring typed outputs."
+technology = ["openrpc", "rpc"]
+links = ["doc_research_and_books", "service_ops_and_diagnostics", "code_and_forge_audits"]
+tags = ["core", "ai", "agent"]
+
+purposes = [
+  "Choose between direct, static_dag, adaptive_waves, and hybrid coordinator strategies.",
+  "Decompose complex multi-service prompts into 1-2 domain leaf subflows that compose_ask compiles cleanly.",
+  "Wire upstream subflow outputs to downstream inputs using typed outputs_record fields.",
+  "Avoid reserved .hflow step identifiers (in, err, item, index) and dependency cycles.",
+  "Respect caller read-only fences and mutation-safety rules before proposing mutating steps.",
+]

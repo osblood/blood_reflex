@@ -1,10 +1,79 @@
-/// What the domain `skills` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The skills that the Coordinator plans with: those in the program, and those loaded from a folder, which come before them.
 namespace reflex.skills
 
-pub layer SkillsApi.Live: SkillsApi {
-    fn skill_list(req: SkillListArgs) -> std.Vec<SkillSummary> fails { rpcbin.Fault } { rpcbin.not_made("skill_list")? }
-    fn skill_get(req: SkillGetArgs) -> SkillDoc fails { rpcbin.Fault } { rpcbin.not_made("skill_get")? }
-    fn skill_match(req: SkillMatchArgs) -> std.Vec<SkillDoc> fails { rpcbin.Fault } { rpcbin.not_made("skill_match")? }
-    fn skill_load_dir(req: SkillLoadDirArgs) -> SkillLoadResult fails { rpcbin.Fault } { rpcbin.not_made("skill_load_dir")? }
-    fn skill_reload() -> SkillLoadResult fails { rpcbin.Fault } { rpcbin.not_made("skill_reload")? }
+/// Bytes of skill text that go with one request.
+priv const ROOM: u64 = 10240
+
+priv fn doc_of(r: SkillRecord) -> SkillDoc {
+    SkillDoc {
+        name: r.name.clone(), category: r.category.clone(), description: r.description.clone(), tags: r.tags.clone(), technology: r.technology.clone(),
+        links: r.links.clone(), purposes: r.purposes.clone(), body: r.body.clone(), source: r.source, origin_path: r.origin_path.clone(),
+    }
+}
+
+priv fn brief(d: SkillDoc) -> SkillSummary {
+    SkillSummary {
+        name: d.name.clone(), category: d.category.clone(), description: d.description.clone(), tags: d.tags.clone(), technology: d.technology.clone(),
+        links: d.links.clone(), purposes: d.purposes.clone(), source: d.source, origin_path: d.origin_path.clone(),
+    }
+}
+
+/// All skills, by name. A stored one replaces the one in the program with its name.
+pub fn every() -> Vec<SkillDoc> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out = embedded()
+    for r in store.all<SkillRecord>()? {
+        let there = false
+        for i in 0..out.len() { if out[i].name == r.name { out[i] = doc_of(r); there = true } }
+        if !there { out.push(doc_of(r)) }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+/// The skills for a request, as the Coordinator gets them.
+pub fn matching(query: str, services: Vec<str>, limit: u64) -> Vec<SkillDoc> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    best(every()?, query, services, limit, ROOM)
+}
+
+pub layer SkillsApi.Live: SkillsApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs } {
+    fn skill_list(req: SkillListArgs) -> std.Vec<SkillSummary> fails { rpcbin.Fault } {
+        let category = req.category ?? ""
+        let tag = req.tag ?? ""
+        [brief(d) for d in every()? if (category.is_empty() || d.category == category) && (tag.is_empty() || d.tags.contains(tag))]
+    }
+    fn skill_get(req: SkillGetArgs) -> SkillDoc fails { rpcbin.Fault } {
+        let key = std.text.trim(req.name).replace("-", "_")
+        if key.is_empty() { fail store.refused("skill name must not be empty") }
+        let all = every()?
+        let .Some(doc) = named(all, key) else { fail rpcbin.Fault { status: 1, code: -32002, text: "skill '$key' not found" } }
+        if req.expand_includes ?? true { doc.body = expanded(all, key) }
+        doc
+    }
+    fn skill_match(req: SkillMatchArgs) -> std.Vec<SkillDoc> fails { rpcbin.Fault } {
+        let limit = std.num.clamp((req.limit ?? 4).to_u64(), 1, 20)
+        matching(req.query, req.services ?? [], limit)?
+    }
+    fn skill_load_dir(req: SkillLoadDirArgs) -> SkillLoadResult fails { rpcbin.Fault } {
+        if std.text.trim(req.path).is_empty() { fail store.refused("path must not be empty") }
+        let found = read_folder(req.path) catch { Trouble { text } => fail store.refused(text) }
+        let overwrite = req.overwrite ?? true
+        let known: Map<str, Option<str>> = Map.new()
+        for r in store.all<SkillRecord>()? { let _ = known.insert(r.name.clone(), r.sid.clone()) }
+        let out = SkillLoadResult { errors: found.errors.clone() }
+        for d in found.docs {
+            let before = known.lookup(d.name)
+            if before.is_some() && !overwrite { out.skipped += 1; continue }
+            let _ = store.set<SkillRecord>(SkillRecord {
+                sid: before ?? .None, name: d.name.clone(), category: d.category.clone(), description: d.description.clone(), tags: d.tags.clone(), technology: d.technology.clone(),
+                links: d.links.clone(), purposes: d.purposes.clone(), body: d.body.clone(), source: d.source, origin_path: d.origin_path.clone(),
+            })?
+            out.names.push(d.name.clone())
+            out.loaded += 1
+        }
+        out
+    }
+    fn skill_reload() -> SkillLoadResult fails { rpcbin.Fault } {
+        let names = [d.name.clone() for d in every()?]
+        SkillLoadResult { loaded: names.len().to_u32(), names }
+    }
 }

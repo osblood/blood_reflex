@@ -1,0 +1,311 @@
+[
+ {
+  "domain": "skills",
+  "method": "skill_list",
+  "params": {
+   "req": {}
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_list",
+  "params": {
+   "req": {
+    "category": "coordinator"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_list",
+  "params": {
+   "req": {
+    "tag": "git"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_list",
+  "params": {
+   "req": {
+    "category": "none"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": ""
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "nope-x"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_reload",
+  "params": {}
+ },
+ {
+  "domain": "skills",
+  "method": "skill_load_dir",
+  "params": {
+   "req": {
+    "path": " "
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_load_dir",
+  "params": {
+   "req": {
+    "path": "/nonexistent"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "writing-hero-docs",
+    "expand_includes": true
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "writing-hero-docs",
+    "expand_includes": false
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "hflow_and_hview",
+    "expand_includes": true
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "hflow_and_hview",
+    "expand_includes": false
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "doc_research_and_books",
+    "expand_includes": true
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_get",
+  "params": {
+   "req": {
+    "name": "doc_research_and_books",
+    "expand_includes": false
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "make a pitch deck"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "write an hflow"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "restart the crashed service and look at the logs"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "audit all repos for old cargo dependencies"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "research report about ebooks"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "plan a flow"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": ""
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "the and for"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "Überblick über Bücher pdf"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "zzzz"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "slides, slides; SLIDES!"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "view_screen navigator"
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "books",
+    "limit": 0
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "books",
+    "limit": 1
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "books",
+    "limit": 2
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "books",
+    "limit": 50
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "",
+    "services": [
+     "hero_proc"
+    ]
+   }
+  }
+ },
+ {
+  "domain": "skills",
+  "method": "skill_match",
+  "params": {
+   "req": {
+    "query": "check",
+    "services": [
+     "hero_doc_generator",
+     "HERO_FORGE",
+     ""
+    ]
+   }
+  }
+ }
+]

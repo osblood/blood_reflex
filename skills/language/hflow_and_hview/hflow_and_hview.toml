@@ -1,0 +1,11 @@
+description = "Canonical reference for the hflow workflow language and hview UI language used exclusively in Hero Reflex and Hero Navigator."
+technology = ["openrpc", "rpc"]
+links = ["coordinator_planning_patterns"]
+tags = ["core", "ui", "tool"]
+
+purposes = [
+  "Write valid .hflow documents with typed inputs, outputs, parallel steps, foreach, loop...until, guard, after, and retry.",
+  "Call inline SubFlows and stored Flows from a top-level .hflow using named arguments (StepKind::Flow).",
+  "Write valid .hview screens for Hero Navigator apps (flow_apps/) with query, state, let, action, FlowGraph, StepInspector, TraceView, and RunProgress.",
+  "Avoid common hflow and hview compiler errors (reserved IDs, single-arg req={...}, strict enum literals, SmartID min length).",
+]

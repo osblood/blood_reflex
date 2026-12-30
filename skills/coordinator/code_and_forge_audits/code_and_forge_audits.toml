@@ -1,0 +1,10 @@
+description = "Patterns for multi-repo CI, dependency, and issue audits across hero_forge and hero_code."
+technology = ["rust", "openrpc"]
+links = ["coordinator_planning_patterns"]
+tags = ["git", "build", "testing"]
+
+purposes = [
+  "Fan out read-only CI status, repo listing, and Cargo dependency audits in parallel across hero_forge and hero_code.",
+  "Join parallel audit findings into a single report or prioritized issue-creation wave.",
+  "Keep issue creation isolated to Wave 1+ after read-only Wave 0 checks complete.",
+]

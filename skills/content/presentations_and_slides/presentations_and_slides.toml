@@ -1,0 +1,12 @@
+description = "How to plan and generate presentations, slide decks, and standalone schematic slides via hero_doc_generator (slides + svg domains)."
+technology = ["openrpc", "markdown"]
+links = ["doc_research_and_books", "writing_hero_docs", "coordinator_planning_patterns"]
+tags = ["docs", "ui", "ai"]
+
+purposes = [
+  "Build a multi-slide presentation deck with consistent theme, header/footer, and self-contained HTML slideshow output.",
+  "Generate standalone 1920x1080 SVG slides or schematic diagrams from a brief and theme via hero_doc_generator.slides and hero_doc_generator.svg.",
+  "Parallelize independent slide rendering in Wave 0 before assembling or exporting the final deck in Wave 1.",
+  "Convert an existing Hero documentation book or research report into an executive slide deck.",
+  "Verify rendered slide decks and SVG figures before presenting final output.",
+]

@@ -1,0 +1,153 @@
+/// Which skills fit a request: words, their other names, points for where a word stands, and links between skills.
+/// Pure: it gets all skills, and reads nothing itself.
+namespace reflex.skills
+
+priv struct Alias { said: Vec<str>, means: Vec<str> }
+
+priv struct Scored { name: str, points: u64 }
+
+priv fn stop_words() -> Vec<str> {
+    ["the", "and", "for", "with", "from", "that", "this", "into", "then", "all", "are", "was", "were", "can", "will", "should", "need", "want", "make", "create", "build", "using", "about", "have", "has", "not", "but", "our", "your", "their", "how", "what", "when", "where", "which"]
+}
+
+/// What people say, and the skills and services that it is about.
+priv fn aliases() -> Vec<Alias> {
+    [
+        Alias { said: ["presentation", "presentations", "deck", "pitch", "keynote", "slideshow", "slide", "slides"], means: ["slides", "presentations_and_slides", "hero_doc_generator", "svg"] },
+        Alias { said: ["doc", "docs", "document", "documentation", "manual", "book", "books", "ebook", "pdf", "epub", "docx", "spec", "specs", "specification"], means: ["writing_hero_docs", "books", "hero_doc_generator", "markdown"] },
+        Alias { said: ["research", "researcher", "investigate", "report", "reports", "study"], means: ["doc_research_and_books", "hero_researcher", "research", "hero_doc_generator"] },
+        Alias { said: ["hflow", "hview", "subflow", "subflows", "view", "views", "screen", "navigator", "flow_apps"], means: ["hflow_and_hview", "hflow", "hview"] },
+        Alias { said: ["ci", "pipeline", "repo", "repos", "git", "forge", "forgejo", "cargo", "crates", "dependencies", "deps", "issue", "issues"], means: ["code_and_forge_audits", "hero_forge", "hero_code"] },
+        Alias { said: ["service", "services", "daemon", "job", "jobs", "log", "logs", "restart", "crashed", "health", "watchdog", "alert"], means: ["service_ops_and_diagnostics", "hero_proc", "hero_logger", "hero_router"] },
+    ]
+}
+
+/// The words of a request, each once, without the ones that say nothing.
+priv fn words_of(text: str) -> Vec<str> {
+    let stop = stop_words()
+    let out: Vec<str> = []
+    let word = ""
+    for c in "$text ".chars() {
+        if std.text.is_alphanumeric(c) || c == '_' { std.text.push_char(mut word, c); continue }
+        let w = std.text.ascii_lower_str(word)
+        if w.len() >= 2 && !stop.contains(w) && !out.contains(w) { out.push(w) }
+        word = ""
+    }
+    out
+}
+
+priv fn with_aliases(words: Vec<str>) -> Vec<str> {
+    let out = words.clone()
+    let known = aliases()
+    for w in words {
+        for a in known {
+            if !a.said.contains(w) { continue }
+            for m in a.means { if !out.contains(m) { out.push(m.clone()) } }
+        }
+    }
+    out
+}
+
+priv fn points_of(doc: SkillDoc, asked: bool, words: Vec<str>, services: Vec<str>) -> u64 {
+    let points: u64 = 0
+    let name = std.text.ascii_lower_str(doc.name)
+    let about = std.text.ascii_lower_str(doc.description)
+    let purposes = std.text.ascii_lower_str(std.text.join(doc.purposes, " "))
+    let marks = std.text.ascii_lower_str("${std.text.join(doc.tags, " ")} ${std.text.join(doc.technology, " ")}")
+    let body = std.text.ascii_lower_str(doc.body)
+    for service in services {
+        let s = std.text.ascii_lower_str(service)
+        if s.is_empty() { continue }
+        if name.contains(s) || about.contains(s) || purposes.contains(s) { points += 15 } else if body.contains(s) { points += 10 }
+    }
+    for w in words {
+        if name == w { points += 16 } else if name.contains(w) { points += 8 }
+        if about.contains(w) { points += 5 }
+        if purposes.contains(w) { points += 5 }
+        if marks.contains(w) { points += 4 }
+        if body.contains(w) { points += 1 }
+    }
+    // How to plan helps with every request that says something.
+    if doc.name == "coordinator_planning_patterns" && asked { points += 6 }
+    points
+}
+
+priv fn named(all: Vec<SkillDoc>, name: str) -> Option<SkillDoc> {
+    for d in all { if d.name == name { return .Some(d.clone()) } }
+    .None
+}
+
+/// The body of a skill, with each `!!include:<skill>` replaced by that skill. One that was there already is left out.
+priv fn expanded(all: Vec<SkillDoc>, name: str) -> str {
+    let seen: Vec<str> = []
+    expand(all, name, mut seen)
+}
+
+priv fn expand(all: Vec<SkillDoc>, name: str, mut seen: Vec<str>) -> str {
+    if seen.contains(name) { return "" }
+    seen.push(name.clone())
+    let .Some(doc) = named(all, name) else { return "" }
+    let out: Vec<str> = []
+    for line in doc.body.lines() {
+        let t = std.text.trim(line)
+        if !t.starts_with("!!include:") { out.push(line.clone()); continue }
+        let inner = expand(all, std.text.trim(t[10..]).replace("-", "_"), mut seen)
+        if !inner.is_empty() { out.push(inner) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The first `most` characters.
+priv fn first_chars(s: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == most { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// The best skills for a request, with their bodies, in at most `room` bytes together. `all` is sorted by name.
+priv fn best(all: Vec<SkillDoc>, query: str, services: Vec<str>, limit: u64, room: u64) -> Vec<SkillDoc> {
+    let said = words_of(query)
+    let words = with_aliases(said)
+    let asked = !said.is_empty() || !services.is_empty()
+    let least: u64 = if asked { 6 } else { 0 }
+    let scored: Vec<Scored> = []
+    for d in all {
+        let points = points_of(d, asked, words, services)
+        if points >= least { scored.push(Scored { name: d.name.clone(), points }) }
+    }
+    // A good one brings the skills that it links to.
+    let linked: Vec<str> = []
+    for s in scored {
+        if s.points < 12 { continue }
+        if named(all, s.name) is .Some(d) { for l in d.links { linked.push(l.replace("-", "_")) } }
+    }
+    for l in linked {
+        if named(all, l) is .None { continue }
+        let there = false
+        for i in 0..scored.len() { if scored[i].name == l { scored[i].points += 3; there = true } }
+        if !there { scored.push(Scored { name: l.clone(), points: 3 }) }
+    }
+    scored.sort_by() { a, b => if a.points != b.points { b.points.cmp(a.points) } else { std.text.cmp(a.name, b.name) } }
+    let out: Vec<SkillDoc> = []
+    let used: u64 = 0
+    for i in 0..scored.len() {
+        if i == limit { break }
+        let left = if used < room { room - used } else { 0 }
+        if left < 200 { break }
+        let .Some(d) = named(all, scored[i].name) else { continue }
+        let whole = expanded(all, d.name)
+        if whole.len() <= left { d.body = whole } else {
+            let short = "${d.description}\n\nPurposes:\n"
+            for p in d.purposes { short.push("- $p\n") }
+            d.body = first_chars(short, left)
+        }
+        used += d.body.len()
+        out.push(d)
+    }
+    out
+}

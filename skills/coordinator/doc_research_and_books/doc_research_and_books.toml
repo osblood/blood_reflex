@@ -1,0 +1,12 @@
+description = "Tips and tricks for orchestrating hero_doc_generator (books, research, editor, slides, svg) and hero_researcher in multi-step Coordinator flows."
+technology = ["openrpc", "markdown"]
+links = ["coordinator_planning_patterns"]
+tags = ["docs", "ai", "agent"]
+
+purposes = [
+  "Select the right hero_doc_generator domains (books, research, editor, slides, svg, admin) for documentation and research prompts.",
+  "Run read-only book discovery, collection scanning, and research report lookups in parallel in Wave 0.",
+  "Handle async hero_researcher jobs via research_start followed by research_status polling and research_get.",
+  "Keep documentation audits strictly read-only when allow_mutating is false.",
+  "Avoid calling research_get before research_status reports completed.",
+]

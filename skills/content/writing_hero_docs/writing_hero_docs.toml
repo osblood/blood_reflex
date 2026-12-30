@@ -1,0 +1,11 @@
+description = "Standard structure and workflow for writing, organizing, illustrating, and compiling Hero documentation books with hero_doc_generator."
+technology = ["markdown", "toml", "openrpc"]
+links = ["doc_research_and_books", "presentations_and_slides", "coordinator_planning_patterns"]
+tags = ["docs", "core", "ai"]
+
+purposes = [
+  "Structure every Hero documentation book with .collection_docs, booklet.toml, numbered chapters, and images/*.svg.",
+  "Use hero_doc_generator.books and hero_doc_generator.editor to discover, author, edit, check citations, and compile HTML/PDF/EPUB/DOCX.",
+  "Combine hero_doc_generator.research reports with book authoring in a multi-wave Coordinator flow.",
+  "Keep diagrams as clean themed SVGs under images/ rather than raster screenshots.",
+]
