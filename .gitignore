@@ -69,3 +69,5 @@ Thumbs.db
 
 # `make` writes the commit in it
 /server/stamp.blood
+# Scratch files of who is working on a library.
+zz_*
