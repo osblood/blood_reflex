@@ -309,6 +309,20 @@ pub struct DomainAccess {
     pub methods: std.Vec<str> = [],
 }
 
+/// What another router says of itself. Only its key is proven: the texts are its own words.
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteAbout {
+    /// 64-hex (lowercase)
+    pub pubkey: str = "",
+    /// as in RouterProfile, max 200 characters each
+    pub name: std.Option<str> = .None,
+    pub description: std.Option<str> = .None,
+    pub location: std.Option<str> = .None,
+    pub person: std.Option<str> = .None,
+    pub contact: std.Option<str> = .None,
+    pub heard_at: rpcbin.Time,
+}
+
 /// Outbound remote router; pubkey and name immutable once set.
 @derive(rpcbin.Wire, std.Json)
 pub struct RemoteRouter {
@@ -366,6 +380,8 @@ pub struct RemoteView {
     pub grant: std.Option<AccessGrant> = .None,
     /// observed state
     pub state: std.Option<RemoteState> = .None,
+    /// what it said of itself
+    pub about: std.Option<RemoteAbout> = .None,
     /// in ADMINS or grant.admin
     pub admin: bool = false,
     /// in ADMINS (undeletable over RPC)
@@ -427,6 +443,8 @@ pub shareable service CatalogCalls {
 @rpcbin.Api(domain: "remoting")
 pub shareable service RemotingCalls {
     fn remote_view_list() -> std.Vec<RemoteView> fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn remote_router_list_full() -> std.Vec<RemoteRouter> fails { rpcbin.Fault }
 }
 
 @derive(rpcbin.Api)
@@ -436,4 +454,4 @@ pub shareable service IntentCalls {
 }
 
 /// What each call is known by at a service named `hero_router`: a test holds ours against it.
-pub const IDS: [(str, str, str); 13] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_get", "49d51f0e35bd7c8e"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_list_all", "ea5eddc3eb10d25c"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_service_wait", "706621ae375d75ef"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]
+pub const IDS: [(str, str, str); 14] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_get", "49d51f0e35bd7c8e"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_list_all", "ea5eddc3eb10d25c"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_service_wait", "706621ae375d75ef"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "85ed1cada527a783"), ("remoting", "remote_router_list_full", "e6de6bf08e106111"), ("intent", "intent_match", "0255b13a07aa8d53")]

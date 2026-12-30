@@ -29,16 +29,44 @@ priv fn read_domain(mut c: Contracts, node: str, r#service: str, domain: str) ne
     if c.catalog.import_domain(node, r#service, domain, doc) { c.errors.push("$place: drift — spec differs from local; calls placed on $node are checked against its own") }
 }
 
+/// The other Heroes that hero_router knows. A view tells much more than we need, and a router with another form of it does not know
+/// our call: then the plain rows. `.None`: neither could be read.
+priv fn heroes(mut errors: Vec<str>) -> Option<Vec<reflex.router_catalog.RemoteRouter>> needs { reflex.router_catalog.RemotingCalls } {
+    let views: Result<Vec<reflex.router_catalog.RemoteView>, rpcbin.Fault> = try reflex.router_catalog.RemotingCalls.remote_view_list()
+    if views is .Ok(all) { return .Some([v.remote.clone() for v in all]) }
+    let rows: Result<Vec<reflex.router_catalog.RemoteRouter>, rpcbin.Fault> = try reflex.router_catalog.RemotingCalls.remote_router_list_full()
+    if rows is .Ok(all) { return .Some(all.clone()) }
+    if views is .Err(e) { errors.push("remoting.remote_view_list: RPC error ${e.code}: ${e.text}") }
+    if rows is .Err(e) { errors.push("remoting.remote_router_list_full: RPC error ${e.code}: ${e.text}") }
+    .None
+}
+
+priv layer reflex.router_catalog.RemotingCalls.Changed(rows: bool): reflex.router_catalog.RemotingCalls {
+    fn remote_view_list() -> Vec<reflex.router_catalog.RemoteView> fails { rpcbin.Fault } { fail rpcbin.Fault { status: 14, code: -32601, text: "hero_router has no method with this id" } }
+    fn remote_router_list_full() -> Vec<reflex.router_catalog.RemoteRouter> fails { rpcbin.Fault } {
+        if !rows { fail rpcbin.Fault { status: 14, code: -32601, text: "hero_router has no method with this id" } }
+        [reflex.router_catalog.RemoteRouter { name: "root", pubkey: "ab" }]
+    }
+}
+
+test "a router with another form of its views still says which Heroes there are" {
+    let errors: Vec<str> = []
+    provide { reflex.router_catalog.RemotingCalls.Changed(true) } { assert [r.name.clone() for r in heroes(mut errors) ?? []] == ["root"] }
+    assert errors.is_empty()
+    provide { reflex.router_catalog.RemotingCalls.Changed(false) } { assert heroes(mut errors) is .None }
+    assert errors.len() == 2
+}
+
 /// `targets`: `(node, method id)` of every call.
 pub fn contracts(targets: Vec<(str, str)>, overlays: Vec<reflex.research.PolicyOverlay>) -> Contracts needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } {
     let c = Contracts { catalog: Catalog.new(overlays), errors: [] }
     if targets.is_empty() { return c }
     c.catalog.nodes.insert(LOCAL.clone(), reflex.research.CatalogNode { name: LOCAL, enabled: true, health: .Healthy, last_sync: rpcbin.Time { secs: 0 } })
-    let listed = true
-    let remotes: Vec<reflex.router_catalog.RemoteView> = reflex.router_catalog.RemotingCalls.remote_view_list() catch { rpcbin.Fault { code, text, .. } => { c.errors.push("remoting.remote_view_list: RPC error $code: $text"); listed = false; [] } }
+    let known = heroes(mut c.errors)
+    let listed = known is .Some(_)
     // An admin key without a row has no name: that is no node.
-    for r in remotes { if !r.remote.name.is_empty() {
-        c.catalog.nodes.insert(r.remote.name.clone(), reflex.research.CatalogNode { name: r.remote.name.clone(), destination: r.remote.pubkey.clone(), enabled: true, health: .Healthy, last_sync: rpcbin.Time { secs: 0 } })
+    for r in known ?? [] { if !r.name.is_empty() {
+        c.catalog.nodes.insert(r.name.clone(), reflex.research.CatalogNode { name: r.name.clone(), destination: r.pubkey.clone(), enabled: true, health: .Healthy, last_sync: rpcbin.Time { secs: 0 } })
     } }
     let services: Vec<str> = []
     for t in targets { let s = segment(t.1, 0); if t.1.contains("/") && !services.contains(s) { services.push(s) } }
