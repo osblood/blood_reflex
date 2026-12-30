@@ -8,23 +8,14 @@ runs here is only read: a step that writes says so with `"writes": true`, and is
 A step is {"domain", "method", "params"}; "skip" names keys of the answer that may differ, such as times, and
 "clock" says that the answer depends on the moment at which it is asked: the second, or what hero_router has just read again.
 """
-import concurrent.futures, json, os, pathlib, shutil, subprocess, sys, time
+import concurrent.futures, json, pathlib, sys
+from service import RUST, call, running
 
 here = pathlib.Path(__file__).resolve().parent
-repo = here.parent
-home = pathlib.Path.home()
-name = "test_blood_reflex"
-socket = home / f"hero/var/sockets/local/{name}/rpc_bin.sock"
-data = home / f"hero/var/{name}"
-caller = repo.parent / "blood_router/target/hrouter"
 
 
 def ask(service, step):
-    r = subprocess.run([caller, "call", service, step["domain"], step["method"], json.dumps(step.get("params", {}))], capture_output=True, text=True, timeout=60)
-    if r.returncode:
-        return {"error": r.stderr.strip().replace(name, "hero_reflex")}
-    # The folders have the name of the service in them.
-    return json.loads(r.stdout.replace(name, "hero_reflex"))
+    return call(service, step["domain"], step["method"], step.get("params", {}))
 
 
 def without(x, skip):
@@ -57,7 +48,7 @@ def first_difference(a, b, at=""):
     return None if a == b else f"{at}: {json.dumps(a)[:200]} | {json.dumps(b)[:200]}"
 
 
-def check(step):
+def check(name, step):
     mine = ask(name, step)
     if step.get("writes"):
         failed = isinstance(mine, dict) and set(mine) == {"error"}
@@ -65,7 +56,7 @@ def check(step):
     skip = set(step.get("skip", []))
     # An answer that depends on the second: both are asked again when it changed between them.
     for _ in range(4 if step.get("clock") else 1):
-        said = first_difference(without(ask("hero_reflex", step), skip), without(mine, skip))
+        said = first_difference(without(ask(RUST, step), skip), without(mine, skip))
         if not said:
             return None
         mine = ask(name, step)
@@ -73,42 +64,24 @@ def check(step):
 
 
 def main():
-    if not caller.exists():
-        sys.exit(f"{caller} is not there: make build in blood_router")
     files = [here / f"steps/{d}.json" for d in sys.argv[1:]] or sorted((here / "steps").glob("*.json"))
-    data.mkdir(parents=True, exist_ok=True)
-    base = data / f"compare_{os.getpid()}.sqlite"
-    log = open(data / "compare.log", "w")
-    server = subprocess.Popen([repo / "target/hreflex", "--server", name, base], stdout=log, stderr=log)
     bad = total = 0
-    try:
-        for _ in range(100):
-            if socket.exists() or server.poll() is not None:
-                break
-            time.sleep(0.05)
-        if not socket.exists():
-            sys.exit(f"it does not start: see {data}/compare.log")
+    with running() as name:
         for f in files:
             steps = json.loads(f.read_text())
             total += len(steps)
             # Steps that write come one after the other, in their order; the rest side by side.
             for s in [s for s in steps if s.get("writes")]:
-                s["said"] = check(s)
+                s["said"] = check(name, s)
             with concurrent.futures.ThreadPoolExecutor(6) as pool:
                 rest = [s for s in steps if not s.get("writes")]
-                for s, said in zip(rest, pool.map(check, rest)):
+                for s, said in zip(rest, pool.map(lambda s: check(name, s), rest)):
                     s["said"] = said
             wrong = [s for s in steps if s["said"]]
             bad += len(wrong)
             print(f"{f.stem:12} {len(steps) - len(wrong)} of {len(steps)} the same")
             for s in wrong[:12]:
                 print(f"   {s['method']} {json.dumps(s.get('params', {}))[:120]}\n      rust | blood  {s['said']}")
-    finally:
-        server.terminate()
-        server.wait(20)
-        shutil.rmtree(home / f"hero/cfg/{name}_ai_profiles", ignore_errors=True)
-        for f in [*data.glob(base.name + "*"), data / "limits.json"]:
-            f.unlink(missing_ok=True)
     print(f"{total - bad} of {total} steps the same")
     sys.exit(1 if bad else 0)
 

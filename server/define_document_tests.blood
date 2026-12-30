@@ -1,0 +1,28 @@
+/// The text of a flow: what is written, and that it reads back.
+namespace reflex.define
+
+priv const SMALL: str = "name = \"a\"\nlayout = [{ step = \"s\", x = 1.5, y = 2.0 }]\n[[steps]]\nid = \"s\"\nkind = \"call\"\ncall = \"x/y/z\"\nargs = { \"b c\" = \"1\", a = \"'q'\" }\n[steps.retry]\nmax_attempts = 2\n"
+
+test "what is left out is empty, and both forms read back as the same flow" {
+    let f = load(SMALL)?
+    assert f.status == .Draft && f.steps[0].label == "" && f.steps[0].kind == .Call
+    assert dump(load(dump(f))?) == dump(f) && dump(load(dump_authored(f))?) == dump(f)
+    assert dump(load_json(std.json.encode(f))?) == dump(f)
+}
+
+test "people read only what is not empty, with the keys in order" {
+    assert dump_authored(load(SMALL)?) == "O:\nname = \"a\"\nstatus = \"draft\"\n\n[[layout]]\nstep = \"s\"\nx = 1.5\ny = 2.0\n\n[[steps]]\nargs = { a = \"'q'\", \"b c\" = \"1\" }\ncall = \"x/y/z\"\nid = \"s\"\nkind = \"call\"\nretry = { max_attempts = 2 }\n"
+}
+
+test "a step without a kind is refused with its place" {
+    let _ = load("name = \"a\"\n[[steps]]\nid = \"x\"\n[[subflows]]\n[[subflows.steps]]\nid = \"y\"\n") catch { Misshapen { lines } => { assert lines == ["/steps/0/kind: missing step kind", "/subflows/0/steps/0/kind: missing step kind"]; return () } }
+    assert false
+}
+
+test "any text reads back" {
+    for s in ["", "a\"b\\c\td\re", "\nx", "a\n\"\"\"\"\"b\n\"", "é\u{1}\u{7f}\n\\#", "'''\n\"\""] {
+        let f = load("name = \"a\"")?
+        f.description = s.clone()
+        assert load(dump(f))?.description == s
+    }
+}

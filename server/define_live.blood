@@ -1,22 +1,106 @@
-/// What the domain `define` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The flows that are kept: their text in every form, their revisions, and which flow runs which.
 namespace reflex.define
 
-pub layer DefineApi.Live: DefineApi {
+priv fn flow_at(sid: str) -> Flow needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let f: Option<Flow> = store.find<Flow>(sid) ?? .None
+    match f { .Some(x) => x, .None => fail reflex.missing("no Flow '$sid'") }
+}
+
+/// Without what the server keeps for itself.
+pub fn document_of(f: Flow) -> Flow { let d = f.clone(); d.sid = .None; d.created_at = .None; d.updated_at = .None; d }
+
+/// The word of a format, as it is in a call.
+priv fn word_of(f: DocFormat) -> str { let w = std.json.encode(f); w[1..w.len() - 1].clone() }
+
+pub fn parse_document(format: DocFormat, text: str) -> Flow fails { Misshapen } {
+    match format {
+        .Tomlflow => load(text)?,
+        .Json => load_json(text)?,
+        _ => fail Misshapen { lines: ["/: the format ${word_of(format)} is not read yet"] },
+    }
+}
+
+pub fn print_document(format: DocFormat, f: Flow, canonical: bool) -> str fails { rpcbin.Fault } {
+    match format {
+        .Tomlflow => if canonical { dump(f) } else { dump_authored(f) },
+        .Json => dump_json(f),
+        _ => rpcbin.not_made("the format ${word_of(format)}")?,
+    }
+}
+
+/// Which flows a flow runs, by step: those of its steps and of the steps of its sub-flows, but not its own sub-flows.
+pub struct Runs { pub sid: str, pub name: str, pub steps: Vec<(str, str)> }
+
+pub fn runs_of(f: Flow) -> Runs {
+    let subs: Vec<SubFlow> = f.subflows.clone() ?? []
+    let own: Vec<str> = [s.name.clone() for s in subs]
+    let steps: Vec<(str, str)> = []
+    for s in f.steps { if !s.body.is_empty() && !own.contains(s.body) { steps.push((s.id.clone(), s.body.clone())) } }
+    for d in subs { for s in d.steps { if !s.body.is_empty() && !own.contains(s.body) { steps.push(("${d.name}/${s.id}", s.body.clone())) } } }
+    Runs { sid: f.sid.clone() ?? "", name: f.name.clone(), steps }
+}
+
+/// The flows that run `name` themselves, with the steps that do.
+pub fn callers_of(all: Vec<Runs>, name: str) -> Vec<FlowCaller> {
+    let out: Vec<FlowCaller> = []
+    for r in all {
+        if r.name == name { continue }
+        let steps: Vec<str> = [s.0.clone() for s in r.steps if s.1 == name]
+        if !steps.is_empty() { out.push(FlowCaller { flow_sid: r.sid.clone(), name: r.name.clone(), steps }) }
+    }
+    out
+}
+
+/// All that run `name`, also through others, the nearest first and each once.
+pub fn all_callers_of(all: Vec<Runs>, name: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let ask: Vec<str> = [name.clone()]
+    let i: u64 = 0
+    while i < ask.len() {
+        for c in callers_of(all, ask[i]) {
+            if c.name != name && !out.contains(c.name) && out.len() < most { out.push(c.name.clone()); ask.push(c.name.clone()) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// The revisions of a flow, the last one first.
+priv fn revisions(flow_sid: str) -> Vec<FlowRevision> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all: Vec<FlowRevision> = [r.clone() for r in store.having<FlowRevision>([store.word_cell("flow_sid", flow_sid)])? if r.flow_sid == flow_sid]
+    all.sort_by() { a, b => b.revision.cmp(a.revision) }
+    all
+}
+
+pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place } {
     fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } { rpcbin.not_made("flow_import")? }
-    fn flow_export(req: FlowExportArgs) -> str fails { rpcbin.Fault } { rpcbin.not_made("flow_export")? }
-    fn flow_convert(req: FlowConvertArgs) -> FlowConvertResult fails { rpcbin.Fault } { rpcbin.not_made("flow_convert")? }
+    fn flow_export(req: FlowExportArgs) -> str fails { rpcbin.Fault } {
+        let now = flow_at(req.flow_sid)?
+        let f = document_of(now)
+        if req.revision > 0 && req.revision != now.revision {
+            let old: Option<FlowRevision> = .None
+            for r in revisions(req.flow_sid)? { if r.revision == req.revision { old = .Some(r.clone()) } }
+            let .Some(r) = old else { fail reflex.missing("no revision ${req.revision} of ${req.flow_sid}") }
+            f = load(r.document) catch { Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "\n") } }
+        }
+        print_document(req.format, f, req.canonical)?
+    }
+    fn flow_convert(req: FlowConvertArgs) -> FlowConvertResult fails { rpcbin.Fault } {
+        let f = parse_document(req.r#from, req.content) catch { Misshapen { lines } => return FlowConvertResult { errors: lines } }
+        FlowConvertResult { content: print_document(req.to, document_of(f), false)? }
+    }
     fn flow_clone(req: FlowCloneArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_clone")? }
     fn flow_rename(req: FlowRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_rename")? }
     fn flow_remove(flow_sid: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_remove")? }
-    fn flow_caller_list(name: str) -> std.Vec<FlowCaller> fails { rpcbin.Fault } { rpcbin.not_made("flow_caller_list")? }
-    fn flow_revision_list_by_flow(flow_sid: str) -> std.Vec<FlowRevision> fails { rpcbin.Fault } { rpcbin.not_made("flow_revision_list_by_flow")? }
+    fn flow_caller_list(name: str) -> std.Vec<FlowCaller> fails { rpcbin.Fault } { callers_of([runs_of(f) for f in store.all<Flow>()?], name) }
+    fn flow_revision_list_by_flow(flow_sid: str) -> std.Vec<FlowRevision> fails { rpcbin.Fault } { revisions(flow_sid)? }
     fn flow_step_upsert(req: StepUpsertArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_upsert")? }
     fn flow_step_remove(req: StepRemoveArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_remove")? }
     fn flow_step_rename(req: StepRenameArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("flow_step_rename")? }
     fn flow_layout_set(req: LayoutSetArgs) -> bool fails { rpcbin.Fault } { rpcbin.not_made("flow_layout_set")? }
     fn flow_tag(req: FlowTagArgs) -> u32 fails { rpcbin.Fault } { rpcbin.not_made("flow_tag")? }
     fn subflow_promote(req: SubflowPromoteArgs) -> Flow fails { rpcbin.Fault } { rpcbin.not_made("subflow_promote")? }
-    fn flow_schema() -> str fails { rpcbin.Fault } { rpcbin.not_made("flow_schema")? }
+    fn flow_schema() -> str fails { rpcbin.Fault } { SCHEMA.clone() }
     fn flow_check(req: FlowCheckArgs) -> CheckedFlow fails { rpcbin.Fault } { rpcbin.not_made("flow_check")? }
     fn flow_checked_list() -> std.Vec<CheckedFlow> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_list")? }
     fn flow_checked_match(request: str) -> std.Vec<CheckedMatch> fails { rpcbin.Fault } { rpcbin.not_made("flow_checked_match")? }

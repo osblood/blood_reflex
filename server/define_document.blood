@@ -1,0 +1,290 @@
+/// A flow as a document: OTOML in and out. What is stored and hashed is the canonical form, with every field and the
+/// keys in order; what people read leaves out what is empty. Both read back as the same flow.
+namespace reflex.define
+
+/// What is wrong with a document, and where in it: `/steps/0/kind: missing step kind`.
+pub struct Misshapen { pub lines: Vec<str> }
+
+priv fn misshapen(text: str) -> Misshapen { Misshapen { lines: ["/: $text"] } }
+
+// From our types to TOML and back, by way of JSON.
+
+priv const WRONG: str = "a field has a wrong type or value"
+
+/// What is null is left out: TOML has no such thing.
+priv fn tree_of(c: std.json.Cursor, key: str) -> Option<toml.Value> fails { std.json.Bad } {
+    match c.kind()? {
+        .Null => .None,
+        .Bool => .Some(toml.Value.Bool { v: c.as_bool()? }),
+        .Str => .Some(toml.Value.Str { v: c.as_str()? }),
+        .Number => {
+            // Where a step is drawn has a fraction, also when that is 0.
+            let raw = c.raw()?
+            let whole = key != "x" && key != "y"
+            for b in raw { if b == '.' || b == 'e' || b == 'E' { whole = false } }
+            if whole { .Some(toml.Value.Int { v: c.as_i64()? }) } else { .Some(toml.Value.Float { v: c.as_f64()? }) }
+        }
+        .Array => {
+            let items: Vec<toml.Value> = []
+            let at = c
+            while at.next_elem()? is .Some(e) { if tree_of(e, "")? is .Some(v) { items.push(v) } }
+            .Some(toml.Value.Array { items })
+        }
+        .Object => {
+            let entries: Vec<toml.Entry> = []
+            let at = c
+            while at.next_field()? is .Some(f) {
+                let k = f.key_str()?
+                if tree_of(f.value, k)? is .Some(v) { entries.push(toml.Entry { key: k, value: v }) }
+            }
+            .Some(toml.Value.Table { entries })
+        }
+    }
+}
+
+priv fn tree_of_text(json: str) -> toml.Value fails { Misshapen } {
+    let v: Option<toml.Value> = tree_of(std.json.Cursor.new(json), "") catch { std.json.Bad { .. } => fail misshapen("invalid JSON") }
+    v ?? toml.Value.Table { entries: [] }
+}
+
+/// As the Rust service has it: a number with 32 bits is widened before it is written.
+priv fn tree_of_flow(f: Flow) -> toml.Value {
+    let v = tree_of_text(std.json.encode(f)) catch { Misshapen { .. } => toml.Value.Table { entries: [] } }
+    widened(v)
+}
+
+priv fn widened(v: toml.Value) -> toml.Value {
+    match v {
+        .Float { v } => toml.Value.Float { v: v.to_f32().to_f64() },
+        .Array { items } => toml.Value.Array { items: [widened(i) for i in items] },
+        .Table { entries } => toml.Value.Table { entries: [toml.Entry { key: e.key.clone(), value: widened(e.value) } for e in entries] },
+        _ => v.clone(),
+    }
+}
+
+// Writing.
+
+priv fn is_bare(k: str) -> bool {
+    if k.is_empty() { return false }
+    for i in 0..k.len() { let c = k.byte(i); if !(std.text.is_ascii_alpha(c) || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
+    true
+}
+
+priv fn put_key(k: str, mut out: str) { if is_bare(k) { out.push(k) } else { put_string(k, mut out) } }
+
+priv fn put_code(c: std.text.Char, mut out: str) {
+    let hex = "0123456789ABCDEF"
+    let n = c.to_u64()
+    out.push("\\u")
+    for shift in [4096u64, 256, 16, 1] { let d = n / shift % 16; out.push(hex[d..d + 1]) }
+}
+
+/// A text with new lines keeps them, between three quotes. Everything else that has to be escaped is.
+priv fn put_string(s: str, mut out: str) {
+    let long = s.contains("\n")
+    out.push(if long { "\"\"\"" } else { "\"" })
+    let quotes: u64 = 0
+    let first = true
+    for c in s.chars() {
+        let n = c.to_u64()
+        if n == 34 {
+            // Two quotes in a row are text; a third would end it.
+            if long && quotes < 2 { out.push("\""); quotes += 1 } else { out.push("\\\""); quotes = 0 }
+            first = false
+            continue
+        }
+        quotes = 0
+        if n == 92 { out.push("\\\\") } else if n == 10 { out.push(if first { "\\n" } else { "\n" }) } else if n == 9 { out.push(if long { "\t" } else { "\\t" }) }
+        else if n == 13 { out.push("\\r") } else if n < 32 || (n >= 127 && n < 160) { put_code(c, mut out) } else { out.push_char(c) }
+        first = false
+    }
+    out.push(if long { "\"\"\"" } else { "\"" })
+}
+
+priv fn put_value(v: toml.Value, mut out: str) {
+    match v {
+        .Str { v } => put_string(v, mut out),
+        .Int { v } => out.push("$v"),
+        .Float { v } => out.push(real(v)),
+        .Bool { v } => out.push("$v"),
+        .DateTime { raw, .. } => put_string(raw, mut out),
+        .Array { items } => {
+            out.push("[")
+            for i in 0..items.len() { if i > 0 { out.push(", ") }; put_value(items[i], mut out) }
+            out.push("]")
+        }
+        .Table { entries } => {
+            out.push("{ ")
+            let order = in_order(entries)
+            for i in 0..order.len() {
+                if i > 0 { out.push(", ") }
+                put_key(entries[order[i]].key, mut out)
+                out.push(" = ")
+                put_value(entries[order[i]].value, mut out)
+            }
+            out.push(" }")
+        }
+    }
+}
+
+priv fn real(x: f64) -> str { let s = "$x"; if s.contains(".") || s.contains("e") { s } else { "$s.0" } }
+
+/// The places of the entries, by key.
+priv fn in_order(entries: Vec<toml.Entry>) -> Vec<u64> {
+    let keys: Vec<(str, u64)> = [(entries[i].key.clone(), i) for i in 0..entries.len()]
+    keys.sort()
+    [k.1 for k in keys]
+}
+
+priv fn is_rows(v: toml.Value) -> bool { if v is .Array { items } { !items.is_empty() && items[0] is .Table { .. } } else { false } }
+
+/// First what is on one line, then the lists of tables.
+priv fn put_table(entries: Vec<toml.Entry>, path: str, mut out: str) {
+    let order = in_order(entries)
+    let start = out.len()
+    for i in order {
+        if is_rows(entries[i].value) { continue }
+        put_key(entries[i].key, mut out)
+        out.push(" = ")
+        put_value(entries[i].value, mut out)
+        out.push("\n")
+    }
+    for i in order {
+        if !is_rows(entries[i].value) { continue }
+        let name = if path.is_empty() { "" } else { "$path." }
+        put_key(entries[i].key, mut name)
+        let .Array { items } = entries[i].value else { continue }
+        for item in items {
+            // A blank line, but not at the start of the table that this is in.
+            if out.len() > start && !out.ends_with("\n\n") { out.push("\n") }
+            out.push("[[$name]]\n")
+            if item is .Table { entries: inner } { put_table(inner, name, mut out) }
+        }
+    }
+}
+
+priv fn written(v: toml.Value) -> str {
+    let out = ""
+    if v is .Table { entries } { put_table(entries, "", mut out) }
+    "O:\n$out"
+}
+
+/// The canonical text.
+pub fn dump(f: Flow) -> str { written(tree_of_flow(f)) }
+
+priv fn is_nothing(v: toml.Value) -> bool {
+    match v {
+        .Str { v } => v.is_empty(), .Int { v } => v == 0, .Float { v } => v == 0.0, .Bool { v } => !v,
+        .Array { items } => items.is_empty(), .Table { entries } => entries.is_empty(), .DateTime { .. } => false,
+    }
+}
+
+priv fn pruned(v: toml.Value) -> toml.Value {
+    match v {
+        .Array { items } => toml.Value.Array { items: [pruned(i) for i in items] },
+        .Table { entries } => {
+            let out: Vec<toml.Entry> = []
+            for e in entries { let x = pruned(e.value); if e.key == "kind" || !is_nothing(x) { out.push(toml.Entry { key: e.key.clone(), value: x }) } }
+            toml.Value.Table { entries: out }
+        }
+        _ => v.clone(),
+    }
+}
+
+/// The text for people: without what is empty.
+pub fn dump_authored(f: Flow) -> str { written(pruned(tree_of_flow(f))) }
+
+// Reading.
+
+/// Gives a table `key` when it has none.
+priv fn with_key(v: toml.Value, key: str, x: str) -> toml.Value {
+    let .Table { entries } = v else { return v.clone() }
+    if v.get(key).is_some() { return v.clone() }
+    let out = entries.clone()
+    out.push(toml.Entry { key: key.clone(), value: toml.Value.Str { v: x.clone() } })
+    toml.Value.Table { entries: out }
+}
+
+/// Every step says what it is: a step without a kind is a mistake, and no call.
+priv fn steps_without_kind(v: toml.Value, path: str, mut lines: Vec<str>) {
+    let steps = v.get_array("steps") ?? []
+    for i in 0..steps.len() { if steps[i].get("kind") is .None { lines.push("$path/steps/$i/kind: missing step kind") } }
+}
+
+priv fn with_ids(v: toml.Value) -> toml.Value {
+    let .Table { entries } = v else { return v.clone() }
+    let out: Vec<toml.Entry> = []
+    for e in entries {
+        let x = e.value.clone()
+        if e.key == "steps" || e.key == "subflows" {
+            if e.value is .Array { items } { x = toml.Value.Array { items: [if e.key == "steps" { with_key(i, "id", "") } else { with_ids(i) } for i in items] } }
+        }
+        out.push(toml.Entry { key: e.key.clone(), value: x })
+    }
+    toml.Value.Table { entries: out }
+}
+
+priv fn flow_of(v: toml.Value) -> Flow fails { Misshapen } {
+    let lines: Vec<str> = []
+    steps_without_kind(v, "", mut lines)
+    let subs = v.get_array("subflows") ?? []
+    for i in 0..subs.len() { steps_without_kind(subs[i], "/subflows/$i", mut lines) }
+    if !lines.is_empty() { fail Misshapen { lines } }
+    std.json.decode<Flow>(toml.encode_json(with_key(with_ids(v), "status", "draft"), false)) catch { std.json.Bad { .. } => fail misshapen(WRONG) }
+}
+
+pub fn load(text: str) -> Flow fails { Misshapen } {
+    let body = if text.starts_with("O:\n") { text[3..] } else { text }
+    let v = toml.parse(body) catch { e => fail misshapen(e.msg) }
+    flow_of(v)?
+}
+
+pub fn load_json(text: str) -> Flow fails { Misshapen } { flow_of(tree_of_text(text)?)? }
+
+/// The keys of every table in order.
+priv fn sorted_keys(v: toml.Value) -> toml.Value {
+    match v {
+        .Array { items } => toml.Value.Array { items: [sorted_keys(i) for i in items] },
+        .Table { entries } => toml.Value.Table { entries: [toml.Entry { key: entries[i].key.clone(), value: sorted_keys(entries[i].value) } for i in in_order(entries)] },
+        _ => v.clone(),
+    }
+}
+
+/// A flow as JSON for people, with its keys in order.
+pub fn dump_json(f: Flow) -> str { pretty(toml.encode_json(sorted_keys(tree_of_flow(f)), false)) }
+
+/// JSON with a line for each value, as serde writes it.
+pub fn pretty(json: str) -> str {
+    let out = ""
+    let depth: u64 = 0
+    let quoted = false
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < json.len() {
+        let c = json.byte(i)
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+            i += 1
+            continue
+        }
+        if c == '"' { quoted = true; i += 1; continue }
+        if c == '{' || c == '[' {
+            if json.byte(i + 1) == '}' || json.byte(i + 1) == ']' { i += 2; continue }
+            depth += 1
+            out.push(json[from..i + 1])
+            out.push("\n${"  ".repeat(depth)}")
+        } else if c == '}' || c == ']' {
+            depth -= 1
+            out.push(json[from..i])
+            out.push("\n${"  ".repeat(depth)}")
+            out.push(json[i..i + 1])
+        } else if c == ',' {
+            out.push(json[from..i + 1])
+            out.push("\n${"  ".repeat(depth)}")
+        } else if c == ':' { out.push(json[from..i + 1]); out.push(" ") } else { i += 1; continue }
+        i += 1
+        from = i
+    }
+    out.push(json[from..])
+    out
+}
