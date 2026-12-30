@@ -1,0 +1,30 @@
+/// A plan as text: what is written reads back, and only who has the key can sign it.
+namespace reflex.compiler
+
+priv const PLAN: str = "O:\ncatalog_hash = \"c\"\ncel_version = \"hero_cel/0.2\"\ncompiler_version = \"x\"\ndsl_version = 1\nflow_name = \"a\"\nflow_revision = 3\ninflight = \"let_finish\"\ninputs = []\nissuer = \"\"\nlimits = { call_timeout_ms = 1, cel_cost_limit = 2, cel_max_depth = 3, max_foreach_items = 4, max_parallel = 5, max_payload_bytes = 6, run_timeout_ms = 7 }\non_failure = \"fail_fast\"\nsource_hash = \"s\"\ntypes = { defs = { bool = { constraints = {  }, description = \"\", id = \"bool\", kind = \"Bool\", name = \"bool\" } } }\n\n[[outputs]]\nexpr = { optional = false, refs = [], result = { id = \"bool\", nullable = false }, source = \"true\", static_cost = 1 }\nname = \"o\"\n\n[[steps]]\ngates = [[\"b\", \"yes\"]]\nhandled = false\nid = \"s\"\nkind = \"branch\"\nlabel = \"\"\nok_type = { id = \"bool\", nullable = false }\nphase = \"fail\"\nretry = { backoff = false, delay_ms = 0, max_attempts = 1, max_delay_ms = 0 }\ntimeout_ms = 9\n\n[[steps.arms]]\nexpr = { optional = false, refs = [], result = { id = \"bool\", nullable = false }, source = \"true\", static_cost = 1 }\nname = \"yes\"\n\n[[steps.arms]]\nname = \"no\"\n\n[[steps.deps]]\narm = \"yes\"\nkind = \"gate\"\nstep = \"b\"\n"
+
+test "a plan reads back and is written the same" {
+    let p = read_plan(PLAN)?
+    assert p.flow_revision == 3 && p.steps[0].gates == [("b", "yes")] && p.steps[0].arms[1].expr is .None
+    assert p.document() == PLAN
+}
+
+test "the names of long ago are read" {
+    let old = PLAN.replace("flow_name", "dag_name").replace("flow_revision", "dag_revision").replace("kind = \"branch\"", "kind = \"dag\"")
+    let p = read_plan(old)?
+    assert p.flow_name == "a" && p.flow_revision == 3 && p.steps[0].kind == "flow"
+}
+
+test "a signature is of one key and one text" {
+    assert hmac_hex(b"Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    let issuer = sign(PLAN, b"key")
+    let stored = PLAN.replace("issuer = \"\"", "issuer = \"$issuer\"")
+    assert is_signed(stored, issuer, b"key") && !is_signed(stored, issuer, b"other")
+    assert !is_signed(stored.replace("timeout_ms = 9", "timeout_ms = 8"), issuer, b"key") && !is_signed(PLAN, "", b"key")
+}
+
+test "what is no plan is refused" {
+    let wrong = false
+    let _ = read_plan("O:\nname = 1\n") catch { BadPlan { .. } => { wrong = true; return () } }
+    assert wrong
+}

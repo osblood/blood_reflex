@@ -172,6 +172,14 @@ priv fn written(v: toml.Value) -> str {
 /// The canonical text.
 pub fn dump(f: Flow) -> str { written(tree_of_flow(f)) }
 
+/// JSON as canonical OTOML, and back: for what is stored next to flows, such as plans.
+pub fn otoml_of(json: str) -> str { written(tree_of_text(json) catch { Misshapen { .. } => toml.Value.Table { entries: [] } }) }
+
+pub fn json_of(text: str) -> str fails { Misshapen } {
+    let v = toml.parse(if text.starts_with("O:\n") { text[3..] } else { text }) catch { e => fail misshapen(e.msg) }
+    toml.encode_json(v, false)
+}
+
 priv fn is_nothing(v: toml.Value) -> bool {
     match v {
         .Str { v } => v.is_empty(), .Int { v } => v == 0, .Float { v } => v == 0.0, .Bool { v } => !v,

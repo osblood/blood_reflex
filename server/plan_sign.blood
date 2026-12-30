@@ -1,0 +1,33 @@
+/// The hash of a plan, and the signature that says which server stored it: a run takes only plans that it signed itself.
+namespace reflex.compiler
+
+priv fn hex(sum: [u8; 32]) -> str { let v: Vec<u8> = []; for b in sum { v.push(b) }; std.text.to_hex(v) }
+
+/// The SHA-256 of a text, in hex.
+pub fn content_hash(text: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+
+pub fn hmac_hex(key: [u8], text: str) -> str { hex(std.crypto.hmac_sha256(key, std.bytes.of_str(text).view_of())) }
+
+/// Looks at every byte, so that the time it takes says nothing.
+priv fn same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let wrong: u8 = 0
+    for i in 0..a.len() { wrong = wrong | (a.byte(i) ^ b.byte(i)) }
+    wrong == 0
+}
+
+/// The stored text without its signature. `.None`: the signature does not stand in it.
+priv fn unsigned(document: str, issuer: str) -> Option<str> {
+    let line = "\nissuer = \"$issuer\"\n"
+    let at: Option<u64> = try document.find(line)
+    match at { .Some(i) => .Some("${document[0..i]}\nissuer = \"\"\n${document[i + line.len()..]}"), .None => .None }
+}
+
+/// The signature for a plan whose `issuer` is empty.
+pub fn sign(document: str, key: [u8]) -> str { hmac_hex(key, document) }
+
+/// Looks at the stored text, not at the plan written again: a later version may write it in another way.
+pub fn is_signed(document: str, issuer: str, key: [u8]) -> bool {
+    if issuer.is_empty() { return false }
+    match unsigned(document, issuer) { .Some(t) => same(issuer, hmac_hex(key, t)), .None => false }
+}

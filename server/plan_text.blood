@@ -1,0 +1,233 @@
+/// A plan as text and back. What is not there is left out just where the Rust service leaves it out: the text is hashed.
+namespace reflex.compiler
+
+/// A stored plan that cannot be read.
+pub struct BadPlan { pub why: str }
+
+priv fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+priv fn flag(b: bool) -> std.json.Value { .Bool { value: b } }
+priv fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+priv fn texts(xs: Vec<str>) -> std.json.Value { flow_types.json_list([text(x) for x in xs]) }
+
+priv fn put_text(mut o: std.json.ObjectBuilder, key: str, s: str) { if !s.is_empty() { o.push(key, text(s)) } }
+priv fn put_expr(mut o: std.json.ObjectBuilder, key: str, e: Option<cel.Compiled>) { if e is .Some(c) { o.push(key, c.to_json()) } }
+priv fn put_type(mut o: std.json.ObjectBuilder, key: str, t: Option<flow_types.TypeRef>) { if t is .Some(r) { o.push(key, r.to_json()) } }
+
+priv fn args_json(args: Vec<PArg>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for a in args {
+        let o = std.json.object()
+        o.push("name", text(a.name))
+        o.push("position", number(a.position.to_u64()))
+        o.push("required", flag(a.required))
+        o.push("expr", a.expr.to_json())
+        put_type(mut o, "ty", a.ty)
+        out.push(o.finish())
+    }
+    flow_types.json_list(out)
+}
+
+priv fn call_json(c: PCall) -> std.json.Value {
+    let o = std.json.object()
+    o.push("method_id", text(c.method_id)); o.push("service", text(c.r#service)); o.push("domain", text(c.domain))
+    o.push("rpc_name", text(c.rpc_name)); o.push("node", text(c.node)); o.push("schema_hash", text(c.schema_hash))
+    o.push("by_position", flag(c.by_position))
+    o.push("args", args_json(c.args))
+    put_expr(mut o, "key", c.key)
+    put_text(mut o, "key_param", c.key_param)
+    o.push("result", c.result.to_json())
+    put_expr(mut o, "expect", c.expect)
+    o.push("mutating", flag(c.mutating)); o.push("idempotency", text(c.idempotency))
+    o.push("max_concurrency", number(c.max_concurrency.to_u64())); o.push("redact", texts(c.redact))
+    if c.restore is .Some(r) {
+        let x = std.json.object()
+        x.push("id_param", text(r.id_param)); x.push("read_method", text(r.read_method)); x.push("version_field", text(r.version_field))
+        x.push("restore_method", text(r.restore_method)); x.push("restore_id_param", text(r.restore_id_param))
+        x.push("restore_version_param", text(r.restore_version_param))
+        put_text(mut x, "restore_wrap", r.restore_wrap)
+        o.push("restore", x.finish())
+    }
+    o.finish()
+}
+
+priv fn foreach_json(f: PForeach) -> std.json.Value {
+    let o = std.json.object()
+    o.push("body", text(f.body)); o.push("args", args_json(f.args)); o.push("max_items", number(f.max_items.to_u64()))
+    o.push("concurrency", number(f.concurrency.to_u64())); o.push("mode", text(f.mode))
+    o.finish()
+}
+
+priv fn sub_json(s: PSub) -> std.json.Value {
+    let o = std.json.object()
+    o.push("body", text(s.body)); o.push("args", args_json(s.args))
+    put_expr(mut o, "until", s.until)
+    o.push("max_iterations", number(s.max_iterations.to_u64())); o.push("delay_ms", number(s.delay_ms))
+    if !s.feeds.is_empty() { o.push("feeds", texts(s.feeds)) }
+    o.finish()
+}
+
+priv fn step_json(s: PStep) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(s.id)); o.push("kind", text(s.kind)); o.push("label", text(s.label))
+    let deps: Vec<std.json.Value> = []
+    for d in s.deps {
+        let x = std.json.object()
+        x.push("step", text(d.step)); x.push("kind", text(d.kind))
+        put_text(mut x, "arm", d.arm)
+        deps.push(x.finish())
+    }
+    o.push("deps", flow_types.json_list(deps))
+    o.push("gates", flow_types.json_list([flow_types.json_list([text(g.0), text(g.1)]) for g in s.gates]))
+    put_expr(mut o, "guard", s.r#guard)
+    o.push("ok_type", s.ok_type.to_json())
+    put_type(mut o, "err_type", s.err_type)
+    o.push("handled", flag(s.handled)); o.push("timeout_ms", number(s.timeout_ms))
+    let r = std.json.object()
+    r.push("max_attempts", number(s.retry.max_attempts.to_u64())); r.push("delay_ms", number(s.retry.delay_ms))
+    r.push("backoff", flag(s.retry.backoff)); r.push("max_delay_ms", number(s.retry.max_delay_ms))
+    o.push("retry", r.finish())
+    if s.call is .Some(c) { o.push("call", call_json(c)) }
+    put_expr(mut o, "expr", s.expr)
+    put_type(mut o, "target", s.target)
+    if !s.arms.is_empty() {
+        let arms: Vec<std.json.Value> = []
+        for a in s.arms { let x = std.json.object(); x.push("name", text(a.name)); put_expr(mut x, "expr", a.expr); arms.push(x.finish()) }
+        o.push("arms", flow_types.json_list(arms))
+    }
+    put_text(mut o, "branch", s.branch)
+    if s.foreach is .Some(f) { o.push("foreach", foreach_json(f)) }
+    if s.sub is .Some(b) { o.push("sub", sub_json(b)) }
+    put_text(mut o, "phase", s.phase)
+    o.finish()
+}
+
+pub fn CompiledPlan.to_json(p: CompiledPlan) -> std.json.Value {
+    let o = std.json.object()
+    o.push("flow_name", text(p.flow_name)); o.push("flow_revision", number(p.flow_revision.to_u64())); o.push("dsl_version", number(p.dsl_version.to_u64()))
+    o.push("compiler_version", text(p.compiler_version)); o.push("cel_version", text(p.cel_version)); o.push("catalog_hash", text(p.catalog_hash))
+    let inputs: Vec<std.json.Value> = []
+    for i in p.inputs {
+        let x = std.json.object()
+        x.push("name", text(i.name)); x.push("ty", i.ty.to_json()); x.push("required", flag(i.required))
+        put_text(mut x, "default", i.r#default)
+        inputs.push(x.finish())
+    }
+    o.push("inputs", flow_types.json_list(inputs))
+    let outputs: Vec<std.json.Value> = []
+    for i in p.outputs { let x = std.json.object(); x.push("name", text(i.name)); x.push("expr", i.expr.to_json()); outputs.push(x.finish()) }
+    o.push("outputs", flow_types.json_list(outputs))
+    o.push("steps", flow_types.json_list([step_json(s) for s in p.steps]))
+    o.push("on_failure", text(p.on_failure)); o.push("inflight", text(p.inflight))
+    let l = std.json.object()
+    l.push("max_parallel", number(p.limits.max_parallel.to_u64())); l.push("run_timeout_ms", number(p.limits.run_timeout_ms))
+    l.push("call_timeout_ms", number(p.limits.call_timeout_ms)); l.push("max_foreach_items", number(p.limits.max_foreach_items.to_u64()))
+    l.push("max_payload_bytes", number(p.limits.max_payload_bytes)); l.push("cel_cost_limit", number(p.limits.cel_cost_limit))
+    l.push("cel_max_depth", number(p.limits.cel_max_depth.to_u64()))
+    o.push("limits", l.finish())
+    o.push("types", p.types.to_json())
+    if p.bodies.len() > 0 {
+        let b = std.json.object()
+        for k in p.bodies.keys() { if p.bodies.get_view_str(k) is .Some(x) { b.push(k, x.to_json()) } }
+        o.push("bodies", b.finish())
+    }
+    put_text(mut o, "source_hash", p.source_hash)
+    o.push("issuer", text(p.issuer))
+    o.finish()
+}
+
+// Reading. What Rust fills in when it is not there is filled in here too.
+
+priv fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn count(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+priv fn yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+priv fn rows(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { flow_types.BadJson } { if v.get_view(key) is .Some(_) { flow_types.json_items(v, key)? } else { [] } }
+priv fn words(v: std.json.Value, key: str) -> Vec<str> fails { flow_types.BadJson } { let out: Vec<str> = []; for x in rows(v, key)? { out.push(x.as_str() ?? "") }; out }
+priv fn expr_at(v: std.json.Value, key: str) -> Option<cel.Compiled> fails { flow_types.BadJson } { if v.get_view(key) is .Some(x) { .Some(cel.Compiled.from_json(x)?) } else { .None } }
+priv fn type_at(v: std.json.Value, key: str) -> Option<flow_types.TypeRef> fails { flow_types.BadJson } { if v.get_view(key) is .Some(x) { .Some(flow_types.TypeRef.from_json(x)?) } else { .None } }
+priv fn must_type(v: std.json.Value, key: str) -> flow_types.TypeRef fails { flow_types.BadJson } { flow_types.TypeRef.from_json(flow_types.json_member(v, key)?)? }
+priv fn must_expr(v: std.json.Value, key: str) -> cel.Compiled fails { flow_types.BadJson } { cel.Compiled.from_json(flow_types.json_member(v, key)?)? }
+
+priv fn args_of(v: std.json.Value) -> Vec<PArg> fails { flow_types.BadJson } {
+    let out: Vec<PArg> = []
+    for a in rows(v, "args")? { out.push(PArg { name: flow_types.json_text(a, "name")?, position: count(a, "position").to_u32(), required: yes(a, "required"), expr: must_expr(a, "expr")?, ty: type_at(a, "ty")? }) }
+    out
+}
+
+priv fn call_of(v: std.json.Value) -> PCall fails { flow_types.BadJson } {
+    let restore: Option<PRestore> = .None
+    if v.get_view("restore") is .Some(r) {
+        restore = .Some(PRestore {
+            id_param: word(r, "id_param"), read_method: word(r, "read_method"), version_field: word(r, "version_field"), restore_method: word(r, "restore_method"),
+            restore_id_param: word(r, "restore_id_param"), restore_version_param: word(r, "restore_version_param"), restore_wrap: word(r, "restore_wrap"),
+        })
+    }
+    PCall {
+        method_id: flow_types.json_text(v, "method_id")?, r#service: word(v, "service"), domain: word(v, "domain"), rpc_name: word(v, "rpc_name"),
+        node: word(v, "node"), schema_hash: word(v, "schema_hash"), by_position: yes(v, "by_position"), args: args_of(v)?, key: expr_at(v, "key")?,
+        key_param: word(v, "key_param"), result: must_type(v, "result")?, expect: expr_at(v, "expect")?, mutating: yes(v, "mutating"),
+        idempotency: word(v, "idempotency"), max_concurrency: count(v, "max_concurrency").to_u32(), redact: words(v, "redact")?, restore,
+    }
+}
+
+priv fn step_of(v: std.json.Value) -> PStep fails { flow_types.BadJson } {
+    let deps: Vec<Dep> = []
+    for d in rows(v, "deps")? { deps.push(Dep { step: word(d, "step"), kind: word(d, "kind"), arm: word(d, "arm") }) }
+    let gates: Vec<(str, str)> = []
+    for g in rows(v, "gates")? {
+        let (.Some(b), .Some(a)) = (g.at_view(0), g.at_view(1)) else { fail flow_types.BadJson { what: "a gate is a branch and an arm" } }
+        gates.push((b.as_str() ?? "", a.as_str() ?? ""))
+    }
+    let arms: Vec<PArm> = []
+    for a in rows(v, "arms")? { arms.push(PArm { name: word(a, "name"), expr: expr_at(a, "expr")? }) }
+    let r = flow_types.json_member(v, "retry")?
+    let call: Option<PCall> = .None
+    if v.get_view("call") is .Some(c) { call = .Some(call_of(c)?) }
+    let foreach: Option<PForeach> = .None
+    if v.get_view("foreach") is .Some(f) {
+        foreach = .Some(PForeach { body: word(f, "body"), args: args_of(f)?, max_items: count(f, "max_items").to_u32(), concurrency: count(f, "concurrency").to_u32(), mode: word(f, "mode") })
+    }
+    let sub: Option<PSub> = .None
+    if v.get_view("sub") is .Some(s) {
+        sub = .Some(PSub { body: word(s, "body"), args: args_of(s)?, until: expr_at(s, "until")?, max_iterations: count(s, "max_iterations").to_u32(), delay_ms: count(s, "delay_ms"), feeds: words(s, "feeds")? })
+    }
+    // `flow` was called `dag` once.
+    let kind = flow_types.json_text(v, "kind")?
+    PStep {
+        id: flow_types.json_text(v, "id")?, kind: if kind == "dag" { "flow" } else { kind }, label: word(v, "label"), deps, gates,
+        r#guard: expr_at(v, "guard")?, ok_type: must_type(v, "ok_type")?, err_type: type_at(v, "err_type")?, handled: yes(v, "handled"), timeout_ms: count(v, "timeout_ms"),
+        retry: PRetry { max_attempts: count(r, "max_attempts").to_u32(), delay_ms: count(r, "delay_ms"), backoff: yes(r, "backoff"), max_delay_ms: count(r, "max_delay_ms") },
+        call, expr: expr_at(v, "expr")?, target: type_at(v, "target")?, arms, branch: word(v, "branch"), foreach, sub, phase: word(v, "phase"),
+    }
+}
+
+priv fn plan_of(v: std.json.Value) -> CompiledPlan fails { flow_types.BadJson } {
+    let inputs: Vec<PInput> = []
+    for i in rows(v, "inputs")? { inputs.push(PInput { name: word(i, "name"), ty: must_type(i, "ty")?, required: yes(i, "required"), r#default: word(i, "default") }) }
+    let outputs: Vec<POutput> = []
+    for o in rows(v, "outputs")? { outputs.push(POutput { name: word(o, "name"), expr: must_expr(o, "expr")? }) }
+    let steps: Vec<PStep> = []
+    for s in rows(v, "steps")? { steps.push(step_of(s)?) }
+    let bodies: Map<str, CompiledPlan> = Map.new()
+    if v.get_view("bodies") is .Some(b) { if b is .Object { keys, values } { for i in 0..keys.len() { bodies.insert(keys.get(i).clone(), plan_of(values.get(i))?) } } }
+    let l = flow_types.json_member(v, "limits")?
+    let old = v.get_view("flow_name") is .None
+    CompiledPlan {
+        flow_name: if old { word(v, "dag_name") } else { word(v, "flow_name") }, flow_revision: count(v, if old { "dag_revision" } else { "flow_revision" }).to_u32(),
+        dsl_version: count(v, "dsl_version").to_u32(), compiler_version: word(v, "compiler_version"), cel_version: word(v, "cel_version"), catalog_hash: word(v, "catalog_hash"),
+        inputs, outputs, steps, on_failure: word(v, "on_failure"), inflight: word(v, "inflight"),
+        limits: PLimits {
+            max_parallel: count(l, "max_parallel").to_u32(), run_timeout_ms: count(l, "run_timeout_ms"), call_timeout_ms: count(l, "call_timeout_ms"),
+            max_foreach_items: count(l, "max_foreach_items").to_u32(), max_payload_bytes: count(l, "max_payload_bytes"), cel_cost_limit: count(l, "cel_cost_limit"),
+            cel_max_depth: count(l, "cel_max_depth").to_u32(),
+        },
+        types: flow_types.TypeGraph.from_json(flow_types.json_member(v, "types")?)?, bodies, source_hash: word(v, "source_hash"), issuer: word(v, "issuer"),
+    }
+}
+
+pub fn CompiledPlan.document(p: CompiledPlan) -> str { reflex.define.otoml_of(p.to_json().encode()) }
+
+pub fn read_plan(document: str) -> CompiledPlan fails { BadPlan } {
+    let json = reflex.define.json_of(document) catch { reflex.define.Misshapen { lines } => fail BadPlan { why: std.text.join(lines, "\n") } }
+    let v = std.json.Value.parse(json) catch { std.json.Bad { .. } => fail BadPlan { why: "it is not a document" } }
+    plan_of(v) catch { flow_types.BadJson { what } => fail BadPlan { why: what } }
+}

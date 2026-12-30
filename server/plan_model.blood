@@ -1,0 +1,110 @@
+/// A compiled flow, as it is stored and run. Its canonical text is the `document` of a `Plan`, and the hash of that text
+/// is the `plan_hash`: the same flow with the same catalog always gives the same hash, here and in the Rust service.
+namespace reflex.compiler
+
+/// What a step waits for. `kind`: data, error, order, gate or join; `arm`: for a gate, the arm that must be chosen.
+@derive(Eq)
+pub struct Dep { pub step: str, pub kind: str, pub arm: str = "" }
+
+/// A value for a param of a method, or for an input of another flow.
+pub struct PArg {
+    pub name: str,
+    pub position: u32 = 0,
+    pub required: bool = false,
+    pub expr: cel.Compiled,
+    /// What the method says it takes: looked at just before the call. Plans of long ago do not have it.
+    pub ty: Option<flow_types.TypeRef> = .None,
+}
+
+/// An arm of a branch or a join. Without `expr`: the arm for the rest.
+pub struct PArm { pub name: str, pub expr: Option<cel.Compiled> = .None }
+
+@derive(Copy, Eq)
+pub struct PRetry { pub max_attempts: u32 = 1, pub delay_ms: u64 = 0, pub backoff: bool = false, pub max_delay_ms: u64 = 0 }
+
+/// How a change is taken back when the run fails.
+@derive(Eq)
+pub struct PRestore {
+    pub id_param: str, pub read_method: str, pub version_field: str, pub restore_method: str,
+    pub restore_id_param: str, pub restore_version_param: str, pub restore_wrap: str = "",
+}
+
+pub struct PCall {
+    pub method_id: str, pub r#service: str, pub domain: str, pub rpc_name: str, pub node: str, pub schema_hash: str,
+    pub by_position: bool = false,
+    pub args: Vec<PArg>,
+    pub key: Option<cel.Compiled> = .None,
+    /// The param that takes the key; empty: a header.
+    pub key_param: str = "",
+    pub result: flow_types.TypeRef,
+    /// Whether the answer is good. When not, the attempt failed.
+    pub expect: Option<cel.Compiled> = .None,
+    pub mutating: bool = false,
+    pub idempotency: str,
+    pub max_concurrency: u32 = 0,
+    pub redact: Vec<str>,
+    pub restore: Option<PRestore> = .None,
+}
+
+pub struct PForeach { pub body: str, pub args: Vec<PArg>, pub max_items: u32, pub concurrency: u32, pub mode: str }
+
+/// Another flow that a step runs, once or in a loop. `body` is its key in `bodies`: its name, or `<name>@<node>`.
+pub struct PSub {
+    pub body: str,
+    pub args: Vec<PArg>,
+    /// Of a loop: when it stops, how often it may run, the wait between two rounds, and the outputs that go in again.
+    pub until: Option<cel.Compiled> = .None,
+    pub max_iterations: u32 = 0,
+    pub delay_ms: u64 = 0,
+    pub feeds: Vec<str>,
+}
+
+pub struct PStep {
+    pub id: str, pub kind: str, pub label: str = "",
+    pub deps: Vec<Dep>,
+    /// `(branch, arm)`: all of them have to be chosen.
+    pub gates: Vec<(str, str)>,
+    pub r#guard: Option<cel.Compiled> = .None,
+    pub ok_type: flow_types.TypeRef,
+    pub err_type: Option<flow_types.TypeRef> = .None,
+    /// Some step reads its error, so its failure is no failure of the run.
+    pub handled: bool = false,
+    pub timeout_ms: u64 = 0,
+    pub retry: PRetry,
+    pub call: Option<PCall> = .None,
+    pub expr: Option<cel.Compiled> = .None,
+    pub target: Option<flow_types.TypeRef> = .None,
+    pub arms: Vec<PArm>,
+    pub branch: str = "",
+    pub foreach: Option<PForeach> = .None,
+    pub sub: Option<PSub> = .None,
+    /// `fail` or `finally` for a step that cleans up.
+    pub phase: str = "",
+}
+
+/// `r#default` is JSON; empty: none.
+pub struct PInput { pub name: str, pub ty: flow_types.TypeRef, pub required: bool, pub r#default: str = "" }
+pub struct POutput { pub name: str, pub expr: cel.Compiled }
+
+@derive(Copy, Eq)
+pub struct PLimits {
+    pub max_parallel: u32, pub run_timeout_ms: u64, pub call_timeout_ms: u64, pub max_foreach_items: u32,
+    pub max_payload_bytes: u64, pub cel_cost_limit: u64, pub cel_max_depth: u32,
+}
+
+pub struct CompiledPlan {
+    pub flow_name: str, pub flow_revision: u32, pub dsl_version: u32,
+    pub compiler_version: str, pub cel_version: str, pub catalog_hash: str,
+    pub inputs: Vec<PInput>, pub outputs: Vec<POutput>,
+    /// In an order in which they can run.
+    pub steps: Vec<PStep>,
+    pub on_failure: str, pub inflight: str, pub limits: PLimits,
+    /// All types that it uses: who runs it needs no catalog.
+    pub types: flow_types.TypeGraph,
+    /// The flows that its steps run, by key.
+    pub bodies: Map<str, CompiledPlan>,
+    /// The flow it was made of: with another hash the plan is out of date.
+    pub source_hash: str = "",
+    /// The signature of the server that stored it.
+    pub issuer: str = "",
+}

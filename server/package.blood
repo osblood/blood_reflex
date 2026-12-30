@@ -8,6 +8,8 @@ Package {
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
         Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "flow_types" },
+        Dep { name: "cel" },
         Dep { name: "event_log", caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "toml", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
