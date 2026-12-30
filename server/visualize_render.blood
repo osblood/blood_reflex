@@ -1,0 +1,323 @@
+/// Runs a template.
+namespace reflex.jinja
+
+priv enum Flow { On, Next, Stop }
+
+/// The text that the template makes of `root`. `extra` are the filters of the caller, on top of those of Jinja.
+pub fn Page.render(p: Page, root: std.json.Value, strict: bool) -> str fails { Bad } {
+    let m = Machine.new(strict)
+    let r = m.load(root)
+    m.root = r
+    m.fuel = FUEL
+    m.frames.push(Frame { names: [] })
+    let _ = steps_run(p, mut m, p.body)?
+    std.mem.take(mut m.out)
+}
+
+pub fn Bad.at(b: Bad, line: u64) -> Bad { Bad { kind: b.kind.clone(), detail: b.detail.clone(), line: if b.line == 0 { line } else { b.line } } }
+
+priv fn set_name(mut m: Machine, name: str, v: u64) {
+    let top = m.frames.len() - 1
+    for i in 0..m.frames[top].names.len() { if m.frames[top].names[i].0 == name { m.frames[top].names[i].1 = v; return () } }
+    m.frames[top].names.push((name.clone(), v))
+}
+
+priv fn name_in(m: Machine, frame: u64, name: str) -> Option<u64> {
+    for i in 0..m.frames[frame].names.len() { if m.frames[frame].names[i].0 == name { return .Some(m.frames[frame].names[i].1) } }
+    .None
+}
+
+priv fn lookup(mut m: Machine, name: str) -> Option<u64> {
+    let i = m.frames.len()
+    while i > m.floor { i -= 1; if name_in(m, i, name) is .Some(v) { return .Some(v) } }
+    i = std.num.min(m.under, m.floor)
+    while i > 0 { i -= 1; if name_in(m, i, name) is .Some(v) { return .Some(v) } }
+    let root = m.root
+    if m.field(root, name) is .Some(v) { return .Some(v) }
+    if one_of(["range", "dict", "debug", "namespace"], name) { .Some(m.add(.Func { name: name.clone() })) } else { .None }
+}
+
+priv fn give(p: Page, mut m: Machine, to: Target, v: u64) fails { Bad } {
+    match to {
+        .Name { name } => set_name(mut m, name, v),
+        .Field { of, name } => {
+            let ns = eval(p, mut m, of)?
+            let kind = m.kind(ns)
+            m.held += 1
+            let (keys, values) = if m.vals[ns] is .Space { keys, values } { (keys.clone(), values.clone()) } else { fail wrong("can only assign to namespaces, not $kind") }
+            for i in 0..keys.len() { if keys[i] == name { values[i] = v; m.vals[ns] = .Space { keys, values }; return () } }
+            keys.push(name.clone())
+            values.push(v)
+            m.vals[ns] = .Space { keys, values }
+        },
+        .Many { items } => {
+            let parts = if m.vals[v] is .Map { keys, .. } { keys.clone() } else { m.parts(v) ?? { fail bad("cannot unpack", "value is not iterable") } }
+            if parts.len() != items.len() { fail bad("cannot unpack", "sequence of wrong length (expected ${items.len()}, got ${parts.len()})") }
+            for i in 0..items.len() { give(p, mut m, items[i], parts[i])? }
+        },
+    }
+}
+
+priv fn deeper(mut m: Machine, by: u64) fails { Bad } { m.depth += by; if m.depth > 500 { fail wrong("recursion limit exceeded") } }
+
+priv fn steps_run(p: Page, mut m: Machine, body: Vec<Step>) -> Flow fails { Bad } {
+    for s in body {
+        m.burn(64) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(s.line) }
+        let f = step_run(p, mut m, s) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(s.line) }
+        match f { .On => (), .Next => return .Next, .Stop => return .Stop }
+    }
+    .On
+}
+
+/// What a body prints, as a text.
+priv fn caught(p: Page, mut m: Machine, body: Vec<Step>) -> str fails { Bad } {
+    let before = std.mem.take(mut m.out)
+    let _ = steps_run(p, mut m, body)?
+    std.mem.replace(mut m.out, before)
+}
+
+priv fn step_run(p: Page, mut m: Machine, s: Step) -> Flow fails { Bad } {
+    match s.s {
+        .Data { text } => { m.burn(text.len())?; m.out.push(text) },
+        .Show { e } => {
+            let (mark, held) = (m.vals.len(), m.held)
+            let v = eval(p, mut m, e)?
+            m.known(v)?
+            let t = printed(m, v)
+            m.burn(t.len())?
+            m.out.push(t)
+            m.forget(mark, held)
+        },
+        .If { cond, yes, no } => {
+            let (mark, held) = (m.vals.len(), m.held)
+            let v = eval(p, mut m, cond)?
+            let good = m.is_true(v)
+            m.forget(mark, held)
+            return steps_run(p, mut m, if good { yes } else { no })?
+        },
+        .For { at } => {
+            let list = if p.loops[at].only is .Some(_) { chosen(p, mut m, at)? } else { let v = eval(p, mut m, p.loops[at].over)?; m.each(v)? }
+            loop_run(p, mut m, at, list)?
+        },
+        .Macro { at } => { let v = m.add(.Macro { name: p.macros[at].name.clone(), at, under: m.frames.len() }); set_name(mut m, p.macros[at].name, v) },
+        .With { bound, body } => {
+            deeper(mut m, 1)?
+            m.frames.push(Frame { names: [] })
+            for b in bound { let v = eval(p, mut m, b.e)?; give(p, mut m, b.to, v)? }
+            let f = steps_run(p, mut m, body)?
+            let _ = m.frames.try_pop()
+            m.depth -= 1
+            return f
+        },
+        .Set { to, e } => { let v = eval(p, mut m, e)?; give(p, mut m, to, v)? },
+        .SetText { to, filter, body } => {
+            let t = caught(p, mut m, body)?
+            let v = if m.html { marked(mut m, t)? } else { m.text(t) }
+            if filter is .Some(f) { v = filtered(p, mut m, f, v)? }
+            give(p, mut m, to, v)?
+        },
+        .Filtered { filter, body } => {
+            let t = caught(p, mut m, body)?
+            let v = m.text(t)
+            v = filtered(p, mut m, filter, v)?
+            m.known(v)?
+            let shown = printed(m, v)
+            m.out.push(shown)
+        },
+        .Part { body, .. } => {
+            deeper(mut m, 1)?
+            m.frames.push(Frame { names: [] })
+            let _ = steps_run(p, mut m, body)?
+            let _ = m.frames.try_pop()
+            m.depth -= 1
+        },
+        .Escape { e, body } => {
+            let v = eval(p, mut m, e)?
+            let before = m.html
+            m.html = if m.as_text(v) is .Some(s) { if s == "html" { true } else if s == "none" { false } else { fail wrong("invalid value to autoescape tag") } } else { m.vals[v] is .Bool { b: true } }
+            let f = steps_run(p, mut m, body)?
+            m.html = before
+            return f
+        },
+        .CallWith { call, at } => {
+            let caller = m.add(.Macro { name: "caller", at, under: m.frames.len() })
+            let v = call_eval(p, mut m, call, .Some(caller))?
+            m.known(v)?
+            let t = printed(m, v)
+            m.out.push(t)
+        },
+        .Other { e, optional, .. } => {
+            let v = eval(p, mut m, e)?
+            let name = ""
+            debug(m, v, mut name)
+            if !optional { fail bad("template not found", "tried to include non-existing template $name") }
+        },
+        .Next => return .Next, .Stop => return .Stop,
+        .Do { e } => { let _ = eval(p, mut m, e)? },
+    }
+    .On
+}
+
+/// A value as it goes on the page: as it is, or with its markup as text.
+priv fn printed(m: Machine, v: u64) -> str { let t = m.show(v); if m.html && !listed_in(m.escaped, v) { html(t) } else { t } }
+
+/// The items that the `if` of a loop lets through.
+priv fn chosen(p: Page, mut m: Machine, at: u64) -> Vec<u64> fails { Bad } {
+    let v = eval(p, mut m, p.loops[at].over)?
+    let out: Vec<u64> = []
+    let .Some(only) = p.loops[at].only else { return out }
+    m.frames.push(Frame { names: [] })
+    for i in m.each(v)? {
+        give(p, mut m, p.loops[at].to, i)?
+        let good = eval(p, mut m, only)?
+        if m.is_true(good) { out.push(i) }
+        let top = m.frames.len() - 1
+        m.frames[top].names.clear()
+    }
+    let _ = m.frames.try_pop()
+    out
+}
+
+/// The loop that is running here, if there is one.
+priv fn current(m: Machine) -> Option<u64> {
+    let i = m.frames.len()
+    while i > m.floor { i -= 1; if name_in(m, i, "loop") is .Some(v) { if m.vals[v] is .Loop { at } { return .Some(at) } } }
+    .None
+}
+
+priv fn loop_run(p: Page, mut m: Machine, at: u64, move items: Vec<u64>) fails { Bad } {
+    if items.is_empty() { let _ = steps_run(p, mut m, p.loops[at].other)?; return () }
+    deeper(mut m, 1)?
+    let depth: u64 = if current(m) is .Some(r) { if p.loops[m.rounds[r].of].again { m.rounds[r].depth + 1 } else { 0 } } else { 0 }
+    let n = items.len()
+    let r = m.rounds.len()
+    m.rounds.push(Round { of: at, items, at: 0, depth, seen: .None })
+    let me = m.add(.Loop { at: r })
+    m.frames.push(Frame { names: [] })
+    let top = m.frames.len() - 1
+    for i in 0..n {
+        m.burn(64)?
+        let (mark, held) = (m.vals.len(), m.held)
+        m.rounds[r].at = i
+        m.frames[top].names.clear()
+        m.frames[top].names.push(("loop", me))
+        let item = m.rounds[r].items[i]
+        give(p, mut m, p.loops[at].to, item)?
+        if steps_run(p, mut m, p.loops[at].body)? is .Stop { break }
+        // What an iteration set is gone with it.
+        m.frames[top].names.clear()
+        m.forget(mark, held)
+    }
+    let _ = m.frames.try_pop()
+    m.depth -= 1
+}
+
+priv fn macro_run(p: Page, mut m: Machine, v: u64, g: Given) -> u64 fails { Bad } {
+    let (at, under): (u64, u64) = if m.vals[v] is .Macro { at, under, .. } { (at, under) } else { (0, 0) }
+    let names = p.macros[at].args.clone()
+    if g.args.len() > names.len() { fail bad("too many arguments", "") }
+    let frame = Frame { names: [] }
+    let caller = g.named("caller")
+    frame.names.push(("caller", caller ?? UNDEFINED))
+    let values: Vec<u64> = []
+    for i in 0..names.len() {
+        let named = g.named(names[i])
+        if i < g.args.len() && named is .Some(_) { fail bad("too many arguments", "duplicate argument `${names[i]}`") }
+        values.push(if i < g.args.len() { g.args[i] } else { named ?? UNDEFINED })
+    }
+    for k in g.names { if !names.contains(k) && k != "caller" { fail bad("too many arguments", "unknown keyword argument `$k`") } }
+    deeper(mut m, 5)?
+    let (floor, below) = (m.floor, m.under)
+    m.floor = m.frames.len()
+    m.under = under
+    m.frames.push(frame)
+    let first = names.len() - p.macros[at].defaults.len()
+    // From the last to the first, as the Rust crate does.
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        let v = values[i]
+        if i >= first && m.is_undefined(v) { v = eval(p, mut m, p.macros[at].defaults[i - first])? }
+        set_name(mut m, names[i], v)
+    }
+    let t = caught(p, mut m, p.macros[at].body)?
+    let _ = m.frames.try_pop()
+    m.floor = floor
+    m.under = below
+    m.depth -= 5
+    if m.html { marked(mut m, t)? } else { m.text(t) }
+}
+
+priv fn eval(p: Page, mut m: Machine, e: Node) -> u64 fails { Bad } {
+    m.burn(64) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
+    eval_in(p, mut m, e) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
+}
+
+priv fn eval_or(p: Page, mut m: Machine, e: Option<Box<Node>>) -> u64 fails { Bad } { if e is .Some(x) { eval(p, mut m, x.view())? } else { NULL } }
+
+/// A field that is not there: of what is not there itself, that is an error.
+priv fn missing(m: Machine, of: u64) -> u64 fails { Bad } { if m.strict && m.is_undefined(of) { fail bad("undefined value", "") }; UNDEFINED }
+
+priv fn eval_in(p: Page, mut m: Machine, e: Node) -> u64 fails { Bad } {
+    match e.e {
+        .Null => NULL, .Bool { b } => truth(b),
+        .Int { n } => m.add(.Int { n }), .Big { n } => m.big(n), .Float { x } => m.add(.Float { x }), .Text { s } => m.text(s),
+        .Name { name } => lookup(mut m, name) ?? UNDEFINED,
+        .Field { of, name } => { let v = eval(p, mut m, of.view())?; m.field(v, name) ?? { missing(m, v)? } },
+        .Item { of, key } => {
+            let v = eval(p, mut m, of.view())?
+            let k = eval(p, mut m, key.view())?
+            m.item(v, k) ?? { missing(m, v)? }
+        },
+        .Slice { of, r#from, to, by } => {
+            let v = eval(p, mut m, of.view())?
+            let a = eval_or(p, mut m, r#from)?
+            let b = eval_or(p, mut m, to)?
+            let c = if by is .Some(_) { eval_or(p, mut m, by)? } else { m.add(.Int { n: 1 }) }
+            slice(mut m, v, a, b, c)?
+        },
+        .Call { .. } => call_eval(p, mut m, e, .None)?,
+        .Filter { of, .. } => { let v = if of is .Some(x) { eval(p, mut m, x.view())? } else { UNDEFINED }; filter_eval(p, mut m, e, v)? },
+        .Test { of, name, args } => {
+            let v = eval(p, mut m, of.view())?
+            if !is_test(name) { fail bad("unknown test", "test $name is unknown") }
+            let g = given_args(p, mut m, args)?
+            truth(tested(mut m, name, v, g)?)
+        },
+        .Not { e } => { let v = eval(p, mut m, e.view())?; truth(!m.is_true(v)) },
+        .Neg { e } => { let v = eval(p, mut m, e.view())?; negated(mut m, v)? },
+        .Pair { op, l, r } => {
+            let a = eval(p, mut m, l.view())?
+            if op == "and" { return if m.is_true(a) { eval(p, mut m, r.view())? } else { a } }
+            if op == "or" { return if m.is_true(a) { a } else { eval(p, mut m, r.view())? } }
+            let b = eval(p, mut m, r.view())?
+            if is_compare(op) { truth(compared_by(mut m, op, a, b)?) } else { calculate(mut m, op, a, b)? }
+        },
+        .Chain { first, rest } => {
+            let a = eval(p, mut m, first.view())?
+            for c in rest {
+                let b = eval(p, mut m, c.e)?
+                if !compared_by(mut m, c.op, a, b)? { return NO }
+                a = b
+            }
+            YES
+        },
+        .Choice { cond, yes, no } => {
+            let v = eval(p, mut m, cond.view())?
+            if m.is_true(v) { eval(p, mut m, yes.view())? } else if no is .Some(x) { eval(p, mut m, x.view())? } else { QUIET }
+        },
+        .List { items } => { let out: Vec<u64> = []; for i in items { out.push(eval(p, mut m, i)?) }; m.add(.List { items: out }) },
+        .Tuple { items } => { let out: Vec<u64> = []; for i in items { out.push(eval(p, mut m, i)?) }; m.add(.Tuple { items: out }) },
+        .Map { keys, values } => {
+            let (ks, vs): (Vec<u64>, Vec<u64>) = ([], [])
+            for i in 0..keys.len() {
+                let k = eval(p, mut m, keys[i])?
+                let v = eval(p, mut m, values[i])?
+                m.put_in(mut ks, mut vs, k, v)
+            }
+            m.add(.Map { keys: ks, values: vs })
+        },
+    }
+}
+
+priv fn is_compare(op: str) -> bool { one_of(["==", "!=", "<", "<=", ">", ">=", "in", "not in"], op) }

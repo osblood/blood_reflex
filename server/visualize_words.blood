@@ -1,0 +1,304 @@
+/// The words of a page template. The language is Jinja as the Rust crate `minijinja` reads it, so a
+/// template that a model wrote for the Rust service gives the same page here.
+namespace reflex.jinja
+
+/// What is wrong with a template. `line` is 0 until somebody knows the place.
+pub struct Bad { pub kind: str, pub detail: str, pub line: u64 }
+
+pub fn Bad.text(b: Bad) -> str { "${b.kind}${if b.detail.is_empty() { "" } else { ": " }}${b.detail} (in <string>:${b.line})" }
+
+priv fn bad(kind: str, detail: str) -> Bad { Bad { kind: kind.clone(), detail: detail.clone(), line: 0 } }
+priv fn wrong(detail: str) -> Bad { bad("invalid operation", detail) }
+priv fn syntax(detail: str, line: u64) -> Bad { Bad { kind: "syntax error", detail: detail.clone(), line } }
+
+pub enum Tok {
+    Data { text: str }, ShowStart, ShowEnd, TagStart, TagEnd,
+    Word { name: str }, Text { text: str }, Int { n: i64 }, Big { n: std.bigint.BigInt }, Float { x: f64 }, Sign { s: str },
+    /// From here on the text cannot be read.
+    Wrong { kind: str, why: str },
+    End,
+}
+
+pub struct Piece { priv t: Tok, priv line: u64 }
+
+pub fn Tok.shown(t: Tok) -> str {
+    match t {
+        .Data { .. } => "template-data", .ShowStart => "start of variable block", .ShowEnd => "end of variable block",
+        .TagStart => "start of block", .TagEnd => "end of block", .Word { .. } => "identifier", .Text { .. } => "string",
+        .Int { .. } => "integer", .Big { .. } => "integer", .Float { .. } => "float", .Sign { s } => "`$s`", .Wrong { why, .. } => why.clone(), .End => "end of input",
+    }
+}
+
+pub struct Reader { priv s: str, priv at: u64 = 0, priv line: u64 = 1, priv open: i64 = 0, priv trim: bool = false, priv out: Vec<Piece> = [] }
+
+pub fn Reader.byte(r: Reader, n: u64) -> u8 { if r.at + n < r.s.len() { r.s.byte(r.at + n) } else { 0 } }
+
+pub fn Reader.go(mut r: Reader, n: u64) {
+    let to = std.num.min(r.at + n, r.s.len())
+    for i in r.at..to { if r.s.byte(i) == '\n' { r.line += 1 } }
+    r.at = to
+}
+
+pub fn Reader.put(mut r: Reader, move t: Tok, line: u64) { r.out.push(Piece { t, line }) }
+
+priv fn one_of(xs: [str], s: str) -> bool { for x in xs { if x == s { return true } }; false }
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+priv fn first_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// All words. One that cannot be read ends them: the parser meets it only when it gets there.
+priv fn words(src: str) -> Vec<Piece> {
+    let s = src.clone()
+    if s.ends_with("\n") { s = s[..s.len() - 1].clone() }
+    if s.ends_with("\r") { s = s[..s.len() - 1].clone() }
+    let r = Reader { s }
+    while r.at < r.s.len() && outside(mut r) {}
+    let line = r.line
+    r.put(.End, line)
+    r.out
+}
+
+/// Text up to a mark, and what that mark begins. False: it stops here.
+priv fn outside(mut r: Reader) -> bool {
+    if r.trim {
+        r.trim = false
+        let rest = r.s[r.at..].clone()
+        r.go(rest.len() - std.text.trim_start(rest).len())
+    }
+    let at = r.at
+    while at < r.s.len() {
+        if r.s.byte(at) == '{' && at + 1 < r.s.len() {
+            let c = r.s.byte(at + 1)
+            if c == '{' || c == '%' || c == '#' { break }
+        }
+        at += 1
+    }
+    let lead = r.s[r.at..at].clone()
+    let sign: u8 = if at + 2 < r.s.len() { r.s.byte(at + 2) } else { 0 }
+    let line = r.line
+    if sign == '-' { lead = std.text.trim_end(lead) }
+    if !lead.is_empty() { r.put(.Data { text: lead }, line) }
+    let far = at - r.at
+    r.go(far)
+    if r.at >= r.s.len() { return false }
+    let mark = r.byte(1)
+    let skip: u64 = if sign == '-' || sign == '+' { 3 } else { 2 }
+    line = r.line
+    if mark == '#' {
+        let end = r.s.find_from("#}", std.num.min(r.at + skip, r.s.len())) catch { NotFound { .. } => { r.put(.Wrong { kind: "syntax error", why: "unexpected end of comment" }, line); return false } }
+        if r.s.byte(end - 1) == '-' && end - 1 >= r.at + skip { r.trim = true }
+        let n = end + 2 - r.at
+        r.go(n)
+        return true
+    }
+    if mark == '%' {
+        if tag_end(r, r.at + skip, "raw") is .Some(e) {
+            let n = e.0 - r.at
+            r.go(n)
+            return raw(mut r, e.1)
+        }
+    }
+    r.go(skip)
+    r.put(if mark == '{' { .ShowStart } else { .TagStart }, line)
+    inside(mut r, mark == '{')
+}
+
+/// Where the tag `name` ends when it stands at `from`, and the sign before its end.
+priv fn tag_end(r: Reader, from: u64, name: str) -> Option<(u64, u8)> {
+    let at = from
+    while at < r.s.len() && blank(r.s.byte(at)) { at += 1 }
+    if !r.s.is_char_boundary(at) || !r.s[at..].starts_with(name) { return .None }
+    at += name.len()
+    while at < r.s.len() && blank(r.s.byte(at)) { at += 1 }
+    let sign: u8 = 0
+    if at < r.s.len() && (r.s.byte(at) == '-' || r.s.byte(at) == '+') { sign = r.s.byte(at); at += 1 }
+    if r.s.is_char_boundary(at) && r.s[at..].starts_with("%}") { .Some((at + 2, sign)) } else { .None }
+}
+
+/// The text of `{% raw %}` up to its end, as it is.
+priv fn raw(mut r: Reader, sign: u8) -> bool {
+    let from = r.at
+    let line = r.line
+    let at = from
+    while true {
+        at = r.s.find_from("{%", at) catch { NotFound { .. } => { r.put(.Wrong { kind: "syntax error", why: "unexpected end of raw block" }, line); return false } }
+        let ws: u8 = if at + 2 < r.s.len() { r.s.byte(at + 2) } else { 0 }
+        let name = if ws == '-' || ws == '+' { at + 3 } else { at + 2 }
+        if tag_end(r, name, "endraw") is .Some(e) {
+            let text = r.s[from..at].clone()
+            if sign == '-' { text = std.text.trim_start(text) }
+            if ws == '-' { text = std.text.trim_end(text) }
+            r.put(.Data { text }, line)
+            let n = e.0 - r.at
+            r.go(n)
+            r.trim = e.1 == '-'
+            return true
+        }
+        at += 2
+    }
+    false
+}
+
+/// The words between a mark and its end.
+priv fn inside(mut r: Reader, show: bool) -> bool {
+    let close = if show { "}}" } else { "%}" }
+    while true {
+        while r.at < r.s.len() && blank(r.byte(0)) { r.go(1) }
+        if r.at >= r.s.len() { return false }
+        let line = r.line
+        let c = r.byte(0)
+        if r.open == 0 {
+            let signed = c == '-' || c == '+'
+            let from = if signed { r.at + 1 } else { r.at }
+            if from + 2 <= r.s.len() && r.s.byte(from) == close.byte(0) && r.s.byte(from + 1) == close.byte(1) {
+                r.trim = c == '-'
+                r.go(if signed { 3 } else { 2 })
+                r.put(if show { .ShowEnd } else { .TagEnd }, line)
+                return true
+            }
+        }
+        if c == '\'' || c == '"' { if !quoted(mut r, c, line) { return false }; continue }
+        if digit(c) { if !number(mut r, line) { return false }; continue }
+        if first_letter(c) {
+            let n: u64 = 1
+            while first_letter(r.byte(n)) || digit(r.byte(n)) { n += 1 }
+            let name = r.s[r.at..r.at + n].clone()
+            r.go(n)
+            r.put(.Word { name }, line)
+            continue
+        }
+        let two = if r.at + 2 <= r.s.len() && r.s.is_char_boundary(r.at + 2) && c < 128 { r.s[r.at..r.at + 2].clone() } else { "" }
+        if one_of(["//", "**", "==", "!=", ">=", "<="], two) { r.go(2); r.put(.Sign { s: two }, line); continue }
+        if c >= 128 || !"+-*/%.,:~|=><()[]{}".contains(r.s[r.at..r.at + 1]) { r.put(.Wrong { kind: "syntax error", why: "unexpected character" }, line); return false }
+        let s = r.s[r.at..r.at + 1].clone()
+        if "([{".contains(s) { r.open += 1 }
+        if ")]}".contains(s) { r.open -= 1 }
+        r.go(1)
+        r.put(.Sign { s }, line)
+    }
+    false
+}
+
+priv fn quoted(mut r: Reader, mark: u8, line: u64) -> bool {
+    let at = r.at + 1
+    let slashes = false
+    while at < r.s.len() && r.s.byte(at) != mark {
+        if r.s.byte(at) == '\\' { slashes = true; at += 1 }
+        at += 1
+    }
+    if at >= r.s.len() { r.put(.Wrong { kind: "syntax error", why: "unexpected end of string" }, line); return false }
+    let text = r.s[r.at + 1..at].clone()
+    let n = at + 1 - r.at
+    r.go(n)
+    if slashes { text = unescaped(text) ?? { r.put(.Wrong { kind: "bad string escape", why: "" }, line); return false } }
+    r.put(.Text { text }, line)
+    true
+}
+
+priv fn hex_of(s: str) -> Option<u32> {
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let d: u8 = if digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+/// The text of a string with its `\n`, `\u00e9`, `\x41` and `\101` read.
+priv fn unescaped(s: str) -> Option<str> {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '\\' {
+            let to = i
+            while to < s.len() && s.byte(to) != '\\' { to += 1 }
+            out.push(s[i..to])
+            i = to
+            continue
+        }
+        let c = s.byte(i + 1)
+        i += 2
+        if c == '"' || c == '\\' || c == '/' || c == '\'' { out.push_scalar(c.to_u32()) }
+        else if c == 'b' { out.push_scalar(8) } else if c == 'f' { out.push_scalar(12) }
+        else if c == 'n' { out.push("\n") } else if c == 'r' { out.push("\r") } else if c == 't' { out.push("\t") }
+        else if c == 'u' || c == 'x' {
+            let n: u64 = if c == 'u' { 4 } else { 2 }
+            if i + n > s.len() || !s.is_char_boundary(i + n) { return .None }
+            let v = hex_of(s[i..i + n])?
+            i += n
+            if v >= 0xd800 && v < 0xdc00 {
+                // The second half of a pair must follow.
+                if i + 6 > s.len() || s.byte(i) != '\\' || s.byte(i + 1) != 'u' || !s.is_char_boundary(i + 6) { return .None }
+                let w = hex_of(s[i + 2..i + 6])?
+                if w < 0xdc00 || w > 0xdfff { return .None }
+                i += 6
+                v = 0x10000 + (v - 0xd800) * 1024 + (w - 0xdc00)
+            } else if v >= 0xdc00 && v <= 0xdfff { return .None }
+            out.push_scalar(v)
+        } else if c >= '0' && c <= '7' {
+            let v = (c - '0').to_u32()
+            for _ in 0..2 { if i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '7' { v = v * 8 + (s.byte(i) - '0').to_u32(); i += 1 } else { break } }
+            if v > 255 { return .None }
+            out.push_scalar(v)
+        } else { out.push("\\"); i -= 1; let w = i + 1; while w < s.len() && !s.is_char_boundary(w) { w += 1 }; out.push(s[i..w]); i = w }
+    }
+    .Some(out)
+}
+
+priv fn number(mut r: Reader, line: u64) -> bool {
+    let after_dot = r.at > 0 && r.s.byte(r.at - 1) == '.'
+    let second = r.byte(1)
+    if r.byte(0) == '0' && (second == 'x' || second == 'X' || second == 'b' || second == 'B' || second == 'o' || second == 'O') {
+        let base: i64 = if second == 'x' || second == 'X' { 16 } else if second == 'o' || second == 'O' { 8 } else { 2 }
+        r.go(2)
+        let n: u64 = 0
+        let v: i64 = 0
+        let good = true
+        while digit(r.byte(n)) || r.byte(n) == '_' || (base == 16 && hex_of(r.s[r.at + n..std.num.min(r.at + n + 1, r.s.len())]) is .Some(_) && r.byte(n) != 0) {
+            if r.byte(n) != '_' {
+                let d = (hex_of(r.s[r.at + n..r.at + n + 1]) ?? 0).to_i64()
+                if d >= base || v > 500000000000000000 { good = false } else { v = v * base + d }
+            }
+            n += 1
+        }
+        r.go(n)
+        r.put(if good && n > 0 { .Int { n: v } } else { .Wrong { kind: "syntax error", why: "invalid integer (too large)" } }, line)
+        return good && n > 0
+    }
+    let n: u64 = 0
+    while digit(r.byte(n)) { n += 1 }
+    // 0: whole, 1: behind the point, 2: `e`, 3: behind the `e`.
+    let state: u64 = 0
+    while true {
+        let c = r.byte(n)
+        if c == '.' && state == 0 {
+            if after_dot { break }
+            let e = r.byte(n + 1)
+            let power = (e == 'e' || e == 'E') && (digit(r.byte(n + 2)) || r.byte(n + 2) == '+' || r.byte(n + 2) == '-')
+            if !power && first_letter(e) { break }
+            state = 1
+        } else if (c == 'e' || c == 'E') && state < 2 { state = 2 }
+        else if (c == '+' || c == '-') && state == 2 { state = 3 }
+        else if digit(c) { if state == 2 { state = 3 } }
+        else if c != '_' { break }
+        n += 1
+    }
+    let text = r.s[r.at..r.at + n].clone()
+    r.go(n)
+    if text.ends_with("_") { r.put(.Wrong { kind: "syntax error", why: "'_' may not occur at end of number" }, line); return false }
+    text = text.replace("_", "")
+    if state > 0 {
+        if text.ends_with(".") { text.push("0") }
+        text = text.replace(".e", ".0e").replace(".E", ".0E")
+        let x: f64 = std.num.parse_f64(text) catch { std.Malformed { .. } => { r.put(.Wrong { kind: "syntax error", why: "invalid float" }, line); return false } }
+        r.put(.Float { x }, line)
+        return true
+    }
+    let v: i64 = std.num.parse_i64(text) catch { std.Malformed { .. } => -1, std.Overflow { .. } => -1 }
+    if v >= 0 { r.put(.Int { n: v }, line); return true }
+    let n = std.bigint.BigInt.parse(text) catch { std.Malformed { .. } => std.bigint.BigInt.zero() }
+    let good = n.bit_len() <= 128
+    r.put(if good { .Big { n } } else { .Wrong { kind: "syntax error", why: "invalid integer (too large)" } }, line)
+    good
+}

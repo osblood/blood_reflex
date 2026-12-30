@@ -100,6 +100,31 @@ pub fn check_as(f: reflex.define.Flow, keep_it: bool, sealed: bool, asks: reflex
     r
 }
 
+/// Checks a flow that is not stored with helpers that are not either. A helper is found before a stored flow of that name.
+/// All the errors in words, each with what it is in.
+pub fn check_beside(f: reflex.define.Flow, helpers: Vec<reflex.define.Flow>) -> Vec<str>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let flows = helpers.clone()
+    for x in flows_for("")? { flows.push(x.clone()) }
+    let targets = reflex.catalog.call_targets(f, flows)
+    for h in helpers { for t in reflex.catalog.call_targets(h, flows) { if !targets.contains(t) { targets.push((t.0.clone(), t.1.clone())) } } }
+    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)
+    let by_name: Map<str, reflex.define.Flow> = Map.new()
+    for x in flows { if !by_name.contains(x.name) { by_name.insert(x.name.clone(), reflex.define.document_of(x)) } }
+    let env = reflex.compiler.Env { catalog: c.catalog, caller: reflex.catalog.caller(), limits: reflex.system.limits(), flows: by_name }
+    let errors: Vec<str> = []
+    let all: Vec<reflex.define.Flow> = [f.clone()]
+    for h in helpers { all.push(h.clone()) }
+    for i in 0..all.len() {
+        for d in reflex.compiler.compile(all[i], env).diagnostics {
+            if d.is_error() { errors.push("${if i == 0 { "" } else { "helper " }}${all[i].name} ${store.word(d.code)} ${d.location}: ${d.message}${if d.suggestion.is_empty() { "" } else { " (fix: ${d.suggestion})" }}") }
+        }
+    }
+    errors
+}
+
 /// The plan of a row, when this server made it and nobody changed it since.
 pub fn load_plan(sid: str) -> (Plan, reflex.compiler.CompiledPlan) needs { sql.Db, store.Place, reflex.Memory } fails { rpcbin.Fault } {
     let found: Option<Plan> = store.find<Plan>(sid) ?? .None

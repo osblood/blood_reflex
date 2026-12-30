@@ -1,0 +1,272 @@
+/// Markdown as HTML for a page: markup in the text is shown as text, and a link goes to the web, to a
+/// mail address or to a place on the same site. The HTML is that of the Rust crate `pulldown-cmark`.
+namespace reflex.run
+
+/// A footnote gets its number where it is first named.
+priv struct Notes { priv names: Vec<str>, priv order: Vec<str> }
+priv fn number_of(mut n: Notes, name: str) -> u64 {
+    for i in 0..n.order.len() { if n.order[i] == name { return i + 1 } }
+    n.order.push(name.clone())
+    n.order.len()
+}
+
+priv fn escaped(s: str, quotes: bool, mut out: str) {
+    let from_at: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let with = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if quotes && c == '"' { "&quot;" } else if quotes && c == '\'' { "&#39;" } else { continue }
+        out.push(s[from_at..i])
+        out.push(with)
+        from_at = i + 1
+    }
+    out.push(s[from_at..])
+}
+
+/// A target as it stands in `href`.
+priv fn target_text(url: str, mut out: str) {
+    for c in std.bytes.of_str(url) {
+        if c == '&' { out.push("&amp;") } else if c == '\'' { out.push("&#x27;") }
+        else if (c >= 'a' && c <= 'z') || (c >= '?' && c <= 'Z') || (c >= '(' && c <= ';') || c == '!' || c == '#' || c == '$' || c == '%' || c == '=' || c == '_' || c == '~' { out.push_byte(c) }
+        else { let b = std.bytes.Bytes.new(); b.push_hex(c.to_u64(), 2, .Upper); out.push("%${b.to_str() ?? ""}") }
+    }
+}
+
+/// Not `javascript:` and the like.
+priv fn safe_url(url: str) -> bool {
+    let l = std.text.lower(std.text.trim(url))
+    let at: Option<u64> = try l.find(":")
+    let .Some(n) = at else { return true }
+    let scheme = l[..n].clone()
+    scheme.contains("/") || scheme.contains("?") || scheme.contains("#") || scheme == "http" || scheme == "https" || scheme == "mailto"
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+priv fn fresh(mut out: str) { if !out.is_empty() && !out.ends_with("\n") { out.push("\n") } }
+
+/// Text, with what names a footnote.
+priv fn body_text(s: str, mut notes: Notes, mut out: str) {
+    let at: u64 = 0
+    while !notes.names.is_empty() {
+        let i = s.find_from("[^", at) catch { NotFound { .. } => break }
+        let end = s.find_from("]", i) catch { NotFound { .. } => break }
+        let name = s[i + 2..end].clone()
+        if notes.names.contains(name) {
+            escaped(s[at..i], false, mut out)
+            out.push("<sup class=\"footnote-reference\"><a href=\"#")
+            escaped(name, true, mut out)
+            let n = number_of(mut notes, name)
+            out.push("\">$n</a></sup>")
+        } else { escaped(s[at..end + 1], false, mut out) }
+        at = end + 1
+    }
+    escaped(s[at..], false, mut out)
+}
+
+/// Whether the address at or after `pos` stands between `<` and `>`: only then it is a link. `pos` moves behind it.
+priv fn pass(src: str, t: str, mut pos: u64) -> bool {
+    let at = src.find_from(t, pos) catch { NotFound { .. } => return false }
+    pos = at + t.len()
+    at > 0 && src.byte(at - 1) == '<' && pos < src.len() && src.byte(pos) == '>'
+}
+
+priv fn opening(url: str, title: str, mut out: str) {
+    out.push("<a href=\"")
+    target_text(if safe_url(url) { url } else { "#" }, mut out)
+    if !title.is_empty() { out.push("\" title=\""); escaped(title, true, mut out) }
+    out.push("\">")
+}
+
+/// A word behind a fence without its backslashes: `c\+\+` is c++.
+priv fn plain(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for i in 0..s.len() {
+        if i < at || s.byte(i) != '\\' || i + 1 == s.len() { continue }
+        let c = s.byte(i + 1)
+        if c > ' ' && c < 127 && !std.text.is_alphanumeric(std.text.Char(c.to_u32())) { out.push(s[at..i]); out.push_byte(c); at = i + 2 }
+    }
+    out.push(s[at..])
+    out
+}
+
+/// The HTML so far, and where in a paragraph we are.
+priv struct Sheet {
+    priv out: str = "", priv notes: Notes,
+    priv src: str = "", priv pos: u64 = 0, priv run: str = "",
+    /// In a picture everything is its description.
+    priv deep: u64 = 0, priv title: str = "",
+}
+
+priv fn Sheet.flush(mut w: Sheet) { let t = std.mem.take(mut w.run); if !t.is_empty() { body_text(t, mut w.notes, mut w.out) } }
+/// A text of the paragraph: true when it stands between `<` and `>`.
+priv fn Sheet.seen(mut w: Sheet, t: str) -> bool { let src = std.mem.take(mut w.src); let yes = pass(src, t, mut w.pos); w.src = src; yes }
+
+priv fn Sheet.take(mut w: Sheet, ev: md.Inline) {
+    match ev {
+        .Text { text } => { let t = text_of(text); let _ = w.seen(t); if w.deep > 0 { escaped(t, true, mut w.out) } else { w.run.push(t) }; return () },
+        .Autolink { text, kind, .. } => {
+            let t = text_of(text)
+            let link = w.seen(t)
+            if w.deep > 0 { escaped(t, true, mut w.out); return () }
+            if !link { w.run.push(t); return () }
+            w.flush()
+            if kind is .Email { w.out.push("<a href=\"mailto:"); target_text(t, mut w.out); w.out.push("\">") } else { opening(t, "", mut w.out) }
+            escaped(t, false, mut w.out)
+            w.out.push("</a>")
+            return ()
+        },
+        _ => (),
+    }
+    w.flush()
+    match ev {
+        .Code { text } => { let t = text_of(text); let _ = w.seen(t); if w.deep > 0 { escaped(t, true, mut w.out) } else { w.out.push("<code>"); escaped(t, false, mut w.out); w.out.push("</code>") } },
+        .Html { text } => { let t = text_of(text); let _ = w.seen(t); escaped(t, w.deep > 0, mut w.out) },
+        .Open { tag } => if w.deep == 0 { w.out.push(match tag { .Em => "<em>", .Strong => "<strong>", .Del => "<del>" }) },
+        .Close { tag } => if w.deep == 0 { w.out.push(match tag { .Em => "</em>", .Strong => "</strong>", .Del => "</del>" }) },
+        .Link { dest, title, .. } => if w.deep == 0 { opening(text_of(dest), if title is .Some(t) { text_of(t) } else { "" }, mut w.out) },
+        .EndLink => if w.deep == 0 { w.out.push("</a>") },
+        .Image { dest, title, .. } => {
+            if w.deep == 0 {
+                let url = text_of(dest)
+                w.title = if title is .Some(t) { text_of(t) } else { "" }
+                w.out.push("<img src=\"")
+                target_text(if safe_url(url) { url } else { "#" }, mut w.out)
+                w.out.push("\" alt=\"")
+            }
+            w.deep += 1
+        },
+        .EndImage => { w.deep -= 1; if w.deep == 0 { if !w.title.is_empty() { w.out.push("\" title=\""); let t = std.mem.take(mut w.title); escaped(t, true, mut w.out) }; w.out.push("\" />") } },
+        .Break { kind } => w.out.push(if w.deep > 0 { " " } else if kind is .Hard { "<br />\n" } else { "\n" }),
+        _ => (),
+    }
+}
+
+priv fn Sheet.inline(mut w: Sheet, part: [u8], in_cell: bool, mut inlines: md.Inlines) {
+    w.src = text_of(part)
+    w.pos = 0
+    if in_cell { inlines.parse_cell(part, { ev => w.take(ev) }) } else { inlines.parse(part, { ev => w.take(ev) }) }
+    w.flush()
+}
+
+priv fn Sheet.open(mut w: Sheet, tag: str) { fresh(mut w.out); w.out.push(tag) }
+
+priv fn Sheet.row(mut w: Sheet, row: [u8], spans: [md.Span], columns: [md.TableColumn], tag: str, mut inlines: md.Inlines) {
+    for i in 0..columns.len {
+        w.out.push("<$tag")
+        w.out.push(match columns[i].align { .None => ">", .Left => " style=\"text-align: left\">", .Right => " style=\"text-align: right\">", .Center => " style=\"text-align: center\">" })
+        if i < spans.len { w.inline(spans[i].slice(row), true, mut inlines) }
+        w.out.push("</$tag>")
+    }
+}
+
+priv fn Sheet.table(mut w: Sheet, text: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines) {
+    let heads: Vec<md.Span> = [c.cell for c in columns]
+    w.out.push("<table><thead><tr>")
+    w.row(text, heads, columns, "th", mut inlines)
+    w.out.push("</tr></thead><tbody>\n")
+    let at = body
+    let spans: Vec<md.Span> = []
+    while at < text.len {
+        let end = std.bytes.find_byte(text, at, text.len, '\n')
+        let row = text[at..end]
+        md.split_table_row(row, mut spans)
+        w.out.push("<tr>")
+        w.row(row, spans, columns, "td", mut inlines)
+        w.out.push("</tr>\n")
+        at = end + 1
+    }
+    w.out.push("</tbody></table>\n")
+}
+
+priv fn Sheet.batch(mut w: Sheet, b: md.Batch, mut inlines: md.Inlines) {
+    let task: md.TaskState = .None
+    for i in 0..b.events.len {
+        let mark = match task { .None => "", .Unchecked => "<input disabled=\"\" type=\"checkbox\"/>\n", .Checked => "<input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n" }
+        match b.events[i] {
+            .Quote { count } => { for _ in 0..count { w.open("<blockquote>\n") } },
+            .EndQuote { count } => { for _ in 0..count { w.out.push("</blockquote>\n") } },
+            .Item { kind, position, task: t } => {
+                if position is .First { .. } { w.open(match kind { .Bullet => "<ul>\n", .Ordered { start } => if start == 1 { "<ol>\n" } else { "<ol start=\"$start\">\n" } }) }
+                w.open("<li>")
+                task = t
+            },
+            .EndItem => { w.out.push(mark); task = .None; w.out.push("</li>\n") },
+            .EndList { kind, count } => { w.out.push(mark); task = .None; for _ in 0..count { w.out.push("</li>\n"); w.out.push(if kind is .Bullet { "</ul>\n" } else { "</ol>\n" }) } },
+            .Heading { level, text } => { w.open("<h$level>"); w.inline(text.slice(b.text), false, mut inlines); w.out.push("</h$level>\n") },
+            .Para { text, .. } => {
+                let tight = md.is_tight_para(b.events, i)
+                if !tight { w.open("<p>") }
+                w.out.push(mark)
+                task = .None
+                w.inline(text.slice(b.text), false, mut inlines)
+                if !tight { w.out.push("</p>\n") }
+            },
+            .Rule => w.open("<hr />\n"),
+            .Code { info, text } => {
+                let i = std.text.trim(plain(text_of(info.slice(b.text)))).split(" ")
+                if i.is_empty() || i[0].is_empty() { w.open("<pre><code>") } else { w.open("<pre><code class=\"language-"); escaped(i[0], true, mut w.out); w.out.push("\">") }
+                escaped(text_of(text.slice(b.text)), false, mut w.out)
+                w.out.push("</code></pre>\n")
+            },
+            .Raw { text } => escaped(text_of(text.slice(b.text)), false, mut w.out),
+            .Table { text, layout } => w.table(text.slice(b.text), b.columns[layout.start..layout.end], layout.body, mut inlines),
+        }
+    }
+}
+
+priv fn Sheet.part(mut w: Sheet, text: str) { md.parse_events(text, .Gfm, { batch, mut inlines => w.batch(batch, mut inlines) }) }
+
+/// The name in `[^name]: ` at the start of a line, and where its text begins.
+priv fn note_in(line: str) -> Option<(str, u64)> {
+    let lead = line.len() - std.text.trim_start(line).len()
+    if lead > 3 || !line[lead..].starts_with("[^") { return .None }
+    let end: Option<u64> = try line.find("]:")
+    let .Some(e) = end else { return .None }
+    let name = line[lead + 2..e].clone()
+    if name.is_empty() || name.contains(" ") || name.contains("[") || name.contains("]") { .None } else { .Some((name, e + 2)) }
+}
+
+/// The page as HTML.
+pub fn to_html(text: str) -> str {
+    let w = Sheet { notes: Notes { names: [], order: [] } }
+    // `md` knows no footnotes: each is written where it stands, as a part of its own.
+    if !text.contains("[^") { w.part(text); return w.out.clone() }
+    let lines = text.split("\n")
+    let fence = false
+    let found: Vec<bool> = []
+    for l in lines {
+        let t = std.text.trim_start(l)
+        if t.starts_with("```") || t.starts_with("~~~") { fence = !fence }
+        let n: Option<(str, u64)> = if fence { .None } else { note_in(l) }
+        found.push(n is .Some(_))
+        if n is .Some(x) { w.notes.names.push(x.0) }
+    }
+    let part = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        if !found[i] { part.push(lines[i]); if i + 1 < lines.len() { part.push("\n") }; i += 1; continue }
+        let before = std.mem.take(mut part)
+        w.part(before)
+        let (name, at) = note_in(lines[i]) ?? ("", 0)
+        let inner = "${std.text.trim_start(lines[i][at..])}\n"
+        i += 1
+        // It goes on until an empty line, and behind that as long as the lines are moved in.
+        let gap = false
+        while i < lines.len() && !found[i] {
+            let empty = std.text.trim(lines[i]).is_empty()
+            if gap && !empty && !lines[i].starts_with("    ") { break }
+            gap = gap || empty
+            inner.push(if lines[i].starts_with("    ") { lines[i][4..] } else { lines[i] })
+            inner.push("\n")
+            i += 1
+        }
+        w.open("<div class=\"footnote-definition\" id=\"")
+        escaped(name, true, mut w.out)
+        let n = number_of(mut w.notes, name)
+        w.out.push("\"><sup class=\"footnote-definition-label\">$n</sup>")
+        w.part(inner)
+        w.out.push("</div>\n")
+    }
+    w.part(part)
+    w.out.clone()
+}

@@ -1,0 +1,66 @@
+/// The way from a run to its page, with models that are made up.
+namespace reflex.run
+
+priv struct Shown { page: reflex.compose.Visualization, asked: Vec<reflex.aimodels.AiChatArgs>, told: Vec<reflex.compose.TraceEvent> }
+
+/// `steps`: the models of a step. `answers`: what a model says, and one that is not there gives no answer.
+priv fn shown(q: VisualizeArgs, steps: Vec<(str, Vec<str>)>, answers: Vec<(str, str)>) -> Shown needs { std.sys.Clock } fails { std.json.Bad } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let kept: std.sync.Mutex<reflex.Kept> = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let r: Result<(reflex.compose.Visualization, Vec<reflex.compose.TraceEvent>), std.json.Bad> = try shown_with(q, steps, answers, book, lines, asked, kept)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    std.sync.Channel.release(move lines)
+    let all = std.sync.Mutex.into_inner(move asked)
+    let (page, told) = r?
+    Shown { page, asked: all, told }
+}
+
+priv fn shown_with(q: VisualizeArgs, steps: Vec<(str, Vec<str>)>, answers: Vec<(str, str)>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>, kept: std.sync.Mutex<reflex.Kept>) -> (reflex.compose.Visualization, Vec<reflex.compose.TraceEvent>) needs { std.sys.Clock } fails { std.json.Bad } {
+    let s = reflex.models.Script.new()
+    for (n, m) in steps { let _ = s.steps.insert(n.clone(), m.clone()) }
+    for (n, t) in answers { let _ = s.answers.insert(n.clone(), t.clone()) }
+    let data = std.json.Value.parse("{\"names\": [\"SECRET_VALUE\", \"b\"], \"n\": 2}")?
+    let inputs = std.json.Value.parse("{\"days\": 7}")?
+    let r = Run { plan_sid: "p", flow_sid: "f", flow_name: "lister", flow_revision: 1, status: .Succeeded, inputs: PayloadRef {}, outputs: PayloadRef {}, counts: StepCounts {}, started_at: reflex.at(1), finished_at: reflex.at(2) }
+    provide { reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Told(s, asked) } {
+        let page = page_of(q, r, "outputs = {}", data, inputs)
+        (page, reflex.trace.Trace.page(reflex.compose.TraceArgs {}).events)
+    }
+}
+
+test "a template that is wrong is written again with its error, by the stronger model at last" {
+    provide { std.sys.Clock.Live } {
+        let t = shown(VisualizeArgs { run_sid: "r1", tips: " short " }, [("visualize", ["dead", "weak"]), ("escalate_last", ["strong"])], [("weak", "```jinja\n# {{ nope }}\n```"), ("strong", "# {{ request }}\n\n{% for n in names %}- {{ n }}\n{% endfor %}")])?
+        assert t.page.ok && t.page.error == "" && t.page.markdown == "# Show the output of the flow lister\n\n- SECRET_VALUE\n- b\n"
+        assert t.page.html.contains("<li>b</li>") && [a.tier.clone() for a in t.page.attempts] == ["visualize", "escalate_last"]
+        assert t.page.attempts[0].error.contains("which the output does not have") && t.page.attempts[1].error == ""
+        // The first route gave nothing, so the second was asked.
+        assert t.page.calls.len() == 3 && t.page.calls[0].error.starts_with("dead template (visualize): ") && t.page.calls[1].error == ""
+        assert t.asked[0].max_tokens == 16384 && t.asked[0].messages.len() == 1
+        let first = t.asked[0].messages[0].content.clone()
+        assert first.contains("`n`, `names`") && first.contains("`inputs.days`: number") && first.ends_with("# How the person wants the page\n\nshort\n\nFollow this where the types allow it.")
+        assert t.asked[2].messages[0].content == "$first\n\n# A previous template failed\n\n```jinja\n# {{ nope }}\n```\n\n# The error (write a template that avoids it; return the whole template)\n\n${t.page.attempts[0].error}"
+        // The model never sees a value.
+        for a in t.asked { assert !a.messages[0].content.contains("SECRET_VALUE") }
+        assert t.told.any({ e => e.message == "template (escalate_last) rendered" })
+    }
+}
+
+test "without a model there is no page, and it says why" {
+    provide { std.sys.Clock.Live } {
+        let t = shown(VisualizeArgs { run_sid: "r1" }, [], [])?
+        assert !t.page.ok && t.page.error == "the `visualize` step has no model" && t.page.calls.is_empty() && t.page.attempts.is_empty()
+        let d = shown(VisualizeArgs { run_sid: "r1", templates: 1 }, [("visualize", ["a", "b"])], [])?
+        assert !d.page.ok && d.page.calls.len() == 2 && d.page.error.starts_with("a template (visualize): ") && d.page.error.contains("; b template (visualize): ")
+    }
+}
+
+test "more than four templates are never written" {
+    provide { std.sys.Clock.Live } {
+        let t = shown(VisualizeArgs { run_sid: "r1", request: "mine", templates: 9 }, [("visualize", ["a"]), ("escalate_last", ["a"])], [("a", "nothing of it")])?
+        assert t.page.attempts.len() == 4 && t.page.request == "mine" && t.page.template == "nothing of it\n" && t.page.error.starts_with("the template uses none of the outputs")
+    }
+}

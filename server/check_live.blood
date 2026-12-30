@@ -50,7 +50,7 @@ pub fn check_now(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckRes
     out?
 }
 
-pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace } {
     fn check_flow(flow_sid: str) -> CheckResult fails { rpcbin.Fault } { check_now(reflex.define.flow_anywhere(flow_sid)?, true, false)? }
     fn check_document(req: CheckDocumentArgs) -> CheckResult fails { rpcbin.Fault } {
         let places: Option<flow_lang.SourceMap> = .None
@@ -63,6 +63,7 @@ pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, st
         if req.save { doc = reflex.define.stored(reflex.define.change(.Import { flow: doc.clone(), overwrite: true, sealed, note: "check_document" })?.sid)? }
         let r = check_now(doc, req.save || req.store != Option.Some(false), sealed)?
         if places is .Some(p) { put_places(req.content, p, mut r) }
+        if req.format == .Pyflow { for i in 0..r.diagnostics.len() { r.diagnostics[i].message = in_python(r.diagnostics[i].message) } }
         r
     }
     fn check_expression(req: ExprCheckArgs) -> ExprCheckResult fails { rpcbin.Fault } {
@@ -78,6 +79,14 @@ pub layer CheckApi.Live: CheckApi needs { sql.Db, store.Place, std.sys.Clock, st
         out?
     }
     fn check_codes() -> std.Vec<DiagCodeInfo> fails { rpcbin.Fault } { all_codes() }
-    fn check_autofix(req: AutofixArgs) -> AutofixResult fails { rpcbin.Fault } { rpcbin.not_made("check_autofix")? }
-    fn check_complete(req: CompleteArgs) -> CompleteResult fails { rpcbin.Fault } { rpcbin.not_made("check_complete")? }
+    fn check_autofix(req: AutofixArgs) -> AutofixResult fails { rpcbin.Fault } {
+        provide { reflex.models.Models.Router, reflex.trace.Asking.For(reflex.trace.Ask {}), Bench.Live(skills_folder()) } { autofix(req)? }
+    }
+    fn check_complete(req: CompleteArgs) -> CompleteResult fails { rpcbin.Fault } {
+        // Without hero_router there is still what the text itself says.
+        let peer = router_at() catch { rpcbin.Fault { .. } => reflex.Router.peer() }
+        let out = provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { complete(req) }
+        reflex.close_at(peer)
+        out
+    }
 }

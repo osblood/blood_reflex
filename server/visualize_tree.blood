@@ -1,0 +1,146 @@
+/// What a template is made of, and which variables it reads from outside.
+namespace reflex.jinja
+
+pub struct Node { priv e: Expr, priv line: u64 }
+
+priv enum ArgKind { Plain, Named { name: str }, Spread, SpreadNamed }
+priv struct Arg { priv kind: ArgKind, priv e: Node }
+
+priv struct Compared { priv op: str, priv e: Node }
+
+priv enum Expr {
+    Null, Bool { b: bool }, Int { n: i64 }, Big { n: std.bigint.BigInt }, Float { x: f64 }, Text { s: str },
+    Name { name: str },
+    Field { of: Box<Node>, name: str },
+    Item { of: Box<Node>, key: Box<Node> },
+    Slice { of: Box<Node>, from: Option<Box<Node>>, to: Option<Box<Node>>, by: Option<Box<Node>> },
+    Call { of: Box<Node>, args: Vec<Arg> },
+    /// `x | name(args)`. Without `of` it is the text of a block.
+    Filter { of: Option<Box<Node>>, name: str, args: Vec<Arg> },
+    Test { of: Box<Node>, name: str, args: Vec<Arg> },
+    Not { e: Box<Node> }, Neg { e: Box<Node> },
+    Pair { op: str, l: Box<Node>, r: Box<Node> },
+    Chain { first: Box<Node>, rest: Vec<Compared> },
+    Choice { cond: Box<Node>, yes: Box<Node>, no: Option<Box<Node>> },
+    List { items: Vec<Node> }, Tuple { items: Vec<Node> },
+    Map { keys: Vec<Node>, values: Vec<Node> },
+}
+
+/// Where a value goes: `x`, `a, b` or `ns.x`.
+priv enum Target { Name { name: str }, Many { items: Vec<Target> }, Field { of: Node, name: str } }
+
+priv struct Loop { priv to: Target, priv over: Node, priv only: Option<Node>, priv again: bool, priv body: Vec<Step>, priv other: Vec<Step> }
+priv struct Macro { priv name: str, priv args: Vec<str>, priv defaults: Vec<Node>, priv body: Vec<Step> }
+priv struct Bound { priv to: Target, priv e: Node }
+
+priv enum Stmt {
+    Data { text: str }, Show { e: Node },
+    /// A loop and a macro are called from elsewhere too: they stand in a list of the page.
+    For { at: u64 }, Macro { at: u64 },
+    If { cond: Node, yes: Vec<Step>, no: Vec<Step> },
+    With { bound: Vec<Bound>, body: Vec<Step> },
+    Set { to: Target, e: Node }, SetText { to: Target, filter: Option<Node>, body: Vec<Step> },
+    Filtered { filter: Node, body: Vec<Step> },
+    Part { name: str, body: Vec<Step> }, Escape { e: Node, body: Vec<Step> },
+    CallWith { call: Node, at: u64 },
+    /// `include`, `import`, `extends`: there is no other template. `gives`: the names that an import makes.
+    Other { e: Node, optional: bool, gives: Vec<str> },
+    Next, Stop, Do { e: Node },
+}
+
+priv struct Step { priv s: Stmt, priv line: u64 }
+
+/// A template that was read.
+pub struct Page { priv body: Vec<Step>, priv loops: Vec<Loop>, priv macros: Vec<Macro> }
+
+pub struct Names { priv out: Vec<str>, priv have: Vec<Vec<str>> }
+
+pub fn Names.has(n: Names, name: str) -> bool { for h in n.have { if h.contains(name) { return true } }; false }
+pub fn Names.add(mut n: Names, name: str) { let i = n.have.len() - 1; n.have[i].push(name.clone()) }
+pub fn Names.push(mut n: Names) { n.have.push([]) }
+pub fn Names.pop(mut n: Names) { let _ = n.have.try_pop() }
+
+/// The variables that the template reads and does not make itself.
+pub fn Page.reads(p: Page) -> Vec<str> {
+    let n = Names { out: [], have: [["self"]] }
+    steps(p, p.body, mut n)
+    n.out.sort()
+    let out: Vec<str> = []
+    for x in n.out { if out.is_empty() || out[out.len() - 1] != x { out.push(x.clone()) } }
+    out
+}
+
+priv fn given(t: Target, mut n: Names) {
+    match t { .Name { name } => n.add(name), .Many { items } => { for i in items { given(i, mut n) } }, .Field { .. } => () }
+}
+
+priv fn args_of(args: Vec<Arg>, mut n: Names) { for a in args { read(a.e, mut n) } }
+priv fn maybe(e: Option<Box<Node>>, mut n: Names) { if e is .Some(x) { read(x.view(), mut n) } }
+
+priv fn read(e: Node, mut n: Names) {
+    match e.e {
+        .Name { name } => if !n.has(name) { n.out.push(name.clone()); n.add(name) },
+        .Field { of, .. } => read(of.view(), mut n),
+        .Item { of, key } => { read(of.view(), mut n); read(key.view(), mut n) },
+        // The list itself is not looked at: so does the Rust crate, and a page that only slices is refused by both.
+        .Slice { from, to, by, .. } => { maybe(from, mut n); maybe(to, mut n); maybe(by, mut n) },
+        .Call { of, args } => { read(of.view(), mut n); args_of(args, mut n) },
+        .Filter { of, args, .. } => { maybe(of, mut n); args_of(args, mut n) },
+        .Test { of, args, .. } => { read(of.view(), mut n); args_of(args, mut n) },
+        .Not { e } => read(e.view(), mut n),
+        .Neg { e } => read(e.view(), mut n),
+        .Pair { l, r, .. } => { read(l.view(), mut n); read(r.view(), mut n) },
+        .Chain { first, rest } => { read(first.view(), mut n); for c in rest { read(c.e, mut n) } },
+        .Choice { cond, yes, no } => { read(cond.view(), mut n); read(yes.view(), mut n); maybe(no, mut n) },
+        .List { items } => { for i in items { read(i, mut n) } },
+        .Tuple { items } => { for i in items { read(i, mut n) } },
+        .Map { keys, values } => { for i in 0..keys.len() { read(keys[i], mut n); read(values[i], mut n) } },
+        _ => (),
+    }
+}
+
+priv fn within(p: Page, body: Vec<Step>, mut n: Names) { n.push(); steps(p, body, mut n); n.pop() }
+
+priv fn macro_names(p: Page, at: u64, mut n: Names) {
+    n.push()
+    n.add("caller")
+    for a in p.macros[at].args { n.add(a) }
+    for d in p.macros[at].defaults { read(d, mut n) }
+    steps(p, p.macros[at].body, mut n)
+    n.pop()
+}
+
+priv fn steps(p: Page, body: Vec<Step>, mut n: Names) {
+    for s in body {
+        match s.s {
+            .Show { e } => read(e, mut n),
+            .For { at } => {
+                n.push()
+                n.add("loop")
+                read(p.loops[at].over, mut n)
+                given(p.loops[at].to, mut n)
+                if p.loops[at].only is .Some(e) { read(e, mut n) }
+                steps(p, p.loops[at].body, mut n)
+                n.pop()
+                within(p, p.loops[at].other, mut n)
+            },
+            .Macro { at } => { n.add(p.macros[at].name); macro_names(p, at, mut n) },
+            .If { cond, yes, no } => { read(cond, mut n); within(p, yes, mut n); within(p, no, mut n) },
+            .With { bound, body } => {
+                n.push()
+                for b in bound { given(b.to, mut n); read(b.e, mut n) }
+                steps(p, body, mut n)
+                n.pop()
+            },
+            .Set { to, e } => { given(to, mut n); read(e, mut n) },
+            .SetText { to, body, .. } => { given(to, mut n); within(p, body, mut n) },
+            .Filtered { body, .. } => within(p, body, mut n),
+            .Part { body, .. } => { n.push(); n.add("super"); steps(p, body, mut n); n.pop() },
+            .Escape { body, .. } => within(p, body, mut n),
+            .CallWith { call, at } => { read(call, mut n); macro_names(p, at, mut n) },
+            .Other { gives, .. } => { for g in gives { n.add(g) } },
+            .Do { e } => read(e, mut n),
+            _ => (),
+        }
+    }
+}

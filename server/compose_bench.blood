@@ -1,0 +1,129 @@
+/// Requests for the benchmark, made from methods that this Hero has: a model writes what a person would ask, and another one
+/// says which modules could do it. Only a request that fits its own modules and no other counts.
+namespace reflex.compose
+
+priv const BENCH_SYSTEM: str = "You write test requests for an assistant that drives the Hero system. Given one or two methods (with what they do and the module they belong to), write what a real user would ask that needs exactly those calls, in plain English, one or two sentences. Use concrete values the call needs (names, ids like 0007, numbers, texts) where a user would know them. The request must be clearly about that module's own world: its objects, outcomes or context, so that no other module of the system could serve it. Never name the module, the service, the domain or the method. Output JSON {\"request\": \"...\"}."
+priv const BENCH_JUDGE: str = "You check test requests for the Hero system. Below is the menu of its modules. List every module that could reasonably serve the request, or a part of it, as asked: a module that only matches a word does not count, one that would truly do the job does. Output JSON {\"modules\": [\"...\"]}."
+priv const BENCH_FORM: str = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"request\"],\"properties\":{\"request\":{\"type\":\"string\"}}}"
+priv const BENCH_JUDGE_FORM: str = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"modules\"],\"properties\":{\"modules\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+/// How many are made at the same time.
+priv const AT_ONCE: u64 = 8
+
+/// A method: its module, domain, name and what it does.
+priv struct Pick { module: str, domain: str, method: str, about: str }
+
+/// Methods that a request cannot single out: every service has them, or they are another form of one.
+pub fn is_generic(name: str) -> bool {
+    for n in ["ping", "health", "version", "info", "status", "export", "seed", "apply", "plan", "seed_catalog", "discover", "rpc_discover"] { if n == name { return true } }
+    name.ends_with("_page") || name.ends_with("_page_full") || name.ends_with("_exists") || name.ends_with("_list")
+}
+
+/// The next number of a row that is the same for the same start, below `most`.
+pub fn next_below(mut state: u64, most: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (state >> 33) % std.num.max(most, 1)
+}
+
+priv fn picks(q: BenchPromptArgs, many: u64, services: Vec<reflex.router_catalog.CatalogService>) -> Vec<Vec<Pick>>
+    needs { reflex.router_catalog.CatalogCalls, reflex.router_persona.CodegenCalls } fails { rpcbin.Fault }
+{
+    let domains: Vec<(str, str)> = []
+    for s in services { for d in s.domains { domains.push((s.r#service.clone(), d.clone())) } }
+    if domains.is_empty() { fail rpcbin.Fault { status: 1, code: -32603, text: "hero_router's catalog lists no domain on this node" } }
+    let multi = if q.multi_part <= 0.0 { 0.3 } else { q.multi_part }
+    let state: u64 = q.seed.to_u64() ^ 0x9e3779b97f4a7c15
+    let known: Map<str, Vec<reflex.router_catalog.CatalogMethodBrief>> = Map.new()
+    let out: Vec<Vec<Pick>> = []
+    // Not every request gets past the judge.
+    let empty: u64 = 0
+    while out.len() < many * 13 / 10 && empty < 1000 {
+        let n: u64 = if next_below(mut state, 1000).to_f64() < multi * 1000.0 { 2 } else { 1 }
+        let one: Vec<Pick> = []
+        for _ in 0..n {
+            let (m, d) = domains[next_below(mut state, domains.len())].clone()
+            let key = "$m/$d"
+            if !known.contains(key) {
+                // One that hero_router cannot describe does not run: that says nothing about the asking.
+                let page: Result<str, rpcbin.Fault> = try reflex.router_persona.CodegenCalls.hflow_interface(reflex.router_persona.CodegenArgs { r#service: m.clone(), domain: .Some(d.clone()) })
+                let there = match page { .Ok(_) => true, .Err(e) => e.code != -32602 }
+                let list: Vec<reflex.router_catalog.CatalogMethodBrief> = []
+                if there { for b in reflex.router_catalog.CatalogCalls.catalog_method_list(reflex.router_catalog.DomainRef { location: "local", r#service: m.clone(), domain: d.clone() })? { if !b.deprecated && !is_generic(b.method) { list.push(b.clone()) } } }
+                let _ = known.insert(key.clone(), list)
+            }
+            let twice = false
+            for p in one { if p.module == m && p.domain == d { twice = true } }
+            let list = known.lookup(key) ?? []
+            if twice || list.is_empty() { continue }
+            let b = list[next_below(mut state, list.len())].clone()
+            one.push(Pick { module: m, domain: d, method: b.method.clone(), about: b.summary.clone() })
+        }
+        if one.is_empty() { empty += 1 } else { empty = 0; out.push(one) }
+    }
+    out
+}
+
+/// A request for these methods that only their modules can do. Nothing when three tries do not make one.
+priv fn one_prompt(pick: Vec<Pick>, about: Map<str, str>, menu: str, model: str) -> Option<BenchPrompt>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders }
+{
+    let base = std.text.join(["- ${p.module}.${p.domain}.${p.method}: ${p.about}\n  The module ${p.module}: ${about.lookup(p.module) ?? ""}" for p in pick], "\n")
+    let more = ""
+    for _ in 0..3 {
+        let g = match reflex.models.fill_named(model, .Links, reflex.models.Form { system: BENCH_SYSTEM, user: "$base$more", name: "request", schema: BENCH_FORM, thinking: "" }) { .Ok(x) => x.clone(), .Err(_) => return .None }
+        let request = text_at(g.value, "request")
+        if request.is_empty() { return .None }
+        let j = match reflex.models.fill_named(LINKS, .Links, reflex.models.Form { system: BENCH_JUDGE, user: "Menu:\n$menu\nRequest: $request", name: "modules", schema: BENCH_JUDGE_FORM, thinking: "" }) { .Ok(x) => x.clone(), .Err(_) => return .None }
+        let fits = texts_in(j.value, "modules")
+        let others: Vec<str> = []
+        for f in fits { let own = false; for p in pick { if p.module == f { own = true } }; if !own && !others.contains(f) { others.push(f.clone()) } }
+        let all = true
+        for p in pick { if !fits.contains(p.module) { all = false } }
+        if all && others.is_empty() { return .Some(BenchPrompt { id: "", request, expect: ["${p.module}.${p.domain}.${p.method}" for p in pick] }) }
+        others.sort()
+        more = "\n\nYour last request was: \"$request\". A reader thought it fits ${if others.is_empty() { "other modules" } else { std.text.join(others, ", ") }} as well. Make it specific to the module(s) above."
+    }
+    .None
+}
+
+priv fn write_all(all: Vec<Vec<Pick>>, about: Map<str, str>, menu: str, model: str) -> Vec<Option<BenchPrompt>>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders, std.tasks.Tasks }
+{
+    let out: Vec<Option<BenchPrompt>> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let n = std.num.min(AT_ONCE, all.len() - at)
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<Option<BenchPrompt>, std.tasks.NoError>>()
+            for i in 0..n { let k = at + i; tasks.push_linear(fork { one_prompt(all[k], about, menu, model) }) }
+            for t in move tasks { out.push(std.tasks.Task.join_ok(move t)) }
+        }
+        at += n
+    }
+    out
+}
+
+/// `compose_bench_prompts`.
+pub fn bench_prompts(q: BenchPromptArgs) -> Vec<BenchPrompt>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, std.sys.Net, reflex.Router, reflex.Folders, std.tasks.Tasks } fails { rpcbin.Fault }
+{
+    let many: u64 = if q.count == 0 { 100 } else { q.count.to_u64() }
+    let peer = reflex.check.router_at()?
+    let got: Result<(Vec<reflex.router_catalog.CatalogService>, Vec<Vec<Pick>>), rpcbin.Fault> = try {
+        provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_persona.CodegenCalls.Remote(peer) } {
+            let s = reflex.router_catalog.CatalogCalls.catalog_service_list(reflex.router_catalog.LocationRef { location: "local" })?
+            let p = picks(q, many, s)?
+            (s, p)
+        }
+    }
+    reflex.close_at(peer)
+    let (services, all) = got?
+    let about: Map<str, str> = Map.new()
+    for s in services { let l = std.text.lines(s.description); let _ = about.insert(s.r#service.clone(), if l.is_empty() { "" } else { l[0].clone() }) }
+    let menu = std.text.join(["$m: ${about.lookup(m) ?? ""}\n" for m in reflex.catalog.sorted(about)], "")
+    let out: Vec<BenchPrompt> = []
+    for p in write_all(all, about, menu, if q.model.is_empty() { LINKS } else { q.model.clone() }) {
+        if out.len() == many { break }
+        if p is .Some(x) { let b = x.clone(); let n = "${out.len() + 1}"; b.id = "b${"0".repeat(if n.len() < 3 { 3 - n.len() } else { 0 })}$n"; out.push(b) }
+    }
+    out
+}

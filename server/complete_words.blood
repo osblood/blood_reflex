@@ -1,0 +1,102 @@
+/// Completion: the list for a cursor in a half-written flow. This file: what the text itself offers, and the order of the list.
+namespace reflex.check
+
+/// The most items of one answer.
+priv const MOST_ITEMS: u64 = 200
+
+priv fn item(label: str, kind: CompletionKind, detail: str, doc: str) -> Completion {
+    Completion { label: label.clone(), kind, insert: label.clone(), detail: detail.clone(), doc: doc.clone() }
+}
+
+priv fn items(labels: [str], kind: CompletionKind, detail: str) -> Vec<Completion> { [item(l, kind, detail, "") for l in labels] }
+
+/// The name of an argument, with the `=` behind it.
+priv fn arg_item(name: str, detail: str, doc: str) -> Completion { let c = item(name, .Arg, detail, doc); c.insert = "$name="; c }
+
+/// The items that have the typed part in them, and first those that start with it. In that, the groups keep their order.
+pub fn picked(prefix: str, groups: Vec<Vec<Completion>>) -> Vec<Completion> {
+    let typed = std.text.lower(prefix)
+    let first: Vec<Completion> = []
+    let later: Vec<Completion> = []
+    for g in groups {
+        for c in g {
+            let label = std.text.lower(c.label)
+            if label.starts_with(typed) { first.push(c.clone()) } else if label.contains(typed) { later.push(c.clone()) }
+        }
+    }
+    first.append_move(move later)
+    first.truncate(std.num.min(first.len(), MOST_ITEMS))
+    first
+}
+
+/// The node whose services count: the one of the step, else the one that was asked for, else the one of the flow.
+priv fn node_for(at: flow_lang.NodeAt, asked: Option<str>) -> str {
+    if at.step is .Some(n) { return n.clone() }
+    if asked is .Some(n) { if !n.is_empty() { return n.clone() } }
+    at.flow.clone() ?? "local"
+}
+
+/// The inputs of the flow `name` in this document. Nothing when it is not in it.
+priv fn own_flow_args(text: str, name: str, used: Vec<str>) -> Option<Vec<Completion>> {
+    for s in flow_lang.sections(text) {
+        if s.name == name { return .Some([arg_item(i.0, i.1, "") for i in s.inputs if !used.contains(i.0)]) }
+    }
+    .None
+}
+
+/// What the document itself has to call: its flows without the main one, and its helpers.
+priv fn own_callables(text: str) -> (Vec<Completion>, Vec<Completion>) {
+    ([item(s.name, .Flow, "flow in this document", "") for s in flow_lang.sections(text) if !s.main], [item(h.0, .Function, h.1, "helper") for h in flow_lang.helpers(text)])
+}
+
+/// The names that an expression can read. A name of a loop is not there again as a word of the language.
+priv fn expression_names(steps: Vec<str>, inputs: Vec<str>, locals: Vec<str>) -> Vec<Vec<Completion>> {
+    let scope: Vec<str> = [w.clone() for w in flow_lang.SCOPE if !locals.contains(w)]
+    [items(locals, .Variable, "loop variable"), items(steps, .Step, "step"), items(inputs, .Input, "input"), items(scope, .Keyword, "scope")]
+}
+
+/// One line about a flow: its title, or else the first line of its description.
+priv fn summary_of(f: reflex.define.Flow) -> str {
+    if !f.title.is_empty() { return f.title.clone() }
+    let lines = f.description.lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+/// The inputs of a stored flow, the required ones first.
+priv fn stored_flow_args(f: reflex.define.Flow, used: Vec<str>) -> Vec<Completion> {
+    let out: Vec<Completion> = []
+    for required in [true, false] {
+        for i in f.inputs {
+            if i.required != required || used.contains(i.name) { continue }
+            let kind: str = if i.r#type.is_empty() { "inferred" } else { i.r#type.clone() }
+            out.push(arg_item(i.name, if required { kind } else { "$kind (optional)" }, i.description))
+        }
+    }
+    out
+}
+
+/// The last part of the id of a type, with `?` when it can be null.
+priv fn short_type(id: str, nullable: bool, required: bool) -> str {
+    let parts = id.split("/")
+    "${parts[parts.len() - 1]}${if nullable { "?" } else { "" }}${if required { "" } else { " (optional)" }}"
+}
+
+/// The parameters of a method, the required ones first.
+priv fn method_args(m: reflex.research.CatalogMethod, used: Vec<str>) -> Vec<Completion> {
+    let left: Vec<reflex.research.ParamSpec> = [p.clone() for p in m.params if !used.contains(p.name)]
+    left.sort_by({ a, b => if a.required == b.required { a.position.cmp(b.position) } else if a.required { .Less } else { .Greater } })
+    [arg_item(p.name, short_type(p.type_ref.type_id, p.type_ref.nullable, p.required), p.description) for p in left]
+}
+
+/// The fields of a type, through the names that stand for it. None when it is not a record.
+priv fn fields_of(types: Vec<reflex.research.TypeShape>, type_id: str) -> Vec<Completion> {
+    let id = type_id.clone()
+    for _ in 0..8 {
+        let .Some(at) = types.find_index({ t => t.type_id == id }) else { return [] }
+        let t = types[at]
+        if t.kind == "record" { return [item(f.name, .Field, short_type(f.type_id, f.nullable, f.required), f.description) for f in t.fields] }
+        if t.kind != "nominal" || t.elem.is_empty() { return [] }
+        id = t.elem.clone()
+    }
+    []
+}

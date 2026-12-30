@@ -1,0 +1,57 @@
+/// Completion over made-up texts, flows and contracts.
+namespace reflex.check
+
+priv const TEXT: str = "flow main\nnode gw_1\ninput a: int\n\nfn twice(v: int) -> int = v * 2\n\nx = sub(b=a)\n\nflow sub\ninput b: string\ninput c: int = 1\nz = hero_proc.jobs.job_get(sid=b)\n"
+
+priv fn labels(all: Vec<Completion>) -> Vec<str> { [c.label.clone() for c in all] }
+
+test "what starts with the typed part comes first" {
+    let got = picked("job", [items(["log_job", "job_list"], .Method, ""), items(["job_get", "other"], .Method, "")])
+    assert labels(got) == ["job_list", "job_get", "log_job"]
+    assert labels(picked("JOB_G", [items(["job_get", "job_list"], .Method, "")])) == ["job_get"]
+}
+
+test "an answer has 200 items at most" {
+    assert picked("", [items(Vec.filled(150u64, "a"), .Method, ""), items(Vec.filled(150u64, "b"), .Method, "")]).len() == 200
+}
+
+test "the node of a step comes before the one asked for, and that before the one of the flow" {
+    let at = flow_lang.NodeAt { step: .Some("s"), flow: .Some("f") }
+    assert node_for(at, .Some("a")) == "s"
+    at.step = .None
+    assert node_for(at, .Some("a")) == "a"
+    assert node_for(at, .Some("")) == "f"
+    at.flow = .None
+    assert node_for(at, .None) == "local"
+}
+
+test "a document offers its own flows and helpers" {
+    let (flows, helpers) = own_callables(TEXT)
+    assert labels(flows) == ["sub"] && flows[0].kind == .Flow
+    assert labels(helpers) == ["twice"] && helpers[0].kind == .Function
+    assert helpers[0].detail == "(v: int) -> int"
+}
+
+test "a call of a flow in the document offers its inputs" {
+    let got = own_flow_args(TEXT, "sub", ["b"]) ?? []
+    assert labels(got) == ["c"]
+    assert got[0].insert == "c=" && got[0].detail == "int = 1" && got[0].kind == .Arg
+    assert own_flow_args(TEXT, "elsewhere", []) is .None
+}
+
+test "names of loops come first, and are not there again as words" {
+    let got = picked("", expression_names(["list"], ["service"], ["item", "index"]))
+    assert labels(got) == ["item", "index", "list", "service", "in", "err"]
+    assert got[0].kind == .Variable
+}
+
+test "fields are found through a name for a type, and a circle ends" {
+    let types: Vec<reflex.research.TypeShape> = [
+        reflex.research.TypeShape { type_id: "s/d/Alias", kind: "nominal", elem: "s/d/Job" },
+        reflex.research.TypeShape { type_id: "s/d/Loop", kind: "nominal", elem: "s/d/Loop" },
+        reflex.research.TypeShape { type_id: "s/d/Job", kind: "record", fields: [reflex.research.FieldShape { name: "pid", type_id: "s/d/Pid", nullable: true }] },
+    ]
+    let got = fields_of(types, "s/d/Alias")
+    assert labels(got) == ["pid"] && got[0].detail == "Pid? (optional)"
+    assert fields_of(types, "s/d/Loop").is_empty() && fields_of(types, "s/d/Nothing").is_empty()
+}

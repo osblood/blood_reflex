@@ -1,0 +1,157 @@
+/// `run_visualize`: a model writes a page template from the types of a run's output, and never sees a value. The template is
+/// filled here, so what it costs does not grow with the data.
+namespace reflex.run
+
+priv const MOST_TEMPLATES: u64 = 4
+/// The most of a prompt and a reply in the record of a call.
+priv const MOST_OF_CALL: u64 = 24000
+
+/// One call to one route. It is on the page's list when it failed too.
+priv fn template_from(mut out: reflex.compose.Visualization, r: reflex.models.Route, t: reflex.models.Tier, user: str) -> Result<(str, str), str>
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let what = "template (${t.label})"
+    reflex.trace.emit("call", "info", "→ ${t.label} $what: calling ${r.shown()} (${user.len()} chars)", user)
+    let began = std.sys.Clock.now()
+    let got = reflex.models.ask(reflex.models.Question {
+        route: r.name.clone(), turns: [reflex.models.user(user)], max_tokens: t.most_tokens(16384), temperature: t.temperature, top_p: t.top_p,
+        thinking: store.word(t.thinking), timeout_s: t.timeout_s,
+    })
+    let c = reflex.compose.ModelCall { purpose: what.clone(), model: r.name.clone(), tier: t.label.clone(), latency_ms: ((std.sys.Clock.now() - began) / 1000000).to_u32(), request: cut(user, MOST_OF_CALL) }
+    let text = ""
+    match got {
+        .Err(e) => { c.error = "${r.name} $what: $e" },
+        .Ok(a) => {
+            c.model = reflex.models.model_of(a.call)
+            c.input_tokens = a.call.input_tokens
+            c.output_tokens = a.call.output_tokens
+            c.cost_usd = a.call.cost_usd
+            c.response = cut(a.text, MOST_OF_CALL)
+            c.upstream = a.call.upstream.clone()
+            text = a.text.clone()
+            if a.finish_reason == "length" { c.error = "${r.name} $what: the reply was cut off" } else if std.text.trim(a.text).is_empty() { c.error = "${r.name} $what: no text" }
+        },
+    }
+    // What hero_router does not know the cost of, its lists may.
+    if c.error.is_empty() && c.cost_usd == 0.0 { c.cost_usd = reflex.models.cost_of([c.model.clone(), r.name.clone()], c.input_tokens, c.output_tokens) ?? 0.0 }
+    reflex.compose.tell_call(c, if c.error.is_empty() { text } else { "" }, r.shown())
+    out.cost_usd += c.cost_usd
+    let r: Result<(str, str), str> = if c.error.is_empty() { .Ok((text, c.model.clone())) } else { .Err(c.error.clone()) }
+    out.calls.push(c)
+    r
+}
+
+/// The step `visualize` writes its templates, each with the error of the one before; `escalate_last` writes those that are
+/// left. The reason when none of them became a page.
+priv fn write_and_fill(mut out: reflex.compose.Visualization, base: str, data: std.json.Value, inputs: std.json.Value, templates: u64) -> str
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let own = reflex.models.step_tier(.Visualize)
+    let passes = std.num.max(own.passes, 1).to_u64()
+    let last: Option<(str, str)> = .None
+    let strong: Option<reflex.models.Tier> = .None
+    for i in 0..std.num.min(if templates == 0 { passes + 1 } else { templates }, MOST_TEMPLATES) {
+        if i == passes { strong = .Some(reflex.models.step_tier(.EscalateLast)) }
+        let t: reflex.models.Tier = if i < passes { own.clone() } else { strong.clone() ?? own.clone() }
+        let before: str = match last { .Some(l) => l.0.clone(), .None => "" }
+        if t.routes.is_empty() { if last is .None { last = .Some(("", "the `${t.label}` step has no model")) }; continue }
+        let user: str = match last {
+            .None => base.clone(),
+            .Some(l) => "$base\n\n# A previous template failed\n\n```jinja\n${l.0}```\n\n# The error (write a template that avoids it; return the whole template)\n\n${l.1}",
+        }
+        // One route answers; the next is only called when a call fails.
+        let reply: Option<(str, str)> = .None
+        let errors: Vec<str> = []
+        for r in t.routes {
+            match template_from(mut out, r, t, user) { .Ok(got) => { reply = .Some((got.0.clone(), got.1.clone())); break }, .Err(e) => errors.push(e.clone()) }
+        }
+        let .Some((text, model)) = reply else { last = .Some((before, std.text.join(errors, "; "))); continue }
+        let template = extract(text)
+        let page: Result<Filled, str> = match whole_page(template, data) { .Some(why) => .Err(why), .None => fill(template, data, inputs, out.request) }
+        let error: str = match page { .Ok(_) => "", .Err(e) => e.clone() }
+        if page is .Ok(p) { if !p.strict.is_empty() { reflex.trace.emit("page", "warn", "template (${t.label}) names values the output lacks; they are left empty: ${p.strict}", template) } }
+        out.template = template.clone()
+        out.attempts.push(reflex.compose.VisualAttempt { tier: t.label.clone(), model, template: template.clone(), error: error.clone() })
+        if page is .Ok(p) {
+            reflex.trace.info("page", "template (${t.label}) rendered")
+            out.html = to_html(p.markdown)
+            out.markdown = p.markdown.clone()
+            return ""
+        }
+        reflex.trace.emit("page", "warn", "template (${t.label}) did not render: $error", template)
+        last = .Some((template, error))
+    }
+    match last { .Some(l) => l.1.clone(), .None => "no tier wrote a template" }
+}
+
+/// What a run was called with. Nothing for a flow without inputs.
+priv fn inputs_of(r: Run) -> std.json.Value needs { std.sys.Fs, reflex.Folders } {
+    if !r.inputs.ref.is_empty() { if payload_text(r.sid.clone() ?? "", r.inputs.ref) is .Some((text, _)) {
+        let v: Option<std.json.Value> = try std.json.Value.parse(text)
+        if v is .Some(x) { if x.is_object() { return x } }
+    } }
+    empty_object()
+}
+
+/// The page for what is known of a run: the part that needs models only.
+priv fn page_of(q: VisualizeArgs, r: Run, schema: str, data: std.json.Value, inputs: std.json.Value) -> reflex.compose.Visualization
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
+{
+    let out = reflex.compose.Visualization { run_sid: q.run_sid.clone(), request: q.request.clone(), schema: schema.clone() }
+    if std.text.trim(q.request).is_empty() { out.request = if r.label.is_empty() { "Show the output of the flow ${r.flow_name}" } else { r.label.clone() } }
+    let base = page_prompt(out.request, r.flow_name, schema, std.text.join(["`$n`" for n in names_of(data)], ", "), input_names(inputs))
+    let tips = std.text.trim(q.tips)
+    if !tips.is_empty() { base.push("\n\n# How the person wants the page\n\n$tips\n\nFollow this where the types allow it.") }
+    out.error = write_and_fill(mut out, base, data, inputs, q.templates.to_u64())
+    out.ok = out.error.is_empty() && !out.markdown.is_empty()
+    out
+}
+
+/// The output of a run as a page, within the trace that goes on. A run that is not there or did not succeed is an error; when
+/// no template was right, `ok` is false and the page says why.
+pub fn visualize(q: VisualizeArgs) -> reflex.compose.Visualization
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let began = std.sys.Clock.now()
+    let r = load_run(q.run_sid)?
+    if r.status != .Succeeded { fail store.refused("run ${q.run_sid} is ${store.word(r.status)}: only a succeeded run has an output to show") }
+    let out = page_of(q, r, output_schema(r)?, output_value(r)?, inputs_of(r))
+    out.elapsed_ms = ((std.sys.Clock.now() - began) / 1000000).to_u32()
+    out
+}
+
+/// The same as a call of its own: with its own trace, and the profile that it names.
+priv fn visualize_call(q: VisualizeArgs) -> reflex.compose.Visualization
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let a = reflex.trace.Asking.ask()
+    a.trace = reflex.trace.Trace.begin("page")
+    a.profile = std.text.trim(q.profile)
+    let name = a.trace.clone()
+    let out: Result<reflex.compose.Visualization, rpcbin.Fault> = provide { reflex.trace.Asking.For(a) } { try visualize(q) }
+    reflex.trace.Trace.end(name)
+    out?
+}
+
+/// The page of a run from a template that is kept, without a model. Nothing when that template does not fit: one that does not
+/// read the inputs of the run has the values of its first run in it.
+pub fn page_from(run_sid: str, request: str, template: str) -> Option<reflex.compose.Visualization>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking }
+{
+    let began = std.sys.Clock.now()
+    let r: Option<Run> = try load_run(run_sid)
+    let .Some(run) = r else { return .None }
+    let s: Option<str> = try output_schema(run)
+    let d: Option<std.json.Value> = try output_value(run)
+    let .Some(schema) = s else { return .None }
+    let .Some(data) = d else { return .None }
+    let inputs = inputs_of(run)
+    if names_of(inputs).len() > 0 && !reads_inputs(template) { reflex.trace.info("page", "the cached template has the first run's values written in, a new one"); return .None }
+    match fill(template, data, inputs, request) {
+        .Ok(p) => .Some(reflex.compose.Visualization {
+            run_sid: run_sid.clone(), request: request.clone(), ok: true, schema, template: template.clone(), html: to_html(p.markdown), markdown: p.markdown.clone(),
+            elapsed_ms: ((std.sys.Clock.now() - began) / 1000000).to_u32(),
+        }),
+        .Err(e) => { reflex.trace.warn("page", "the cached template failed: $e"); .None },
+    }
+}

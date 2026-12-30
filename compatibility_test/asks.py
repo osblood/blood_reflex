@@ -65,6 +65,15 @@ with running():
     same_fields("draft", a, b)
     check("both write it", a.get("status") == b.get("status") == "valid", (a.get("error"), b.get("error")))
 
+    for way in ("jjv", "jji"):
+        a, b = both("compose_scoped", {"request": REQUEST, "approach": way})
+        same_fields(f"scoped {way}", a, b)
+        check(f"scoped {way}: the same place", [(p["module"], p["domain"], p["methods"]) for p in a["parts"]] == [(p["module"], p["domain"], p["methods"]) for p in b["parts"]] or len(a["parts"]) != len(b["parts"]), (a["parts"], b["parts"]))
+        check(f"scoped {way}: it checks", b["valid"], (b["error"], b["diagnostics"], a["valid"], a["error"]))
+        print("    context", a["context_chars"], b["context_chars"], "drafts", a["rounds"], b["rounds"])
+    r = call(NAME, "compose", "compose_bench_prompts", {"req": {"count": 3, "seed": 7}})
+    check("requests for the benchmark", isinstance(r, list) and 0 < len(r) <= 3 and all(x["expect"] and x["request"] for x in r), r)
+
     r = ask({"checked": False})
     check("an ask runs here", r.get("status") == "done" and r["outcome"]["outputs_json"], r.get("error"))
     time.sleep(8)

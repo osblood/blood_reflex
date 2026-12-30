@@ -29,8 +29,8 @@ priv fn ask_within(req: AskArgs, fence: reflex.trace.Fence) -> AskResult
 pub layer ComposeApi.Live: ComposeApi
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, rpcbin.Live, reflex.run.RunIds, reflex.run.Runner }
 {
-    fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { rpcbin.not_made("compose_scoped")? }
-    fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { rpcbin.not_made("compose_bench_prompts")? }
+    fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { provide { reflex.check.CheckApi.Live } { scoped(req) } }
+    fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { bench_prompts(req)? }
     fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { personas() catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } } }
     fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { as_persona(req) }
     fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live, reflex.run.RunApi.Live } { provide { Ground.Live, reflex.cache.Asks.Live } { verify_call(req)? } } }

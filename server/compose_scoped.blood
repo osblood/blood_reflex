@@ -1,0 +1,293 @@
+/// A request in parts: hero_router places each part, a model sees only what those places offer, and writes until it checks.
+/// Nothing is stored. The benchmark compares two ways to tell the model what there is.
+namespace reflex.compose
+
+priv const SPLIT_PARTS: u64 = 5
+priv const DRAFTS: u64 = 3
+priv const METHODS: u32 = 8
+/// Asked when the caller names no model: a step of the profile.
+priv const LINKS: str = "links"
+/// How long one call of a model may take.
+priv const CALL_S: u32 = 90
+
+priv const SPLIT_SYSTEM: str = "You split a request for the Hero system into parts. A part is one thing a single service domain does: one call, or a few calls on one kind of object. Keep every literal of the request (names, ids, numbers, texts, paths) in the part that needs it, in the request's own words. A request that is one thing is one part. At most 5 parts, in the order they happen. Output JSON {\"parts\": [\"...\"]}."
+priv const DRAFT_SYSTEM: str = "You write one hflow document (a flow in hero_compiler's language) that does the whole request. Use only the methods and types given in the context; never invent a method, argument or field. Calls are service.domain.method(arg=value, ...) with keyword arguments only. What the request states (names, numbers, texts, ids) is a literal; add an `input` only for what it leaves open. Text literals are quoted 'like this'. Keep it minimal: no step the request does not need. One document holds one Flow: a call per item of a list (`each list -> body(a=item)`) needs its body as a helper Flow — write each helper as a complete document of its own (its own `flow <name>` line, inputs and outputs) in `helpers`, and name it in the `each`. Output JSON {\"hflow\": \"<the main document>\", \"helpers\": [\"<helper document>\", ...]} (helpers: [] when there are none)."
+priv const SPLIT_FORM: str = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"parts\"],\"properties\":{\"parts\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+priv const DRAFT_FORM: str = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"hflow\",\"helpers\"],\"properties\":{\"hflow\":{\"type\":\"string\"},\"helpers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+
+/// The part of a text from `start` to `end`; to its last line when there is no `end`. "" when it does not start.
+priv fn section(text: str, start: str, end: str) -> str {
+    let at: Option<u64> = try text.find(start)
+    let .Some(a) = at else { return "" }
+    let rest = text[a..].clone()
+    let b: u64 = if end.is_empty() { rest.len() } else { rest.find(end) ?? rest.len() }
+    std.text.trim(rest[0..b])
+}
+
+/// The language as its skill teaches it. "" when the skills are not here.
+priv fn language() -> str needs { std.sys.Fs, reflex.Folders } {
+    let .Some(t) = reflex.check.skill_text(reflex.check.skills_folder(), "hflow") else { return "" }
+    "${section(t, "## 2. Write the document", "## 3.")}\n\n${section(t, "## 4. Reading diagnostics", "")}"
+}
+
+/// The language on one page, from the instructions of a domain.
+pub fn essentials(instructions: str) -> str {
+    let at: Option<u64> = try instructions.find("## hflow in short")
+    let .Some(a) = at else { return "" }
+    let rest = instructions[a + 3..].clone()
+    std.text.trim("## ${rest[0..rest.find("\n## ") ?? rest.len()]}")
+}
+
+priv fn word_letter(b: u8) -> bool { is_name_letter(b) || (b >= 'A' && b <= 'Z') || b >= 128 }
+
+/// The names of types in a text: words with a capital.
+priv fn types_in(line: str) -> Vec<str> {
+    let t: str = line.split("  #")[0].clone()
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let from = i
+        while i < t.len() && word_letter(t.byte(i)) { i += 1 }
+        if i > from && t.byte(from) >= 'A' && t.byte(from) <= 'Z' { out.push(t[from..i].clone()) }
+        if i == from { i += 1 }
+    }
+    out
+}
+
+/// What a writer needs of an interface for these methods: its head, the methods, and every type that they reach.
+pub fn interface_slice(interface: str, prefix: str, methods: Vec<str>) -> str {
+    let head: Vec<str> = []
+    let rows: Vec<str> = []
+    let types: Map<str, str> = Map.new()
+    let at_types = false
+    for l in std.text.lines(interface) {
+        if l.starts_with("# ── types") { at_types = true; continue }
+        if l.starts_with("# ── methods") { continue }
+        if at_types { let eq: Option<u64> = try l.find(" = "); if eq is .Some(i) { let _ = types.insert(std.text.trim(l[0..i]), l.clone()) }; continue }
+        if l.starts_with("#") { head.push(l.clone()); continue }
+        for m in methods { if l.starts_with("$prefix.$m(") { rows.push(l.clone()); break } }
+    }
+    let want: Vec<str> = []
+    let todo: Vec<str> = []
+    for r in rows { for t in types_in(r) { todo.push(t.clone()) } }
+    let i: u64 = 0
+    while i < todo.len() {
+        let t = todo[i].clone()
+        i += 1
+        if want.contains(t) { continue }
+        want.push(t.clone())
+        if types.get_view(t) is .Some(l) { let from = (l.find(" = ") ?? 0) + 3; for x in types_in(l[from..].clone()) { todo.push(x.clone()) } }
+    }
+    want.sort()
+    let shown: Vec<str> = [types.lookup(t) ?? "" for t in want if types.contains(t)]
+    "${std.text.join(head, "\n")}\n\n# ── methods ──\n${std.text.join(rows, "\n")}${if shown.is_empty() { "" } else { "\n\n# ── types ──\n${std.text.join(shown, "\n")}" }}"
+}
+
+priv fn is_name_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Puts right what no model has to be asked for: fences, empty lines before it, and a first line without its word `flow`.
+pub fn tidy(text: str) -> str {
+    let lines: Vec<str> = [l.clone() for l in std.text.lines(std.text.trim(text)) if !std.text.trim(l).starts_with("```")]
+    let from: u64 = 0
+    while from < lines.len() && std.text.trim(lines[from]).is_empty() { from += 1 }
+    lines = lines[from..].to_vec()
+    for i in 0..lines.len() {
+        let t = std.text.trim(lines[i])
+        if t.starts_with("#") { continue }
+        let n: u64 = 0
+        while n < t.len() && is_name_letter(t.byte(n)) { n += 1 }
+        let first: str = t[0..n].clone()
+        if n > 0 && first != "flow" && first != "dag" && std.text.trim(t[n..]).starts_with("\"") { lines[i] = "flow $t" }
+        break
+    }
+    std.text.join(lines, "\n")
+}
+
+/// A call that is over, with what it took.
+priv fn count(mut out: ScopedResult, c: ModelCall) {
+    out.input_tokens += c.input_tokens
+    out.output_tokens += c.output_tokens
+    out.cost_usd += c.cost_usd
+    out.calls.push(c.clone())
+}
+
+/// `form`: the name and the schema of the answer.
+priv fn question(mut out: ScopedResult, purpose: str, model: str, system: str, user: str, form: (str, str), thinking: str) -> std.json.Value
+    needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders } fails { Trouble }
+{
+    let began = std.sys.Clock.now()
+    let got = reflex.models.fill_named(model, .Links, reflex.models.Form { system: system.clone(), user: user.clone(), name: form.0.clone(), schema: form.1.clone(), timeout_s: CALL_S, thinking: thinking.clone() })
+    let c = ModelCall { purpose: purpose.clone(), model: model.clone(), latency_ms: since_ms(began), request: cut("{\"system\":${std.json.encode(system)},\"user\":${std.json.encode(user)}}", MOST_KEPT) }
+    match got {
+        .Ok(g) => {
+            c.model = g.model.clone()
+            c.input_tokens = g.tokens_in
+            c.output_tokens = g.tokens_out
+            c.cost_usd = g.cost_usd
+            c.response = cut(g.value.encode(), MOST_KEPT)
+            count(mut out, c)
+            g.value.clone()
+        },
+        .Err(e) => { c.error = e.clone(); count(mut out, c); fail Trouble { text: e.clone() } },
+    }
+}
+
+priv fn since_ms(began: u64) -> u32 needs { std.sys.Clock } { ((std.sys.Clock.now() - began) / 1000000).to_u32() }
+
+/// The texts in the list `key`.
+priv fn texts_in(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { if x.as_str() is .Some(t) { out.push(t) } } } }
+    out
+}
+
+/// Where hero_router does this part: the domain of the best method it finds.
+priv fn place(mut out: ScopedResult, text: str, most: u32) -> ScopedPart needs { reflex.router_catalog.IntentCalls, std.sys.Clock } fails { Trouble } {
+    let began = std.sys.Clock.now()
+    let c = ModelCall { purpose: "intent_match", model: "hero_router", request: "{\"limit\":$most,\"query\":${std.json.encode(text)},\"scope\":\"method\"}" }
+    let all = reflex.router_catalog.IntentCalls.intent_match(reflex.router_catalog.IntentMatchArgs { query: text.clone(), r#scope: "method", limit: most }) catch {
+        rpcbin.Fault { text: why, .. } => { c.error = "intent_match: $why"; c.latency_ms = since_ms(began); count(mut out, c); fail Trouble { text: c.error.clone() } }
+    }
+    c.latency_ms = since_ms(began)
+    let p = ScopedPart { text: text.clone() }
+    let modules: Vec<str> = []
+    let domains: Vec<str> = []
+    let shown: Vec<str> = []
+    for h in all {
+        let m: str = h.method.clone() ?? ""
+        let d: str = h.domain.clone() ?? ""
+        if m.is_empty() { continue }
+        let score = std.text.fmt_f64_fixed(h.score, 2)
+        let at = "${h.module}.$d"
+        shown.push("{\"method\":${std.json.encode("$at.$m")},\"score\":${std.json.encode(h.score)}}")
+        if !modules.contains(h.module) { modules.push(h.module.clone()); p.modules_ranked.push("${h.module} $score") }
+        if !domains.contains(at) { domains.push(at.clone()); p.domains_ranked.push("$at $score") }
+        if shown.len() == 1 { p.module = h.module.clone(); p.domain = d.clone(); p.module_p = h.score; p.domain_p = h.score }
+        if h.module == p.module && d == p.domain { p.methods.push(m) }
+    }
+    c.response = cut("[${std.text.join(shown, ",")}]", MOST_KEPT)
+    count(mut out, c)
+    p
+}
+
+priv fn page_of(module: str, domain: str, whole: bool) -> str needs { reflex.router_persona.CodegenCalls } fails { Trouble } {
+    let a = reflex.router_persona.CodegenArgs { r#service: module.clone(), domain: .Some(domain.clone()) }
+    try { if whole { reflex.router_persona.CodegenCalls.hflow_instructions(a)? } else { reflex.router_persona.CodegenCalls.hflow_interface(a)? } } catch {
+        rpcbin.Fault { text, .. } => fail Trouble { text: "$module.$domain codegen.${if whole { "hflow_instructions" } else { "hflow_interface" }}: $text" }
+    }
+}
+
+/// What the model is told of the places of the parts, by domain.
+priv fn places_text(parts: Vec<ScopedPart>, whole: bool, guided: bool) -> str needs { reflex.router_persona.CodegenCalls } fails { Trouble } {
+    let by: Map<str, Vec<str>> = Map.new()
+    for p in parts {
+        if p.module.is_empty() || p.domain.is_empty() { continue }
+        let key = "${p.module}/${p.domain}"
+        let l: Vec<str> = by.lookup(key) ?? []
+        for m in p.methods { if !l.contains(m) { l.push(m.clone()) } }
+        let _ = by.insert(key, l)
+    }
+    if by.len() == 0 { fail Trouble { text: "hero_router's intent_match placed no part in a module and domain" } }
+    let out = ""
+    let known = guided
+    for key in reflex.catalog.sorted(by) {
+        let at = key.split("/")
+        if whole { out.push(page_of(at[0], at[1], true)?); out.push("\n\n"); continue }
+        if !known { out.push(essentials(page_of(at[0], at[1], true)?)); out.push("\n\n"); known = true }
+        out.push(interface_slice(page_of(at[0], at[1], false)?, "${at[0]}.${at[1]}", by.lookup(key) ?? []))
+        out.push("\n\n")
+    }
+    out
+}
+
+/// What is wrong with a flow and its helpers.
+priv fn wrong_with(text: str, helpers: Vec<str>) -> Vec<str>
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+{
+    let errors: Vec<str> = []
+    let docs: Vec<reflex.define.Flow> = []
+    for i in 0..helpers.len() { try { docs.push(reflex.define.parse_document(.Hflow, helpers[i])?) } catch { reflex.define.Misshapen { lines } => for l in lines { errors.push("helper ${i + 1}: $l") } } }
+    try {
+        let f = reflex.define.parse_document(.Hflow, text)?
+        for e in reflex.check.check_beside(f, docs)? { errors.push(e.clone()) }
+    } catch {
+        reflex.define.Misshapen { lines } => for l in lines { errors.push(l.clone()) },
+        rpcbin.Fault { text: why, .. } => errors.push(why),
+    }
+    errors
+}
+
+/// Asks for the flow, and again with what is wrong with it. One that is still wrong at the end is repaired, when it has no helpers.
+priv fn draft_loop(mut out: ScopedResult, model: str, first: str, rounds: u64, thinking: str)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls,
+        reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking, reflex.check.CheckApi }
+    fails { Trouble }
+{
+    let user = first.clone()
+    let main = ""
+    let alone = true
+    for n in 1..=rounds {
+        let v = question(mut out, if n == 1 { "draft" } else { "repair" }, model, DRAFT_SYSTEM, user, ("hflow", DRAFT_FORM), thinking)?
+        main = tidy(text_at(v, "hflow"))
+        let helpers: Vec<str> = [tidy(h) for h in texts_in(v, "helpers")]
+        alone = helpers.is_empty()
+        let errors = wrong_with(main, helpers)
+        let all: Vec<str> = [main.clone()]
+        for h in helpers { all.push(h.clone()) }
+        out.flow = std.text.join(all, "\n\n# ── helper ──\n")
+        if n == 1 { out.first_draft = main.clone(); out.first_errors = errors.clone() }
+        out.diagnostics = errors.clone()
+        out.valid = errors.is_empty()
+        if out.valid { out.rounds = n.to_u32(); return () }
+        user = "$first\n\n# Your last answer\n\n${out.flow}\n\n# The checker refused it\n\n${std.text.join(errors, "\n")}\n\nWrite the whole corrected answer."
+    }
+    if main.is_empty() || !alone { return () }
+    out.autofix_tried = true
+    out.autofix_before = main.clone()
+    let began = std.sys.Clock.now()
+    // It may not put another method in the place of one that is not there: that is valid, and not what was asked.
+    let r: Result<reflex.check.AutofixResult, rpcbin.Fault> = try reflex.check.CheckApi.check_autofix(reflex.check.AutofixArgs { content: main, note: "Keep the methods this document calls; fix only how they are called (arguments, records, guards, syntax)." })
+    match r {
+        .Ok(f) => {
+            count(mut out, ModelCall { purpose: "autofix", model: f.model.clone(), latency_ms: since_ms(began), cost_usd: f.cost_usd, request: "{\"rounds\":${f.rounds}}", response: "{\"explanation\":${std.json.encode(f.explanation)},\"fixed\":${f.fixed},\"valid\":${f.valid}}" })
+            out.autofix_explanation = f.explanation.clone()
+            if f.valid { out.valid = true; out.autofixed = true; out.flow = f.content.clone(); out.diagnostics = [] }
+        },
+        .Err(e) => count(mut out, ModelCall { purpose: "autofix", model: "fix", latency_ms: since_ms(began), request: "{}", error: e.text.clone() }),
+    }
+}
+
+priv fn scoped_into(q: ScopedArgs, mut out: ScopedResult)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls,
+        reflex.router_catalog.IntentCalls, reflex.router_persona.CodegenCalls, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking, reflex.check.CheckApi }
+    fails { Trouble }
+{
+    let v = question(mut out, "split", if q.split_model.is_empty() { LINKS } else { q.split_model.clone() }, SPLIT_SYSTEM, q.request, ("parts", SPLIT_FORM), "")?
+    let parts: Vec<str> = [std.text.trim(t) for t in texts_in(v, "parts") if !std.text.trim(t).is_empty()]
+    parts.truncate(SPLIT_PARTS)
+    if parts.is_empty() { parts.push(q.request.clone()) }
+    for t in parts { let p = place(mut out, t, if q.methods_per_part == 0 { METHODS } else { q.methods_per_part })?; out.parts.push(p) }
+    let guide = language()
+    let context = "$guide\n\n${places_text(out.parts, q.approach == ScopedApproach.Jji, !guide.is_empty())?}"
+    out.context_chars = context.len().to_u32()
+    let where_to = std.text.join(["- \"${p.text}\" → ${p.module}.${p.domain}" for p in out.parts], "\n")
+    draft_loop(mut out, out.draft_model.clone(), "Request: ${q.request}\n\nIts parts and where they are done:\n$where_to\n\nContext:\n$context", if q.max_rounds == 0 { DRAFTS } else { q.max_rounds.to_u64() }, if q.reasoning == "off" { "off" } else { "" })?
+}
+
+/// `compose_scoped`. What went wrong is in the answer.
+pub fn scoped(q: ScopedArgs) -> ScopedResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking, reflex.check.CheckApi }
+{
+    let began = std.sys.Clock.now()
+    let out = ScopedResult { request: q.request.clone(), approach: q.approach, draft_model: if q.draft_model.is_empty() { LINKS } else { q.draft_model.clone() } }
+    try {
+        let peer = reflex.check.router_at()?
+        let r: Result<(), Trouble> = try {
+            provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_catalog.IntentCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer), reflex.router_persona.CodegenCalls.Remote(peer) } { scoped_into(q, mut out)? }
+        }
+        reflex.close_at(peer)
+        if r is .Err(e) { out.error = e.text.clone() }
+    } catch { rpcbin.Fault { text, .. } => { out.error = text } }
+    out.elapsed_ms = since_ms(began)
+    out
+}

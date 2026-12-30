@@ -1,0 +1,95 @@
+/// The page of a run: filling a template, and its HTML.
+namespace reflex.run
+
+priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null } }
+priv fn jobs() -> std.json.Value { j("{\"jobs\": [{\"name\": \"build|x\", \"state\": \"failed\", \"started\": 1760000000, \"size\": 2048}, {\"name\": \"deploy\", \"state\": \"ok\", \"started\": 0, \"size\": 10}]}") }
+/// The page, or the error behind `!`.
+priv fn made(template: str, data: std.json.Value) -> str { match fill(template, data, j("{}"), "") { .Ok(f) => f.markdown.clone(), .Err(e) => "!$e" } }
+
+test "a text is cut on a character" { assert cut("abc", 3) == "abc" && cut("aéz", 2) == "a…" }
+
+test "a request that names a place of the prompt keeps it" {
+    let p = page_prompt("show {{FLOW}} please", "FLOW_SOURCE", "S", "N", "I")
+    assert p.contains("show {{FLOW}} please") && p.contains("FLOW_SOURCE")
+    let q = page_prompt("r", "f", "s", "`jobs`", "`inputs.repos`: [string]")
+    for slot in ["{{REQUEST}}", "{{FLOW}}", "{{SCHEMA}}", "{{NAMES}}", "{{INPUTS}}"] { assert !q.contains(slot) }
+}
+
+test "a table is filled with filters" {
+    let t = "# {{ request }}\n\n| name | state | started | size |\n|---|---|---|---|\n{% for j in jobs %}| {{ j.name | md }} | {{ j.state }} | {{ j.started | ts }} | {{ j.size | bytes }} |\n{% endfor %}"
+    let md = made(t, jobs())
+    assert md.contains("build\\|x") && md.contains("2025-10-09 08:53:20") && md.contains("2.0 KB") && md.contains("| deploy | ok | — | 10 B |")
+    assert to_html(md).contains("<table>")
+    assert made("{{ 951825600 | ts }} {{ 951825600000 | ts }}", jobs()) == "2000-02-29 12:00:00 2000-02-29 12:00:00"
+}
+
+test "numbers stay numbers" {
+    let d = j("{\"count\": 280, \"cpu\": 14.25, \"big\": 18446744073709551615, \"neg\": -3}")
+    assert made("{{ count }} {{ cpu }} {{ big }} {{ neg }} {{ count + 1 }} {{ cpu | round(1) }}", d) == "280 14.25 18446744073709551615 -3 281 14.2"
+}
+
+test "the loop of the prompt keeps the table whole" {
+    let md = made("| name | size |\n|---|---|\n{% for j in jobs -%}\n| {{ j.name | md }} | {{ j.size | bytes }} |\n{% endfor %}\n", jobs())
+    assert to_html(md).count("<tr>") == 3
+}
+
+test "a table that its loop splits is refused" {
+    assert made("| name |\n|---|\n{% for j in jobs %}\n| {{ j.name | md }} |\n{% endfor %}\n", jobs()).contains("blank line splits a markdown table")
+    assert split_table("| a |\n|---|\n| 1 |\n\ntext\n\n| b |\n|---|\n") is .None
+}
+
+test "a missing field is left empty, and told" {
+    let .Ok(f) = fill("a{{ jobs[0].nope }}b{{ nothing.deeper }}c", jobs(), j("{}"), "") else { assert false; return () }
+    assert f.markdown == "abc" && f.strict.contains("undefined")
+    let .Ok(g) = fill("{% if jobs[0].nope %}x{% else %}y{% endif %}", jobs(), j("{}"), "") else { assert false; return () }
+    assert g.markdown == "y" && g.strict.is_empty()
+    assert made("{% for", jobs()).starts_with("!the template does not parse")
+    assert made("   ", jobs()) == "!the template rendered nothing"
+}
+
+test "markup is text and links are limited" {
+    let h = to_html("<script>alert(1)</script>\n\n[a](javascript:alert(1)) [b](https://x.y) [c](/rel) ![i](data:x)")
+    assert !h.contains("<script>") && h.contains("&lt;script&gt;")
+    assert h.contains("<a href=\"#\">a</a>") && h.contains("href=\"https://x.y\"") && h.contains("href=\"/rel\"") && h.contains("<img src=\"#\"")
+}
+
+test "truncate cuts like Jinja2" {
+    assert made("{{ 'foo bar baz qux' | truncate(9) }}", jobs()) == "foo..."
+    assert made("{{ 'foo bar baz qux' | truncate(9, true) }}", jobs()) == "foo ba..."
+    assert made("{{ 'foo bar baz qux' | truncate(11) }}", jobs()) == "foo bar baz qux"
+    assert made("{{ 'foo bar baz qux' | truncate(11, false, '...', 0) }}", jobs()) == "foo bar..."
+}
+
+test "a reply in a fence is unwrapped" {
+    assert extract("```jinja\n# {{ x }}\n```") == "# {{ x }}\n" && extract("# {{ x }}") == "# {{ x }}\n"
+    let t = "# Logs\n\n```text\n{% for l in lines %}{{ l }}\n{% endfor %}\n```\n\ndone"
+    assert extract(t) == "$t\n" && extract("```jinja\n$t\n```") == "$t\n"
+}
+
+test "the inputs fill the page" {
+    let inputs = j("{\"count\": 5, \"repos\": [\"hero_reflex\", \"hero_router\"]}")
+    let t = "# Last {{ inputs.count }} for {{ inputs.repos | join(\", \") }}\n\n{% for j in jobs %}{{ inputs.repos[loop.index0] }}={{ j.name }} {% endfor %}"
+    let .Ok(f) = fill(t, jobs(), inputs, "") else { assert false; return () }
+    assert f.markdown.starts_with("# Last 5 for hero_reflex, hero_router") && f.markdown.contains("hero_reflex=build|x hero_router=deploy") && f.strict.is_empty()
+    assert whole_page(t, jobs()) is .None && reads_inputs(t) && !reads_inputs("# Last 5 for hero_proc\n{{ jobs | length }}")
+    // An output with the name `inputs` is that of the page.
+    let .Ok(g) = fill("{{ inputs | length }}", j("{\"inputs\": [1, 2]}"), inputs, "") else { assert false; return () }
+    assert g.markdown == "2"
+    assert input_names(inputs) == "`inputs.count`: number, `inputs.repos`: [string]"
+}
+
+test "a part of a page is refused with the names to use" {
+    let a = whole_page("{% for l in entry.lines %}{{ l }}{% endfor %}", jobs()) ?? ""
+    assert a.contains("entry") && a.contains("jobs")
+    assert (whole_page("# Hello {{ request }}", jobs()) ?? "").contains("none of the outputs")
+    assert whole_page("# {{ request }}\n{% for i in range(jobs | length) %}{{ jobs[i].name }} {% endfor %}", jobs()) is .None
+    assert whole_page("# Nothing found", j("{\"none\": []}")) is .None
+}
+
+test "a page with a fence of its own stays whole" {
+    let r = "# Jobs\n\n{{ jobs | length }} jobs.\n\n```text\n{% for j in jobs -%}\n{{ j.name }}\n{% endfor %}\n```\n"
+    for x in [r, "```jinja\n$r```"] {
+        let md = made(extract(x), jobs())
+        assert md.starts_with("# Jobs") && md.contains("2 jobs.") && md.contains("deploy")
+    }
+}

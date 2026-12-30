@@ -1,0 +1,68 @@
+/// Completion: what hero_router and the stored flows offer. What is out of reach is left out, and never an error.
+namespace reflex.check
+
+/// One level of the tree of the catalog.
+priv fn level(path: str) -> Vec<reflex.research.TreeEntry> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } {
+    reflex.research.level_at(path) catch { rpcbin.Fault { .. } => [] }
+}
+
+priv fn level_items(path: str, kind: CompletionKind) -> Vec<Completion> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } {
+    [item(e.name, kind, e.summary, "") for e in level(path)]
+}
+
+priv fn stored_flows() -> Vec<reflex.define.Flow> needs { sql.Db, store.Place } { store.all<reflex.define.Flow>() catch { rpcbin.Fault { .. } => [] } }
+
+priv fn flow_args(text: str, name: str, used: Vec<str>) -> Vec<Completion> needs { sql.Db, store.Place } {
+    if own_flow_args(text, name, used) is .Some(own) { return own }
+    for f in stored_flows() { if f.name == name { return stored_flow_args(f, used) } }
+    []
+}
+
+/// The contract of one method, and the types in it.
+priv fn contract_of(node: str, id: str) -> Option<reflex.research.MethodContracts> needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } {
+    reflex.research.contract_at(node, id) catch { rpcbin.Fault { .. } => .None }
+}
+
+/// What can stand after `step =`.
+priv fn callables(text: str, node: str) -> Vec<Vec<Completion>> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } {
+    let own: Vec<str> = [s.name.clone() for s in flow_lang.sections(text)]
+    let (flows, helpers) = own_callables(text)
+    let stored: Vec<Completion> = [item(f.name, .Flow, summary_of(f), f.description) for f in stored_flows() if !own.contains(f.name)]
+    let (steps, inputs) = flow_lang.declared(text)
+    [level_items(node, .Service), flows, helpers, stored, items(flow_lang.RHS_WORDS, .Keyword, "step kind"), items(steps, .Step, "step"), items(inputs, .Input, "input")]
+}
+
+priv fn methods(path: str) -> Vec<Vec<Completion>> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } {
+    let all = level(path)
+    [[item(e.name, .Method, e.summary, "") for e in all if !e.deprecated], [item(e.name, .Method, e.summary, "deprecated") for e in all if e.deprecated]]
+}
+
+/// The list for a cursor.
+priv fn complete(req: CompleteArgs) -> CompleteResult needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } {
+    let line = std.num.max(req.line, 1).to_u64()
+    let column = std.num.max(req.column, 1).to_u64()
+    let site = flow_lang.site_at(req.content, line, column)
+    let node = node_for(flow_lang.node_at(req.content, line, column), req.node)
+    let groups: Vec<Vec<Completion>> = match site {
+        .Nothing => [],
+        .Node { .. } => [level_items("", .Node)],
+        .FlowArg { flow, used, .. } => [flow_args(req.content, flow, used)],
+        .Statement { .. } => [items(flow_lang.STATEMENT_WORDS, .Keyword, "statement"), items(flow_lang.HEADER_WORDS, .Keyword, "header")],
+        .Modifier { .. } => [items(flow_lang.MODIFIERS, .Modifier, "modifier")],
+        .CallService { .. } => callables(req.content, node),
+        .CallDomain { r#service, .. } => [level_items("$node/${r#service}", .Domain)],
+        .CallMethod { r#service, domain, .. } => methods("$node/${r#service}/$domain"),
+        .CallArg { method_id, used, .. } => match contract_of(node, method_id) { .Some(c) => [method_args(c.methods[0], used)], .None => [] },
+        .Expr { steps, inputs, locals, .. } => expression_names(steps, inputs, locals),
+        .StepField { step, .. } => result_fields(req, step),
+    }
+    let prefix = site.prefix()
+    CompleteResult { replace: prefix.char_count().to_u32(), items: picked(prefix, groups) }
+}
+
+/// The fields of what a step gives, as the node of that step has them.
+priv fn result_fields(req: CompleteArgs, step: str) -> Vec<Vec<Completion>> needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } {
+    let .Some(id) = flow_lang.step_call(req.content, step) else { return [] }
+    let .Some(c) = contract_of(node_for(flow_lang.step_node(req.content, step), req.node), id) else { return [] }
+    [fields_of(c.types, c.methods[0].result.type_id)]
+}

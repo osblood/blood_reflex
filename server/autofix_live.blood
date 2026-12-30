@@ -1,0 +1,143 @@
+/// Repair of a flow that people write: first what the checker spells out, then the model of the step `fix`, at most three
+/// times, each answer checked again. It is a proposal: the flow is not stored.
+namespace reflex.check
+
+priv const ROUNDS: u32 = 3
+
+/// What a repair needs besides a model.
+pub service Bench {
+    /// The check of a text, as `check_document` does it.
+    fn check(format: reflex.define.DocFormat, text: str) -> CheckResult
+    /// The contracts of `(node, method id)`.
+    fn contracts(targets: Vec<(str, str)>) -> reflex.catalog.Catalog
+    /// The guide of a language, "" when there is none.
+    fn guide(format: str) -> str
+}
+
+/// Where the skills are: the checkout hero_skills, beside the folder that all services share.
+pub fn skills_folder() -> str needs { reflex.Folders } { std.path.normalize("${reflex.Folders.shared()}/../code/hero_skills/skills") }
+
+/// The text of a skill, in whatever group of `folder` it is.
+pub fn skill_text(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let groups: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    for g in groups ?? [] {
+        let text: Option<str> = try reflex.read_file("$folder/${g.name}/$name/$name.md")
+        if text is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+priv fn check_text(format: reflex.define.DocFormat, text: str) -> CheckResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let read = read_of(format, text) catch { reflex.define.Misshapen { lines } => return unreadable(lines) }
+    let r = check_now(reflex.define.document_of(read.flow), true, false)?
+    put_places(text, read.places, mut r)
+    if format == .Pyflow { for i in 0..r.diagnostics.len() { r.diagnostics[i].message = in_python(r.diagnostics[i].message) } }
+    r
+}
+
+priv fn read_of(format: reflex.define.DocFormat, text: str) -> reflex.define.Read fails { reflex.define.Misshapen } {
+    if reflex.define.is_script(format) { return reflex.define.read_script(format, text)? }
+    reflex.define.Read { flow: reflex.define.parse_document(format, text)?, places: flow_lang.SourceMap {} }
+}
+
+pub layer Bench.Live(skills: str): Bench needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+    fn check(format: reflex.define.DocFormat, text: str) -> CheckResult { check_text(format, text) catch { rpcbin.Fault { text, .. } => unreadable(["/: $text"]) } }
+    fn contracts(targets: Vec<(str, str)>) -> reflex.catalog.Catalog {
+        try {
+            let overlays = store.all<reflex.research.PolicyOverlay>()?
+            let peer = router_at()?
+            let c = provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { reflex.catalog.contracts(targets, overlays) }
+            reflex.close_at(peer)
+            c.catalog.clone()
+        } catch { rpcbin.Fault { .. } => reflex.catalog.Catalog.new([]) }
+    }
+    fn guide(format: str) -> str {
+        if skill_text(skills, format) is .Some(t) { return t }
+        std.sys.Stdio.eprintln("hero_reflex: hero_skills skill `$format` not found under $skills")
+        ""
+    }
+}
+
+priv fn errors_of(r: CheckResult) -> Vec<Diagnostic> { [d.clone() for d in r.diagnostics if d.is_error()] }
+
+/// The contracts of the methods that the text calls, and of those that a fix proposes.
+priv fn contracts_text(read: Option<reflex.define.Read>, errors: Vec<Diagnostic>) -> str needs { Bench } {
+    let ids: Vec<str> = []
+    if read is .Some(r) { for s in r.flow.steps { if !s.call.is_empty() && !ids.contains(s.call) { ids.push(s.call.clone()) } } }
+    for d in errors { for f in d.fixes {
+        let id = std.text.trim_matches(f.value, "\"")
+        // Most values are no method: an expression, a number, a whole step.
+        if id.split("/").len() == 3 && !id.contains(" ") && !ids.contains(id) { ids.push(id) }
+    } }
+    if ids.is_empty() { return "" }
+    ids.sort()
+    let c = Bench.contracts([("local", id.clone()) for id in ids])
+    let found: Vec<reflex.research.CatalogMethod> = []
+    for id in ids { if c.methods.lookup(id) is .Some(m) { found.push(m) } }
+    if found.is_empty() { "" } else { reflex.catalog.contracts_text(c.graph, found) }
+}
+
+priv fn word_in(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+
+/// A text on its way to be right.
+priv struct Draft { text: str, check: CheckResult, notes: Vec<str> = [] }
+
+/// Does what the checker spells out. It counts only when fewer errors are left.
+priv fn Draft.rewrite(mut d: Draft) needs { Bench } {
+    let read: Option<reflex.define.Read> = try reflex.define.read_script(.Hflow, d.text)
+    let .Some(r) = read else { return () }
+    let errors = errors_of(d.check)
+    if !errors.any({ e => rewrite_in(e.message) is .Some(_) }) { return () }
+    let (text, n) = rewritten(d.text, r.flow, r.places, Bench.contracts(reflex.catalog.call_targets(r.flow, [])), errors)
+    if n == 0 { return () }
+    let c = Bench.check(.Hflow, text)
+    if errors_of(c).len() >= errors.len() { return () }
+    d.notes.push("Applied $n rewrite(s) the checker spelled out (has() guards with a typed default).")
+    d.text = text
+    d.check = c
+}
+
+pub fn autofix(req: AutofixArgs) -> AutofixResult
+    needs { Bench, reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders } fails { rpcbin.Fault }
+{
+    let format = req.format ?? .Hflow
+    let name = store.word(format)
+    if format != .Hflow && format != .Jsflow && format != .Pyflow { fail store.refused("autofix repairs hflow, jsflow or pyflow, not '$name'") }
+    let d = Draft { text: req.content.clone(), check: Bench.check(format, req.content) }
+    let before = errors_of(d.check).len()
+    let asked = !std.text.trim(req.note).is_empty()
+    let out = AutofixResult { content: d.text.clone(), valid: d.check.valid, diagnostics: d.check.diagnostics.clone() }
+    if before == 0 && !asked { out.explanation = "The document already checks; nothing to fix."; return out }
+    if format == .Hflow { d.rewrite() }
+    let rules = ""
+    while out.rounds < ROUNDS && (!errors_of(d.check).is_empty() || (asked && out.rounds == 0)) {
+        if rules.is_empty() { rules = "${repair_rules(name)}${Bench.guide(name)}" }
+        out.rounds += 1
+        let errors = errors_of(d.check)
+        let read: Option<reflex.define.Read> = try read_of(format, d.text)
+        let places: Option<flow_lang.SourceMap> = match read { .Some(r) => .Some(r.places.clone()), .None => .None }
+        let ask = repair_prompt(d.text, places, errors, contracts_text(read, errors), if out.rounds == 1 { req.note.clone() } else { "" })
+        let got = match reflex.models.fill(.Fix, reflex.models.Form { system: rules.clone(), user: ask, name: "${name}_fix", schema: repair_schema(name) }) {
+            .Ok(g) => g,
+            .Err(e) => fail rpcbin.Fault { status: 1, code: -32603, text: e },
+        }
+        out.model = got.model.clone()
+        out.cost_usd += got.cost_usd
+        let next = word_in(got.value, "content")
+        if std.text.trim(next).is_empty() { break }
+        let why = std.text.trim(word_in(got.value, "explanation"))
+        if !why.is_empty() { d.notes.push(why) }
+        d.check = Bench.check(format, next)
+        d.text = next
+    }
+    let left = errors_of(d.check).len()
+    out.fixed = (before - std.num.min(left, before)).to_u32()
+    if out.rounds == 0 { out.model = "checker" }
+    out.valid = d.check.valid
+    out.diagnostics = d.check.diagnostics.clone()
+    out.content = d.text.clone()
+    out.explanation = std.text.join(d.notes, "\n")
+    out
+}

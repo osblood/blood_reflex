@@ -1,0 +1,108 @@
+/// An answer of a model as JSON of a given form.
+namespace reflex.models
+
+/// What to ask a step of the profile, and the form of the answer: a name and a JSON schema.
+pub struct Form { pub system: str, pub user: str, pub name: str, pub schema: str, pub most_tokens: u32 = 16384, pub timeout_s: u32 = 0,
+    /// How much they think first.
+    pub thinking: str = "off",
+}
+
+pub struct Filled { pub value: std.json.Value, pub model: str, pub tokens_in: u32 = 0, pub tokens_out: u32 = 0, pub cost_usd: f64 = 0.0 }
+
+priv const NOT_JSON: str = "output is not JSON"
+priv const TRIES: i64 = 3
+
+/// The status in `HTTP 503`, when there is one.
+priv fn http_status(e: str) -> Option<u64> {
+    let parts = e.split("HTTP ")
+    for i in 1..std.num.max(parts.len(), 1) {
+        let n: u64 = 0
+        while n < parts[i].len() && flow_lang.is_digit(parts[i].byte(n)) { n += 1 }
+        if n == 3 { let code: Option<u64> = try std.num.parse_u64(parts[i][0..3]); return code }
+    }
+    .None
+}
+
+/// Worth another try: an answer that is no JSON, or a server that has a problem now. A status decides by itself, so a
+/// refusal that has the word timeout in it stays one.
+pub fn may_pass(e: str) -> bool {
+    if e.contains(NOT_JSON) || e.contains("decode failed") { return true }
+    if http_status(e) is .Some(s) { return s == 408 || s == 429 || (s >= 500 && s <= 599) }
+    let low = std.text.lower(e)
+    low.contains("timed out") || low.contains("timeout")
+}
+
+/// Where the object or list that starts at `from` ends. The end of the text when it does not.
+priv fn end_of(b: [u8], start: u64) -> u64 {
+    let depth: u64 = 0
+    let quoted = false
+    let i = start
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if quoted { if c == '\\' { i += 1 } else if c == '"' { quoted = false }; continue }
+        if c == '"' { quoted = true }
+        if c == '{' || c == '[' { depth += 1 }
+        if c == '}' || c == ']' { if depth <= 1 { return i }; depth -= 1 }
+    }
+    b.len()
+}
+
+/// The first object or list in an answer. Models put it in a fence, or write more behind it.
+pub fn first_json(text: str) -> std.json.Value fails { std.json.Bad } {
+    let b: [u8] = text
+    let start: u64 = 0
+    while start < b.len() && b[start] != '{' && b[start] != '[' { start += 1 }
+    if start == b.len() { return std.json.Value.parse(std.text.trim(text))? }
+    std.json.Value.parse(text[start..end_of(b, start)])?
+}
+
+priv fn fill_once(name: str, f: Form) -> Result<Filled, str> needs { Models, reflex.Memory, reflex.trace.Asking, std.sys.Clock } {
+    let a = reflex.aimodels.AiChatArgs {
+        name: name.clone(), messages: [system(f.system), user(f.user)], max_tokens: f.most_tokens, thinking: f.thinking.clone(),
+        schema: "{\"name\":${std.json.encode(f.name)},\"schema\":${f.schema}}", timeout_s: f.timeout_s,
+    }
+    match chat(a) {
+        .Err(e) => .Err("$name: $e"),
+        .Ok(r) => {
+            let value = first_json(r.text) catch { std.json.Bad { .. } => return .Err("$name: $NOT_JSON") }
+            .Ok(Filled { value, model: model_of(r.call), tokens_in: r.call.input_tokens, tokens_out: r.call.output_tokens, cost_usd: r.call.cost_usd })
+        },
+    }
+}
+
+/// Asks the models of a step, one after the other, until one of them fills the form. They do not think first.
+pub fn fill(step: reflex.ai_profile.AiStepName, f: Form) -> Result<Filled, str>
+    needs { Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders }
+{ fill_from("", step_tier(step).routes, step, f) }
+
+/// The same for a model, or a step, that the caller names; "" is `step`. A step thinks as the profile says, unless `f` says how much.
+pub fn fill_named(name: str, step: reflex.ai_profile.AiStepName, f: Form) -> Result<Filled, str>
+    needs { Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders }
+{
+    let (routes, thinking) = routes_for(name, step)
+    let g = f.clone()
+    if g.thinking.is_empty() { if thinking is .Some(t) { g.thinking = store.word(t) } }
+    fill_from(name, routes, step, g)
+}
+
+priv fn fill_from(asked: str, routes: Vec<Route>, step: reflex.ai_profile.AiStepName, f: Form) -> Result<Filled, str>
+    needs { Models, reflex.Memory, reflex.trace.Asking, std.sys.Clock, std.sys.Fs, reflex.Folders }
+{
+    let errors: Vec<str> = []
+    for r in routes {
+        for n in 1..=TRIES {
+            match fill_once(r.name, f) {
+                .Ok(x) => return .Ok(x),
+                .Err(e) => {
+                    if n < TRIES && may_pass(e) { std.sys.Clock.sleep(std.time.millis(500 * n)); continue }
+                    errors.push("${r.name}: $e")
+                    break
+                },
+            }
+        }
+    }
+    let name = asked.clone()
+    if name.is_empty() { let p = reflex.trace.Asking.ask().profile; name = "${store.word(step)} (profile ${if p.is_empty() { reflex.ai_profile.active() } else { p }})" }
+    .Err(if errors.is_empty() { "`$name` has no model to call" } else { "no model of `$name` answered: ${std.text.join(errors, "; ")}" })
+}

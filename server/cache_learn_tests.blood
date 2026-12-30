@@ -1,0 +1,127 @@
+/// The whole way of an entry, with rows in memory and made-up models: an ask is learned, found by its meaning, used, and retired.
+namespace reflex.cache
+
+/// Texts with the same words are near each other. A chat gets the next answer of the list.
+pub layer reflex.models.Models.Near(answers: std.sync.Mutex<Vec<str>>): reflex.models.Models {
+    fn chat(a: reflex.aimodels.AiChatArgs) -> Result<reflex.aimodels.AiChatResult, str> {
+        let text = answers.with { mut l => if l.is_empty() { "" } else { let t = l[0].clone(); l = l[1..].to_vec(); t } }
+        let r = reflex.models.record_of(a.name)
+        r.input_tokens = 10
+        r.output_tokens = 5
+        .Ok(reflex.aimodels.AiChatResult { call: r, text })
+    }
+    fn rerank(a: reflex.aimodels.AiRerankArgs) -> Result<reflex.aimodels.AiRerankResult, str> {
+        let items: Vec<reflex.aimodels.AiRerankItem> = [reflex.aimodels.AiRerankItem { index: i.to_u32(), score: jaccard(words(a.query), words(a.documents[i])).to_f64() } for i in 0..a.documents.len()]
+        .Ok(reflex.aimodels.AiRerankResult { call: reflex.models.record_of("r"), model_id: "", results: items })
+    }
+    fn embed(texts: Vec<str>) -> Result<Vec<Vec<f64>>, str> { .Ok([by_words(t) for t in texts]) }
+    fn known(name: str) -> Option<bool> { .Some(true) }
+    fn chain(name: str) -> Vec<str> { [name.clone()] }
+    fn step(profile: str, step: reflex.ai_profile.AiStepName) -> Result<reflex.ai_profile.AiStepResolved, str> {
+        .Ok(reflex.ai_profile.AiStepResolved { profile: "p", step, models: ["small"], merge: .First, thinking: .Low, rounds: 1, passes: 1, timeout_s: 9 })
+    }
+    fn prices() -> Result<Map<str, (f64, f64)>, str> { .Err("no") }
+}
+
+priv fn by_words(t: str) -> Vec<f64> {
+    let v: Vec<f64> = Vec.filled(64, 0.0)
+    for w in std.text.split_whitespace(std.text.lower(t)) { let n: u64 = 7; for i in 0..w.len() { n = (n * 31 + w.byte(i).to_u64()) % 1000003 }; v[n % 64] += 1.0 }
+    v
+}
+
+priv const FLOW: str = "flow test_add \"Add\"\n\nx = 41 + 1\n\noutput x\n"
+priv const LEARNED: str = r#"{"kind":"task","template":"please add {n} apples to the basket","canonical":"Add {n} apples to the basket.","args":[{"name":"n","role":"count","list":false,"text":"41","value":41}]}"#
+
+priv fn start_cache() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { sql.Error, rpcbin.Fault } {
+    store.make_tables()?
+    let _ = open_rows()?
+    let _ = reflex.define.open_rows()?
+    let _ = reflex.check.open_rows()?
+    let _ = reflex.run.open_rows()?
+    let _ = reflex.research.open_rows()?
+}
+
+/// A run of the flow that went well, as an ask leaves it.
+priv fn ran() -> Work
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Asking, reflex.define.DefineApi } fails { rpcbin.Fault }
+{
+    let kept = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: FLOW, overwrite: true, note: "test" })?
+    let c = reflex.compose.check_text(FLOW)?
+    if !c.valid { dbg(error_text(c)) }
+    let none = rpcbin.Time { secs: 0 }
+    let run = store.set<reflex.run.Run>(reflex.run.Run { plan_sid: c.plan_sid.clone(), flow_sid: kept.flow_sid.clone(), status: .Succeeded, inputs: reflex.run.PayloadRef {}, outputs: reflex.run.PayloadRef {}, counts: reflex.run.StepCounts {}, started_at: none, finished_at: none })?
+    Work { ns: "test", persona: "", request: "please add 41 apples to the basket", question: "", masked: "please add {int} apples to the basket", out: reflex.compose.AskResult { status: .Done, flow_sid: kept.flow_sid.clone(), run_sid: run, flow: FLOW, cost_usd: 0.25 } }
+}
+priv fn error_text(c: reflex.check.CheckResult) -> str { std.text.join([d.message.clone() for d in c.diagnostics], "; ") }
+
+priv fn whole_way(answers: std.sync.Mutex<Vec<str>>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<Store>)
+    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
+{
+    provide {
+        reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Near(answers), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
+        rpcbin.Caller.Is(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, r#box: true, ends_at: reflex.at(0) }),
+    } {
+        start_cache()?
+        reflex.Memory.keep_embedder("embed:64", now_s())
+        with_flows(answers)?
+    }
+}
+
+priv fn with_flows(answers: std.sync.Mutex<Vec<str>>)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, Held } fails { rpcbin.Fault }
+{ provide { reflex.define.DefineApi.Live } { steps(answers)? } }
+
+priv fn steps(answers: std.sync.Mutex<Vec<str>>)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, Held, reflex.define.DefineApi } fails { rpcbin.Fault }
+{
+    let w = ran()?
+    assert learn_one(w) is .Ok(_)
+    let all = entries("test")
+    assert all.len() == 1
+    let e = all[0].clone()
+    let sid: str = e.sid.clone() ?? ""
+    // The value is an input now, also in the stored flow.
+    assert e.canonical == "Add {count} apples to the basket." && e.flow.contains("input count: int = 41") && e.build_cost_usd == 0.25 && e.examples.len() == 1
+    assert reflex.define.flow_anywhere(e.flow_sid)?.inputs[0].name == "count"
+    assert (count_vectors("test", "embed:64", 64)?) >= 2
+    // The same form, without a model.
+    let notes: Vec<str> = []
+    let a = lookup_in(all, "test", "Please add 7 apples to the basket", "", mut notes)
+    let .Some(f) = a.found else { assert false; return }
+    assert told(f.taken.args.lookup("count")) == "7" && a.calls.is_empty()
+    // Other words: what is near, and then a model.
+    answers.with { mut l => l = ["{\"match\":\"$sid\",\"confidence\":\"high\",\"args\":{\"count\":9}}"] }
+    let r = "add to the basket 9 apples now"
+    let b = lookup_in(all, "test", r, "", mut notes)
+    let .Some(g) = b.found else { dbg(b.reason.clone()); assert false; return }
+    assert g.r#layer == .Retrieve && told(g.taken.args.lookup("count")) == "9" && b.calls.len() == 1 && b.candidates.len() == 1
+    note_wording(g, r, "", b.masked)
+    let again = entries("test")
+    assert again[0].hits == 1 && again[0].examples.len() == 2 && again[0].examples[1].template == "add to the basket {count} apples now"
+    // It is found by those words now, without a model.
+    assert lookup_in(again, "test", "add to the basket 12 apples now", "", mut notes).calls.is_empty()
+    // Wrong three times: never again.
+    for _ in 0..3 { record_fail(entries("test")[0], false) }
+    assert entries("test").is_empty()
+    retire(sid, "test")?
+    assert (count_vectors("test", "embed:64", 64)?) == 0
+}
+
+test "an ask is learned, found by its meaning, and retired" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let first: Vec<str> = [LEARNED]
+        let answers = std.sync.Mutex.new(first)
+        let book = std.sync.Mutex.new(reflex.trace.Book.new())
+        let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+        let kept = std.sync.Mutex.new(reflex.nothing_kept(0, [1, 2, 3]))
+        let held = std.sync.Mutex.new(Store.new())
+        let r: Result<(), str> = try { whole_way(answers, book, lines, kept, held)?; .Ok(()) } catch { rpcbin.Fault { text, .. } => .Err(text), e => .Err("sql") }
+        if r is .Err(e) { dbg(e.clone()) }
+        assert r is .Ok(_)
+        let _ = std.sync.Mutex.into_inner(move answers)
+        let _ = std.sync.Mutex.into_inner(move book)
+        let _ = std.sync.Mutex.into_inner(move kept)
+        let _ = std.sync.Mutex.into_inner(move held)
+        std.sync.Channel.release(move lines)
+    }
+}

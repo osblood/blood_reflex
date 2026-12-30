@@ -1,0 +1,126 @@
+/// Repair with a checker and a model that the test makes up.
+namespace reflex.check
+
+test "an answer is taken out of its fence and from the text behind it" {
+    assert reflex.models.first_json("```json\n{\"a\": \"}\", \"b\": [1]}\n```\nDone.")?.encode() == "{\"a\":\"}\",\"b\":[1]}"
+    let r: Result<std.json.Value, std.json.Bad> = try reflex.models.first_json("no json here")
+    assert r is .Err(_)
+}
+
+test "the status decides whether to ask again, not any number" {
+    for e in ["m: hero_router ai_chat `x`: HTTP 503: overloaded", "m: HTTP 429: rate limited", "m: request timed out", "m: output is not JSON"] { assert reflex.models.may_pass(e) }
+    for e in ["m: HTTP 400: invalid schema at line 500", "m: HTTP 402: insufficient credits (502 tokens left)", "m: HTTP 400: `timeout` must be a number", "m: no model answered `x`: ai_unavailable"] { assert !reflex.models.may_pass(e) }
+}
+
+priv const HINT: str = "a.pid may be absent (at offset 0) — write `has(a.pid) ? a.pid : <default>` instead of `a.pid`"
+
+priv fn small_catalog() -> reflex.catalog.Catalog {
+    let c = reflex.catalog.Catalog.new([])
+    c.graph.insert(flow_types.TypeDef.new("s/d/Job", "Job", .Record { fields: [flow_types.Field.new("pid", flow_types.TypeRef.int(), false), flow_types.Field.new("name", flow_types.TypeRef.string(), true)], closed: false }))
+    let m = reflex.research.CatalogMethod { method_id: "s/d/job_get", domain_key: "s/d", param_style: .ByName, result: reflex.research.TypeRef { type_id: "s/d/Job" }, policy: reflex.catalog.default_policy("") }
+    let _ = c.methods.insert("s/d/job_get", m)
+    c
+}
+
+test "a rewrite that the checker spells out is done in place" {
+    let text = "flow f\na = s.d.job_get()\nb = a.pid + 1\noutput n = b\n"
+    let r = reflex.define.read_script(.Hflow, text)?
+    let d = problem(.OPTIONALVALUE, "b", "/steps/1/expr", HINT)
+    let (out, n) = rewritten(text, r.flow, r.places, small_catalog(), [d.clone(), d.clone()])
+    assert n == 1 && out.contains("b = (has(a.pid) ? a.pid : 0) + 1")
+    // A field that the type does not have, and a message without advice, change nothing.
+    let other = problem(.OPTIONALVALUE, "b", "/steps/1/expr", HINT.replace("a.pid", "a.nope"))
+    let (same, none) = rewritten(text, r.flow, r.places, small_catalog(), [other, problem(.CELTYPE, "b", "/steps/1/expr", "no such thing")])
+    assert none == 0 && same == text
+}
+
+test "the last place before the error is the one that is meant" {
+    assert place_of("a.b + a.b + a.b", "a.b", 7) == Option.Some(6) && place_of("x + a.b", "a.b", 0) == Option.Some(4) && place_of("x", "a.b", 0) is .None
+}
+
+test "an error is told with its line, hint and fix" {
+    let r = reflex.define.read_script(.Hflow, "flow f\na = s.d.job_get()\n")?
+    let d = problem(.UNKNOWNMETHOD, "a", "/steps/0/call", "no such method").types("x", "y").suggest("another").fix(.Replace, "/steps/0/call", "\"s/d/job_list\"", "Call it")
+    assert finding("flow f\na = s.d.job_get()\n", .Some(r.places), d) == "- line 2 UNKNOWN_METHOD /steps/0/call: no such method (expected x, got y)\n  hint: another\n  patch: replace /steps/0/call = \"s/d/job_list\" (Call it)"
+    assert numbered("a\nb\n") == "  1| a\n  2| b\n"
+}
+
+/// A text is wrong as long as the word `bad` is in it, once for each.
+priv layer Bench.Told: Bench {
+    fn check(format: reflex.define.DocFormat, text: str) -> CheckResult {
+        let n = text.split("bad").len() - 1
+        CheckResult { valid: n == 0, diagnostics: [problem(.CELTYPE, "", "/", "bad") for _ in 0..n] }
+    }
+    fn contracts(targets: Vec<(str, str)>) -> reflex.catalog.Catalog { small_catalog() }
+    fn guide(format: str) -> str { "GUIDE of $format" }
+}
+
+priv struct Told { out: Result<AutofixResult, rpcbin.Fault>, asked: Vec<reflex.aimodels.AiChatArgs> }
+
+/// `answer`: what the model says, "" when there is no model.
+priv fn repaired(req: AutofixArgs, answer: str) -> Told needs { std.sys.Clock } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+    let asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>> = std.sync.Mutex.new([])
+    let kept: std.sync.Mutex<reflex.Kept> = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let out = repaired_with(req, answer, book, lines, asked, kept)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    std.sync.Channel.release(move lines)
+    Told { out, asked: std.sync.Mutex.into_inner(move asked) }
+}
+
+priv fn repaired_with(req: AutofixArgs, answer: str, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, asked: std.sync.Mutex<Vec<reflex.aimodels.AiChatArgs>>, kept: std.sync.Mutex<reflex.Kept>) -> Result<AutofixResult, rpcbin.Fault> needs { std.sys.Clock } {
+    let s = reflex.models.Script.new()
+    if !answer.is_empty() { let _ = s.steps.insert("fix", ["fixer"]); let _ = s.answers.insert("fixer", answer.clone()) }
+    provide { std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Told(s, asked), Bench.Told } {
+        try autofix(req)
+    }
+}
+
+test "the model repairs until nothing is wrong" {
+    provide { std.sys.Clock.Live } {
+        let t = repaired(AutofixArgs { content: "bad bad", note: "be kind" }, "{\"content\": \"good\", \"explanation\": \" made it good \"}")
+        let r = t.out?
+        assert r.valid && r.content == "good" && r.fixed == 2 && r.rounds == 1 && r.model == "fixer" && r.explanation == "made it good"
+        let a = t.asked[0].clone()
+        assert a.thinking == "off" && a.max_tokens == 16384 && a.schema.starts_with("{\"name\":\"hflow_fix\",\"schema\":{")
+        assert a.messages[0].content.ends_with("GUIDE of hflow") && a.messages[1].content.contains("  1| bad bad") && a.messages[1].content.contains("## Also asked by the user\n\nbe kind\n")
+    }
+}
+
+test "after three answers it gives what it has" {
+    provide { std.sys.Clock.Live } {
+        let t = repaired(AutofixArgs { content: "bad bad", format: .Some(.Jsflow) }, "{\"content\": \"still bad\", \"explanation\": \"\"}")
+        let r = t.out?
+        assert !r.valid && r.rounds == 3 && r.fixed == 1 && r.diagnostics.len() == 1 && t.asked.len() == 3
+    }
+}
+
+test "what is right already is left alone, and an empty answer ends it" {
+    provide { std.sys.Clock.Live } {
+        let t = repaired(AutofixArgs { content: "good" }, "")
+        assert t.asked.is_empty() && t.out?.explanation == "The document already checks; nothing to fix."
+        let e = repaired(AutofixArgs { content: "bad" }, "{\"content\": \" \"}").out?
+        assert e.rounds == 1 && e.content == "bad" && e.fixed == 0
+    }
+}
+
+test "without a model, and for a format that it does not repair, it says so" {
+    provide { std.sys.Clock.Live } {
+        let none = repaired(AutofixArgs { content: "bad" }, "").out
+        let .Err(e) = none else { assert false; return () }
+        assert e.code == -32603 && e.text.contains("has no model to call")
+        let wrong = repaired(AutofixArgs { content: "bad", format: .Some(.Json) }, "").out
+        let .Err(w) = wrong else { assert false; return () }
+        assert w.code == -32602 && w.text == "autofix repairs hflow, jsflow or pyflow, not 'json'"
+    }
+}
+
+test "a skill is found in any group" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/hflow/hflow")?
+        std.sys.write_text("/s/hflow/hflow/hflow.md", "the guide")?
+        assert skill_text("/s", "hflow") == Option.Some("the guide") && skill_text("/s", "nothing") is .None && skill_text("/gone", "hflow") is .None
+    }
+}

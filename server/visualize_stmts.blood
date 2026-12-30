@@ -1,0 +1,276 @@
+/// Reads the tags of a template.
+namespace reflex.jinja
+
+/// The page of a template.
+pub fn parse(src: str) -> Page fails { Bad } {
+    let p = Parser { t: words(src) }
+    let body = steps_until(mut p, [])?
+    Page { body, loops: std.mem.take(mut p.loops), macros: std.mem.take(mut p.macros) }
+}
+
+/// Up to a tag with one of the names, which then stands next. At the end of the text it stops as well.
+priv fn steps_until(mut p: Parser, ends: Vec<str>) -> Vec<Step> fails { Bad } {
+    let out: Vec<Step> = []
+    while true {
+        let line = p.line()
+        match p.t[p.i].t.clone() {
+            .End => return out,
+            .Data { text } => { p.step(); out.push(Step { s: .Data { text }, line }) },
+            .ShowStart => {
+                p.step()
+                p.links = 0
+                let e = expr(mut p)?
+                out.push(Step { s: .Show { e }, line })
+                if p.t[p.i].t is .ShowEnd { p.step() } else { fail p.unexpected("end of variable block") }
+            },
+            .TagStart => {
+                p.step()
+                if p.t[p.i].t is .End { fail syntax("unexpected end of input, expected keyword", p.last()) }
+                if p.t[p.i].t is .Word { name } { if ends.contains(name) { return out } }
+                p.enter()?
+                p.links = 0
+                let s = tag(mut p)?
+                p.depth -= 1
+                p.tag_end()?
+                out.push(Step { s, line })
+            },
+            _ => fail p.unexpected("template"),
+        }
+    }
+    out
+}
+
+/// The body of a tag, and over the name that ends it.
+priv fn body(mut p: Parser, end: str) -> Vec<Step> fails { Bad } {
+    p.tag_end()?
+    let out = steps_until(mut p, [end.clone()])?
+    p.step()
+    out
+}
+
+priv fn tag(mut p: Parser) -> Stmt fails { Bad } {
+    let line = p.line()
+    if p.t[p.i].t is .Word { .. } {} else if p.t[p.i].t is .Wrong { .. } { fail p.unexpected("") } else { fail syntax("unknown ${p.t[p.i].t.shown()}, expected statement", line) }
+    let name = p.name()?
+    match name {
+        "for" => for_tag(mut p)?,
+        "if" => if_tag(mut p)?,
+        "with" => with_tag(mut p)?,
+        "set" => set_tag(mut p)?,
+        "filter" => { let filter = chain(mut p)?; Stmt.Filtered { filter, body: body(mut p, "endfilter")? } },
+        "autoescape" => { let e = expr(mut p)?; Stmt.Escape { e, body: body(mut p, "endautoescape")? } },
+        "block" => part(mut p)?,
+        "macro" => macro_tag(mut p)?,
+        "call" => call_tag(mut p)?,
+        "extends" => .Other { e: expr(mut p)?, optional: false, gives: [] },
+        "include" => {
+            let e = expr(mut p)?
+            let known = context(mut p)?
+            let optional = p.eat_word("ignore")
+            if optional { p.need_word("missing")?; if !known { let _ = context(mut p)? } }
+            Stmt.Other { e, optional, gives: [] }
+        },
+        "import" => {
+            let e = expr(mut p)?
+            p.need_word("as")?
+            let g = p.name()?
+            let _ = context(mut p)?
+            Stmt.Other { e, optional: false, gives: [g] }
+        },
+        "from" => from_tag(mut p)?,
+        "continue" => if p.in_loop { .Next } else { fail syntax("'continue' must be placed inside a loop", line) },
+        "break" => if p.in_loop { .Stop } else { fail syntax("'break' must be placed inside a loop", line) },
+        "do" => { let e = expr(mut p)?; only_call(e, line)?; Stmt.Do { e } },
+        _ => fail syntax("unknown statement $name", line),
+    }
+}
+
+priv fn only_call(e: Node, line: u64) fails { Bad } {
+    if e.e is .Call { .. } { return () }
+    let what = match e.e { .Name { .. } => "variable", .Filter { .. } => "filter expression", .Test { .. } => "test expression", .Field { .. } => "attribute lookup", .Item { .. } => "item lookup", .List { .. } => "list literal", .Map { .. } => "map literal", _ => "expression" }
+    fail syntax("expected call expression in call block, got $what", line)
+}
+
+priv fn context(mut p: Parser) -> bool fails { Bad } {
+    if !p.eat_word("with") && !p.eat_word("without") { return false }
+    p.need_word("context")?
+    true
+}
+
+priv fn from_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let e = expr(mut p)?
+    p.need_word("import")?
+    let gives: Vec<str> = []
+    while !context(mut p)? && !p.is_end() {
+        if !gives.is_empty() { p.need(",")?; if context(mut p)? || p.is_end() { break } }
+        let n = p.name()?
+        gives.push(if p.eat_word("as") { p.name()? } else { n })
+    }
+    .Other { e, optional: false, gives }
+}
+
+priv fn assigned(mut p: Parser, dotted: bool) -> Target fails { Bad } {
+    let line = p.line()
+    let name = p.name()?
+    if one_of(["true", "True", "false", "False", "none", "None", "loop", "self"], name) { fail syntax("cannot assign to reserved variable name $name", line) }
+    if !dotted || !p.is_sign(".") { return .Name { name } }
+    let of = node(.Name { name }, line)
+    while p.eat(".") {
+        let f = p.name()?
+        if !p.is_sign(".") { return .Field { of, name: f } }
+        of = node(.Field { of: Box.new(of), name: f }, line)
+    }
+    .Name { name: "" }
+}
+
+/// `a`, `a, b` or `(a, b), c`.
+priv fn target(mut p: Parser, dotted: bool) -> Target fails { Bad } {
+    let items: Vec<Target> = []
+    let many = false
+    while true {
+        if !items.is_empty() { p.need(",")? }
+        if p.is_sign(")") || p.is_end() || p.is_word("in") || p.t[p.i].t is .ShowEnd { break }
+        if p.eat("(") {
+            p.enter()?
+            let t = target(mut p, dotted)?
+            p.depth -= 1
+            p.need(")")?
+            items.push(t)
+        } else { items.push(assigned(mut p, dotted)?) }
+        if p.is_sign(",") { many = true } else { break }
+    }
+    if !many && items.len() == 1 { if items.try_pop() is .Some(t) { return t } }
+    .Many { items }
+}
+
+priv fn for_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let before = p.in_loop
+    p.in_loop = true
+    let to = target(mut p, false)?
+    p.need_word("in")?
+    let over = simple(mut p)?
+    let only: Option<Node> = if p.eat_word("if") { .Some(expr(mut p)?) } else { .None }
+    let again = p.eat_word("recursive")
+    p.tag_end()?
+    let body = steps_until(mut p, ["endfor", "else"])?
+    let other: Vec<Step> = []
+    if p.eat_word("else") { p.tag_end()?; other = steps_until(mut p, ["endfor"])? }
+    p.step()
+    p.in_loop = before
+    p.loops.push(Loop { to, over, only, again, body, other })
+    .For { at: p.loops.len() - 1 }
+}
+
+priv fn if_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let cond = simple(mut p)?
+    p.tag_end()?
+    let yes = steps_until(mut p, ["endif", "else", "elif"])?
+    let line = p.line()
+    if p.eat_word("else") { return .If { cond, yes, no: body(mut p, "endif")? } }
+    if p.eat_word("elif") {
+        p.enter()?
+        let next = if_tag(mut p)?
+        p.depth -= 1
+        return .If { cond, yes, no: [Step { s: next, line }] }
+    }
+    p.step()
+    .If { cond, yes, no: [] }
+}
+
+priv fn with_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let bound: Vec<Bound> = []
+    while !p.is_end() {
+        if !bound.is_empty() { p.need(",")? }
+        let to: Target = if p.eat("(") { let t = target(mut p, false)?; p.need(")")?; t } else { assigned(mut p, false)? }
+        p.need("=")?
+        bound.push(Bound { to, e: expr(mut p)? })
+    }
+    .With { bound, body: body(mut p, "endwith")? }
+}
+
+priv fn set_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let to = target(mut p, true)?
+    if p.is_end() || p.is_sign("|") {
+        let filter: Option<Node> = if p.eat("|") { .Some(chain(mut p)?) } else { .None }
+        return .SetText { to, filter, body: body(mut p, "endset")? }
+    }
+    p.need("=")?
+    let line = p.line()
+    let e = expr(mut p)?
+    if !p.eat(",") { return .Set { to, e } }
+    let items: Vec<Node> = [e]
+    while !p.is_end() { items.push(expr(mut p)?); if !p.eat(",") { break } }
+    .Set { to, e: node(.Tuple { items }, line) }
+}
+
+/// `upper | trim`: filters without a value before them.
+priv fn chain(mut p: Parser) -> Node fails { Bad } {
+    let e: Option<Node> = .None
+    while !p.is_end() {
+        if e is .Some(_) { p.need("|")? }
+        let line = p.line()
+        let name = dotted(mut p)?
+        let a: Vec<Arg> = if p.is_sign("(") { args(mut p)? } else { [] }
+        let of: Option<Box<Node>> = if e is .Some(x) { .Some(Box.new(x)) } else { .None }
+        e = .Some(node(.Filter { of, name, args: a }, line))
+    }
+    let .Some(out) = e else { fail syntax("expected a filter", p.last()) }
+    out
+}
+
+priv fn part(mut p: Parser) -> Stmt fails { Bad } {
+    let line = p.line()
+    if p.in_macro { fail syntax("block tags in macros are not allowed", line) }
+    let before = p.in_loop
+    p.in_loop = false
+    let name = p.name()?
+    let _ = p.eat_word("scoped")
+    let _ = p.eat_word("required")
+    if p.parts.contains(name) { fail syntax("block '$name' defined twice", line) }
+    p.parts.push(name.clone())
+    let b = body(mut p, "endblock")?
+    if !p.is_end() && p.t[p.i].t is .Word { .. } {
+        let n = p.name()?
+        if n != name { fail syntax("mismatching name on block. Got `$n`, expected `$name`", p.last()) }
+    }
+    p.in_loop = before
+    .Part { name, body: b }
+}
+
+priv fn macro_args(mut p: Parser, mut names: Vec<str>, mut defaults: Vec<Node>) fails { Bad } {
+    while !p.eat(")") {
+        if !names.is_empty() { p.need(",")?; if p.eat(")") { break } }
+        if assigned(mut p, false)? is .Name { name } { names.push(name.clone()) }
+        if p.eat("=") { defaults.push(expr(mut p)?) } else if !defaults.is_empty() { fail p.unexpected("`=`") }
+    }
+}
+
+priv fn macro_body(mut p: Parser, name: str, move names: Vec<str>, move defaults: Vec<Node>, end: str) -> u64 fails { Bad } {
+    let (in_loop, in_macro) = (p.in_loop, p.in_macro)
+    p.in_loop = false
+    p.in_macro = true
+    let b = body(mut p, end)?
+    p.in_loop = in_loop
+    p.in_macro = in_macro
+    p.macros.push(Macro { name: name.clone(), args: names, defaults, body: b })
+    p.macros.len() - 1
+}
+
+priv fn macro_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let name = p.name()?
+    p.need("(")?
+    let names: Vec<str> = []
+    let defaults: Vec<Node> = []
+    macro_args(mut p, mut names, mut defaults)?
+    .Macro { at: macro_body(mut p, name, names, defaults, "endmacro")? }
+}
+
+priv fn call_tag(mut p: Parser) -> Stmt fails { Bad } {
+    let line = p.line()
+    let names: Vec<str> = []
+    let defaults: Vec<Node> = []
+    if p.eat("(") { macro_args(mut p, mut names, mut defaults)? }
+    let call = expr(mut p)?
+    only_call(call, line)?
+    .CallWith { call, at: macro_body(mut p, "caller", names, defaults, "endcall")? }
+}

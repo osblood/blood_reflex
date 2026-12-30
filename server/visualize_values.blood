@@ -1,0 +1,362 @@
+/// The values of a page. They stand in one list and are named by their place in it, so that a loop
+/// over a big output copies nothing.
+namespace reflex.jinja
+
+pub enum Val {
+    /// Nothing of that name. `Quiet` is what `x if y` gives without an `else`: it may be printed.
+    Undefined, Quiet, Null,
+    Bool { b: bool }, Int { n: i64 }, Big { n: std.bigint.BigInt }, Float { x: f64 }, Text { s: str },
+    List { items: Vec<u64> }, Tuple { items: Vec<u64> },
+    /// What a slice or `range` gives: a list to a loop, but not a `sequence`.
+    Row { items: Vec<u64> },
+    /// The same, but nobody knows how long it is: it cannot be shown or counted.
+    Stream { items: Vec<u64> },
+    /// In the order of its keys.
+    Map { keys: Vec<u64>, values: Vec<u64> },
+    /// `namespace()`: `set ns.x = 1` changes it.
+    Space { keys: Vec<str>, values: Vec<u64> },
+    Macro { name: str, at: u64, under: u64 }, Loop { at: u64 }, Func { name: str },
+}
+
+/// A loop that is being run.
+pub struct Round { priv of: u64, priv items: Vec<u64>, priv at: u64, priv depth: u64, priv seen: Option<Vec<u64>> }
+/// The names that a loop, `with` or a macro made.
+pub struct Frame { priv names: Vec<(str, u64)> }
+
+pub struct Machine {
+    priv vals: Vec<Val>, priv frames: Vec<Frame>, priv root: u64,
+    /// In a macro: its own frames begin at `floor`, and the ones below `under` are those where it was written.
+    priv floor: u64, priv under: u64,
+    priv rounds: Vec<Round>, priv out: str, priv fuel: i64, priv depth: u64,
+    /// Printing what is not there is an error.
+    priv strict: bool,
+    /// Inside `autoescape true`.
+    priv html: bool,
+    /// Values that `e` leaves as they are, and the groups of `groupby`. Both in the order of their places.
+    priv escaped: Vec<u64>, priv groups: Vec<u64>,
+    /// Goes up when a value may be needed after the statement that made it.
+    priv held: u64,
+}
+
+priv const UNDEFINED: u64 = 0
+priv const QUIET: u64 = 1
+priv const NULL: u64 = 2
+priv const YES: u64 = 3
+priv const NO: u64 = 4
+
+/// The work that one page may take, in parts of an instruction.
+priv const FUEL: i64 = 1280000000
+/// A value within a value, so many times. A template can make a namespace that holds itself.
+priv const DEEPEST: u64 = 200
+priv const MOST_SHOWN: u64 = 100000000
+
+pub fn Machine.new(strict: bool) -> Machine {
+    Machine { vals: [.Undefined, .Quiet, .Null, .Bool { b: true }, .Bool { b: false }], frames: [], root: 0, floor: 0, under: 0, rounds: [], out: "", fuel: FUEL, depth: 0, strict, html: false, escaped: [], groups: [], held: 0 }
+}
+
+pub fn Machine.burn(mut m: Machine, units: u64) fails { Bad } { m.fuel -= units.to_i64(); if m.fuel <= 0 { fail bad("engine ran out of fuel", "") } }
+
+pub fn Machine.add(mut m: Machine, move v: Val) -> u64 { m.fuel -= 128; m.vals.push(v); m.vals.len() - 1 }
+pub fn Machine.text(mut m: Machine, s: str) -> u64 { m.fuel -= s.len().to_i64(); m.add(.Text { s: s.clone() }) }
+pub fn Machine.int(mut m: Machine, n: u64) -> u64 { m.add(.Int { n: n.to_i64() }) }
+priv fn truth(b: bool) -> u64 { if b { YES } else { NO } }
+
+/// Forgets the values that were made since `mark`, unless one may still be used.
+pub fn Machine.forget(mut m: Machine, mark: u64, held: u64) {
+    if m.held != held || m.vals.len() == mark { return () }
+    m.vals.items.truncate(mark)
+    while !m.escaped.is_empty() && m.escaped[m.escaped.len() - 1] >= mark { let _ = m.escaped.try_pop() }
+    while !m.groups.is_empty() && m.groups[m.groups.len() - 1] >= mark { let _ = m.groups.try_pop() }
+}
+priv fn listed_in(xs: Vec<u64>, x: u64) -> bool {
+    let (lo, hi): (u64, u64) = (0, xs.len())
+    while lo < hi { let mid = (lo + hi) / 2; if xs[mid] == x { return true }; if xs[mid] < x { lo = mid + 1 } else { hi = mid } }
+    false
+}
+
+/// A JSON value, with all that is in it.
+pub fn Machine.load(mut m: Machine, v: std.json.Value) -> u64 {
+    match v {
+        .Null => NULL,
+        .Bool { value } => truth(value),
+        .Number { value } => {
+            let whole = !value.text.contains(".") && !value.text.contains("e") && !value.text.contains("E")
+            if whole {
+                if v.as_i64() is .Some(n) { return m.add(.Int { n }) }
+                if v.as_u64() is .Some(n) { return m.add(.Big { n: std.bigint.BigInt.from_u64(n) }) }
+            }
+            m.add(.Float { x: v.as_f64() ?? 0.0 })
+        },
+        .Str { value } => m.add(.Text { s: value.clone() }),
+        .List { items } => {
+            let out: Vec<u64> = []
+            for i in 0..items.len() { out.push(m.load(items.get(i))) }
+            m.add(.List { items: out })
+        },
+        .Object { keys, values } => {
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            order.sort_by { a, b => std.text.cmp(keys.get(a), keys.get(b)) }
+            let (ks, vs): (Vec<u64>, Vec<u64>) = ([], [])
+            for i in order {
+                ks.push(m.add(.Text { s: keys.get(i).clone() }))
+                vs.push(m.load(values.get(i)))
+            }
+            m.add(.Map { keys: ks, values: vs })
+        },
+    }
+}
+
+pub fn Machine.is_undefined(m: Machine, v: u64) -> bool { match m.vals[v] { .Undefined => true, .Quiet => true, _ => false } }
+pub fn Machine.is_nothing(m: Machine, v: u64) -> bool { m.is_undefined(v) || m.vals[v] is .Null }
+pub fn Machine.as_text(m: Machine, v: u64) -> Option<str> { if m.vals[v] is .Text { s } { .Some(s.clone()) } else { .None } }
+/// The parts of a list of any kind.
+pub fn Machine.parts(m: Machine, v: u64) -> Option<Vec<u64>> {
+    match m.vals[v] { .List { items } => .Some(items.clone()), .Tuple { items } => .Some(items.clone()), .Row { items } => .Some(items.clone()), .Stream { items } => .Some(items.clone()), _ => .None }
+}
+
+/// The place of a kind in the order of all kinds.
+priv fn rank(v: Val) -> u64 {
+    match v {
+        .Undefined => 0, .Quiet => 0, .Null => 1, .Bool { .. } => 2, .Int { .. } => 3, .Big { .. } => 3, .Float { .. } => 3, .Text { .. } => 4,
+        .List { .. } => 6, .Tuple { .. } => 6, .Map { .. } => 7, .Space { .. } => 7, .Row { .. } => 8, .Stream { .. } => 8, .Macro { .. } => 9, .Loop { .. } => 9, .Func { .. } => 9,
+    }
+}
+pub fn Machine.kind(m: Machine, v: u64) -> str {
+    match rank(m.vals[v]) { 0 => "undefined", 1 => "none", 2 => "bool", 3 => "number", 4 => "string", 6 => "sequence", 7 => "map", 8 => "iterator", _ => "plain object" }
+}
+
+pub fn Machine.is_true(m: Machine, v: u64) -> bool {
+    match m.vals[v] {
+        .Undefined => false, .Quiet => false, .Null => false,
+        .Bool { b } => b, .Int { n } => n != 0, .Big { n } => !n.is_zero(), .Float { x } => x != 0.0, .Text { s } => !s.is_empty(),
+        .List { items } => !items.is_empty(), .Tuple { items } => !items.is_empty(), .Row { items } => !items.is_empty(),
+        .Map { keys, .. } => !keys.is_empty(), .Space { keys, .. } => !keys.is_empty(),
+        _ => true,
+    }
+}
+
+pub fn Machine.count(m: Machine, v: u64) -> Option<u64> {
+    match m.vals[v] {
+        .Text { s } => .Some(s.char_count()),
+        .List { items } => .Some(items.len()), .Tuple { items } => .Some(items.len()), .Row { items } => .Some(items.len()),
+        .Map { keys, .. } => .Some(keys.len()), .Space { keys, .. } => .Some(keys.len()),
+        _ => .None,
+    }
+}
+
+/// A double as a page shows it: `2.0`, `14.25`, never with an exponent.
+priv fn float_text(x: f64) -> str {
+    let t = flow_types.show_f64(x)
+    if x.is_nan() || x.is_infinite() || t.contains(".") { t } else { "$t.0" }
+}
+
+/// Text in quotes, as Python shows it.
+priv fn quote(s: str, mut out: str) {
+    let mark = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    out.push(mark)
+    for c in s.chars() {
+        if c == '\\' { out.push("\\\\") } else if c == '\n' { out.push("\\n") } else if c == '\r' { out.push("\\r") } else if c == '\t' { out.push("\\t") }
+        else if c == mark.byte(0).to_u32() { out.push("\\"); out.push(mark) }
+        else if c < 32 || (c >= 127 && c < 160) {
+            let b = std.bytes.Bytes.new()
+            b.push_hex(c.to_u64(), 2, .Lower)
+            out.push("\\x${b.to_str() ?? ""}")
+        } else { out.push_scalar(c) }
+    }
+    out.push(mark)
+}
+
+/// A value inside another one: texts in quotes.
+priv fn debug(m: Machine, v: u64, mut out: str) { debug_at(m, v, 0, mut out) }
+priv fn debug_at(m: Machine, v: u64, level: u64, mut out: str) {
+    if level > DEEPEST || out.len() > MOST_SHOWN { out.push("..."); return () }
+    match m.vals[v] {
+        .Undefined => out.push("undefined"), .Quiet => out.push("undefined"), .Null => out.push("None"),
+        .Text { s } => quote(s, mut out),
+        .Float { x } => out.push_f64_shortest(x),
+        .List { items } => { out.push("["); inner(m, items, level + 1, mut out); out.push("]") },
+        .Row { items } => { out.push("["); inner(m, items, level + 1, mut out); out.push("]") },
+        .Tuple { items } => { out.push("("); inner(m, items, level + 1, mut out); out.push(if items.len() == 1 { ",)" } else { ")" }) },
+        .Map { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() { if i > 0 { out.push(", ") }; debug_at(m, keys[i], level + 1, mut out); out.push(": "); debug_at(m, values[i], level + 1, mut out) }
+            out.push("}")
+        },
+        .Space { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() { if i > 0 { out.push(", ") }; quote(keys[i], mut out); out.push(": "); debug_at(m, values[i], level + 1, mut out) }
+            out.push("}")
+        },
+        _ => out.push(m.show(v)),
+    }
+}
+priv fn inner(m: Machine, items: Vec<u64>, level: u64, mut out: str) { for i in 0..items.len() { if i > 0 { out.push(", ") }; debug_at(m, items[i], level, mut out) } }
+
+/// A value as `{{ v }}` prints it.
+pub fn Machine.show(m: Machine, v: u64) -> str {
+    match m.vals[v] {
+        .Undefined => "", .Quiet => "", .Null => "None",
+        .Bool { b } => if b { "True" } else { "False" },
+        .Int { n } => "$n", .Big { n } => n.to_str(), .Float { x } => float_text(x), .Text { s } => s.clone(),
+        .Loop { at } => "<loop ${m.rounds[at].at}/${m.rounds[at].items.len()}>",
+        .Macro { name, .. } => "<macro $name>", .Func { .. } => "function", .Stream { .. } => "<iterator>",
+        _ => { let out = ""; debug(m, v, mut out); out },
+    }
+}
+
+pub fn Machine.number(m: Machine, v: u64) -> Option<f64> {
+    match m.vals[v] { .Bool { b } => .Some(if b { 1.0 } else { 0.0 }), .Int { n } => .Some(n.to_f64()), .Big { n } => .Some(n.to_f64()), .Float { x } => .Some(x), _ => .None }
+}
+pub fn Machine.whole(m: Machine, v: u64) -> Option<std.bigint.BigInt> {
+    match m.vals[v] { .Bool { b } => .Some(std.bigint.BigInt.from_u64(if b { 1 } else { 0 })), .Int { n } => .Some(std.bigint.BigInt.from_i64(n)), .Big { n } => .Some(n.clone()), _ => .None }
+}
+/// A value where a whole number is wanted: `2.0` is one too.
+pub fn Machine.as_int(m: Machine, v: u64) -> Option<i64> {
+    match m.vals[v] {
+        .Bool { b } => .Some(if b { 1 } else { 0 }),
+        .Int { n } => .Some(n),
+        .Float { x } => if x.is_finite() && std.f64.fract(x) == 0.0 && x < 9.0e18 && x > -9.0e18 { .Some(flow_types.int_of_f64(x)) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn order(o: std.Ordering) -> i64 { match o { .Less => -1, .Equal => 0, .Greater => 1 } }
+priv fn order_f64(a: f64, b: f64) -> i64 { if a == b { 0 } else if a < b { -1 } else if a > b { 1 } else if a.is_nan() { 1 } else { -1 } }
+
+priv fn compare_all(m: Machine, a: Vec<u64>, b: Vec<u64>, level: u64) -> i64 {
+    for i in 0..std.num.min(a.len(), b.len()) { let c = compare_at(m, a[i], b[i], level); if c != 0 { return c } }
+    order_f64(a.len().to_f64(), b.len().to_f64())
+}
+
+/// -1, 0 or 1. Values of different kinds have an order as well.
+priv fn compare(m: Machine, a: u64, b: u64) -> i64 { compare_at(m, a, b, 0) }
+priv fn compare_at(m: Machine, a: u64, b: u64, level: u64) -> i64 {
+    if level > DEEPEST { return 0 }
+    let (ra, rb) = (rank(m.vals[a]), rank(m.vals[b]))
+    let numbers = (ra == 2 || ra == 3) && (rb == 2 || rb == 3)
+    if ra != rb && !numbers { return if ra < rb { -1 } else { 1 } }
+    if numbers {
+        if m.vals[a] is .Int { n } { if m.vals[b] is .Int { n: k } { return if n < k { -1 } else if n > k { 1 } else { 0 } } }
+        if m.whole(a) is .Some(x) { if m.whole(b) is .Some(y) { return if x < y { -1 } else if y < x { 1 } else { 0 } } }
+        return order_f64(m.number(a) ?? 0.0, m.number(b) ?? 0.0)
+    }
+    match m.vals[a] {
+        .Text { s } => if m.vals[b] is .Text { s: t } { order(std.text.cmp(s, t)) } else { 0 },
+        .Map { keys, values } => if m.vals[b] is .Map { keys: k2, values: v2 } {
+            for i in 0..std.num.min(keys.len(), k2.len()) {
+                let c = compare_at(m, keys[i], k2[i], level + 1)
+                if c == 0 { c = compare_at(m, values[i], v2[i], level + 1) }
+                if c != 0 { return c }
+            }
+            order_f64(keys.len().to_f64(), k2.len().to_f64())
+        } else { 0 },
+        .Undefined => 0, .Quiet => 0, .Null => 0,
+        _ => {
+            let (ta, tb) = (m.vals[a] is .Tuple { .. }, m.vals[b] is .Tuple { .. })
+            if ta != tb { return if tb { -1 } else { 1 } }
+            if m.parts(a) is .Some(x) { if m.parts(b) is .Some(y) { return compare_all(m, x, y, level + 1) } }
+            order_f64(a.to_f64(), b.to_f64())
+        },
+    }
+}
+
+priv fn same(m: Machine, a: u64, b: u64) -> bool { same_at(m, a, b, 0) }
+priv fn same_at(m: Machine, a: u64, b: u64, level: u64) -> bool {
+    if a == b || level > DEEPEST { return true }
+    let (ra, rb) = (rank(m.vals[a]), rank(m.vals[b]))
+    // A slice is the same as a list with the same parts.
+    if (ra == 6 || ra == 8) && (rb == 6 || rb == 8) {
+        let (ta, tb) = (m.vals[a] is .Tuple { .. }, m.vals[b] is .Tuple { .. })
+        if ta != tb { return false }
+        let (x, y) = (m.parts(a) ?? [], m.parts(b) ?? [])
+        if x.len() != y.len() { return false }
+        for i in 0..x.len() { if !same_at(m, x[i], y[i], level + 1) { return false } }
+        return true
+    }
+    compare(m, a, b) == 0
+}
+
+/// Where a key stands in a map, or where it belongs.
+priv fn place_in(m: Machine, keys: Vec<u64>, key: u64) -> (bool, u64) {
+    let (lo, hi): (u64, u64) = (0, keys.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let c = compare(m, keys[mid], key)
+        if c == 0 { return (true, mid) }
+        if c < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    (false, lo)
+}
+
+pub fn Machine.put_in(mut m: Machine, mut keys: Vec<u64>, mut values: Vec<u64>, key: u64, v: u64) {
+    let (there, at) = place_in(m, keys, key)
+    if there { values[at] = v } else { let _ = try keys.insert(at, key); let _ = try values.insert(at, v) }
+}
+
+/// `v.name`: a field of a map, or what a loop tells about itself.
+pub fn Machine.field(mut m: Machine, v: u64, name: str) -> Option<u64> {
+    match m.vals[v] {
+        .Map { keys, values } => {
+            let (lo, hi): (u64, u64) = (0, keys.len())
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let c: i64 = match m.vals[keys[mid]] { .Text { s } => order(std.text.cmp(s, name)), _ => if rank(m.vals[keys[mid]]) < 4 { -1 } else { 1 } }
+                if c == 0 { return .Some(values[mid]) }
+                if c < 0 { lo = mid + 1 } else { hi = mid }
+            }
+            .None
+        },
+        .Space { keys, values } => { for i in 0..keys.len() { if keys[i] == name { return .Some(values[i]) } }; .None },
+        .Loop { at } => loop_field(mut m, at, name),
+        .Tuple { items } => if (name == "grouper" || name == "list") && listed_in(m.groups, v) { .Some(items[if name == "list" { 1 } else { 0 }]) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn loop_field(mut m: Machine, r: u64, name: str) -> Option<u64> {
+    let (at, n, depth) = (m.rounds[r].at, m.rounds[r].items.len(), m.rounds[r].depth)
+    match name {
+        "index" => .Some(m.int(at + 1)), "index0" => .Some(m.int(at)), "length" => .Some(m.int(n)),
+        "revindex" => .Some(m.int(n - at)), "revindex0" => .Some(m.int(n - at - 1)),
+        "first" => .Some(truth(at == 0)), "last" => .Some(truth(at + 1 == n)),
+        "depth" => .Some(m.int(depth + 1)), "depth0" => .Some(m.int(depth)),
+        "previtem" => .Some(if at == 0 { UNDEFINED } else { m.rounds[r].items[at - 1] }),
+        "nextitem" => .Some(if at + 1 >= n { UNDEFINED } else { m.rounds[r].items[at + 1] }),
+        _ => .None,
+    }
+}
+
+/// `v[key]`. A number below zero counts from the end.
+pub fn Machine.item(mut m: Machine, v: u64, key: u64) -> Option<u64> {
+    if m.vals[v] is .Map { keys, values } { let (there, at) = place_in(m, keys, key); return if there { .Some(values[at]) } else { .None } }
+    if m.vals[v] is .Space { .. } || m.vals[v] is .Loop { .. } { let k = m.as_text(key)?; return m.field(v, k) }
+    let i = m.as_int(key)?
+    let n = m.count(v)?.to_i64()
+    if i < 0 { i += n }
+    if i < 0 || i >= n { return .None }
+    if m.vals[v] is .Text { s } { let c = char_at(s, i.to_u64()); return .Some(m.text(c)) }
+    match m.vals[v] { .List { items } => .Some(items[i.to_u64()]), .Tuple { items } => .Some(items[i.to_u64()]), .Row { items } => .Some(items[i.to_u64()]), _ => .None }
+}
+
+priv fn char_at(s: str, n: u64) -> str {
+    let i: u64 = 0
+    for c in s.chars() { if i == n { let out = ""; out.push_scalar(c); return out }; i += 1 }
+    ""
+}
+
+/// What a loop goes through: the parts of a list, the keys of a map, the letters of a text.
+pub fn Machine.each(mut m: Machine, v: u64) -> Vec<u64> fails { Bad } {
+    m.known(v)?
+    if m.parts(v) is .Some(items) { m.burn(items.len() * 32)?; return items }
+    if m.vals[v] is .Map { keys, .. } { return keys.clone() }
+    if m.vals[v] is .Space { keys, .. } { let names = keys.clone(); return [m.text(k) for k in names] }
+    if m.is_nothing(v) { return [] }
+    let s = m.as_text(v) ?? { fail wrong("${m.kind(v)} is not iterable") }
+    let out: Vec<u64> = []
+    for c in s.chars() { let one = ""; one.push_scalar(c); out.push(m.text(one)) }
+    m.burn(0)?
+    out
+}
+
+/// Where something must be there.
+pub fn Machine.known(m: Machine, v: u64) fails { Bad } { if m.strict && m.vals[v] is .Undefined { fail bad("undefined value", "") } }

@@ -1,0 +1,11 @@
+/// What completion reads of the catalog: a level of the tree, and the contract of a method.
+namespace reflex.research
+
+/// One level of the tree, without what the caller may not see.
+pub fn level_at(path: str) -> Vec<TreeEntry> needs { reflex.router_catalog.CatalogCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } { tree_of(path)? }
+
+/// The method and all types in it, as `node` has it. Nothing when it is not there.
+pub fn contract_at(node: str, id: str) -> Option<MethodContracts> needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let c = describe(DescribeArgs { method_ids: [id.clone()], node: node.clone(), full: true })?
+    if c.methods.is_empty() { .None } else { .Some(c) }
+}

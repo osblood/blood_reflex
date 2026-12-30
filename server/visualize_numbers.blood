@@ -1,0 +1,274 @@
+/// Numbers as text, `%.2f`, and the filters for numbers.
+namespace reflex.jinja
+
+priv fn big(n: u64) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(n) }
+
+/// A double, without its sign, as an exact fraction times 10 to the power `p`.
+priv fn exact(x: f64, p: i64) -> (std.bigint.BigInt, std.bigint.BigInt) {
+    let bits = x.to_bits()
+    let power = (bits >> 52) & 0x7ff
+    let low = bits & 0xf_ffff_ffff_ffff
+    let num = big(if power == 0 { low } else { low | 0x10_0000_0000_0000 })
+    let den = big(1)
+    let e: i64 = if power == 0 { -1074 } else { power.to_i64() - 1075 }
+    if e >= 0 { num = num.shl(e.to_u64()) } else { den = den.shl((-e).to_u64()) }
+    if p >= 0 { (num.mul(big(10).pow(p.to_u32())), den) } else { (num, den.mul(big(10).pow((-p).to_u32()))) }
+}
+
+/// The nearest whole number, and halfway the even one.
+priv fn nearest(num: std.bigint.BigInt, den: std.bigint.BigInt) -> std.bigint.BigInt {
+    let (q, r) = num.div_rem(den) catch { std.DivByZero { .. } => return big(0) }
+    let twice = r.add(r)
+    let odd = !q.is_zero() && q.trailing_zeros() == .Some(0)
+    if twice > den || (twice == den && odd) { q.add(big(1)) } else { q }
+}
+
+priv fn is_minus(x: f64) -> bool { (x.to_bits() >> 63) == 1 }
+
+/// `{:.2}` without a sign.
+priv fn digits_of(x: f64, digits: u64) -> str {
+    let d = std.num.min(digits, 1100)
+    let (num, den) = exact(x, d.to_i64())
+    let t = padded(nearest(num, den).to_str(), d + 1, '0')
+    if digits == 0 { return t }
+    let whole = t.len() - d
+    "${t[..whole]}.${t[whole..]}${std.text.repeat("0", digits - d)}"
+}
+priv fn fixed(x: f64, digits: u64) -> str { "${if is_minus(x) { "-" } else { "" }}${digits_of(x, digits)}" }
+
+/// The digits of `3.14e0` without the sign, and its power.
+priv fn scientific(x: f64, digits: u64) -> (str, i64) {
+    let d = std.num.min(digits, 1100)
+    let power: i64 = 0
+    let t = std.text.repeat("0", d + 1)
+    if x != 0.0 {
+        power = flow_types.int_of_f64(std.f64.floor(std.f64.log10(std.f64.abs(x))))
+        while true { let (n, q) = exact(x, -power); if n < q { power -= 1 } else { break } }
+        while true { let (n, q) = exact(x, -power); if n < q.mul(big(10)) { break }; power += 1 }
+        let (n, q) = exact(x, d.to_i64() - power)
+        t = nearest(n, q).to_str()
+        if t.len() > d + 1 { power += 1; t = t[..d + 1].clone() }
+    }
+    if digits == 0 { return (t, power) }
+    ("${t[..1]}.${t[1..]}${std.text.repeat("0", digits - d)}", power)
+}
+
+priv struct Spec { priv left: bool = false, priv plus: bool = false, priv space: bool = false, priv sharp: bool = false, priv zero: bool = false, priv width: u64 = 0, priv digits: Option<u64> = .None, priv verb: u8 = 0, priv at: u64 = 0 }
+
+priv fn Spec.what(s: Spec) -> str {
+    let v = std.text.from_scalar(s.verb.to_u32())
+    let name = match v { "o" => "octal format", "x" | "X" => "hex format", "d" | "i" => "decimal format", "e" | "E" => "scientific notation", "f" | "F" => "fixed-point notation", "g" | "G" => "general format", "c" => "character format", _ => "string format" }
+    "$name ('${if v == "i" { "d" } else { v }}')"
+}
+
+priv fn Spec.fit(s: Spec, sign: str, body: str) -> str {
+    let n = sign.char_count() + body.char_count()
+    if n >= s.width { return "$sign$body" }
+    let more = s.width - n
+    if s.left { "$sign$body${std.text.repeat(" ", more)}" } else if s.zero { "$sign${std.text.repeat("0", more)}$body" } else { "${std.text.repeat(" ", more)}$sign$body" }
+}
+priv fn Spec.text(s: Spec, body: str) -> str {
+    let t = body.clone()
+    if s.digits is .Some(d) { let i: u64 = 0; let cut = ""; for c in body.chars() { if i == d { break }; cut.push_scalar(c); i += 1 }; t = cut }
+    (Spec { zero: false, left: s.left, width: s.width }).fit("", t)
+}
+
+priv fn general(s: Spec, x: f64) -> str {
+    let d = std.num.max(s.digits ?? 6, 1)
+    let (m, power) = scientific(x, d - 1)
+    let small = power < -4 || power >= d.to_i64()
+    let t = if small { m } else { digits_of(x, (d.to_i64() - 1 - power).to_u64()) }
+    if !s.sharp && t.contains(".") {
+        let n = t.len()
+        while t.byte(n - 1) == '0' { n -= 1 }
+        if t.byte(n - 1) == '.' { n -= 1 }
+        t = t[..n].clone()
+    }
+    if small { "$t${power_text(power)}" } else { t }
+}
+priv fn power_text(p: i64) -> str { "e${if p < 0 { "-" } else { "+" }}${padded("${if p < 0 { -p } else { p }}", 2, '0')}" }
+
+priv fn number_text(s: Spec, x: f64, whole: Option<std.bigint.BigInt>) -> str {
+    let v = std.text.lower(std.text.from_scalar(s.verb.to_u32()))
+    if x.is_nan() { return "nan" }
+    if x.is_infinite() { return "inf" }
+    let d = s.digits ?? 6
+    let dot = if s.sharp && d == 0 { "." } else { "" }
+    if v == "f" { return if whole is .Some(n) { "${n.abs().to_str()}${if d > 0 { "." } else { dot }}${std.text.repeat("0", d)}" } else { "${digits_of(x, d)}$dot" } }
+    if v == "e" { let (m, p) = scientific(x, d); return "$m$dot${power_text(p)}" }
+    if x == 0.0 { "0" } else { general(s, x) }
+}
+
+priv fn spec_text(m: Machine, s: Spec, v: u64) -> str fails { Bad } {
+    let verb = std.text.from_scalar(s.verb.to_u32())
+    let kind = m.kind(v)
+    if verb == "s" {
+        if m.vals[v] is .Float { x } { if x.is_finite() { let t = ""; t.push_f64_shortest(x); let parts = t.split("e"); return s.text(if parts.len() == 2 { "${parts[0]}${power_text(std.num.parse_i64(parts[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 })}" } else { t }) } }
+        return s.text(m.show(v))
+    }
+    let fail_kind = wrong("invalid format spec at offset ${s.at}; '${if kind == "number" { "float" } else { "string" }}' cannot be formatted in ${s.what()}")
+    let whole = m.whole(v)
+    let x = m.number(v) ?? {
+        if verb == "c" { if m.as_text(v) is .Some(t) { if t.char_count() == 1 { return (Spec { left: s.left, width: s.width }).fit("", t) } }; fail wrong("${s.what()} requires integer or char") }
+        fail fail_kind
+    }
+    let minus = if whole is .Some(n) { n.is_neg() } else { is_minus(x) && !x.is_nan() }
+    let sign = if minus { "-" } else if s.plus { "+" } else if s.space { " " } else { "" }
+    let up = verb == "X" || verb == "E" || verb == "F" || verb == "G"
+    let body = if "doxXic".contains(verb) {
+        let .Some(n) = whole else { fail fail_kind }
+        if verb == "c" {
+            let c = m.as_int(v) ?? -1
+            if c < 0 || c > 0x10ffff || (c >= 0xd800 && c < 0xe000) { fail wrong("${s.what()} arg not in range(0x110000)") }
+            return (Spec { left: s.left, width: s.width }).fit("", std.text.from_scalar(c.to_u32()))
+        }
+        let base: u32 = if verb == "o" { 8 } else if verb == "x" || verb == "X" { 16 } else { 10 }
+        let lead = if !s.sharp || base == 10 { "" } else if base == 8 { "0o" } else if up { "0X" } else { "0x" }
+        let digits = n.abs().to_str_radix(base)
+        return s.fit("$sign$lead", if up { std.text.upper(digits) } else { std.text.lower(digits) })
+    } else { number_text(s, x, whole) }
+    s.fit(sign, if up { std.text.upper(body) } else { body })
+}
+
+/// `"%.1f"|format(x)`.
+priv fn printf(mut m: Machine, f: str, g: Given) -> str fails { Bad } {
+    let out = ""
+    let i: u64 = 0
+    let next: u64 = 0
+    while i < f.len() {
+        let to = i
+        while to < f.len() && f.byte(to) != '%' { to += 1 }
+        out.push(f[i..to])
+        i = to
+        if i >= f.len() { break }
+        if i + 1 < f.len() && f.byte(i + 1) == '%' { out.push("%"); i += 2; continue }
+        i += 1
+        let key: Option<str> = .None
+        if i < f.len() && f.byte(i) == '(' {
+            let end = f.find_from(")", i) catch { NotFound { .. } => fail wrong("incomplete format key at offset ${i + 1}; missing closing ')'") }
+            key = .Some(f[i + 1..end].clone())
+            i = end + 1
+        }
+        let s = Spec { at: i }
+        while i < f.len() {
+            let c = f.byte(i)
+            if c == '#' { s.sharp = true } else if c == '0' { s.zero = true } else if c == '-' { s.left = true } else if c == ' ' { s.space = true } else if c == '+' { s.plus = true } else { break }
+            i += 1
+        }
+        if s.left { s.zero = false }
+        while i < f.len() && digit(f.byte(i)) && s.width < 100000000 { s.width = s.width * 10 + (f.byte(i) - '0').to_u64(); i += 1 }
+        if i < f.len() && f.byte(i) == '.' {
+            i += 1
+            let d: Option<u64> = .None
+            while i < f.len() && digit(f.byte(i)) { d = .Some(std.num.min((d ?? 0) * 10 + (f.byte(i) - '0').to_u64(), 100000000)); i += 1 }
+            s.digits = d
+        }
+        if i < f.len() && (f.byte(i) == 'h' || f.byte(i) == 'l' || f.byte(i) == 'L') { i += 1 }
+        if i >= f.len() { fail wrong("incomplete format spec at offset $i; missing conversion type") }
+        s.verb = f.byte(i)
+        if !"dieEfFgGoxXcs".contains(f[i..f.floor_char_boundary(i + 1)]) || s.verb >= 128 { fail wrong("invalid conversion type '${std.text.from_scalar(s.verb.to_u32())}' in format spec at offset $i") }
+        i += 1
+        let none = wrong("missing an argument for format spec at offset '${s.at}'")
+        let v: u64 = 0
+        if key is .Some(k) {
+            // By name: from the first value, or from the named arguments.
+            if g.args.is_empty() { v = g.named(k) ?? { fail none } } else {
+                if m.kind(g.args[0]) != "map" { fail wrong("format argument must be a mapping") }
+                v = m.field(g.args[0], k) ?? { fail none }
+            }
+        } else {
+            if next >= g.args.len() { fail none }
+            v = g.args[next]
+            next += 1
+        }
+        m.known(v)?
+        m.burn(s.width + (s.digits ?? 0) + 640)?
+        out.push(spec_text(m, s, v)?)
+    }
+    out
+}
+
+priv fn parsed_int(s: str, base: u32) -> Option<std.bigint.BigInt> {
+    if base < 2 || base > 36 { return .None }
+    let minus = s.starts_with("-")
+    let t = if minus || s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    let lead = if base == 2 { "0b" } else if base == 8 { "0o" } else if base == 16 { "0x" } else { "" }
+    if !lead.is_empty() && std.text.lower(t).starts_with(lead) { t = t[2..].clone() }
+    if t.is_empty() || t.starts_with("-") || t.starts_with("+") || t.contains("_") { return .None }
+    let n = std.bigint.BigInt.parse_radix(t, base) catch { std.Malformed { .. } => return .None }
+    .Some(if minus { n.neg() } else { n })
+}
+
+priv fn cut_off(x: f64) -> std.bigint.BigInt {
+    if !x.is_finite() { return big(0) }
+    let (num, den) = exact(x, 0)
+    let q = num.div(den) catch { std.DivByZero { .. } => big(0) }
+    if is_minus(x) { q.neg() } else { q }
+}
+
+priv fn number_filter(mut m: Machine, name: str, v: u64, move g: Given) -> u64 fails { Bad } {
+    match name {
+        "default" | "d" => {
+            g.plain(2, "")?
+            let lax = g.args.len() > 1 && m.is_true(g.args[1])
+            if m.is_undefined(v) || (lax && !m.is_true(v)) { if g.args.is_empty() { m.text("") } else { g.args[0] } } else { v }
+        },
+        "abs" => {
+            g.plain(0, "")?
+            match m.vals[v] { .Int { .. } | .Big { .. } => m.big((m.whole(v) ?? big(0)).abs()), .Float { x } => m.add(.Float { x: std.f64.abs(x) }), _ => fail wrong("cannot get absolute value") }
+        },
+        "bool" => { g.plain(0, "")?; truth(m.is_true(v)) },
+        "length" | "count" => { g.plain(0, "")?; if m.is_undefined(v) { m.int(0) } else { m.int(m.count(v) ?? { fail wrong("cannot calculate length of value of type ${m.kind(v)}") }) } },
+        "int" | "float" => {
+            let other = g.opt(m, 0, "default")
+            let base: u64 = if name == "int" { if g.opt(m, 1, "base") is .Some(b) { m.size(b)? } else { 10 } } else { 10 }
+            g.done(if name == "int" { 2 } else { 1 })?
+            m.known(v)?
+            let whole = name == "int"
+            if m.is_nothing(v) { return other ?? { if whole { m.int(0) } else { m.add(.Float { x: 0.0 }) } } }
+            if m.vals[v] is .Text { s } {
+                if whole { if parsed_int(s, std.num.min(base, 99).to_u32()) is .Some(n) { return m.big(n) } }
+                let x: f64 = std.num.parse_f64(s) catch { std.Malformed { .. } => return other ?? { fail wrong(if s.is_empty() { "cannot parse float from empty string" } else { "invalid float literal" }) } }
+                return if whole { m.big(cut_off(x)) } else { m.add(.Float { x }) }
+            }
+            if whole { if m.whole(v) is .Some(n) { return m.big(n) } }
+            let x = m.number(v) ?? { return other ?? { fail wrong("cannot convert ${m.kind(v)} to ${if whole { "integer" } else { "float" }}") } }
+            if whole { m.big(cut_off(x)) } else { m.add(.Float { x }) }
+        },
+        _ => round(mut m, v, g)?,
+    }
+}
+
+priv fn round(mut m: Machine, v: u64, move g: Given) -> u64 fails { Bad } {
+    let p: i64 = if g.opt(m, 0, "precision") is .Some(n) { m.as_int(n) ?? { fail wrong("cannot convert ${m.kind(n)} to i32") } } else { 0 }
+    let how = if g.opt(m, 1, "method") is .Some(x) { m.word(x)? } else { "common" }
+    g.done(2)?
+    if !one_of(["common", "ceil", "floor"], how) { fail wrong("method must be common, ceil or floor") }
+    if m.vals[v] is .Bool { .. } { fail wrong("cannot round value (bool)") }
+    if m.whole(v) is .Some(n) {
+        if p >= 0 { return v }
+        if p < -38 { return m.int(0) }
+        let unit = big(10).pow((-p).to_u32())
+        let (q, r) = divided(n, unit) ?? { return v }
+        let twice = r.add(r)
+        let up = if how == "ceil" { !r.is_zero() } else if how == "floor" { false } else { twice > unit || (twice == unit && !q.is_zero() && q.trailing_zeros() == .Some(0)) }
+        return m.big((if up { q.add(big(1)) } else { q }).mul(unit))
+    }
+    let x = if m.vals[v] is .Float { x } { x } else { fail wrong("cannot round value (${m.kind(v)})") }
+    if !x.is_finite() || p > 1074 { return v }
+    if how != "common" {
+        let factor = std.f64.pow(10.0, p.to_f64())
+        let y = x * factor
+        if y.is_infinite() { return v }
+        let z = (if how == "ceil" { std.f64.ceil(y) } else { std.f64.floor(y) } + 0.0) / factor
+        if !z.is_finite() { fail wrong("rounded value is too large to represent") }
+        return m.add(.Float { x: z })
+    }
+    let t = if p >= 0 { fixed(x, p.to_u64()) } else if p < -309 { if is_minus(x) { "-0" } else { "0" } } else {
+        let (num, den) = exact(x, p)
+        "${if is_minus(x) { "-" } else { "" }}${nearest(num, den).to_str()}${std.text.repeat("0", (-p).to_u64())}"
+    }
+    let y: f64 = std.num.parse_f64(t) catch { std.Malformed { .. } => x }
+    if y.is_infinite() { fail wrong("rounded value is too large to represent") }
+    m.add(.Float { x: y })
+}

@@ -1,0 +1,162 @@
+/// Arithmetic, comparisons and slices.
+namespace reflex.jinja
+
+priv fn impossible(m: Machine, op: str, a: u64, b: u64) -> Bad { wrong("tried to use $op operator on unsupported types ${m.kind(a)} and ${m.kind(b)}") }
+priv fn unable(m: Machine, op: str, a: u64, b: u64) -> Bad { wrong("unable to calculate ${m.show(a)} $op ${m.show(b)}") }
+
+pub fn Machine.big(mut m: Machine, n: std.bigint.BigInt) -> u64 {
+    let small: Option<i64> = try { .Some(n.to_i64_checked()?) } catch { std.Overflow { .. } => .None }
+    if small is .Some(k) { m.add(.Int { n: k }) } else { m.add(.Big { n: n.clone() }) }
+}
+
+/// The quotient and the rest, rounded down as in Python.
+priv fn divided(a: std.bigint.BigInt, b: std.bigint.BigInt) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
+    let (q, r) = a.div_rem(b) catch { std.DivByZero { .. } => return .None }
+    if !r.is_zero() && r.is_neg() != b.is_neg() { return .Some((q.sub(std.bigint.BigInt.from_u64(1)), r.add(b))) }
+    .Some((q, r))
+}
+priv fn divided_f64(a: f64, b: f64) -> (f64, f64) {
+    let size = std.f64.max(b, 0.0 - b)
+    let r = std.f64.rem_euclid(a, size)
+    if b < 0.0 && r > 0.0 { r -= size }
+    let q = std.f64.floor((a - r) / b + 0.5)
+    (q, r)
+}
+
+priv fn times(mut m: Machine, a: u64, b: u64) -> Option<u64> fails { Bad } {
+    // A text or a list, so many times.
+    let (what, n) = if m.vals[a] is .Text { .. } { (a, b) } else if m.vals[b] is .Text { .. } { (b, a) } else if m.parts(a) is .Some(_) { (a, b) } else if m.parts(b) is .Some(_) { (b, a) } else { return .None }
+    let text = m.as_text(what)
+    if text is .None && m.kind(n) == "map" { return .None }
+    let huge = m.vals[n] is .Big { .. }
+    let k = m.as_int(n) ?? { if huge { std.i64.MAX } else { fail wrong(if text is .Some(_) { "strings can only be multiplied with integers" } else { "sequences and iterables can only be multiplied with integers" }) } }
+    let k: u64 = if k < 0 { 0 } else { k.to_u64() }
+    if text is .Some(s) {
+        if s.len() > 0 && k > 100000000 / s.len() { fail wrong("repeated string is too large") }
+        m.burn(s.len() * k)?
+        return .Some(if s.is_empty() { what } else { m.text(std.text.repeat(s, k)) })
+    }
+    let items = m.parts(what) ?? []
+    if items.len() > 0 && k > 100000000 / items.len() { fail wrong("repeated sequence is too large") }
+    if items.is_empty() { k = 0 }
+    m.burn(items.len() * k * 64)?
+    let out: Vec<u64> = []
+    for _ in 0..k { for i in items { out.push(i) } }
+    .Some(m.add(if m.vals[what] is .Tuple { .. } { .Tuple { items: out } } else { .Row { items: out } }))
+}
+
+/// `a op b` with a number, text or list as its result.
+priv fn calculate(mut m: Machine, op: str, a: u64, b: u64) -> u64 fails { Bad } {
+    if op == "~" {
+        m.known(a)?
+        m.known(b)?
+        let s = "${m.show(a)}${m.show(b)}"
+        m.burn(s.len())?
+        return m.text(s)
+    }
+    if op == "+" {
+        if m.vals[a] is .Text { s } { if m.vals[b] is .Text { s: t } { let all = "$s$t"; m.burn(all.len())?; return m.text(all) } }
+        if m.parts(a) is .Some(x) { if m.parts(b) is .Some(y) {
+            let (ta, tb) = (m.vals[a] is .Tuple { .. }, m.vals[b] is .Tuple { .. })
+            if ta != tb { fail impossible(m, op, a, b) }
+            for i in y { x.push(i) }
+            m.burn(x.len() * 8)?
+            return m.add(if ta { .Tuple { items: x } } else { .Row { items: x } })
+        } }
+    }
+    if op == "*" { if times(mut m, a, b)? is .Some(v) { return v } }
+    let (x, y) = (m.number(a) ?? { fail impossible(m, op, a, b) }, m.number(b) ?? { fail impossible(m, op, a, b) })
+    if op == "/" { if y == 0.0 { fail unable(m, op, a, b) }; return m.add(.Float { x: x / y }) }
+    if m.whole(a) is .Some(i) { if m.whole(b) is .Some(j) {
+        let n = match op {
+            "+" => i.add(j), "-" => i.sub(j), "*" => i.mul(j),
+            "//" => (divided(i, j) ?? { fail unable(m, op, a, b) }).0,
+            "%" => (divided(i, j) ?? { fail unable(m, op, a, b) }).1,
+            _ => {
+                if j.is_neg() { if i.is_zero() { fail unable(m, op, a, b) }; return m.add(.Float { x: std.f64.pow(x, y) }) }
+                if j.bit_len() > 32 || (i.bit_len() > 1 && y * i.bit_len().to_f64() > 260.0) { fail unable(m, op, a, b) }
+                if i.bit_len() <= 1 { if j.is_zero() { std.bigint.BigInt.from_u64(1) } else if i.is_neg() && (divided(j, std.bigint.BigInt.from_u64(2)) ?? (j.clone(), j.clone())).1.is_zero() { i.neg() } else { i.clone() } }
+                else { i.pow(flow_types.int_of_f64(y).to_u32()) }
+            },
+        }
+        if n.bit_len() > 128 { fail unable(m, op, a, b) }
+        return m.big(n)
+    } }
+    let v: f64 = match op {
+        "+" => x + y, "-" => x - y, "*" => x * y,
+        "**" => { if x == 0.0 && y < 0.0 { fail unable(m, op, a, b) }; std.f64.pow(x, y) },
+        _ => { if y == 0.0 { fail unable(m, op, a, b) }; let (q, r) = divided_f64(x, y); if op == "//" { q } else { r } },
+    }
+    m.add(.Float { x: v })
+}
+
+priv fn negated(mut m: Machine, v: u64) -> u64 fails { Bad } {
+    if m.vals[v] is .Bool { .. } { fail bad("invalid operation", "") }
+    if m.whole(v) is .Some(n) { return m.big(n.neg()) }
+    if m.vals[v] is .Float { x } { return m.add(.Float { x: 0.0 - x }) }
+    fail bad("invalid operation", "")
+}
+
+/// `value in all`.
+priv fn holds(mut m: Machine, all: u64, value: u64) -> bool fails { Bad } {
+    if m.is_undefined(all) { return false }
+    if m.vals[all] is .Text { s } { let t = m.show(value); let n = s.len(); let found = s.contains(t); m.burn(n)?; return found }
+    if m.vals[all] is .Map { .. } || m.vals[all] is .Space { .. } { return m.item(all, value) is .Some(_) }
+    let items = m.parts(all) ?? { fail wrong("cannot perform a containment check on this value") }
+    m.burn(items.len() * 32)?
+    for i in items { if same(m, i, value) { return true } }
+    false
+}
+
+priv fn compared_by(mut m: Machine, op: str, a: u64, b: u64) -> bool fails { Bad } {
+    m.known(a)?
+    m.known(b)?
+    match op {
+        "in" => holds(mut m, b, a)?, "not in" => !holds(mut m, b, a)?,
+        "==" => same(m, a, b), "!=" => !same(m, a, b),
+        "<" => compare(m, a, b) < 0, "<=" => compare(m, a, b) <= 0, ">" => compare(m, a, b) > 0, _ => compare(m, a, b) >= 0,
+    }
+}
+
+/// The places that `from:to:by` takes out of `n`.
+priv fn sliced(n: u64, from: Option<i64>, to: Option<i64>, by: i64) -> Vec<u64> {
+    let len = n.to_i64()
+    let out: Vec<u64> = []
+    if by > 0 {
+        let a = from ?? 0
+        let b = to ?? len
+        if a < 0 { a = std.num.max(a + len, 0) }
+        if b < 0 { b = std.num.max(b + len, 0) }
+        b = std.num.min(b, len)
+        while a < b { out.push(a.to_u64()); if by >= len { break }; a += by }
+        return out
+    }
+    let a = if from is .Some(x) { if x < 0 { std.num.max(x + len, -1) } else { std.num.min(x, len - 1) } } else { len - 1 }
+    let b = if to is .Some(x) { if x < 0 { std.num.max(x + len, -1) } else { std.num.min(x, len - 1) } } else { -1 }
+    while a > b { out.push(a.to_u64()); if by <= -len { break }; a += by }
+    out
+}
+
+priv fn limit(m: Machine, v: u64) -> Option<i64> fails { Bad } {
+    if m.vals[v] is .Null { return .None }
+    .Some(m.as_int(v) ?? { fail wrong("cannot convert ${m.kind(v)} to i64") })
+}
+
+priv fn slice(mut m: Machine, v: u64, from: u64, to: u64, by: u64) -> u64 fails { Bad } {
+    let (a, b) = (limit(m, from)?, limit(m, to)?)
+    let s = limit(m, by)? ?? 1
+    if s == 0 { fail wrong("cannot slice by step size of 0") }
+    if m.is_nothing(v) { return m.add(.List { items: [] }) }
+    if m.vals[v] is .Text { s: t } {
+        let all: Vec<std.text.Char> = []
+        for c in t.chars() { all.push(c) }
+        let out = ""
+        for i in sliced(all.len(), a, b, s) { out.push_scalar(all[i]) }
+        m.burn(all.len())?
+        return m.text(out)
+    }
+    let items = m.parts(v) ?? { fail wrong("value of type ${m.kind(v)} cannot be sliced") }
+    let out = [items[i] for i in sliced(items.len(), a, b, s)]
+    m.burn(out.len() * 32)?
+    m.add(if m.vals[v] is .Tuple { .. } { .Tuple { items: out } } else { .Row { items: out } })
+}

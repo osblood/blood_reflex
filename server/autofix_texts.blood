@@ -1,0 +1,64 @@
+/// Repair by a model: what it is asked.
+namespace reflex.check
+
+/// The name of a language with what it is, and how it reads a value that may be absent.
+priv fn language(format: str) -> (str, str) {
+    match format {
+        "jsflow" => ("jsflow (a hero_reflex flow written as plain JavaScript, never run as JS)", "`a.b !== undefined ? a.b.c : <default>`"),
+        "pyflow" => ("pyflow (a hero_reflex flow written as plain Python, never run as Python)", "`a.b.c if hasattr(a, \"b\") else <default>`"),
+        _ => ("hflow (hero_reflex's flow language)", "`has(a.b) ? a.b.c : <default>`"),
+    }
+}
+
+/// The rules. The guide of the language comes behind them.
+priv fn repair_rules(format: str) -> str {
+    let (name, reads) = language(format)
+    "You repair $name documents so that they pass the type checker. You get the document with line numbers, the checker's findings and the contracts of the methods involved. Return the WHOLE corrected document.
+
+Rules:
+- Fix every error. Change only what the errors require; keep step names, comments, order and layout. Do not add features.
+- Use only methods and fields that appear in the contracts. When a method is unknown, use the method the finding proposes.
+- A finding's hint and patch are exact (hints are written in CEL, the stored expression language: translate them into $format); prefer them. `<default>` in a hint means: pick a value of the right type that makes sense in context (0 for numbers, '' for strings, [] for lists).
+- A value that may be absent (an optional field, `x?`) is read as $reads: guard the optional part itself, not the field after it.
+- The output is $format text, never OTOML or JSON.
+
+The $format language:
+
+"
+}
+
+priv fn repair_schema(format: str) -> str {
+    "{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\",\"description\":\"the whole corrected $format document\"},\"explanation\":{\"type\":\"string\",\"description\":\"what was changed and why, one short line per change\"}},\"required\":[\"content\",\"explanation\"],\"additionalProperties\":false}"
+}
+
+/// One error with its line, its hint and its fixes.
+priv fn finding(text: str, places: Option<flow_lang.SourceMap>, d: Diagnostic) -> str {
+    let line = ""
+    if places is .Some(p) { if p.find(d.location) is .Some(span) { line = "line ${flow_lang.line_col(text, span.start).0} " } }
+    let s = "- $line${store.word(d.code)} ${d.location}: ${d.message}"
+    if !d.expected.is_empty() || !d.actual.is_empty() { s.push(" (expected ${d.expected}, got ${d.actual})") }
+    if !d.suggestion.is_empty() { s.push("\n  hint: ${d.suggestion}") }
+    for f in d.fixes { s.push("\n  patch: ${store.word(f.op)} ${f.path} = ${f.value} (${f.title})") }
+    s
+}
+
+/// The text with the number of each line.
+priv fn numbered(text: str) -> str {
+    let out = ""
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let n = "${i + 1}"
+        for _ in n.len()..std.num.max(n.len(), 3) { out.push(" ") }
+        out.push("$n| ${lines[i]}\n")
+    }
+    out
+}
+
+/// What is asked for one round.
+priv fn repair_prompt(text: str, places: Option<flow_lang.SourceMap>, errors: Vec<Diagnostic>, contracts: str, note: str) -> str {
+    let s = "## Document\n\n${numbered(text)}\n## Errors\n\n"
+    for d in errors { s.push("${finding(text, places, d)}\n") }
+    if !contracts.is_empty() { s.push("\n## Contracts\n\n$contracts") }
+    if !std.text.trim(note).is_empty() { s.push("\n## Also asked by the user\n\n${std.text.trim(note)}\n") }
+    s
+}

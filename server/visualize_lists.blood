@@ -1,0 +1,355 @@
+/// The filters for lists and maps, and what stands behind `is`.
+namespace reflex.jinja
+
+priv const TESTS: str = " undefined defined none safe escaped boolean odd even divisibleby number integer int float string sequence iterable mapping startingwith endingwith lower upper sameas eq equalto == ne != lt lessthan < le <= gt greaterthan > ge >= in true false filter test "
+priv fn is_test(name: str) -> bool { TESTS.contains(" $name ") }
+
+/// `a.b.0` of a value.
+priv fn path_of(mut m: Machine, v: u64, path: str) -> u64 fails { Bad } {
+    let x = v
+    for part in path.split(".") {
+        let all_digits = !part.is_empty() && part.len() < 19
+        for i in 0..part.len() { if !digit(part.byte(i)) { all_digits = false } }
+        let next = if all_digits { let k = m.int(std.num.parse_u64(part) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }); m.item(x, k) } else { m.field(x, part) }
+        // Something of nothing is an error for every template, also when it is filled again.
+        x = next ?? { if m.is_undefined(x) { fail bad("undefined value", "") }; UNDEFINED }
+    }
+    x
+}
+priv fn path_or(mut m: Machine, v: u64, path: str, other: u64) -> u64 {
+    let x = path_of(mut m, v, path) catch { Bad { .. } => return other }
+    if m.is_undefined(x) { other } else { x }
+}
+priv fn attribute(mut m: Machine, v: u64, path: Option<str>) -> u64 { if path is .Some(p) { path_or(mut m, v, p, UNDEFINED) } else { v } }
+
+priv fn compare_as(m: Machine, a: u64, b: u64, exactly: bool) -> i64 {
+    if !exactly { if m.vals[a] is .Text { s } { if m.vals[b] is .Text { s: t } { return order(std.text.cmp(std.text.ascii_lower_str(s), std.text.ascii_lower_str(t))) } } }
+    compare(m, a, b)
+}
+
+/// `items` in the order of their keys. Equal ones stay as they were.
+priv fn sorted(mut m: Machine, items: Vec<u64>, keys: Vec<u64>, exactly: bool, back: bool) -> Vec<u64> fails { Bad } {
+    m.burn(items.len() * 640)?
+    let places: Vec<u64> = [i for i in 0..items.len()]
+    places.sort_by { a, b =>
+        let c = compare_as(m, keys[a], keys[b], exactly)
+        if back { c = -c }
+        if c == 0 { a.cmp(b) } else if c < 0 { .Less } else { .Greater }
+    }
+    places
+}
+
+priv fn word_opt(m: Machine, v: Option<u64>) -> Option<str> fails { Bad } { if v is .Some(x) { .Some(m.word(x)?) } else { .None } }
+priv fn as_list(mut m: Machine, v: u64) -> Vec<u64> fails { Bad } { m.each(v) catch { Bad { kind, .. } => fail (if kind == "engine ran out of fuel" { bad(kind, "") } else { wrong("cannot convert value to list") }) } }
+priv fn list(mut m: Machine, move items: Vec<u64>) -> u64 fails { Bad } { m.burn(items.len() * 32)?; m.add(.List { items }) }
+
+priv fn list_filter(mut m: Machine, name: str, v: u64, move g: Given) -> u64 fails { Bad } {
+    match name {
+        "items" => {
+            g.plain(0, "")?
+            m.known(v)?
+            if m.is_undefined(v) { return m.add(.Row { items: [] }) }
+            let (keys, values) = pairs(mut m, v) ?? { fail wrong("cannot convert value into pairs") }
+            let items = [m.add(.Tuple { items: [keys[i], values[i]] }) for i in 0..keys.len()]
+            m.burn(items.len() * 32)?
+            m.add(.Row { items })
+        },
+        "dictsort" => {
+            let (keys, values) = pairs(mut m, v) ?? { fail wrong("cannot convert value into pair list") }
+            let by = word_opt(m, g.opt(m, 9, "by"))? ?? "key"
+            let exactly = m.flag(g.opt(m, 9, "case_sensitive"))?
+            let back = m.flag(g.opt(m, 9, "reverse"))?
+            g.done(0)?
+            let places = sorted(mut m, keys, if by == "value" { values } else { keys }, exactly, back)?
+            list(mut m, [m.add(.Tuple { items: [keys[i], values[i]] }) for i in places])?
+        },
+        "reverse" => {
+            g.plain(0, "")?
+            m.known(v)?
+            if m.vals[v] is .Null { fail wrong("cannot reverse values of type none") }
+            if m.vals[v] is .Text { s } { let all: Vec<std.text.Char> = []; for c in s.chars() { all.push(c) }; let out = ""; let i = all.len(); while i > 0 { i -= 1; out.push_scalar(all[i]) }; return m.text(out) }
+            if m.is_undefined(v) { return v }
+            if m.count(v) is .None { fail wrong("cannot reverse values of type ${m.kind(v)}") }
+            let items = m.each(v)?
+            let out: Vec<u64> = []
+            let i = items.len()
+            while i > 0 { i -= 1; out.push(items[i]) }
+            m.add(.Row { items: out })
+        },
+        "join" => {
+            let by = if g.opt(m, 0, "d") is .Some(d) { m.show(d) } else { "" }
+            let path = word_opt(m, g.opt(m, 1, "attribute"))?
+            g.done(2)?
+            m.known(v)?
+            let items = m.each(v) catch { Bad { kind, .. } => fail (if kind == "engine ran out of fuel" { bad(kind, "") } else { wrong("cannot join value of type ${m.kind(v)}") }) }
+            let out = ""
+            for i in 0..items.len() { if i > 0 { out.push(by) }; let x = attribute(mut m, items[i], path); let t = m.show(x); m.burn(t.len() + by.len())?; out.push(t) }
+            m.text(out)
+        },
+        "attr" => { g.plain(1, "")?; let k = g.must(0)?; if m.is_undefined(v) { fail bad("undefined value", "") }; m.item(v, k) ?? UNDEFINED },
+        "first" | "last" => {
+            g.plain(0, "")?
+            m.known(v)?
+            if m.is_undefined(v) { return v }
+            if m.count(v) is .None { fail wrong("cannot get $name item from value") }
+            let items = m.each(v)?
+            if items.is_empty() { UNDEFINED } else if name == "first" { items[0] } else { items[items.len() - 1] }
+        },
+        "min" | "max" => {
+            let items = as_list(mut m, v)?
+            let exactly = m.flag(g.opt(m, 9, "case_sensitive"))?
+            let path = word_opt(m, g.opt(m, 9, "attribute"))?
+            g.done(0)?
+            let best: Option<(u64, u64)> = .None
+            for i in items {
+                let k = attribute(mut m, i, path)
+                let better = if best is .Some(b) { let c = compare_as(m, k, b.0, exactly); if name == "min" { c < 0 } else { c > 0 } } else { true }
+                if better { best = .Some((k, i)) }
+            }
+            if best is .Some(b) { b.1 } else { UNDEFINED }
+        },
+        "sort" => sort(mut m, v, g)?,
+        "list" => { g.plain(0, "")?; list(mut m, as_list(mut m, v)?)? },
+        "batch" | "slice" => parts_of(mut m, name == "batch", v, g)?,
+        "sum" => {
+            let path = word_opt(m, g.opt(m, 0, "attribute"))?
+            let total = g.opt(m, 1, "start") ?? { m.int(0) }
+            g.done(2)?
+            for i in m.each(v)? {
+                let x = attribute(mut m, i, path)
+                if m.is_undefined(x) { continue }
+                if m.kind(total) == "number" && m.number(x) is .None { fail wrong("can only sum numbers, got ${m.kind(x)}") }
+                total = calculate(mut m, "+", total, x)?
+            }
+            total
+        },
+        "select" | "reject" | "selectattr" | "rejectattr" => picked(mut m, name, v, g)?,
+        "map" => mapped(mut m, v, g)?,
+        "groupby" => grouped(mut m, v, g)?,
+        "unique" => {
+            let path = word_opt(m, g.opt(m, 9, "attribute"))?
+            let exactly = m.flag(g.opt(m, 9, "case_sensitive"))?
+            g.done(0)?
+            let (seen, none, out): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+            for i in m.each(v)? {
+                let k = attribute(mut m, i, path)
+                if !exactly { if m.as_text(k) is .Some(s) { k = m.text(std.text.lower(s)) } }
+                if !place_in(m, seen, k).0 { m.put_in(mut seen, mut none, k, 0); out.push(i) }
+            }
+            list(mut m, out)?
+        },
+        "chain" => {
+            g.plain(1000, "")?
+            let maps = m.kind(v) == "map"
+            for a in g.args { if m.kind(a) != "map" { maps = false } }
+            if maps {
+                let (keys, values): (Vec<u64>, Vec<u64>) = ([], [])
+                let (k0, v0) = pairs(mut m, v) ?? ([], [])
+                for i in 0..k0.len() { m.put_in(mut keys, mut values, k0[i], v0[i]) }
+                for a in g.args { let (k, w) = pairs(mut m, a) ?? ([], []); for i in 0..k.len() { m.put_in(mut keys, mut values, k[i], w[i]) } }
+                return m.add(.Map { keys, values })
+            }
+            let out = if m.is_nothing(v) { [] } else { m.each(v)? }
+            let all = m.kind(v) == "sequence"
+            for a in g.args { if m.kind(a) != "sequence" { all = false }; if !m.is_nothing(a) { for i in m.each(a)? { out.push(i) } } }
+            m.add(if all { .List { items: out } } else { .Stream { items: out } })
+        },
+        _ => {
+            g.plain(1000, "")?
+            let lists: Vec<Vec<u64>> = []
+            let all: Vec<u64> = [v]
+            for a in g.args { all.push(a) }
+            let n = std.u64.MAX
+            let sized = true
+            for a in all {
+                if m.count(a) is .None { sized = false }
+                let items = if m.is_nothing(a) { [] } else { m.each(a) catch { Bad { kind, .. } => fail (if kind == "engine ran out of fuel" { bad(kind, "") } else { wrong("zip filter argument must be iterable, got ${m.kind(a)}") }) } }
+                n = std.num.min(n, items.len())
+                lists.push(items)
+            }
+            m.burn(n * 32 * all.len())?
+            let out: Vec<u64> = []
+            for i in 0..n { let one: Vec<u64> = []; for l in lists { one.push(l[i]) }; out.push(m.add(.Tuple { items: one })) }
+            m.add(if sized { .Row { items: out } } else { .Stream { items: out } })
+        },
+    }
+}
+
+priv fn pairs(mut m: Machine, v: u64) -> Option<(Vec<u64>, Vec<u64>)> {
+    if m.vals[v] is .Map { keys, values } { return .Some((keys.clone(), values.clone())) }
+    if m.vals[v] is .Space { keys, values } { let (k, w) = (keys.clone(), values.clone()); return .Some(([m.text(x) for x in k], w)) }
+    .None
+}
+
+priv fn sort(mut m: Machine, v: u64, move g: Given) -> u64 fails { Bad } {
+    let items = as_list(mut m, v)?
+    let exactly = m.flag(g.opt(m, 9, "case_sensitive"))?
+    let back = m.flag(g.opt(m, 9, "reverse"))?
+    let path = word_opt(m, g.opt(m, 9, "attribute"))?
+    g.done(0)?
+    let keys = items.clone()
+    if path is .Some(p) {
+        let parts: Vec<str> = []
+        for x in p.split(",") { let t = std.text.trim(x); if !t.is_empty() { parts.push(t) } }
+        for i in 0..items.len() {
+            if parts.len() > 1 {
+                let k: Vec<u64> = []
+                for x in parts { let w = path_or(mut m, items[i], x, UNDEFINED); if !exactly { if m.as_text(w) is .Some(s) { w = m.text(std.text.ascii_lower_str(s)) } }; k.push(w) }
+                keys[i] = m.add(.List { items: k })
+            } else { keys[i] = path_or(mut m, items[i], if parts.is_empty() { p } else { parts[0] }, UNDEFINED) }
+        }
+    }
+    let places = sorted(mut m, items, keys, exactly, back)?
+    list(mut m, [items[i] for i in places])?
+}
+
+priv fn parts_of(mut m: Machine, rows: bool, v: u64, move g: Given) -> u64 fails { Bad } {
+    g.plain(2, "usize")?
+    let n = m.size(g.must(0)?)?
+    let fill = g.opt(m, 1, "")
+    if n == 0 { fail wrong("count cannot be 0") }
+    let items = m.each(v)?
+    if n > 10000000 { fail bad("engine ran out of fuel", "") }
+    m.burn((n + items.len()) * 32)?
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    if rows {
+        while at < items.len() {
+            let to = std.num.min(at + n, items.len())
+            let one = items.slice(at, to)
+            if fill is .Some(f) { while one.len() < n { one.push(f) } }
+            out.push(m.add(.List { items: one }))
+            at = to
+        }
+        return m.add(.List { items: out })
+    }
+    let (each, more) = (items.len() / n, items.len() % n)
+    for i in 0..n {
+        let to = at + each + (if i < more { 1 } else { 0 })
+        let one = items.slice(at, to)
+        if fill is .Some(f) { if i >= more { one.push(f) } }
+        out.push(m.add(.List { items: one }))
+        at = to
+    }
+    m.add(.List { items: out })
+}
+
+priv fn rest(g: Given, n: u64) -> Given { Given { args: [g.args[i] for i in n..std.num.max(n, g.args.len())], names: g.names.clone(), values: g.values.clone(), used: [] } }
+
+priv fn picked(mut m: Machine, name: str, v: u64, move g: Given) -> u64 fails { Bad } {
+    let of = name.ends_with("attr")
+    let path: Option<str> = if of { .Some(m.input(g.must(0)?)?) } else { .None }
+    let n: u64 = if of { 1 } else { 0 }
+    let by: Option<str> = if g.args.len() > n { .Some(m.input(g.args[n])?) } else { .None }
+    if by is .Some(t) { if !is_test(t) { fail bad("unknown test", "") } }
+    let want = name.starts_with("select")
+    let out: Vec<u64> = []
+    for i in m.each(v)? {
+        m.burn(64)?
+        let x = if path is .Some(p) { path_of(mut m, i, p)? } else { i }
+        let good = if by is .Some(t) { tested(mut m, t, x, rest(g, n + 1))? } else { m.is_true(x) }
+        if good == want { out.push(i) }
+    }
+    list(mut m, out)?
+}
+
+priv fn mapped(mut m: Machine, v: u64, move g: Given) -> u64 fails { Bad } {
+    let out: Vec<u64> = []
+    if g.opt(m, 1000, "attribute") is .Some(a) {
+        if !g.args.is_empty() { fail bad("too many arguments", "") }
+        let other = g.named("default")
+        g.used.push("default")
+        for i in m.each(v)? {
+            let x: Option<u64> = if m.as_text(a) is .Some(p) { try { .Some(path_of(mut m, i, p)?) } catch { Bad { kind, detail, .. } => if other is .Some(_) { .None } else { fail bad(kind, detail) } } } else { m.item(i, a) }
+            out.push(if x is .Some(w) { if m.is_undefined(w) { other ?? UNDEFINED } else { w } } else { other ?? UNDEFINED })
+        }
+        g.done(0)?
+        return list(mut m, out)?
+    }
+    if g.args.is_empty() { fail wrong("filter name is required") }
+    let name = m.as_text(g.args[0]) ?? { fail wrong("filter name must be a string") }
+    if !is_filter(name) { fail bad("unknown filter", "") }
+    let r = rest(g, 1)
+    r.names = []
+    r.values = []
+    for i in m.each(v)? { m.burn(64)?; out.push(filter(mut m, name, i, r.clone())?) }
+    list(mut m, out)?
+}
+
+priv fn grouped(mut m: Machine, v: u64, move g: Given) -> u64 fails { Bad } {
+    let other = g.opt(m, 9, "default") ?? UNDEFINED
+    let exactly = m.flag(g.opt(m, 9, "case_sensitive"))?
+    let path = word_opt(m, g.opt(m, 0, "attribute"))? ?? { fail bad("missing argument", "missing keyword argument 'attribute'") }
+    g.done(1)?
+    m.known(v)?
+    let items = m.each(v)?
+    let keys = [path_or(mut m, i, path, other) for i in items]
+    let places = sorted(mut m, items, keys, exactly, false)?
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < places.len() {
+        let key = keys[places[i]]
+        let one: Vec<u64> = []
+        while i < places.len() && compare_as(m, key, keys[places[i]], exactly) == 0 { one.push(items[places[i]]); i += 1 }
+        let all = m.add(.Row { items: one })
+        let group = m.add(.Tuple { items: [key, all] })
+        m.groups.push(group)
+        out.push(group)
+    }
+    m.add(.List { items: out })
+}
+
+priv fn cased(s: str, down: bool) -> bool {
+    let (low, up) = (std.text.lower(s), std.text.upper(s))
+    if low == up { return false }
+    if down { s == low } else { s == up }
+}
+
+/// `v is name(args)`.
+priv fn tested(mut m: Machine, name: str, v: u64, move g: Given) -> bool fails { Bad } {
+    let two = one_of(["divisibleby", "startingwith", "endingwith", "sameas", "eq", "equalto", "==", "ne", "!=", "lt", "lessthan", "<", "le", "<="], name) || one_of(["gt", "greaterthan", ">", "ge", ">=", "in"], name)
+    g.plain(if two { 1 } else { 0 }, "")?
+    let o = if two { g.must(0)? } else { UNDEFINED }
+    match name {
+        "undefined" => m.is_undefined(v), "defined" => !m.is_undefined(v), "none" => m.vals[v] is .Null,
+        "safe" | "escaped" => listed_in(m.escaped, v),
+        "boolean" => m.vals[v] is .Bool { .. },
+        "odd" | "even" => {
+            let n = m.whole(v)
+            if m.vals[v] is .Float { x } { if x.is_finite() && std.f64.fract(x) == 0.0 { n = .Some(cut_off(x)) } }
+            if n is .Some(k) { (!k.is_zero() && k.trailing_zeros() == .Some(0)) == (name == "odd") } else { false }
+        },
+        "divisibleby" => {
+            if m.number(v) is .None || m.number(o) is .None { return false }
+            if !m.is_true(o) { fail unable(m, "%", v, o) }
+            let r = calculate(mut m, "%", v, o)?
+            !m.is_true(r)
+        },
+        "number" => m.number(v) is .Some(_),
+        "integer" | "int" => m.vals[v] is .Int { .. } || m.vals[v] is .Big { .. },
+        "float" => m.vals[v] is .Float { .. },
+        "string" => m.vals[v] is .Text { .. },
+        "sequence" => m.is_undefined(v) || m.kind(v) == "sequence",
+        "iterable" => m.is_nothing(v) || m.count(v) is .Some(_),
+        "mapping" => m.kind(v) == "map",
+        "startingwith" => m.input(v)?.starts_with(m.input(o)?),
+        "endingwith" => m.input(v)?.ends_with(m.input(o)?),
+        "lower" => if m.as_text(v) is .Some(s) { cased(s, true) } else { false },
+        "upper" => if m.as_text(v) is .Some(s) { cased(s, false) } else { false },
+        "sameas" => {
+            let (a, b) = (rank(m.vals[v]), rank(m.vals[o]))
+            if a >= 6 || b >= 6 { v == o } else { a == b && (m.vals[v] is .Float { .. }) == (m.vals[o] is .Float { .. }) && same(m, v, o) }
+        },
+        "eq" | "equalto" | "==" => same(m, v, o),
+        "ne" | "!=" => !same(m, v, o),
+        "lt" | "lessthan" | "<" => compare(m, v, o) < 0,
+        "le" | "<=" => compare(m, v, o) <= 0,
+        "gt" | "greaterthan" | ">" => compare(m, v, o) > 0,
+        "ge" | ">=" => compare(m, v, o) >= 0,
+        "in" => { m.known(o)?; holds(mut m, o, v) catch { Bad { .. } => false } },
+        "true" => m.vals[v] is .Bool { b: true },
+        "false" => m.vals[v] is .Bool { b: false },
+        "filter" => is_filter(m.word(v)?),
+        _ => is_test(m.word(v)?),
+    }
+}

@@ -1,0 +1,279 @@
+/// Reads the expressions of a template.
+namespace reflex.jinja
+
+pub struct Parser { priv t: Vec<Piece>, priv i: u64 = 0, priv depth: u64 = 0, priv links: u64 = 0, priv in_loop: bool = false, priv in_macro: bool = false, priv parts: Vec<str> = [], priv loops: Vec<Loop> = [], priv macros: Vec<Macro> = [] }
+
+pub fn Parser.line(p: Parser) -> u64 { p.t[p.i].line }
+/// The line of the word before this one: where an error is reported.
+pub fn Parser.last(p: Parser) -> u64 { if p.i == 0 { 1 } else { p.t[p.i - 1].line } }
+
+pub fn Parser.is_sign(p: Parser, s: str) -> bool { if p.t[p.i].t is .Sign { s: x } { x == s } else { false } }
+pub fn Parser.is_word(p: Parser, s: str) -> bool { if p.t[p.i].t is .Word { name } { name == s } else { false } }
+pub fn Parser.is_end(p: Parser) -> bool { p.t[p.i].t is .TagEnd }
+pub fn Parser.step(mut p: Parser) { if p.i + 1 < p.t.len() { p.i += 1 } }
+pub fn Parser.eat(mut p: Parser, s: str) -> bool { if p.is_sign(s) { p.step(); true } else { false } }
+pub fn Parser.eat_word(mut p: Parser, s: str) -> bool { if p.is_word(s) { p.step(); true } else { false } }
+
+/// Not what must stand here.
+pub fn Parser.unexpected(p: Parser, expected: str) -> Bad {
+    match p.t[p.i].t {
+        .Wrong { kind, why } => Bad { kind: kind.clone(), detail: why.clone(), line: p.line() },
+        .End => syntax("unexpected end of input, expected $expected", p.last()),
+        _ => syntax("unexpected ${p.t[p.i].t.shown()}, expected $expected", p.line()),
+    }
+}
+/// The text itself cannot be read here.
+pub fn Parser.sound(p: Parser) fails { Bad } { if p.t[p.i].t is .Wrong { .. } { fail p.unexpected("") } }
+pub fn Parser.need(mut p: Parser, s: str) fails { Bad } { if !p.eat(s) { fail p.unexpected("`$s`") } }
+pub fn Parser.need_word(mut p: Parser, s: str) fails { Bad } { if !p.eat_word(s) { fail p.unexpected(s) } }
+pub fn Parser.tag_end(mut p: Parser) fails { Bad } { if p.is_end() { p.step() } else { fail p.unexpected("end of block") } }
+pub fn Parser.name(mut p: Parser) -> str fails { Bad } {
+    let name = if p.t[p.i].t is .Word { name } { name.clone() } else { fail p.unexpected("identifier") }
+    p.step()
+    name
+}
+pub fn Parser.enter(mut p: Parser) fails { Bad } { p.depth += 1; if p.depth > 150 { fail syntax("template exceeds maximum recursion limits", p.last()) } }
+
+/// One more operator, filter or key in this tag. Each lies within the next, and is worked out on the stack.
+priv fn Parser.link(mut p: Parser) fails { Bad } { p.links += 1; if p.links > 1000 { fail syntax("template exceeds maximum recursion limits", p.last()) } }
+
+priv fn node(move e: Expr, line: u64) -> Node { Node { e, line } }
+
+priv fn expr(mut p: Parser) -> Node fails { Bad } {
+    p.enter()?
+    let line = p.line()
+    let e = simple(mut p)?
+    while p.eat_word("if") {
+        p.link()?
+        let cond = simple(mut p)?
+        let no: Option<Box<Node>> = if p.eat_word("else") { .Some(Box.new(expr(mut p)?)) } else { .None }
+        e = node(.Choice { cond: Box.new(cond), yes: Box.new(e), no }, line)
+    }
+    p.depth -= 1
+    e
+}
+
+/// Without `a if b`: what a tag takes. `or` binds the least.
+priv fn simple(mut p: Parser) -> Node fails { Bad } { words_apart(mut p, 0)? }
+
+priv fn words_apart(mut p: Parser, level: u64) -> Node fails { Bad } {
+    let line = p.line()
+    if level == 2 {
+        if p.eat_word("not") {
+            p.enter()?
+            let e = words_apart(mut p, 2)?
+            p.depth -= 1
+            return node(.Not { e: Box.new(e) }, line)
+        }
+        return compared(mut p)?
+    }
+    let l = words_apart(mut p, level + 1)?
+    let op = if level == 0 { "or" } else { "and" }
+    while p.eat_word(op) {
+        p.link()?
+        let r = words_apart(mut p, level + 1)?
+        l = node(.Pair { op: op.clone(), l: Box.new(l), r: Box.new(r) }, line)
+    }
+    p.sound()?
+    l
+}
+
+priv fn compared(mut p: Parser) -> Node fails { Bad } {
+    let line = p.line()
+    let first = math(mut p, 0)?
+    let rest: Vec<Compared> = []
+    while true {
+        let op = if p.t[p.i].t is .Sign { s } { if one_of(["==", "!=", "<", "<=", ">", ">="], s) { s.clone() } else { break } } else if p.is_word("in") { "in" } else if p.is_word("not") { "not in" } else { break }
+        p.step()
+        if op == "not in" { p.need_word("in")? }
+        rest.push(Compared { op, e: math(mut p, 0)? })
+    }
+    if rest.is_empty() { return first }
+    if rest.len() == 1 {
+        let .Some(c) = rest.try_pop() else { return first }
+        return node(.Pair { op: c.op, l: Box.new(first), r: Box.new(c.e) }, line)
+    }
+    node(.Chain { first: Box.new(first), rest }, line)
+}
+
+/// `+ -`, then `~`, then `* / // %`, then `**`.
+priv fn math(mut p: Parser, level: u64) -> Node fails { Bad } {
+    if level == 4 { return unary(mut p)? }
+    let line = p.line()
+    let l = math(mut p, level + 1)?
+    while true {
+        let op = if p.t[p.i].t is .Sign { s } { s.clone() } else { break }
+        let mine = if level == 0 { op == "+" || op == "-" } else if level == 1 { op == "~" } else if level == 2 { op == "*" || op == "/" || op == "//" || op == "%" } else { op == "**" }
+        if !mine { break }
+        p.link()?
+        p.step()
+        let r = math(mut p, level + 1)?
+        l = node(.Pair { op, l: Box.new(l), r: Box.new(r) }, line)
+    }
+    p.sound()?
+    l
+}
+
+priv fn unary(mut p: Parser) -> Node fails { Bad } {
+    let e = minus(mut p)?
+    let behind = behind(mut p, e)?
+    filters(mut p, behind)?
+}
+
+priv fn minus(mut p: Parser) -> Node fails { Bad } {
+    let line = p.line()
+    if !p.eat("-") { return primary(mut p)? }
+    p.enter()?
+    let e = minus(mut p)?
+    let of = behind(mut p, e)?
+    p.depth -= 1
+    node(.Neg { e: Box.new(of) }, line)
+}
+
+/// `.name`, `[key]`, `[a:b]` and `(args)`.
+priv fn behind(mut p: Parser, move of: Node) -> Node fails { Bad } {
+    let e = of
+    while true {
+        let line = p.line()
+        if p.is_sign(".") || p.is_sign("[") || p.is_sign("(") { p.link()? }
+        if p.eat(".") {
+            let next: Expr = match p.t[p.i].t {
+                .Word { name } => .Field { of: Box.new(e), name: name.clone() },
+                .Int { n } => .Item { of: Box.new(e), key: Box.new(node(.Int { n }, line)) },
+                _ => fail p.unexpected("identifier or integer"),
+            }
+            p.step()
+            e = node(next, line)
+        } else if p.eat("[") {
+            let from: Option<Box<Node>> = if p.is_sign(":") { .None } else { .Some(Box.new(expr(mut p)?)) }
+            if p.eat(":") {
+                let to: Option<Box<Node>> = if p.is_sign("]") || p.is_sign(":") { .None } else { .Some(Box.new(expr(mut p)?)) }
+                let by: Option<Box<Node>> = if p.eat(":") && !p.is_sign("]") { .Some(Box.new(expr(mut p)?)) } else { .None }
+                p.need("]")?
+                e = node(.Slice { of: Box.new(e), from, to, by }, line)
+            } else {
+                p.need("]")?
+                let .Some(key) = from else { fail syntax("empty subscript", line) }
+                e = node(.Item { of: Box.new(e), key }, line)
+            }
+        } else if p.is_sign("(") {
+            e = node(.Call { of: Box.new(e), args: args(mut p)? }, line)
+        } else { break }
+    }
+    p.sound()?
+    e
+}
+
+/// The name of a filter or a cond. It may have points in it.
+priv fn dotted(mut p: Parser) -> str fails { Bad } {
+    let n = p.name()?
+    while p.eat(".") { n = "$n.${p.name()?}" }
+    n
+}
+
+priv fn filters(mut p: Parser, move of: Node) -> Node fails { Bad } {
+    let e = of
+    while true {
+        if p.is_sign("|") || p.is_word("is") { p.link()? }
+        if p.eat("|") {
+            let line = p.line()
+            let name = dotted(mut p)?
+            let a: Vec<Arg> = if p.is_sign("(") { args(mut p)? } else { [] }
+            e = node(.Filter { of: .Some(Box.new(e)), name, args: a }, line)
+        } else if p.eat_word("is") {
+            let line = p.line()
+            let no = p.eat_word("not")
+            let name = dotted(mut p)?
+            let a: Vec<Arg> = []
+            if p.is_sign("(") { a = args(mut p)? } else if begins_value(p) {
+                let one = minus(mut p)?
+                a.push(Arg { kind: .Plain, e: behind(mut p, one)? })
+            }
+            e = node(.Test { of: Box.new(e), name, args: a }, line)
+            if no { e = node(.Not { e: Box.new(e) }, line) }
+        } else { break }
+    }
+    p.sound()?
+    e
+}
+
+/// `x is divisibleby 3`: the value stands there without brackets.
+priv fn begins_value(p: Parser) -> bool {
+    match p.t[p.i].t {
+        .Word { name } => !one_of(["and", "or", "else", "is"], name),
+        .Text { .. } => true, .Int { .. } => true, .Big { .. } => true, .Float { .. } => true,
+        .Sign { s } => one_of(["+", "-", "[", "{"], s),
+        _ => false,
+    }
+}
+
+priv fn args(mut p: Parser) -> Vec<Arg> fails { Bad } {
+    let out: Vec<Arg> = []
+    let named = false
+    p.need("(")?
+    while !p.eat(")") {
+        if !out.is_empty() { p.need(",")?; if p.eat(")") { break } }
+        if p.eat("**") { out.push(Arg { kind: .SpreadNamed, e: expr(mut p)? }); named = true; continue }
+        if p.eat("*") { out.push(Arg { kind: .Spread, e: expr(mut p)? }); continue }
+        let e = expr(mut p)?
+        let name = if e.e is .Name { name } { name.clone() } else { "" }
+        if !name.is_empty() && p.eat("=") { out.push(Arg { kind: .Named { name }, e: expr(mut p)? }); named = true; continue }
+        if named { fail syntax("non-keyword arg after keyword arg", p.last()) }
+        out.push(Arg { kind: .Plain, e })
+        if out.len() > 2000 { fail syntax("Too many arguments in function call", p.last()) }
+    }
+    out
+}
+
+/// Expressions with commas up to `close`.
+priv fn listed(mut p: Parser, close: str, move first: Vec<Node>) -> Vec<Node> fails { Bad } {
+    let out = first
+    while !p.eat(close) {
+        if !out.is_empty() { p.need(",")?; if p.eat(close) { break } }
+        out.push(expr(mut p)?)
+    }
+    out
+}
+
+priv fn primary(mut p: Parser) -> Node fails { Bad } {
+    p.enter()?
+    let line = p.line()
+    let e: Expr = match p.t[p.i].t {
+        .Word { name } => match name { "true" | "True" => .Bool { b: true }, "false" | "False" => .Bool { b: false }, "none" | "None" => .Null, _ => .Name { name: name.clone() } },
+        .Text { text } => .Text { s: text.clone() },
+        .Int { n } => .Int { n },
+        .Big { n } => .Big { n: n.clone() },
+        .Float { x } => .Float { x },
+        .Sign { s } => if one_of(["(", "[", "{"], s) { .Text { s: s.clone() } } else { fail syntax("unexpected `$s`", line) },
+        .TagEnd => fail syntax("unexpected end of block", line),
+        .ShowEnd => fail syntax("unexpected end of variable block", line),
+        _ => fail p.unexpected("expression"),
+    }
+    let out: Expr = if p.eat("[") { .List { items: listed(mut p, "]", [])? } } else if p.eat("(") {
+        if p.eat(")") { .Tuple { items: [] } } else {
+            let one = expr(mut p)?
+            if p.is_sign(",") { .Tuple { items: listed(mut p, ")", [one])? } } else { p.need(")")?; p.depth -= 1; return one }
+        }
+    } else if p.eat("{") {
+        let keys: Vec<Node> = []
+        let values: Vec<Node> = []
+        while !p.eat("}") {
+            if !keys.is_empty() { p.need(",")?; if p.eat("}") { break } }
+            keys.push(expr(mut p)?)
+            p.need(":")?
+            values.push(expr(mut p)?)
+        }
+        .Map { keys, values }
+    } else {
+        p.step()
+        e
+    }
+    // Texts beside each other are one.
+    if out is .Text { s } {
+        let all = s.clone()
+        while p.t[p.i].t is .Text { text } { all.push(text); p.step() }
+        out = .Text { s: all }
+    }
+    p.depth -= 1
+    node(out, line)
+}

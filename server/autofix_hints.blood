@@ -1,0 +1,77 @@
+/// Repair without a model: the checker says some rewrites word for word.
+namespace reflex.check
+
+/// `write `<with>` instead of `<was>``, in a message, and the place in the expression that it is about.
+priv struct Rewrite { with: str, was: str, at: u64 }
+
+/// What stands between two marks. None when they are not both there.
+priv fn between(s: str, open: str, close: str) -> Option<str> {
+    let a: Option<u64> = try s.find(open)
+    let .Some(i) = a else { return .None }
+    let start = i + open.len()
+    let z: Option<u64> = try s.find_from(close, start)
+    match z { .Some(j) => .Some(s[start..j].clone()), .None => .None }
+}
+
+priv fn rewrite_in(message: str) -> Option<Rewrite> {
+    let .Some(with) = between(message, "write `", "` instead of `") else { return .None }
+    let .Some(was) = between(message, "$with` instead of `", "`") else { return .None }
+    let n: Option<u64> = try std.num.parse_u64(between(message, "(at offset ", ")") ?? "")
+    .Some(Rewrite { with, was, at: n ?? 0 })
+}
+
+/// The empty value of the type at `step.a.b`, for behind a guard. None when that is no plain value, list or map.
+priv fn empty_value(c: reflex.catalog.Catalog, f: reflex.define.Flow, path: str) -> Option<str> {
+    let parts = path.split(".")
+    let call = ""
+    for s in f.steps { if s.id == parts[0] && !s.call.is_empty() { call = s.call.clone(); break } }
+    let .Some(m) = c.methods.lookup(call) else { return .None }
+    let at = flow_types.TypeRef.of(m.result.type_id)
+    for name in parts[1..] {
+        let .Some(d) = c.graph.structural(at) else { return .None }
+        let next: Option<flow_types.TypeRef> = .None
+        if d.kind is .Record { fields, .. } { for x in fields { if x.name == name { next = .Some(x.ty.clone()); break } } }
+        let .Some(t) = next else { return .None }
+        at = t
+    }
+    let .Some(d) = c.graph.structural(at) else { return .None }
+    match d.kind {
+        .Int => .Some("0"), .Number => .Some("0.0"), .String => .Some("''"), .Bool => .Some("false"), .List { .. } => .Some("[]"), .Map { .. } => .Some("{}"),
+        _ => .None,
+    }
+}
+
+/// Where `was` stands in `body`: the last place up to `at`, else the first one.
+priv fn place_of(body: str, was: str, at: u64) -> Option<u64> {
+    if was.is_empty() { return .None }
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while i <= body.len() {
+        let n: Option<u64> = try body.find_from(was, i)
+        let .Some(k) = n else { break }
+        if found is .None || k <= at { found = .Some(k) }
+        i = k + was.len()
+    }
+    found
+}
+
+priv struct Edit { start: u64, end: u64, text: str }
+
+/// Does the rewrites that the errors spell out. The new text, and how many it did.
+priv fn rewritten(text: str, f: reflex.define.Flow, places: flow_lang.SourceMap, c: reflex.catalog.Catalog, errors: Vec<Diagnostic>) -> (str, u64) {
+    let edits: Vec<Edit> = []
+    for d in errors {
+        let .Some(r) = rewrite_in(d.message) else { continue }
+        let .Some(span) = places.find(d.location) else { continue }
+        let .Some(empty) = empty_value(c, f, r.was) else { continue }
+        if span.start > span.end || span.end > text.len() { continue }
+        let .Some(i) = place_of(text[span.start..span.end], r.was, r.at) else { continue }
+        let e = Edit { start: span.start + i, end: span.start + i + r.was.len(), text: "(${r.with.replace("<default>", empty)})" }
+        if edits.all({ x => e.end <= x.start || e.start >= x.end }) { edits.push(e) }
+    }
+    // From the back, so that the places in front stay right.
+    edits.sort_by({ a, b => b.start.cmp(a.start) })
+    let out = text.clone()
+    for e in edits { out = "${out[0..e.start]}${e.text}${out[e.end..]}" }
+    (out, edits.len())
+}

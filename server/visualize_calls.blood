@@ -1,0 +1,181 @@
+/// Calls in a template: arguments, functions, and the filters of a tag.
+namespace reflex.jinja
+
+/// The arguments of a call.
+pub struct Given { priv args: Vec<u64>, priv names: Vec<str>, priv values: Vec<u64>, priv used: Vec<str> }
+
+pub fn Given.named(g: Given, name: str) -> Option<u64> { for i in 0..g.names.len() { if g.names[i] == name { return .Some(g.values[i]) } }; .None }
+
+/// The argument at place `i`, or the one with that name. Nothing and `none` are the same here.
+pub fn Given.opt(mut g: Given, m: Machine, i: u64, name: str) -> Option<u64> {
+    if i < g.args.len() && !m.is_nothing(g.args[i]) { return .Some(g.args[i]) }
+    let v = g.named(name)?
+    g.used.push(name.clone())
+    if m.is_nothing(v) { .None } else { .Some(v) }
+}
+/// No more than `n` by place, and all names were known.
+pub fn Given.done(g: Given, n: u64) fails { Bad } {
+    if g.args.len() > n { fail bad("too many arguments", "") }
+    for k in g.names { if !g.used.contains(k) { fail bad("too many arguments", "unknown keyword argument '$k'") } }
+}
+/// For what takes no names: there they count as one more value, of the type `t`.
+pub fn Given.plain(g: Given, n: u64, t: str) fails { Bad } {
+    if !g.names.is_empty() {
+        if g.args.len() >= n || t.is_empty() { fail bad("too many arguments", if g.args.len() >= n { "" } else { "unexpected keyword arguments" }) }
+        fail wrong("cannot convert ${if t == "string" { "kwargs" } else { "map" }} to $t")
+    }
+    g.done(n)?
+}
+pub fn Given.must(g: Given, i: u64) -> u64 fails { Bad } { if i < g.args.len() { g.args[i] } else { fail bad("missing argument", "") } }
+
+pub fn Machine.size(m: Machine, v: u64) -> u64 fails { Bad } {
+    let n = m.as_int(v) ?? -1
+    if n < 0 { fail wrong("cannot convert ${m.kind(v)} to usize") }
+    n.to_u64()
+}
+pub fn Machine.flag(m: Machine, v: Option<u64>) -> bool fails { Bad } {
+    let .Some(x) = v else { return false }
+    if m.vals[x] is .Bool { b } { b } else { fail wrong("cannot convert ${m.kind(x)} to bool") }
+}
+pub fn Machine.word(m: Machine, v: u64) -> str fails { Bad } { m.as_text(v) ?? { fail wrong("value is not a string") } }
+/// Any value as a text, but it must be there.
+pub fn Machine.input(m: Machine, v: u64) -> str fails { Bad } { m.known(v)?; m.show(v) }
+
+priv fn put_named(mut g: Given, name: str, v: u64) {
+    for i in 0..g.names.len() {
+        if g.names[i] == name { g.values[i] = v; return () }
+        if std.text.cmp(name, g.names[i]) is .Less { let _ = try g.names.insert(i, name.clone()); let _ = try g.values.insert(i, v); return () }
+    }
+    g.names.push(name.clone())
+    g.values.push(v)
+}
+
+priv fn given_args(p: Page, mut m: Machine, args: Vec<Arg>) -> Given fails { Bad } {
+    let g = Given { args: [], names: [], values: [], used: [] }
+    for a in args {
+        let v = eval(p, mut m, a.e)?
+        match a.kind {
+            .Plain => g.args.push(v),
+            .Named { name } => put_named(mut g, name, v),
+            .Spread => { for i in m.each(v)? { g.args.push(i) } },
+            .SpreadNamed => {
+                if m.is_nothing(v) { continue }
+                let (keys, values) = if m.vals[v] is .Map { keys, values } { (keys.clone(), values.clone()) } else { fail wrong("attempted to apply keyword arguments from non map (got ${m.kind(v)})") }
+                for i in 0..keys.len() { put_named(mut g, m.show(keys[i]), values[i]) }
+            },
+        }
+    }
+    g
+}
+
+/// One filter of `e`, on `v`.
+priv fn filter_eval(p: Page, mut m: Machine, e: Node, v: u64) -> u64 fails { Bad } {
+    if e.e is .Filter { name, args, .. } {
+        if !is_filter(name) { fail bad("unknown filter", "filter $name is unknown") }
+        let g = given_args(p, mut m, args)?
+        return filter(mut m, name, v, g)?
+    }
+    v
+}
+
+/// The filters of `{% filter a | b %}`, from the first to the last.
+priv fn filtered(p: Page, mut m: Machine, e: Node, v: u64) -> u64 fails { Bad } {
+    let x = v
+    if e.e is .Filter { of, .. } { if of is .Some(before) { x = filtered(p, mut m, before.view(), v)? } }
+    filter_eval(p, mut m, e, x) catch { Bad { kind, detail, line } => fail (Bad { kind, detail, line }).at(e.line) }
+}
+
+priv fn call_eval(p: Page, mut m: Machine, e: Node, caller: Option<u64>) -> u64 fails { Bad } {
+    if e.e is .Call { of, args } {
+        let name = if of.view().e is .Name { name } { name.clone() } else { "" }
+        // `x.name()`: values have no methods here, only the loop has.
+        if of.view().e is .Field { of: holder, name: method } {
+            let v = eval(p, mut m, holder.view())?
+            let g = given_args(p, mut m, args)?
+            if m.vals[v] is .Loop { at } { return loop_call(mut m, at, method, g)? }
+            if holder.view().e is .Name { name: h } { if h == "self" && m.is_undefined(v) { fail bad("unknown block", "block '$method' not found") } }
+            if m.field(v, method) is .Some(f) { return called(p, mut m, f, g, "")? }
+            fail bad("unknown method", "${m.kind(v)} has no method named $method")
+        }
+        if name == "super" { fail wrong("cannot super outside of block") }
+        let f = if name.is_empty() { eval(p, mut m, of.view())? } else { lookup(mut m, name) ?? UNDEFINED }
+        let g = given_args(p, mut m, args)?
+        if caller is .Some(c) { put_named(mut g, "caller", c) }
+        return called(p, mut m, f, g, name)?
+    }
+    UNDEFINED
+}
+
+priv fn called(p: Page, mut m: Machine, f: u64, move g: Given, name: str) -> u64 fails { Bad } {
+    match m.vals[f] {
+        .Macro { .. } => macro_run(p, mut m, f, g)?,
+        .Loop { at } => {
+            if g.args.len() != 1 { fail wrong("loop() takes one argument") }
+            let l = m.rounds[at].of
+            if !p.loops[l].again { fail wrong("cannot recurse outside of recursive loop") }
+            let items = m.each(g.args[0])?
+            let before = std.mem.take(mut m.out)
+            loop_run(p, mut m, l, items)?
+            let t = std.mem.replace(mut m.out, before)
+            m.text(t)
+        },
+        .Func { name } => function(mut m, name.clone(), g)?,
+        .Undefined => if name.is_empty() { fail wrong("value of type undefined is not callable") } else { fail bad("unknown function", "$name is unknown") },
+        _ => fail wrong(if rank(m.vals[f]) >= 6 { "object is not callable" } else { "value of type ${m.kind(f)} is not callable" }),
+    }
+}
+
+priv fn loop_call(mut m: Machine, r: u64, name: str, g: Given) -> u64 fails { Bad } {
+    if name == "cycle" {
+        if g.args.is_empty() { return UNDEFINED }
+        return g.args[m.rounds[r].at % g.args.len()]
+    }
+    if name != "changed" { fail bad("unknown method", "loop object has no method named $name") }
+    let now = g.args.clone()
+    m.held += 1
+    let same_all = if m.rounds[r].seen is .Some(old) {
+        let good = old.len() == now.len()
+        if good { for i in 0..now.len() { if !same(m, old[i], now[i]) { good = false } } }
+        good
+    } else { false }
+    if !same_all { m.rounds[r].seen = .Some(now) }
+    truth(!same_all)
+}
+
+priv fn function(mut m: Machine, name: str, move g: Given) -> u64 fails { Bad } {
+    match name {
+        "range" => {
+            g.plain(3, "isize")?
+            let one = m.as_int(g.must(0)?) ?? { fail wrong("cannot convert ${m.kind(g.args[0])} to isize") }
+            let two = g.opt(m, 1, "")
+            let by: i64 = if g.opt(m, 2, "") is .Some(x) { m.as_int(x) ?? { fail wrong("cannot convert ${m.kind(x)} to isize") } } else { 1 }
+            let (a, b): (i64, i64) = if two is .Some(x) { (one, m.as_int(x) ?? { fail wrong("cannot convert ${m.kind(x)} to isize") }) } else { (0, one) }
+            if by == 0 { fail wrong("cannot create range with step of 0") }
+            let out: Vec<u64> = []
+            while (by > 0 && a < b) || (by < 0 && a > b) {
+                if out.len() >= 100000 { fail wrong("range has too many elements") }
+                out.push(m.add(.Int { n: a }))
+                a += by
+            }
+            m.add(.Row { items: out })
+        },
+        "dict" => {
+            let (keys, values): (Vec<u64>, Vec<u64>) = ([], [])
+            if g.args.len() > 1 { fail bad("too many arguments", "") }
+            if g.opt(m, 0, "") is .Some(x) { if m.vals[x] is .Map { keys: ks, values: vs } { keys = ks.clone(); values = vs.clone() } else { fail bad("invalid operation", "") } }
+            for i in 0..g.names.len() { let k = m.text(g.names[i]); m.put_in(mut keys, mut values, k, g.values[i]) }
+            m.add(.Map { keys, values })
+        },
+        "namespace" => {
+            let (keys, values) = (g.names.clone(), g.values.clone())
+            if g.args.len() + (if g.names.is_empty() { 0 } else { 1 }) > 1 { fail bad("too many arguments", "") }
+            if g.opt(m, 0, "") is .Some(x) {
+                if m.vals[x] is .Map { keys: ks, values: vs } { for i in 0..ks.len() { if m.as_text(ks[i]) is .Some(k) { keys.push(k); values.push(vs[i]) } } }
+                else { fail wrong("expected object or keyword arguments, got ${m.kind(x)}") }
+            }
+            m.held += 1
+            m.add(.Space { keys, values })
+        },
+        _ => { let out = ""; for i in 0..g.args.len() { if i > 0 { out.push(", ") }; pretty(m, g.args[i], 0, mut out) }; m.text(out) },
+    }
+}

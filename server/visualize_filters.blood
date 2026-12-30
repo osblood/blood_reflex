@@ -1,0 +1,302 @@
+/// The filters for one value: texts and numbers. Those for lists are in `visualize_lists.blood`.
+namespace reflex.jinja
+
+priv const TEXTS: str = " safe escape e lower upper title capitalize replace trim split lines indent format truncate md ts bytes tojson pprint string "
+priv const NUMBERS: str = " default d abs int float round bool length count "
+priv const LISTS: str = " dictsort items reverse join attr first last min max sort list batch slice sum select reject selectattr rejectattr map groupby unique chain zip "
+
+pub fn is_filter(name: str) -> bool { let n = " $name "; TEXTS.contains(n) || NUMBERS.contains(n) || LISTS.contains(n) }
+
+priv fn filter(mut m: Machine, name: str, v: u64, move g: Given) -> u64 fails { Bad } {
+    if m.vals[v] is .Text { s } { let n = s.len(); m.burn(n)? }
+    let n = " $name "
+    if TEXTS.contains(n) { return text_filter(mut m, name, v, g)? }
+    if NUMBERS.contains(n) { return number_filter(mut m, name, v, g)? }
+    list_filter(mut m, name, v, g)?
+}
+
+/// In capitals. `std` leaves the German ß as it is.
+priv fn upper(s: str) -> str { std.text.upper(s).replace("ß", "SS") }
+
+/// A text that `e` leaves as it is.
+priv fn marked(mut m: Machine, s: str) -> u64 fails { Bad } { let v = m.text(s); m.burn(0)?; m.escaped.push(v); v }
+
+priv fn html(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '<' { out.push("&lt;") } else if c == '>' { out.push("&gt;") } else if c == '&' { out.push("&amp;") }
+        else if c == '"' { out.push("&quot;") } else if c == '\'' { out.push("&#x27;") } else if c == '/' { out.push("&#x2f;") } else { out.push_scalar(c) }
+    }
+    out
+}
+
+priv fn text_filter(mut m: Machine, name: str, v: u64, move g: Given) -> u64 fails { Bad } {
+    let keep = listed_in(m.escaped, v)
+    if " lower upper title capitalize replace trim safe ".contains(" $name ") { m.known(v)? }
+    let out: str = match name {
+        "safe" => { m.known(v)?; g.plain(0, "")?; return marked(mut m, m.show(v))? },
+        "escape" | "e" => { g.plain(0, "")?; if keep { return v }; return marked(mut m, html(m.show(v)))? },
+        "lower" => { g.plain(0, "")?; std.text.lower(m.input(v)?) },
+        "upper" => { g.plain(0, "")?; upper(m.show(v)) },
+        "title" => { g.plain(0, "")?; return m.text(titled(m.input(v)?)) },
+        "capitalize" => {
+            g.plain(0, "")?
+            let s = m.input(v)?
+            if s.is_empty() { "" } else {
+                let first = s.decode_char(0).len
+                "${if s.starts_with("ß") { "Ss" } else { std.text.upper(s[..first]) }}${std.text.lower(s[first..])}"
+            }
+        },
+        "replace" => {
+            let s = m.input(v)?
+            let a = m.input(g.must(0)?)?
+            let b = m.input(g.must(1)?)?
+            let most: i64 = if g.opt(m, 2, "count") is .Some(n) { m.as_int(n) ?? { fail wrong("cannot convert ${m.kind(n)} to i64") } } else { -1 }
+            g.done(3)?
+            replaced(mut m, s, a, b, most)?
+        },
+        "trim" => {
+            g.plain(1, "string")?
+            let s = m.input(v)?
+            if g.opt(m, 0, "") is .Some(c) { std.text.trim_matches(s, m.show(c)) } else { std.text.trim(s) }
+        },
+        "split" => {
+            g.plain(2, "i64")?
+            let s = m.word(v)?
+            let most: i64 = if g.opt(m, 1, "") is .Some(n) { m.as_int(n) ?? { fail wrong("cannot convert ${m.kind(n)} to i64") } } else { -1 }
+            let parts: Vec<str> = if g.opt(m, 0, "") is .Some(x) {
+                let sep = m.word(x)?
+                if sep.is_empty() { letters(s) } else if most >= 0 { s.splitn(sep, most.to_u64() + 1) } else { s.split(sep) }
+            } else { words_of(s, most) }
+            return row(mut m, parts)?
+        },
+        "lines" => { g.plain(0, "")?; return row(mut m, m.word(v)?.lines())? },
+        "indent" => {
+            let s = m.show(v)
+            let width: u64 = if g.opt(m, 0, "width") is .Some(n) { m.size(n)? } else { 4 }
+            let first = m.flag(g.opt(m, 1, "first"))?
+            let empty = m.flag(g.opt(m, 2, "blank"))?
+            g.done(3)?
+            indented(mut m, s, width, first, empty)?
+        },
+        "format" => { let f = m.word(v)?; return m.text(printf(mut m, f, g)?) },
+        "tojson" => {
+            let by: Option<u64> = if g.opt(m, 0, "indent") is .Some(n) { if m.vals[n] is .Bool { b } { if b { .Some(2) } else { .None } } else { .Some(m.size(n)?) } } else { .None }
+            g.done(1)?
+            let s = ""
+            json(m, v, by, 0, mut s)
+            m.burn(s.len() * 16)?
+            return marked(mut m, s)?
+        },
+        "pprint" => { g.plain(0, "")?; let s = ""; pretty(m, v, 0, mut s); m.burn(s.len() * 16)?; return m.text(s) },
+        "string" => { g.plain(0, "")?; m.known(v)?; if m.vals[v] is .Text { .. } { return v }; let s = m.show(v); m.burn(s.len())?; return m.text(s) },
+        "md" => { g.plain(0, "")?; return m.text(cell(if m.is_nothing(v) { "" } else { m.show(v) })) },
+        "ts" => { g.plain(0, "")?; return m.text(moment(m, v)) },
+        "bytes" => { g.plain(0, "")?; return m.text(byte_count(m, v)) },
+        _ => {
+            g.plain(4, if g.args.len() == 0 || g.args.len() == 3 { "usize" } else if g.args.len() == 1 { "bool" } else { "string" })?
+            let length: u64 = if g.opt(m, 0, "") is .Some(n) { m.size(n)? } else { 255 }
+            let kill = m.flag(g.opt(m, 1, ""))?
+            let end = if g.opt(m, 2, "") is .Some(x) { m.show(x) } else { "..." }
+            let leeway: u64 = if g.opt(m, 3, "") is .Some(n) { m.size(n)? } else { 5 }
+            return m.text(shortened(m.show(v), length, kill, end, leeway))
+        },
+    }
+    if keep { marked(mut m, out)? } else { m.text(out) }
+}
+
+priv fn row(mut m: Machine, parts: Vec<str>) -> u64 fails { Bad } {
+    let items = [m.text(x) for x in parts]
+    m.burn(items.len() * 32)?
+    m.add(.Row { items })
+}
+
+priv fn letters(s: str) -> Vec<str> { let out: Vec<str> = [""]; for c in s.chars() { out.push(std.text.from_scalar(c)) }; out.push(""); out }
+
+/// The words of a text, at most `most` + 1 of them: the last one is the rest.
+priv fn words_of(s: str, most: i64) -> Vec<str> {
+    if most < 0 { return s.split_whitespace() }
+    let out: Vec<str> = []
+    let rest = std.text.trim_start(s)
+    while !rest.is_empty() {
+        if out.len() == most.to_u64() { out.push(rest); break }
+        let at = rest.len()
+        for w in rest.split_whitespace() { at = w.len(); break }
+        out.push(rest[..at].clone())
+        rest = std.text.trim_start(rest[at..])
+    }
+    out
+}
+
+priv fn replaced(mut m: Machine, s: str, a: str, b: str, most: i64) -> str fails { Bad } {
+    let n = if a.is_empty() { s.char_count() + 1 } else { s.count(a) }
+    m.burn(s.len() + n * b.len())?
+    if most < 0 && !a.is_empty() { return s.replace(a, b) }
+    let left = if most < 0 { n } else { most.to_u64() }
+    let out = ""
+    let at: u64 = 0
+    while left > 0 {
+        if a.is_empty() {
+            out.push(b)
+            if at >= s.len() { return out }
+            let w = s.decode_char(at).len
+            out.push(s[at..at + w])
+            at += w
+        } else {
+            let next = s.find_from(a, at) catch { NotFound { .. } => break }
+            out.push(s[at..next])
+            out.push(b)
+            at = next + a.len()
+        }
+        left -= 1
+    }
+    out.push(s[at..])
+    out
+}
+
+priv fn titled(s: str) -> str {
+    let out = ""
+    let start = true
+    for c in s.chars() {
+        let one = std.text.from_scalar(c)
+        if c == '-' || c == '(' || c == '{' || c == '[' || c == '<' || std.text.trim(one).is_empty() { out.push(one); start = true }
+        else if start { out.push(upper(one)); start = false } else { out.push(std.text.lower(one)) }
+    }
+    out
+}
+
+priv fn without_end(s: str) -> str {
+    let out = s.clone()
+    if out.ends_with("\n") { out = out[..out.len() - 1].clone() }
+    if out.ends_with("\r") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+priv fn indented(mut m: Machine, s: str, width: u64, first: bool, empty: bool) -> str fails { Bad } {
+    let lines = without_end(s).split("\n")
+    if width > 100000000 { fail bad("engine ran out of fuel", "") }
+    m.burn(width * lines.len() + s.len())?
+    let pad = std.text.repeat(" ", width)
+    let out = ""
+    for i in 0..lines.len() {
+        let bare = lines[i].is_empty() || lines[i] == "\r"
+        if (i > 0 || first) && (!bare || empty) { out.push(pad) }
+        out.push(lines[i])
+        out.push("\n")
+    }
+    without_end(out)
+}
+
+/// A text for a cell of a table: one line, and its bars are no borders.
+priv fn cell(s: str) -> str { s.replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ") }
+
+/// Seconds or milliseconds since 1970 as a day and a time in UTC.
+priv fn moment(m: Machine, v: u64) -> str {
+    let n: i64 = 0
+    if m.as_int(v) is .Some(k) { n = k } else {
+        let s = m.as_text(v) ?? { return m.show(v) }
+        let x: f64 = std.num.parse_f64(s) catch { std.Malformed { .. } => return s }
+        n = whole_of(x)
+    }
+    if n == 0 { return "—" }
+    if n > 100000000000 || n < -100000000000 { n /= 1000 }
+    let secs = n % 86400
+    if secs < 0 { secs += 86400 }
+    let day = std.time.civil_from_days((n - secs) / 86400)
+    "${padded("${day.year}", 4, '0')}-${padded("${day.month.to_u64()}", 2, '0')}-${padded("${day.day.to_u64()}", 2, '0')} ${padded("${secs / 3600}", 2, '0')}:${padded("${secs % 3600 / 60}", 2, '0')}:${padded("${secs % 60}", 2, '0')}"
+}
+
+/// As a cast in Rust: cut off, and never outside the range.
+priv fn whole_of(x: f64) -> i64 { if x.is_nan() { 0 } else if x >= 9.2e18 { std.i64.MAX } else if x <= -9.2e18 { std.i64.MIN } else { flow_types.int_of_f64(std.f64.trunc(x)) } }
+
+priv fn padded(s: str, width: u64, fill: u32) -> str {
+    let n = s.char_count()
+    if n >= width { return s.clone() }
+    "${std.text.repeat(std.text.from_scalar(fill), width - n)}$s"
+}
+
+priv fn byte_count(m: Machine, v: u64) -> str {
+    if m.vals[v] is .Bool { .. } { return m.show(v) }
+    let n = m.number(v) ?? { return m.show(v) }
+    let units: Vec<str> = ["B", "KB", "MB", "GB", "TB"]
+    let x = n
+    let i: u64 = 0
+    while std.f64.abs(x) >= 1024.0 && i + 1 < units.len() { x /= 1024.0; i += 1 }
+    if i == 0 { "${flow_types.show_f64(n)} B" } else { "${fixed(x, 1)} ${units[i]}" }
+}
+
+/// `truncate` of Jinja2, which the Rust crate does not have.
+priv fn shortened(s: str, length: u64, kill: bool, end: str, leeway: u64) -> str {
+    let n = s.char_count()
+    if n <= length || n - length <= leeway { return s.clone() }
+    let tail = end.char_count()
+    let keep = if length > tail { length - tail } else { 0 }
+    let out = ""
+    let i: u64 = 0
+    for c in s.chars() { if i == keep { break }; out.push_scalar(c); i += 1 }
+    if !kill { let at: Option<u64> = try out.rfind(" "); if at is .Some(k) { out = out[..k].clone() } }
+    "$out$end"
+}
+
+priv fn json_text(s: str, mut out: str) {
+    out.push("\"")
+    for c in s.chars() {
+        if c == '"' { out.push("\\\"") } else if c == '\\' { out.push("\\\\") } else if c == '\n' { out.push("\\n") } else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") } else if c == 8 { out.push("\\b") } else if c == 12 { out.push("\\f") }
+        else if c < 32 || c == '<' || c == '>' || c == '&' || c == '\'' { let b = std.bytes.Bytes.new(); b.push_hex(c.to_u64(), 4, .Lower); out.push("\\u${b.to_str() ?? ""}") }
+        else { out.push_scalar(c) }
+    }
+    out.push("\"")
+}
+
+priv fn new_line(by: Option<u64>, depth: u64, mut out: str) { if by is .Some(n) { out.push("\n"); out.push(std.text.repeat(" ", std.num.min(n, 1000) * depth)) } }
+
+priv fn json(m: Machine, v: u64, by: Option<u64>, depth: u64, mut out: str) {
+    if depth > DEEPEST || out.len() > MOST_SHOWN { out.push("null"); return () }
+    let comma = if by is .Some(_) { "," } else { ", " }
+    match m.vals[v] {
+        .Undefined => out.push("null"), .Quiet => out.push("null"), .Null => out.push("null"),
+        .Bool { b } => out.push(if b { "true" } else { "false" }),
+        .Float { x } => out.push(if x.is_finite() { flow_types.json_f64(x) } else { "null" }),
+        .Text { s } => json_text(s, mut out),
+        .Map { keys, values } => {
+            if keys.is_empty() { out.push("{}"); return () }
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(comma) }
+                new_line(by, depth + 1, mut out)
+                json_text(m.show(keys[i]), mut out)
+                out.push(": ")
+                json(m, values[i], by, depth + 1, mut out)
+            }
+            new_line(by, depth, mut out)
+            out.push("}")
+        },
+        _ => {
+            let .Some(items) = m.parts(v) else { if m.whole(v) is .Some(_) { out.push(m.show(v)) } else { json_text(m.show(v), mut out) }; return () }
+            if items.is_empty() { out.push("[]"); return () }
+            out.push("[")
+            for i in 0..items.len() { if i > 0 { out.push(comma) }; new_line(by, depth + 1, mut out); json(m, items[i], by, depth + 1, mut out) }
+            new_line(by, depth, mut out)
+            out.push("]")
+        },
+    }
+}
+
+/// A value with every part on a line of its own.
+priv fn pretty(m: Machine, v: u64, depth: u64, mut out: str) {
+    if depth > DEEPEST || out.len() > MOST_SHOWN { out.push("..."); return () }
+    let pad = std.text.repeat("    ", depth)
+    if m.vals[v] is .Map { keys, values } {
+        if keys.is_empty() { out.push("{}"); return () }
+        out.push("{\n")
+        for i in 0..keys.len() { out.push("$pad    "); pretty(m, keys[i], depth + 1, mut out); out.push(": "); pretty(m, values[i], depth + 1, mut out); out.push(",\n") }
+        out.push("$pad}")
+        return ()
+    }
+    let .Some(items) = m.parts(v) else { debug(m, v, mut out); return () }
+    if items.is_empty() || m.vals[v] is .Tuple { .. } || m.vals[v] is .Stream { .. } { debug(m, v, mut out); return () }
+    out.push("[\n")
+    for i in items { out.push("$pad    "); pretty(m, i, depth + 1, mut out); out.push(",\n") }
+    out.push("$pad]")
+}

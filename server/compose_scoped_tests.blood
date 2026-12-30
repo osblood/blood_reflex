@@ -1,0 +1,23 @@
+/// The texts around a request in parts.
+namespace reflex.compose
+
+priv const IFACE: str = "# svc.dom — hflow interface, 3 methods\n#\n\n# ── methods ──\nsvc.dom.job_get(sid: string) -> Job  # Load a Thing.\nsvc.dom.log_tail(req: TailReq) -> [Line]  # Tail.\n\n# ── types ──\nJob = {sid: string, spec: Spec}  # A job.\nSpec = {cmd: string}  # Its spec.\nTailReq = {n: int}  # How many.\nThing = {n: int}\n"
+
+test "only the methods asked for and the types that they reach" {
+    let s = interface_slice(IFACE, "svc.dom", ["job_get"])
+    assert s == "# svc.dom — hflow interface, 3 methods\n#\n\n# ── methods ──\nsvc.dom.job_get(sid: string) -> Job  # Load a Thing.\n\n# ── types ──\nJob = {sid: string, spec: Spec}  # A job.\nSpec = {cmd: string}  # Its spec."
+    assert !interface_slice(IFACE, "svc.dom", ["nobody"]).contains("types")
+}
+
+test "small faults of a text are put right" {
+    assert tidy("```hflow\nmy_flow \"Title\"\nx = a.b.c()\n```") == "flow my_flow \"Title\"\nx = a.b.c()"
+    assert tidy("\n# about\nflow f \"T\"\n") == "# about\nflow f \"T\"" && tidy("x = a.b.c()") == "x = a.b.c()" && tidy("") == ""
+}
+
+test "one section of the instructions" { assert essentials("# T\n\n## hflow in short\n\nabc\n\n## Methods\n\nx") == "## hflow in short\n\nabc" && essentials("x") == "" }
+
+test "the same start gives the same row" {
+    let (a, b): (u64, u64) = (7, 7)
+    for _ in 0..5 { assert next_below(mut a, 10) == next_below(mut b, 10) }
+    assert is_generic("job_list") && is_generic("ping") && !is_generic("job_get")
+}

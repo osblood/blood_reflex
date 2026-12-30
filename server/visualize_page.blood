@@ -1,0 +1,126 @@
+/// Fills a page template with the output of a run, and looks whether it is a whole page.
+namespace reflex.run
+
+/// The largest page that is kept.
+priv const MOST_MARKDOWN: u64 = 2097152
+
+priv fn cut(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[..s.floor_char_boundary(most)]}…" } }
+
+/// The names of an object, in order.
+priv fn names_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out.sort()
+    out
+}
+
+/// The template in a reply. Only a reply that is one fence as a whole is unwrapped: a template may have fences of its own.
+priv fn extract(reply: str) -> str {
+    let t = std.text.trim(reply)
+    if t.len() >= 6 && t.starts_with("```") && t.ends_with("```") {
+        let body = t[3..t.len() - 3].clone()
+        let at: Option<u64> = try body.find("\n")
+        return "${if at is .Some(n) { std.text.trim_end(body[n + 1..]) } else { "" }}\n"
+    }
+    "$t\n"
+}
+
+/// Names that Jinja gives itself, and those it reads as values.
+priv fn is_jinja_name(s: str) -> bool { " range dict namespace lipsum cycler joiner debug loop self super caller varargs kwargs ".contains(" $s ") }
+priv fn is_jinja_value(s: str) -> bool { " none None true True false False ".contains(" $s ") }
+
+/// A template is the whole page: it reads the outputs, and nothing that is not there. What cannot be read at all is told when it is filled.
+priv fn whole_page(template: str, data: std.json.Value) -> Option<str> {
+    let p = reflex.jinja.parse(template) catch { reflex.jinja.Bad { .. } => return .None }
+    let used = p.reads()
+    let names = names_of(data)
+    let listed = std.text.join(names, ", ")
+    let unknown: Vec<str> = []
+    for u in used { if u != "request" && u != "inputs" && !names.contains(u) && !is_jinja_name(u) { unknown.push(u.clone()) } }
+    if !unknown.is_empty() { return .Some("the template reads ${std.text.join(unknown, ", ")}, which the output does not have: write the whole page from the top-level variables $listed (and inputs, request)") }
+    let (usable, reads) = (false, false)
+    for n in names { if !is_jinja_name(n) && !is_jinja_value(n) { usable = true }; if used.contains(n) { reads = true } }
+    if usable && !reads { return .Some("the template uses none of the outputs: write the whole page from the top-level variables $listed") }
+    .None
+}
+
+/// Whether a template reads what the run was called with: only then it can be used again with other values.
+pub fn reads_inputs(template: str) -> bool {
+    let p = reflex.jinja.parse(template) catch { reflex.jinja.Bad { .. } => return false }
+    p.reads().contains("inputs")
+}
+
+/// A filled page. `strict`: what is missing in the output, and was left empty.
+pub struct Filled { pub markdown: str, pub strict: str }
+
+/// The page, or why there is none.
+pub fn fill(template: str, data: std.json.Value, inputs: std.json.Value, request: str) -> Result<Filled, str> {
+    let e = match fill_with(template, data, inputs, request, true) { .Ok(markdown) => return .Ok(Filled { markdown: markdown.clone(), strict: "" }), .Err(e) => e.clone() }
+    if !e.contains("undefined") { return .Err(e) }
+    match fill_with(template, data, inputs, request, false) { .Ok(markdown) => .Ok(Filled { markdown: markdown.clone(), strict: e }), .Err(x) => .Err(x.clone()) }
+}
+
+priv fn fill_with(template: str, data: std.json.Value, inputs: std.json.Value, request: str, strict: bool) -> Result<str, str> {
+    let p = reflex.jinja.parse(template) catch { reflex.jinja.Bad { kind, detail, line } => return .Err("the template does not parse: ${(reflex.jinja.Bad { kind, detail, line }).text()}") }
+    let all = std.json.object()
+    let own = false
+    if data is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) == "inputs" { own = true }; if keys.get(i) != "request" { all.push(keys.get(i), values.get(i).clone()) } }
+    }
+    if !own { all.push("inputs", inputs.clone()) }
+    all.push("request", std.json.Value.Str { value: request.clone() })
+    let md = p.render(all.finish(), strict) catch { reflex.jinja.Bad { kind, detail, line } => return .Err("the template does not render: ${(reflex.jinja.Bad { kind, detail, line }).text()}") }
+    if std.text.trim(md).is_empty() { return .Err("the template rendered nothing") }
+    if split_table(md) is .Some(e) { return .Err(e) }
+    .Ok(cut(md, MOST_MARKDOWN))
+}
+
+/// A row of a table behind an empty line after another row: the loop left a line for each row, and the table ends too soon.
+priv fn split_table(md: str) -> Option<str> {
+    let before = ""
+    let empty = false
+    for l in std.text.lines(md) {
+        let t = std.text.trim(l)
+        if t.is_empty() { empty = true; continue }
+        let row = t.starts_with("|")
+        if row && empty && !before.is_empty() {
+            return .Some("a blank line splits a markdown table between `${cut(before, 80)}` and `${cut(t, 80)}`: the loop leaves a newline per row; write `{% for x in xs -%}` with the row on the next line, nothing between the rows")
+        }
+        before = if row { t } else { "" }
+        empty = false
+    }
+    .None
+}
+
+/// What the run was called with, as the model sees it: names and kinds, never a value.
+priv fn input_names(inputs: std.json.Value) -> str {
+    let names = names_of(inputs)
+    if names.is_empty() { return "none (the flow took no inputs)" }
+    let out: Vec<str> = []
+    for n in names { if inputs.get_first_view(n) is .Some(v) { out.push("`inputs.$n`: ${shape(v)}") } }
+    std.text.join(out, ", ")
+}
+priv fn shape(v: std.json.Value) -> str {
+    match v { .Null => "null", .Bool { .. } => "bool", .Number { .. } => "number", .Str { .. } => "string", .List { items } => if items.len() == 0 { "[any]" } else { "[${shape(items.get(0))}]" }, .Object { .. } => "record" }
+}
+
+/// Puts the values in the places `{{NAME}}` of a prompt. What stands in a value is left as it is.
+priv fn filled_prompt(template: str, names: Vec<str>, values: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while true {
+        let i = template.find_from("{{", at) catch { NotFound { .. } => break }
+        out.push(template[at..i])
+        at = i + 2
+        let end = template.find_from("}}", at) catch { NotFound { .. } => { out.push("{{"); break } }
+        let known = false
+        for k in 0..names.len() { if template[at..end] == names[k] { out.push(values[k]); known = true; break } }
+        if known { at = end + 2 } else { out.push("{{") }
+    }
+    out.push(template[at..])
+    out
+}
+
+priv fn page_prompt(request: str, flow: str, schema: str, names: str, inputs: str) -> str {
+    filled_prompt(PAGE_PROMPT, ["INPUTS", "REQUEST", "FLOW", "SCHEMA", "NAMES"], [inputs.clone(), request.clone(), flow.clone(), schema.clone(), names.clone()])
+}
