@@ -50,7 +50,7 @@ priv fn follow_run(sid: str, until: u64) -> reflex.run.Run
 }
 
 pub layer reflex.cache.Asks.Live: reflex.cache.Asks
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, reflex.define.DefineApi, reflex.run.Starts, reflex.run.RunApi }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, reflex.define.DefineApi, reflex.run.Starts, reflex.models.Models }
 {
     fn keep_flow(flow: str) -> Result<str, str> {
         let r = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: flow.clone(), overwrite: true, note: "ask" }) catch { rpcbin.Fault { text, .. } => return .Err(text) }
@@ -88,9 +88,9 @@ pub layer reflex.cache.Asks.Live: reflex.cache.Asks
         match r { .Ok(x) => .Ok((x.0.clone(), x.1.clone())), .Err(e) => .Err(e.text) }
     }
     fn types(run_sid: str) -> Option<str> { let t: Option<str> = try { reflex.run.output_schema(reflex.run.load_run(run_sid)?)? }; t }
-    fn fill(run_sid: str, request: str, template: str) -> Option<Visualization> { .None }
+    fn fill(run_sid: str, request: str, template: str) -> Option<Visualization> { reflex.run.page_from(run_sid, request, template) }
     fn page(req: reflex.run.VisualizeArgs) -> Result<Visualization, str> {
-        let r: Result<Visualization, rpcbin.Fault> = try reflex.run.RunApi.run_visualize(req)
+        let r: Result<Visualization, rpcbin.Fault> = try reflex.run.visualize(req)
         match r { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(e.text) }
     }
 }

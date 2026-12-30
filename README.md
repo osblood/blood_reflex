@@ -5,16 +5,17 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | Domain | State |
 |---|---|
 | skills, ai_profile | done |
-| system | done; reset leaves `knowledge` out as long as there is none |
+| system | done |
 | schedule | done |
-| research | the tree, the search and the contracts of the catalog |
+| research, domains, knowledge | done. The search by meaning was only tested with made-up vectors |
 | define | done. Finding a checked flow by meaning is not compared with Rust: no embedder ran here |
 | check | done: the compiler, signed plans, repair with and without a model, completion |
-| logging, eventmgt | done, not yet compared with Rust |
-| run | runs start, stop, go on after a crash and can be looked at. Not yet: the page made of a run |
+| logging, eventmgt | done; of these only the lines of runs were compared with Rust |
+| run | done |
 | compose | all of it |
 | cache | done. Hits by meaning are not compared with Rust, for the same reason |
-| coordinator, intent_gen | the stored rows only |
+| intent_gen | done, with the same remark |
+| coordinator | the stored rows only |
 
 A method that is not written yet answers with error -32601.
 
@@ -51,6 +52,11 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 - With `parallel 1` and `mode fail_fast` Rust now and then still begins the next round after a failure. Here it never does.
 - jsflow and pyflow: a number above 4294967295 is refused. Where Rust's order comes from a hash map (the steps that a `join` waits for, `try` in the middle of a pyflow, several unknown `Args:`), here it is always the same one. A pyflow with `\N{NAME}` in a text, or with 400 brackets in each other, is refused.
 - A persona has no fetched instructions (`meta/domain_instructions_fetch`): the library has none, in Rust neither. The library is read for each ask, not once.
+- Completion (`check_complete`): in a text without any line of code Rust answers with an error, here there is an answer.
+- Templates of pages: at most 500 operators or filters in one tag, 600 nested blocks, and a macro that calls itself 75 times. `debug()` prints nothing. Footnotes only at the top level.
+- The cache of asks: at most 12 lessons are learned at once in the background, the others wait.
+- intent_gen: at most 32 domains at once, whatever `concurrency` says. Cancel ends the run at once; a model call under way is not cut off, and nobody reads its answer.
+- Knowledge: stored vectors are not packed (both services read both forms). Links that are dropped are told on stderr. A reset is skipped while it is being built.
 
 ## Needs
 

@@ -1,0 +1,7 @@
+# What each keeps after all that work, half a minute later.
+flow blood_reflex_perf_rest "After the load"
+input rust: string
+input blood: string
+r = blood_reflex_e2e_sh(box=rust, script='measure.sh rest rust 30')
+b = blood_reflex_e2e_sh(box=blood, script='measure.sh rest blood 30')
+output lines = r.stdout + '\n' + b.stdout

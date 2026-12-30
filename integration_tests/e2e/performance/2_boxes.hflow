@@ -1,0 +1,35 @@
+# Two boxes that differ in hero_reflex only. Both have the hero_proc and the hero_router of this machine.
+flow blood_reflex_perf_boxes "Two boxes: one with each hero_reflex"
+input image: string
+input tag: string
+input network: string
+input rust: string
+input blood: string
+input repo: string
+input bin: string
+input flows: string
+
+old = blood_reflex_e2e_down(boxes=[rust, blood], network=network)
+net = hero_system_sal.container.network_create(req={name=network, internal=true, labels={'test': 'blood_reflex'}})
+    label "A network without a way out"
+    after old
+    no retry
+
+common = ['hero_proc=' + bin + '/hero_proc', 'hero_router=' + bin + '/hero_router', 'load=' + repo + '/target/load', 'measure.sh=' + repo + '/integration_tests/e2e/performance/measure.sh']
+
+r = blood_reflex_e2e_box(box=rust, image=image + ':' + tag, network=network, processors='4,12', programs=common + ['hero_reflex=' + bin + '/hero_reflex'])
+    after net
+b = blood_reflex_e2e_box(box=blood, image=image + ':' + tag, network=network, processors='4,12', programs=common + ['hreflex=' + repo + '/target/hreflex'])
+    after net
+
+# One after the other: a start is measured.
+r_up = blood_reflex_e2e_sh(box=rust, script='measure.sh start rust "hero_reflex --server"')
+    after r, b
+b_up = blood_reflex_e2e_sh(box=blood, script='measure.sh start blood "hreflex --server hero_reflex /home/hero/reflex/reflex.sqlite"')
+    after r_up
+r_in = blood_reflex_e2e_sh(box=rust, script='measure.sh prepare rust ' + flows)
+    after b_up
+b_in = blood_reflex_e2e_sh(box=blood, script='measure.sh prepare blood ' + flows)
+    after r_in
+
+output lines = r_up.stdout + '\n' + b_up.stdout + '\n' + r_in.stdout + '\n' + b_in.stdout

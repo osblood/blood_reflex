@@ -1,0 +1,12 @@
+image = "localhost/test_communicator_box"
+tag = "1"
+network = "test_blood_reflex_perf_net"
+rust = "test_blood_reflex_rust"
+blood = "test_blood_reflex_blood"
+# hreflex, load and measure.sh are taken from this checkout; hero_proc, hero_router and hero_reflex are those installed.
+repo = "/home/builder/hero/code/blood_reflex"
+bin = "/home/builder/hero/bin"
+# How many flows are stored before the load.
+flows = "300"
+# Seconds of one run. Each case has four for each service, in turns.
+seconds = "3"

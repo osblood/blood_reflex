@@ -109,3 +109,12 @@ pub fn row_edge(text: str) -> Option<reflex.research.KnowledgeEdge> {
     if out.key.is_empty() { out.key = edge_key(out.r#from, out.kind, out.to) }
     .Some(out)
 }
+
+/// Drops all of it. How many links that were, or nothing while it is being built.
+pub fn forget_known() -> Option<u64> needs { std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.intents.Desk } {
+    if !reflex.intents.Desk.begin_knowing() { return .None }
+    let n = load_known().edges.all.len()
+    save_known(nothing_known())
+    reflex.intents.Desk.end_knowing()
+    .Some(n)
+}

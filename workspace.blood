@@ -2,6 +2,9 @@ Workspace {
     toolchain: "0.0.26"
     members: ["server", "lib/rpcbin", "lib/store", "lib/command_line", "lib/flow_types", "lib/cel", "lib/flow_lang", "lib/flow_js", "lib/flow_py", "lib/json_wire", "lib/event_log", "compatibility_test/flow_js_program", "compatibility_test/flow_py_program"]
     grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] },
+        Grant { via: ["http", "tls"], caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
     ]
 }

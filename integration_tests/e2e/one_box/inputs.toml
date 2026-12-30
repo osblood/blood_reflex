@@ -1,0 +1,7 @@
+image = "localhost/test_communicator_box"
+tag = "1"
+network = "test_blood_reflex_net"
+box = "test_blood_reflex_box"
+# Programs of this machine that go into the box: name=whole path.
+hero_proc = "hero_proc=/home/builder/hero/bin/hero_proc"
+hero_router = "hero_router=/home/builder/hero/bin/hero_router"
