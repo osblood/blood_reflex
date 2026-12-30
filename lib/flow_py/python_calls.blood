@@ -1,0 +1,230 @@
+/// The loops, calls and f-strings of an expression in Python.
+namespace flow_py
+
+/// The name of a loop as CEL writes it.
+priv fn loop_name(k: cel.Macro) -> str {
+    match k {
+        .Filter => "filter",
+        .Map => "map",
+        .All => "all",
+        .Exists => "exists",
+        .ExistsOne => "exists_one",
+        .SortBy => "sortBy",
+        .CountBy => "countBy",
+        .TransformList => "transformList",
+        .TransformMap => "transformMap",
+        .TransformMapEntry => "transformMapEntry",
+    }
+}
+
+priv fn py_loop(k: Look, sc: Scope, kind: cel.Macro, range: cel.Node, v: str, body: cel.Node) -> Shown {
+    let source = range.clone()
+    let cond = ""
+    // `xs.filter(v, p).map(v, e)` is `[e for v in xs if p]`.
+    if (kind == .Map || kind == .Exists || kind == .All) && range.e is .Comprehension { kind: k2, range: r2, bound: v2, body: p } && k2 == .Filter && v2 == v {
+        // A `map` that changes nothing: both stay.
+        if kind != .Map || !(body.e is .Ident { name } && name == v) {
+            source = r2.get()
+            cond = " if ${wrap(py(k, sc, p.view()), Y_OR)}"
+        }
+    }
+    let shown_ = py(k, sc, source)
+    let tail = "for $v in ${wrap(shown_, Y_OR + 1)}$cond"
+    let what = wrap(py(k, sc, body), Y_COND)
+    match kind {
+        .Filter => py_whole("[$v $tail if $what]"),
+        .Map => py_whole("[$what $tail]"),
+        .All => py_post("all($what $tail)"),
+        .Exists => py_post("any($what $tail)"),
+        _ => {
+            if kind == .SortBy && free(sc, "sorted") { return py_post("sorted(${shown_.s}, key=lambda $v: $what)") }
+            py_post("${wrap(shown_, Y_POST)}.${loop_name(kind)}($v, $what)")
+        },
+    }
+}
+
+/// A loop with two names. Whether it goes over a list or a record is not known here, so it stays as in CEL. Only `{key: value for x in xs}` is known.
+priv fn py_loop2(k: Look, sc: Scope, kind: cel.Macro, range: cel.Node, v1: str, v2: str, filter: Option<Box<cel.Node>>, body: cel.Node) -> Shown {
+    if kind == .TransformMapEntry && v1 == "_" && v2 != "_" && body.e is .Map { entries } && entries.len() == 1 {
+        let cond = if filter is .Some(p) { " if ${wrap(py(k, sc, p.view()), Y_OR)}" } else { "" }
+        let key = wrap(py(k, sc, entries[0].key), Y_COND)
+        let value = wrap(py(k, sc, entries[0].value), Y_COND)
+        return py_whole("{$key: $value for $v2 in ${wrap(py(k, sc, range), Y_OR + 1)}$cond}")
+    }
+    let args: Vec<str> = [v1.clone(), v2.clone()]
+    if filter is .Some(p) { args.push(py_of(k, sc, p.view())) }
+    args.push(py_of(k, sc, body))
+    py_post("${py_base(k, sc, range)}.${if kind == .ExistsOne { "existsOne" } else { loop_name(kind) }}(${listed(args)})")
+}
+
+/// The only argument of `sum`, `min`, `max` or `join`: a comprehension needs no `[…]` there.
+priv fn py_only(n: cel.Node, s: str) -> str {
+    if n.e is .Comprehension { kind, .. } && (kind == .Map || kind == .Filter) && s.starts_with("[") && s.ends_with("]") { s[1..s.len() - 1].clone() } else { s.clone() }
+}
+
+priv fn py_function(k: Look, sc: Scope, name: str, args: Vec<cel.Node>) -> Shown {
+    let n = args.len()
+    let all = py_all(k, sc, args)
+    if name == "math.sum" && n == 1 && free(sc, "sum") { return py_post("sum(${py_only(args[0], all)})") }
+    if (name == "math.greatest" || name == "math.least") && n >= 1 {
+        let f = if name == "math.least" { "min" } else { "max" }
+        if !free(sc, f) { return py_post("$name($all)") }
+        return py_post("$f(${if n == 1 { py_only(args[0], all) } else { all }})")
+    }
+    let f = name.clone()
+    if n == 1 {
+        match name {
+            "size" => f = "len",
+            "string" => f = "str",
+            "double" => f = "float",
+            "math.abs" => if free(sc, "abs") { f = "abs" },
+            "math.round" => if free(sc, "round") { f = "round" },
+            _ => {},
+        }
+    }
+    if name == "lists.range" && (n == 1 || n == 2) && free(sc, "range") { f = "range" }
+    py_post("$f($all)")
+}
+
+priv fn py_method(k: Look, sc: Scope, t: cel.Node, name: str, args: Vec<cel.Node>) -> Shown {
+    let n = args.len()
+    if name == "reverse" && n == 0 && free(sc, "sorted") && py_reverse_sort(k, sc, t) is .Some(s) { return py_post(s) }
+    if name == "orValue" && n == 1 {
+        if t.e is .OptSelect { operand, field } && !is_null(args[0]) { return py_post("getattr(${py_of(k, sc, operand.view())}, ${py_text(field, k.quote)}, ${py_of(k, sc, args[0])})") }
+        if t.e is .OptIndex { operand, index } { return py_post("${py_base(k, sc, operand.view())}.get(${py_of(k, sc, index.view())}, ${py_of(k, sc, args[0])})") }
+    }
+    let on_ = py(k, sc, t)
+    let r = wrap(on_, Y_POST)
+    if n == 0 {
+        match name {
+            "sort" => if free(sc, "sorted") { return py_post("sorted(${on_.s})") },
+            "reverse" => if free(sc, "reversed") { return py_post("reversed(${on_.s})") },
+            "distinct" => if free(sc, "list") && free(sc, "set") { return py_post("list(set(${on_.s}))") },
+            "last" => return py_post("$r[-1]"),
+            _ => {},
+        }
+    }
+    if n == 1 {
+        match name {
+            "contains" => return Shown { s: "${wrap(py(k, sc, args[0]), Y_REL + 1)} in ${wrap(on_, Y_REL + 1)}", p: Y_REL },
+            "matches" => return py_post("re.search(${py_of(k, sc, args[0])}, ${on_.s})"),
+            "join" => return py_post("${py_base(k, sc, args[0])}.join(${py_only(t, on_.s)})"),
+            _ => {},
+        }
+    }
+    if name == "slice" && n == 2 { return py_post(py_slice(k, sc, t, r, args[0], args[1])) }
+    py_post("$r.${py_method_name(name, n)}(${py_all(k, sc, args)})")
+}
+
+/// `n`: how many arguments it has.
+priv fn py_method_name(name: str, n: u64) -> str {
+    if n == 0 {
+        match name {
+            "lowerAscii" => return "lower",
+            "upperAscii" => return "upper",
+            "trim" => return "strip",
+            _ => {},
+        }
+    }
+    if n == 1 && name == "startsWith" { return "startswith" }
+    if n == 1 && name == "endsWith" { return "endswith" }
+    if n == 1 || n == 2 {
+        if name == "indexOf" { return "find" }
+        if name == "lastIndexOf" { return "rfind" }
+    }
+    name.clone()
+}
+
+/// The reverse of `t`, when that is a list that was sorted just before.
+priv fn py_reverse_sort(k: Look, sc: Scope, t: cel.Node) -> Option<str> {
+    if t.e is .Call { target, func, args } && target is .Some(xs) && func == "sort" && args.len() == 0 { return .Some("sorted(${py_of(k, sc, xs.view())}, reverse=True)") }
+    if t.e is .Comprehension { kind, range, bound, body } && kind == .SortBy {
+        return .Some("sorted(${py_of(k, sc, range.view())}, key=lambda $bound: ${py_of(k, sc, body.view())}, reverse=True)")
+    }
+    .None
+}
+
+/// `xs.slice(a, b)` is `xs[a:b]`. `r`: the list, as text.
+priv fn py_slice(k: Look, sc: Scope, t: cel.Node, r: str, a: cel.Node, b: cel.Node) -> str {
+    let low = if a.e is .Lit { lit } && lit is .Int { value } && value == 0 { "" } else { py_bound(k, sc, t, a) }
+    let high = if is_size_of(b, t) { "" } else { py_bound(k, sc, t, b) }
+    "$r[$low:$high]"
+}
+
+priv fn py_bound(k: Look, sc: Scope, t: cel.Node, x: cel.Node) -> str {
+    if places_from_end(x, t) is .Some(i) { return "-$i" }
+    if below_zero(x) is .Some(i) { return "($i)" }
+    py_of(k, sc, x)
+}
+
+/// What is added up in `a + b + c`.
+priv fn summands(n: cel.Node, mut out: Vec<cel.Node>) {
+    if n.e is .Binary { op, l, r } && op == .Add {
+        summands(l.view(), mut out)
+        out.push(r.get())
+    } else { out.push(n.clone()) }
+}
+
+/// One part of an f-string: words, or a value with its format.
+priv struct FPart { priv words: bool, priv s: str }
+
+/// The value in a part of an f-string, and its format. None: it is none.
+priv fn formatted(k: Look, sc: Scope, n: cel.Node) -> Option<str> {
+    let .Call { target, func, args } = n.e else { return .None }
+    if args.len() != 1 { return .None }
+    let inner = Look { src: k.src.clone(), quote: '\'' }
+    let value = ""
+    let format = ""
+    if target is .Some(t) {
+        if func != "format" { return .None }
+        let .Lit { lit } = t.view().e else { return .None }
+        let .Str { value: verb } = lit else { return .None }
+        if !verb.starts_with("%") { return .None }
+        let spec = verb[1..].clone()
+        if format_verb(spec) is .None { return .None }
+        let .List { items } = args[0].e else { return .None }
+        if items.len() != 1 { return .None }
+        value = py_of(inner, sc, items[0])
+        format = ":$spec"
+    } else {
+        if func != "string" { return .None }
+        value = py_of(inner, sc, args[0])
+    }
+    for c in std.bytes.of_str(value) { if c == '\\' || c == '"' || c == '\n' || c == '{' || c == '}' || c == '#' { return .None } }
+    if value.contains("lambda") { .None } else { .Some("$value$format") }
+}
+
+/// `'a' + string(x) + '%.2f'.format([y])` is `f"a{x}{y:.2f}"`. None when it has another form, or when a value in it cannot stand in an f-string.
+priv fn py_fstring(k: Look, sc: Scope, n: cel.Node) -> Option<str> {
+    if k.quote != '"' { return .None }
+    let all: Vec<cel.Node> = []
+    summands(n, mut all)
+    let parts: Vec<FPart> = []
+    let lines: Option<bool> = .None
+    for x in all {
+        if x.e is .Lit { lit } {
+            let .Str { value } = lit else { return .None }
+            if value.is_empty() || (parts.len() > 0 && parts[parts.len() - 1].words) { return .None }
+            if value.contains("\n") {
+                let here = has_lines(k.src, x.off)
+                if lines is .Some(l) && l != here { return .None }
+                lines = .Some(here)
+            }
+            parts.push(FPart { words: true, s: value.clone() })
+        } else { parts.push(FPart { words: false, s: formatted(k, sc, x)? }) }
+    }
+    if !parts.any({ p => !p.words }) { return .None }
+    let triple = lines == .Some(true)
+    let quotes = if triple { "\"\"\"" } else { "\"" }
+    let out = "f$quotes"
+    for p in parts {
+        if !p.words { out.push("{${p.s}}") }
+        else if triple { out.push(triple_text(p.s, true)) }
+        else {
+            let s = py_text(p.s, '"')
+            out.push(s[1..s.len() - 1].clone().replace("{", "{{").replace("}", "}}"))
+        }
+    }
+    out.push(quotes)
+    .Some(out)
+}

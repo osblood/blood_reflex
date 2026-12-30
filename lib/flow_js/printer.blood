@@ -1,0 +1,232 @@
+/// A flow as JavaScript. JavaScript needs a name before it is used, and orders what happens by `await`. So this
+///
+/// - writes the steps in the order of what they need;
+/// - puts a step that belongs to one arm in the block of that arm, a join as a `let` that is set in every arm, and a step that handles an error in a `catch`;
+/// - makes a `let` of a value that is made in a block and used outside it;
+/// - starts a call as early as it can, and awaits it when something needs it, several together with `Promise.all`;
+/// - keeps the same frontier as the reader, and writes `@after` only where the order of the flow is another one.
+namespace flow_js
+
+/// The block where a step is written.
+@derive(Copy, Eq)
+priv enum Place {
+    Top,
+    /// Arm `k` of the branch `b`.
+    Arm { b: u64, k: u64 },
+    /// A join: the branch `b` writes it.
+    Join { b: u64 },
+    /// In the `try` for `x`: only `x` itself.
+    TryBody { x: u64 },
+    Catch { x: u64 },
+    /// The fail path of the flow: its main steps, and both kinds of cleanup.
+    FailMain,
+    FailCatch,
+    FailFinally,
+    /// The value of a `try` and its `catch`: the `try` for `x` writes it.
+    TryValue { x: u64 },
+}
+
+/// One thing in a block.
+@derive(Copy, Eq)
+priv enum Item {
+    Step { i: u64 },
+    Branch { b: u64 },
+    Try { x: u64 },
+    /// The fail path: then this is all that the function has.
+    Fail,
+}
+
+/// Stands for an output, among the steps that read a value.
+priv const OUTPUT: u64 = std.u64.MAX
+
+priv struct Printer {
+    d: flow_lang.Flow
+    /// The number of each step.
+    idx: Map<str, u64> = Map.new()
+    /// What each step needs: values, errors, conditions, the branch of a join, and `after`.
+    deps: Vec<Set<u64>> = []
+    /// All before it, without its own `after`: the reader leaves these out of the frontier.
+    before_data: Vec<Set<u64>> = []
+    /// All before it.
+    before: Vec<Set<u64>> = []
+    place: Vec<Place> = []
+    /// Where the `try` for a step is.
+    outer: Map<u64, Place> = Map.new()
+    /// Who reads each step.
+    readers: Vec<Set<u64>> = []
+    out: str = ""
+    /// The steps that have a value here.
+    ready: Set<u64> = Set.new()
+    frontier: Vec<u64> = []
+    /// Steps that have a `let` outside their block.
+    hoisted: Set<u64> = Set.new()
+    names: Set<str> = Set.new()
+    /// In a `for … of`, where `@parallel 1` goes without saying.
+    seq: bool = false
+    /// Some step is cleanup.
+    fail_path: bool = false
+    subs: Vec<flow_lang.SubFlow> = []
+    /// The sub-flows that are written in place.
+    inline: Set<str> = Set.new()
+    /// Names that have a `let` already.
+    declared: Set<str> = Set.new()
+    /// Steps that set this name.
+    set_as: Map<u64, str> = Map.new()
+    /// The step of a `try`, and the join of its value.
+    values: Map<u64, u64> = Map.new()
+    /// Lists that the loop before them writes.
+    written: Set<u64> = Set.new()
+    /// Steps that are a `let`: where the state of a loop starts.
+    states: Set<u64> = Set.new()
+    /// Steps with another name.
+    alias: Map<str, str> = Map.new()
+}
+
+priv fn awaitable(s: flow_lang.Step) -> bool { s.kind == .Call || s.kind == .Flow || s.kind == .Foreach }
+
+priv fn is_cleanup(s: flow_lang.Step) -> bool { s.phase == .Some(.Fail) || s.phase == .Some(.Finally) }
+
+priv fn sorted_u64(s: Set<u64>) -> Vec<u64> {
+    let v = s.items()
+    v.sort()
+    v
+}
+
+priv fn add_u64(mut s: Set<u64>, more: Set<u64>) { for x in more.items_view() { let _ = s.insert(x) } }
+
+/// The step before the point in `branch.arm`.
+priv fn gate_of(w: str) -> str { w.split(".")[0].clone() }
+
+/// The steps and errors that an expression reads.
+priv fn names_read(e: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let refs = cel.parse_refs(e) catch { cel.CelError { .. } => return out }
+    for r in refs { if r.root == "err" { if r.field is .Some(f) { let _ = out.insert(f.clone()) } } else { let _ = out.insert(r.root.clone()) } }
+    out
+}
+
+/// How often an expression reads `root` as a value.
+priv fn reads_root(e: str, root: str) -> bool {
+    let refs = cel.parse_refs(e) catch { cel.CelError { .. } => return false }
+    refs.any { r => r.root == root }
+}
+
+/// The step that collects the values of the loop `each`.
+priv fn collected(d: flow_lang.Flow, each: str) -> Option<u64> {
+    let want = "$each.map(x, x.value)"
+    for i in 0..d.steps.len() { if d.steps[i].kind == .Transform && d.steps[i].expr == want { return .Some(i) } }
+    .None
+}
+
+priv fn sub_named(subs: Vec<flow_lang.SubFlow>, name: str) -> Option<flow_lang.SubFlow> {
+    for s in subs { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn printer(d: flow_lang.Flow, subs: Vec<flow_lang.SubFlow>, inline: Set<str>) -> Printer {
+    let n = d.steps.len()
+    let p = Printer { d: d.clone(), subs: subs.clone(), inline: inline.clone(), place: Vec.filled(n, .Top) }
+    for i in 0..n { p.idx.insert(d.steps[i].id.clone(), i) }
+    let data: Vec<Set<u64>> = []
+    for i in 0..n { p.readers.push(Set.new()) }
+    for i in 0..n {
+        let s = d.steps[i].clone()
+        let reads: Vec<str> = [s.branch.clone()]
+        for e in flow_lang.step_exprs(s) { if !e.is_empty() { for r in names_read(e).items_view() { reads.push(r.clone()) } } }
+        for w in s.when { reads.push(gate_of(w)) }
+        let needs: Set<u64> = Set.new()
+        for r in reads { if p.idx.get_cloned(r) is .Some(k) && k != i { let _ = needs.insert(k) } }
+        data.push(needs.clone())
+        for a in s.after { if p.idx.get_cloned(a) is .Some(k) && k != i { let _ = needs.insert(k) } }
+        for k in sorted_u64(needs) { let _ = p.readers[k].insert(i) }
+        p.deps.push(needs)
+    }
+    for o in d.outputs {
+        let refs: Vec<cel.Reference> = (try cel.parse_refs(o.expr)).ok() ?? []
+        for r in refs { if p.idx.get_cloned(r.root) is .Some(k) { let _ = p.readers[k].insert(OUTPUT) } }
+    }
+    p.before = all_before(p.deps)
+    for i in 0..n {
+        let all = data[i].clone()
+        for k in data[i].items_view() { add_u64(mut all, p.before[k]) }
+        p.before_data.push(all)
+    }
+    for s in d.steps { let _ = p.names.insert(s.id.clone()) }
+    for x in d.inputs { let _ = p.names.insert(x.name.clone()) }
+    p.fail_path = d.steps.any { s => is_cleanup(s) }
+    for s in d.steps {
+        if !inline.contains(s.body) { continue }
+        let .Some(sub) = sub_named(subs, s.body) else { continue }
+        if s.kind == .Foreach && collected(d, s.id) is .Some(k) { let _ = p.written.insert(k) }
+        if s.kind == .Loop {
+            for o in sub.outputs { if s.args.get_cloned(o.name) == .Some(o.name.clone()) && p.idx.get_cloned(o.name) is .Some(k) { let _ = p.states.insert(k) } }
+        }
+    }
+    p
+}
+
+/// For each step all that comes before it, also through others.
+priv fn all_before(deps: Vec<Set<u64>>) -> Vec<Set<u64>> {
+    let all = deps.clone()
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..all.len() {
+            let mine = all[i].clone()
+            let n = mine.len()
+            for k in all[i].items_view() { add_u64(mut mine, all[k]) }
+            let _ = mine.remove(i)
+            if mine.len() > n {
+                all[i] = mine
+                changed = true
+            }
+        }
+    }
+    all
+}
+
+/// The steps in `f` that come before no other one in it.
+priv fn last_ones(p: Printer, f: Vec<u64>) -> Vec<u64> { f.filter { x => !(f.any { y => y != x && p.before[y].contains(x) }) } }
+
+priv fn await_steps(mut p: Printer, ids: Vec<u64>) {
+    let f = p.frontier.clone()
+    for i in ids { if !f.contains(i) { f.push(i) } }
+    p.frontier = last_ones(p, f)
+}
+
+/// A name that nothing has yet: `e`, `e2` …
+priv fn new_name(mut p: Printer, base: str) -> str {
+    let c = base.clone()
+    let k: u64 = 2
+    while p.names.contains(c) || is_js_reserved(c) {
+        c = "$base$k"
+        k += 1
+    }
+    let _ = p.names.insert(c.clone())
+    c
+}
+
+/// Does step `r` read the value or the outcome of step `f`? An output does.
+priv fn reads_value(p: Printer, r: u64, f: u64) -> bool { r == OUTPUT || reads_step(p.d.steps[r], p.d.steps[f].id) }
+
+priv fn reads_step(s: flow_lang.Step, id: str) -> bool { s.branch == id || s.when.any { w => gate_of(w) == id } || flow_lang.step_exprs(s).any { e => names_read(e).contains(id) } }
+
+/// The flow as JavaScript text.
+pub fn print(d: flow_lang.Flow) -> str {
+    let none: Vec<flow_lang.SubFlow> = []
+    let subs = d.subflows.clone() ?? none
+    let inline = in_place(d, subs)
+    let p = printer(d, subs, inline)
+    set_places(mut p)
+    write_document(mut p, true)
+    let out = p.out.clone()
+    for s in subs {
+        if inline.contains(s.name) { continue }
+        let q = printer(flow_lang.sub_as_flow(s), subs, inline)
+        set_places(mut q)
+        write_document(mut q, false)
+        out.push("\n")
+        out.push(q.out)
+    }
+    out
+}

@@ -1,23 +1,23 @@
 /// Small steps through text: spaces, words and names. A space is what Unicode calls so, unless the name says `ascii`.
 namespace flow_lang
 
-priv fn is_low(c: u8) -> bool { c >= 'a' && c <= 'z' }
+pub fn is_low(c: u8) -> bool { c >= 'a' && c <= 'z' }
 
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn is_letter(c: u8) -> bool { is_low(c) || (c >= 'A' && c <= 'Z') }
+pub fn is_letter(c: u8) -> bool { is_low(c) || (c >= 'A' && c <= 'Z') }
 
-priv fn is_id_start(c: u8) -> bool { is_letter(c) || c == '_' }
+pub fn is_id_start(c: u8) -> bool { is_letter(c) || c == '_' }
 
-priv fn is_id(c: u8) -> bool { is_id_start(c) || is_digit(c) }
+pub fn is_id(c: u8) -> bool { is_id_start(c) || is_digit(c) }
 
-priv fn is_ascii_ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+pub fn is_ascii_ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
 
 /// The byte at `i`, and 0 behind the end.
-priv fn byte_at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+pub fn byte_at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
 
 /// Is `part` what stands at `at`?
-priv fn stands(b: [u8], at: u64, part: str) -> bool {
+pub fn stands(b: [u8], at: u64, part: str) -> bool {
     let p: [u8] = part
     if at + p.len() > b.len() { return false }
     for i in 0..p.len() { if b[at + i] != p[i] { return false } }
@@ -47,7 +47,7 @@ priv fn space_len(b: [u8], i: u64) -> u64 {
 }
 
 /// The first place in `from..to` that is no space.
-priv fn after_space(b: [u8], from_: u64, to: u64) -> u64 {
+pub fn after_space(b: [u8], from_: u64, to: u64) -> u64 {
     let i = from_
     while i < to {
         let n = space_len(b, i)
@@ -58,7 +58,7 @@ priv fn after_space(b: [u8], from_: u64, to: u64) -> u64 {
 }
 
 /// Where the spaces at the end of `from..to` start.
-priv fn before_space(b: [u8], from_: u64, to: u64) -> u64 {
+pub fn before_space(b: [u8], from_: u64, to: u64) -> u64 {
     let i = to
     while i > from_ {
         let k = i - 1
@@ -77,12 +77,12 @@ priv fn trim(b: [u8], from_: u64, to: u64) -> Span {
     Span { start: a, end: before_space(b, a, to) }
 }
 
-priv fn piece(s: str, at: Span) -> str { s[at.start..at.end].clone() }
+pub fn piece(s: str, at: Span) -> str { s[at.start..at.end].clone() }
 
-priv fn trimmed(s: str) -> str { piece(s, trim(s, 0, s.len())) }
+pub fn trimmed(s: str) -> str { piece(s, trim(s, 0, s.len())) }
 
 /// Nothing but spaces.
-priv fn is_blank(b: [u8], from_: u64, to: u64) -> bool { after_space(b, from_, to) == to }
+pub fn is_blank(b: [u8], from_: u64, to: u64) -> bool { after_space(b, from_, to) == to }
 
 /// The first space in `from..to`, or `to`.
 priv fn find_space(b: [u8], from_: u64, to: u64) -> u64 {
@@ -94,7 +94,7 @@ priv fn find_space(b: [u8], from_: u64, to: u64) -> u64 {
 priv fn has_space(s: str) -> bool { find_space(s, 0, s.len()) < s.len() }
 
 /// The words between the spaces.
-priv fn words(s: str) -> Vec<str> {
+pub fn words(s: str) -> Vec<str> {
     let out: Vec<str> = []
     let i: u64 = 0
     while true {
@@ -115,7 +115,7 @@ priv fn ident_end(b: [u8], i: u64) -> u64 {
     j
 }
 
-priv fn skip_ascii_ws(b: [u8], from_: u64) -> u64 {
+pub fn skip_ascii_ws(b: [u8], from_: u64) -> u64 {
     let i = from_
     while i < b.len() && is_ascii_ws(b[i]) { i += 1 }
     i
@@ -150,7 +150,7 @@ priv fn char_count(s: str) -> u64 {
 }
 
 /// A whole number, as Rust reads one: a sign may stand before it.
-priv fn whole(s: str) -> Option<i64> {
+pub fn whole(s: str) -> Option<i64> {
     let b: [u8] = s
     let at: u64 = if byte_at(b, 0) == '-' || byte_at(b, 0) == '+' { 1 } else { 0 }
     if at >= b.len() { return .None }
@@ -160,7 +160,7 @@ priv fn whole(s: str) -> Option<i64> {
 }
 
 /// A whole number that fits a field of 32 bits.
-priv fn small(s: str) -> Option<u32> {
+pub fn small(s: str) -> Option<u32> {
     let .Some(n) = whole(s) else { return .None }
     if n < 0 || n > 4294967295 { return .None }
     .Some(n.to_u32())
@@ -174,19 +174,19 @@ priv fn counted(s: str, base: str) -> bool {
 }
 
 /// The names of a set, sorted by their bytes.
-priv fn sorted(s: Set<str>) -> Vec<str> {
+pub fn sorted(s: Set<str>) -> Vec<str> {
     let v = s.items()
     v.sort()
     v
 }
 
-priv fn sorted_keys<V>(m: Map<str, V>) -> Vec<str> {
+pub fn sorted_keys<V>(m: Map<str, V>) -> Vec<str> {
     let v = m.keys()
     v.sort()
     v
 }
 
-priv fn set_of(v: Vec<str>) -> Set<str> {
+pub fn set_of(v: Vec<str>) -> Set<str> {
     let s: Set<str> = Set.new()
     for x in v { let _ = s.insert(x.clone()) }
     s

@@ -1,0 +1,263 @@
+/// Functions and arrow functions.
+namespace flow_js
+
+priv const NO: u8 = 0
+priv const YES: u8 = 1
+priv const PERHAPS: u8 = 2
+
+/// Does an arrow function with its parameters in `( )` start here?
+priv fn looks_like_arrow(mut p: Reader) -> u8 {
+    if !at(p, "(") && !at(p, "async") && !at(p, "<") { return NO }
+    if at(p, "(") && is_literal(peek(mut p)) { return NO }
+    let m = mark(p)
+    let r = arrow_signs(mut p)
+    back(mut p, m)
+    r
+}
+
+priv fn arrow_signs(mut p: Reader) -> u8 {
+    if eat(mut p, "async") && (p.tok.nl || (!at(p, "(") && !at(p, "<"))) { return NO }
+    let generic = at(p, "<")
+    bump(mut p)
+    let second = p.tok.clone()
+    if generic { return if is_binding(second) || second.kind == "const" { PERHAPS } else { NO } }
+    if second.kind == "[" || second.kind == "{" { return PERHAPS }
+    bump(mut p)
+    let third = p.tok.clone()
+    if second.kind == ")" { return if third.kind == "=>" || third.kind == "{" { YES } else { NO } }
+    if second.kind == "..." { return if third.kind == "Identifier" { YES } else if is_literal(third) { NO } else { PERHAPS } }
+    if is_modifier(second.kind) && second.kind != "async" && is_binding(third) { return if third.kind == "as" { NO } else { YES } }
+    if !is_binding(second) && second.kind != "this" { return NO }
+    match third.kind {
+        ":" => YES,
+        "?" => {
+            bump(mut p)
+            match p.tok.kind { ":" | "," | "=" | ")" => YES, _ => NO }
+        },
+        "," | "=" | ")" => PERHAPS,
+        _ => NO,
+    }
+}
+
+/// `(a, b) => …` and `async (a) => …`, when one stands here.
+priv fn read_arrow(mut p: Reader) -> Option<Node> {
+    let looks = looks_like_arrow(mut p)
+    if looks == NO { return .None }
+    let s = p.tok.start
+    if looks == PERHAPS && p.not_arrow.contains(s) { return .None }
+    let m = mark(p)
+    let f = Func { is_async: eat(mut p, "async") }
+    let was = p.around.await_
+    if f.is_async { p.around.await_ = true }
+    f.params = read_params(mut p)
+    p.around.await_ = was
+    arrow_sign(mut p)
+    if looks == PERHAPS && over(p) {
+        let _ = p.not_arrow.insert(s)
+        back(mut p, m)
+        return .None
+    }
+    .Some(arrow_body(mut p, s, f))
+}
+
+priv fn arrow_sign(mut p: Reader) {
+    let here = tok_span(p)
+    if p.tok.nl { report(mut p, "Line terminator not permitted before arrow", here) }
+    expect(mut p, "=>")
+}
+
+priv fn is_async_name_arrow(mut p: Reader) -> bool {
+    if !at(p, "async") { return false }
+    let m = mark(p)
+    bump(mut p)
+    let yes = !p.tok.nl && is_binding(p.tok)
+    if yes {
+        bump(mut p)
+        yes = at(p, "=>")
+    }
+    back(mut p, m)
+    yes
+}
+
+/// `async x => …`
+priv fn async_name_arrow(mut p: Reader) -> Node {
+    let s = p.tok.start
+    bump(mut p)
+    let a = p.tok.start
+    let await_name = at(p, "await")
+    let l = read_binary(mut p, COMMA)
+    if l.e is .Name { .. } {} else {
+        unexpected(mut p)
+        return Node {}
+    }
+    if await_name { report(mut p, "Cannot use `await` as an identifier in an async context", l.at) }
+    let _ = a
+    name_arrow(mut p, s, l, true)
+}
+
+/// `x => …`, with `x` read already.
+priv fn name_arrow(mut p: Reader, s: u64, x: Node, is_async: bool) -> Node {
+    let one = Param { pattern: Pattern { p: .Name { name: name_of(x) ?? "" }, at: x.at }, init: .None, at: x.at }
+    let f = Func { is_async, params: Params { items: [one], at: x.at } }
+    arrow_sign(mut p)
+    arrow_body(mut p, s, f)
+}
+
+priv fn arrow_body(mut p: Reader, s: u64, move f: Func) -> Node {
+    let was = p.around
+    p.around.await_ = f.is_async
+    p.around.yield_ = false
+    if at(p, "{") {
+        p.around.in_ = true
+        f.body = .Some(read_body(mut p))
+    } else {
+        p.around.top = false
+        f.value = .Some(read_value(mut p, true))
+    }
+    p.around = was
+    f.at = since(p, s)
+    let here = f.at
+    node(.Arrow { f: Box.new(f) }, here)
+}
+
+/// `{ … }` of a function.
+priv fn read_body(mut p: Reader) -> Body {
+    let s = p.tok.start
+    expect(mut p, "{")
+    let was = p.around
+    p.around.return_ = true
+    p.around.top = false
+    let stmts = read_stmts(mut p, true)
+    p.around = was
+    expect(mut p, "}")
+    Body { stmts, at: since(p, s) }
+}
+
+priv fn read_params(mut p: Reader) -> Params {
+    let s = p.tok.start
+    expect(mut p, "(")
+    let was = p.around.in_
+    p.around.in_ = true
+    let out = Params {}
+    let rest: Option<flow_lang.Span> = .None
+    let first = true
+    while !at(p, ")") && !over(p) {
+        if !first {
+            if !at(p, ",") {
+                let here = tok_span(p)
+                let found = shown(p.tok.kind)
+                stop(mut p, "Expected `,` or `)` but found `$found`", here)
+                break
+            }
+            let comma = tok_span(p)
+            bump(mut p)
+            if at(p, ")") {
+                if rest is .Some(_) { report(mut p, "A rest parameter or binding pattern may not have a trailing comma.", comma) }
+                break
+            }
+        }
+        first = false
+        if rest is .Some(r) {
+            stop(mut p, "A rest parameter must be last in a parameter list", r)
+            break
+        }
+        let a = p.tok.start
+        param_words(mut p)
+        if at(p, "...") {
+            rest = .Some(read_rest(mut p, "A rest parameter cannot have an initializer.", false))
+            continue
+        }
+        let pattern = read_pattern(mut p)
+        let init: Option<Node> = if eat(mut p, "=") { .Some(read_inner_value(mut p)) } else { .None }
+        out.items.push(Param { pattern, init, at: since(p, a) })
+    }
+    p.around.in_ = was
+    expect(mut p, ")")
+    out.rest = rest
+    out.at = since(p, s)
+    out
+}
+
+/// Decorators and words such as `readonly` before a parameter: none is allowed.
+priv fn param_words(mut p: Reader) {
+    while at(p, "@") {
+        let s = p.tok.start
+        read_decorator(mut p)
+        let here = since(p, s)
+        report(mut p, "Decorators are not valid here.", here)
+    }
+    for m in read_modifiers(mut p, false) { report(mut p, "Parameter modifiers can only be used in TypeScript files.", m.at) }
+}
+
+/// `...x` in a pattern or in parameters.
+priv fn read_rest(mut p: Reader, no_init: str, only_name: bool) -> flow_lang.Span {
+    let s = p.tok.start
+    bump(mut p)
+    let a = p.tok.start
+    let x = read_pattern(mut p)
+    if only_name && !(x.p is .Name { .. }) {
+        stop(mut p, "Invalid rest element target in destructuring pattern", x.at)
+        return since(p, s)
+    }
+    if eat(mut p, "=") {
+        let _ = read_inner_value(mut p)
+        let here = since(p, a)
+        report(mut p, no_init, here)
+    }
+    since(p, s)
+}
+
+/// The parameters and the body, behind the name.
+priv fn read_function_rest(mut p: Reader, s: u64, is_async: bool, generator: bool, expression: bool) -> Func {
+    let was = p.around
+    p.around = Around { await_: is_async, yield_: generator, target: true, return_: was.return_, top: was.top }
+    let f = Func { is_async, generator }
+    f.params = read_params(mut p)
+    if at(p, "{") || expression { f.body = .Some(read_body(mut p)) } else {
+        let here = since(p, s)
+        stop(mut p, "Expected function body", here)
+    }
+    p.around = was
+    f.at = since(p, s)
+    f
+}
+
+priv fn read_function_expr(mut p: Reader, s: u64, is_async: bool) -> Node {
+    expect(mut p, "function")
+    let generator = eat(mut p, "*")
+    let name: Option<Name> = .None
+    if is_binding(p.tok) {
+        let was = p.around
+        p.around.await_ = is_async
+        p.around.yield_ = generator
+        name = .Some(read_binding(mut p))
+        p.around = was
+    }
+    let f = read_function_rest(mut p, s, is_async, generator, true)
+    f.name = name
+    let here = f.at
+    node(.Function { f: Box.new(f) }, here)
+}
+
+/// `function name() { }` as a statement. `single`: it stands behind an `if` or such.
+priv fn read_function_stmt(mut p: Reader, s: u64, is_async: bool, single: bool) -> Stmt {
+    expect(mut p, "function")
+    let generator = eat(mut p, "*")
+    let name: Option<Name> = .None
+    let here = tok_span(p)
+    if is_binding(p.tok) { name = .Some(read_binding(mut p)) }
+    else if at(p, "(") { report(mut p, "Expected function name", here) }
+    else if is_word(p.tok) {
+        let found = shown(p.tok.kind)
+        stop(mut p, "Expected `Identifier` but found `$found`", here)
+    }
+    let f = read_function_rest(mut p, s, is_async, generator, false)
+    f.name = name
+    if single {
+        let head = span(s, f.params.at.end)
+        if is_async { report(mut p, "Async functions can only be declared at the top level or inside a block", head) }
+        else if generator { report(mut p, "Generators can only be declared at the top level or inside a block", head) }
+    }
+    let all = f.at
+    Stmt { s: .Function { f }, at: all }
+}

@@ -12,12 +12,14 @@ pub fn stored_flow(f: flow_lang.Flow) -> Flow fails { Misshapen } {
     std.json.decode<Flow>(text) catch { e => fail Misshapen { lines: ["/: $e"] } }
 }
 
-/// A text in hflow: its flow, and where in the text each part of it stands.
+/// A text that people write: its flow, and where in the text each part of it stands.
 pub struct Read { pub flow: Flow, pub places: flow_lang.SourceMap }
 
+priv fn parse_script(format: DocFormat, text: str) -> flow_lang.Parsed fails { flow_lang.Refused } { match format { .Jsflow => flow_js.parse(text)?, _ => flow_lang.parse(text)? } }
+
 /// Each error with its place: `<path>: <message> @<line>:<column>`.
-pub fn read_hflow(text: str) -> Read fails { Misshapen } {
-    let p = flow_lang.parse(text) catch { flow_lang.Refused { errors } => {
+pub fn read_script(format: DocFormat, text: str) -> Read fails { Misshapen } {
+    let p = parse_script(format, text) catch { flow_lang.Refused { errors } => {
         let lines: Vec<str> = []
         for e in errors {
             let at = flow_lang.line_col(text, e.span.start)
@@ -29,4 +31,7 @@ pub fn read_hflow(text: str) -> Read fails { Misshapen } {
     Read { flow: stored_flow(p.flow)?, places: p.map.clone() }
 }
 
-pub fn hflow_of(f: Flow) -> str fails { Misshapen } { flow_lang.print(lang_flow(f)?) }
+/// Whether a text in this format has places that an error can point at.
+pub fn is_script(f: DocFormat) -> bool { f == .Hflow || f == .Jsflow }
+
+pub fn script_of(format: DocFormat, f: Flow) -> str fails { Misshapen } { let l = lang_flow(f)?; match format { .Jsflow => flow_js.print(l), _ => flow_lang.print(l) } }

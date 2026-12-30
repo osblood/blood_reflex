@@ -1,0 +1,95 @@
+/// An expression that turns out to be the left side of an assignment.
+namespace flow_js
+
+/// `e` as the target of `=`.
+priv fn cover(mut p: Reader, e: Node) -> Node {
+    match e.e {
+        .Array { items } => cover_array(mut p, items, e.at),
+        .Object { props } => cover_record(mut p, props, e.at),
+        _ => return cover_simple(mut p, e),
+    }
+    e.clone()
+}
+
+/// A target that is one name or one member.
+priv fn cover_simple(mut p: Reader, e: Node) -> Node {
+    match e.e {
+        .Bad | .Name { .. } | .Field { .. } | .Hidden { .. } | .Index { .. } => e.clone(),
+        .Paren { e: inner } => {
+            let x = inner.get()
+            if x.e is .Object { .. } || x.e is .Array { .. } {
+                stop(mut p, "Cannot assign to this expression", e.at)
+                return e.clone()
+            }
+            cover_simple(mut p, x)
+        },
+        .Cast { e: inner } => {
+            if !is_place(inside(inner.get())) { stop(mut p, "Cannot assign to this expression", e.at) }
+            e.clone()
+        },
+        _ => {
+            stop(mut p, "Cannot assign to this expression", e.at)
+            e.clone()
+        },
+    }
+}
+
+/// Without the `( )` and types around it.
+priv fn inside(e: Node) -> Node {
+    match e.e {
+        .Paren { e: x } | .Cast { e: x } => inside(x.get()),
+        _ => e.clone(),
+    }
+}
+
+/// A name or a member.
+priv fn is_place(e: Node) -> bool { match e.e { .Name { .. } | .Field { .. } | .Hidden { .. } | .Index { .. } => true, _ => false } }
+
+/// `target = default`, or only the target.
+priv fn cover_item(mut p: Reader, e: Node) {
+    if e.e is .Assign { op, .. } {
+        if op != "=" { report(mut p, "Only '=' operator can be used for specifying default value.", e.at) }
+        return
+    }
+    let _ = cover(mut p, e)
+}
+
+priv fn comma_behind_rest(mut p: Reader, list: u64) {
+    if p.commas.remove(list) is .Some(c) { report(mut p, "A rest parameter or binding pattern may not have a trailing comma.", c) }
+}
+
+priv fn cover_array(mut p: Reader, items: Vec<Node>, here: flow_lang.Span) {
+    for i in 0..items.len() {
+        let x = items[i].clone()
+        match x.e {
+            .Hole => {},
+            .Spread { e } => {
+                if i + 1 != items.len() {
+                    stop(mut p, "Spread must be last element", x.at)
+                    return
+                }
+                let target = e.get()
+                let core = inside(target)
+                if !is_place(core) && !(core.e is .Array { .. } || core.e is .Object { .. }) { report(mut p, "Invalid rest element target in destructuring assignment", target.at) }
+                let _ = cover(mut p, target)
+                comma_behind_rest(mut p, here.start)
+            },
+            _ => cover_item(mut p, x),
+        }
+    }
+}
+
+priv fn cover_record(mut p: Reader, props: Vec<Prop>, here: flow_lang.Span) {
+    for i in 0..props.len() {
+        let x = props[i].clone()
+        if x.spread {
+            if i + 1 != props.len() {
+                stop(mut p, "Spread must be last element", x.at)
+                return
+            }
+            if !is_place(inside(x.value)) { report(mut p, "Invalid rest element target in destructuring assignment", x.value.at) }
+            comma_behind_rest(mut p, here.start)
+            let _ = cover(mut p, x.value)
+        } else if x.shorthand { let _ = p.covers.shift_remove(x.at.start) } else { cover_item(mut p, x.value) }
+    }
+}

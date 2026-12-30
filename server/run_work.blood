@@ -1,0 +1,96 @@
+/// The task that has the runs: each run gets a task of its own, and here they are taken in and cleaned up.
+namespace reflex.run
+
+/// So many runs go on at once. The others wait as `queued`. A run and each of its calls needs a thread while it waits,
+/// and this program has about 250.
+priv const MOST_AT_ONCE: u64 = 96
+/// A run that is over is told to who follows it a moment later, when the stream is surely open.
+priv const TELL_NS: u64 = 200000000
+priv const IDLE_NS: u64 = 1000000000
+
+pub enum Job { Go { start: Start }, Followed { run: str } }
+
+pub layer Runner.On(jobs: std.sync.Channel<Job>): Runner {
+    fn begin(s: Start) { let _ = std.sync.Channel.send(jobs, Job.Go { start: s.clone() }) }
+    fn followed(run: str) { let _ = std.sync.Channel.send(jobs, Job.Followed { run: run.clone() }) }
+}
+
+/// Writes the events of a run while `body` goes on.
+priv fn in_files(open: std.sync.Mutex<OpenRun>, s: Start, sockets: str)
+    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links }
+{
+    let id: str = s.run.sid.clone() ?? ""
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        provide { Journal.Of(id, open), Rows.Stored, Transport.Router(sockets) } { let _ = execute(s) }
+    }
+}
+
+priv fn drive_one(waiting: std.sync.Mutex<Map<u64, Start>>, number: u64, sockets: str)
+    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links }
+{
+    let found = waiting.with { mut w => w.remove(number) }
+    let .Some(s) = found else { return }
+    let id: str = s.run.sid.clone() ?? ""
+    let files: Result<OpenRun, reflex.FileTrouble> = try open_run(id)
+    if files is .Err(e) {
+        let run = s.run.clone()
+        run.status = .Failed
+        run.error = .Some(step_error(.Limit, "the events of the run cannot be written: ${e.text}"))
+        run.finished_at = reflex.at(reflex.now())
+        provide { store.Place.Is(reflex.CONTRACT, 0) } { provide { Rows.Stored } { Rows.save_run(run) } }
+    }
+    if files is .Ok(o) {
+        let open = std.sync.Mutex.new(o.again())
+        in_files(open, s, sockets)
+        close_run_files(std.sync.Mutex.into_inner(move open))
+    }
+    reflex.Memory.release(id)
+    tell_end(id)
+}
+
+priv fn tell_end(id: str) needs { rpcbin.Live } { rpcbin.Live.finish(topic_of(id), "run.done", "{\"topic\":${std.json.encode(topic_of(id))}}") }
+
+/// Drives runs until the program stops. Those that are not over then go on when it starts again.
+pub fn keep_running(jobs: std.sync.Channel<Job>, sockets: str)
+    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links }
+{
+    let none: Map<u64, Start> = Map.new()
+    let waiting = std.sync.Mutex.new(none)
+    take_in(jobs, waiting, sockets)
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+priv fn take_in(jobs: std.sync.Channel<Job>, waiting: std.sync.Mutex<Map<u64, Start>>, sockets: str)
+    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links }
+{
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let line: Vec<u64> = []
+        let last: u64 = 0
+        let tell: Vec<(u64, str)> = []
+        while !std.tasks.scope_cancelled() {
+            let left = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for t in move going { if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else { left.push_linear(move t) } }
+            going = move left
+            while line.len() > 0 && going.len() < MOST_AT_ONCE {
+                let n = line[0]
+                line = line[1..].to_vec()
+                going.push_linear(fork { drive_one(waiting, n, sockets) })
+            }
+            let now = std.sys.Clock.now()
+            let later: Vec<(u64, str)> = []
+            for (at, id) in tell { if at > now { later.push((at, id.clone())) } else if !reflex.Memory.is_active(id) { tell_end(id) } }
+            tell = later
+            let pause = if tell.len() > 0 || line.len() > 0 { TELL_NS / 4 } else { IDLE_NS }
+            let job: Option<Job> = match std.sync.Channel.recv_timeout(jobs, pause) { .Ok(j) => .Some(j), .Err(_) => .None }
+            while job is .Some(j) {
+                match j {
+                    .Go { start } => { last += 1; let n = last; waiting.with { mut w => let _ = w.insert(n, start.clone()) }; line.push(n) },
+                    .Followed { run } => tell.push((std.sys.Clock.now() + TELL_NS, run.clone())),
+                }
+                job = match std.sync.Channel.try_recv(jobs) { .Ok(n) => .Some(n), .Err(_) => .None }
+            }
+        }
+        for t in move going { std.tasks.Task.cancel(move t) }
+    }
+}

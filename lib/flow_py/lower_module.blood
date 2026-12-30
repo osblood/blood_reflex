@@ -1,0 +1,153 @@
+/// The document: the main flow, the other flows, and the helpers.
+namespace flow_py
+
+/// Largest text, in bytes.
+priv const MAX_SOURCE: u64 = 262144
+
+/// What a document may import.
+priv const IMPORTS: [str; 4] = ["asyncio", "re", "math", "functools"]
+
+/// The flow of a tree, or all that is wrong with it.
+priv fn lower(src: str, tree: Vec<Stmt>) -> flow_lang.Parsed fails { flow_lang.Refused } {
+    let comments: Vec<At> = []
+    let names: Set<str> = Set.new()
+    let awaits: Vec<u64> = []
+    for t in lexemes(src, 0, true) {
+        if t.kind == .Comment { comments.push(At { start: t.start, end: t.end }) }
+        if t.kind == .Name { let _ = names.insert(t.text.clone()) }
+        if is_sign(t, "await") { awaits.push(t.start) }
+    }
+    let lw = Lower { src: src.clone(), comments, claimed: Vec.filled(comments.len(), false), doc_names: names, awaits }
+    lower_module(mut lw, tree)
+    if lw.errors.len() == 0 { return flow_lang.Parsed { flow: lw.f.m.flow, map: lw.f.map } }
+    // Errors at one place stay in the order in which they were found.
+    let order: Vec<(u64, u64)> = [(lw.errors[i].span.start, i) for i in 0..lw.errors.len()]
+    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    fail flow_lang.Refused { errors: [lw.errors[o.1].clone() for o in order] }
+}
+
+priv fn lower_module(mut lw: Lower, tree: Vec<Stmt>) {
+    let flows: Vec<Stmt> = []
+    let helpers: Vec<Stmt> = []
+    for s in tree {
+        match s.s {
+            .Import { names } => for a in names {
+                if !among(a.name, IMPORTS) || a.other is .Some(_) {
+                    err(mut lw, At { start: a.start, end: a.end }, "", "pyflow has no imports beyond `import asyncio`, `import re`, `import math` and `import functools` (no '${a.name}'): the only effects are catalog calls and other Flows")
+                }
+            },
+            .Def { def } => if def.is_async { flows.push(s.clone()) } else { helpers.push(s.clone()) },
+            .Pass => {},
+            _ => err(mut lw, at_stmt(s), "", "a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes"),
+        }
+    }
+    // First the helpers: every expression may call them.
+    for h in helpers { lw.f.names.helpers.push(def_name(h)) }
+    for i in 0..helpers.len() { lower_helper(mut lw, i, 0, helpers[i]) }
+    if flows.len() == 0 {
+        if lw.errors.len() == 0 { err(mut lw, At { start: 0, end: 0 }, "", "expected `async def name(inputs): …`") }
+        return
+    }
+    // All names of flows are known before the first one is made: it runs them by name.
+    let main_name = def_name(flows[0])
+    let others: Vec<Stmt> = []
+    for i in 1..flows.len() {
+        let n = def_name(flows[i])
+        if n == main_name || lw.sub_names.contains(n) {
+            err(mut lw, at_stmt(flows[i]), "", "'$n' is defined twice: every async def of a document has its own name")
+            continue
+        }
+        let _ = lw.sub_names.insert(n.clone())
+        lw.subflows.push(flow_lang.SubFlow { name: n })
+        others.push(flows[i].clone())
+    }
+    lower_function(mut lw, flows[0])
+    finish_blocks(mut lw)
+    for i in 0..others.len() { lower_other(mut lw, i, others[i]) }
+    if lw.subflows.len() > 0 { lw.f.m.flow.subflows = .Some(lw.subflows.clone()) }
+    for e in lw.sub_map.spans.entries() { lw.f.map.spans.insert(e.0.clone(), e.1) }
+}
+
+priv fn def_name(s: Stmt) -> str { if s.s is .Def { def } { def.name.clone() } else { "" } }
+
+/// An `async def` behind the first one, as flow number `k` of the document.
+priv fn lower_other(mut lw: Lower, k: u64, s: Stmt) {
+    let .Def { def } = s.s else { return }
+    let saved = fresh(mut lw)
+    let from_error = lw.errors.len()
+    lw.in_sub = true
+    // The helpers in its body. One with the name of a helper of the document comes in its place.
+    let own: Vec<Stmt> = []
+    let body: Vec<Stmt> = []
+    for x in def.body { if x.s is .Def { def: d } && !d.is_async { own.push(x.clone()) } else { body.push(x.clone()) } }
+    let names: Vec<str> = [def_name(h) for h in own]
+    lw.f.names.helpers = lw.f.names.helpers.filter { h => !names.contains(h) }
+    let base = lw.f.names.helpers.len()
+    for n in names { lw.f.names.helpers.push(n.clone()) }
+    for i in 0..own.len() { lower_helper(mut lw, i, base, own[i]) }
+    let rest = def.clone()
+    rest.body = body
+    lower_function(mut lw, Stmt { s: .Def { def: rest }, start: s.start, end: s.end })
+    finish_blocks(mut lw)
+    lw.in_sub = false
+    let done = std.mem.replace(mut lw.f, saved)
+    lw.subflows[k] = as_subflow(done.m.flow, false)
+    move_under(mut lw, k, done.map, from_error)
+}
+
+/// Puts what belongs to this function aside, and begins with nothing but the helpers.
+priv fn fresh(mut lw: Lower) -> Frame {
+    let helpers = lw.f.names.helpers.clone()
+    let n = Frame {}
+    n.names.helpers = helpers
+    std.mem.replace(mut lw.f, n)
+}
+
+priv fn as_subflow(f: flow_lang.Flow, inline: bool) -> flow_lang.SubFlow {
+    flow_lang.SubFlow {
+        name: f.name.clone(), title: f.title.clone(), description: f.description.clone(), inline, node: f.node.clone(),
+        inputs: f.inputs.clone(), outputs: f.outputs.clone(), functions: f.functions.clone(), steps: f.steps.clone(),
+        limits: f.limits.clone(), on_failure: f.on_failure, inflight: f.inflight, layout: f.layout.clone(),
+    }
+}
+
+/// The places and the errors of flow `k` get `/subflows/<k>` in front. An error of a block in it has that already.
+priv fn move_under(mut lw: Lower, k: u64, map: flow_lang.SourceMap, from_error: u64) {
+    for e in map.spans.entries() { lw.sub_map.spans.insert("/subflows/$k${e.0}", e.1) }
+    for i in from_error..lw.errors.len() {
+        let p = lw.errors[i].path.clone()
+        if p.starts_with("/") && !p.starts_with("/subflows/") { lw.errors[i].path = "/subflows/$k$p" }
+    }
+}
+
+/// The outputs of the blocks in the function that is ready: the names of the block that something behind it reads. An outer
+/// block goes first, because an inner one is read by what the outer one gives.
+priv fn finish_blocks(mut lw: Lower) {
+    let left: Vec<Block> = []
+    left = std.mem.replace(mut lw.blocks, left)
+    let done: Set<u64> = Set.new()
+    while left.len() > 0 {
+        let at: Option<u64> = .None
+        for i in 0..left.len() {
+            // A parent that is no block is the body of a loop, and that is ready.
+            let ready = if left[i].parent is .Some(p) { done.contains(p) || !left.any({ x => x.k == p }) } else { true }
+            if ready {
+                at = .Some(i)
+                break
+            }
+        }
+        let .Some(i) = at else { return }
+        let b = left[i].clone()
+        left = [left[j].clone() for j in 0..left.len() if j != i]
+        let _ = done.insert(b.k)
+        let exprs: Vec<str> = []
+        if b.parent is .Some(p) {
+            exprs = all_exprs(lw.subflows[p].steps)
+            for o in lw.subflows[p].outputs { exprs.push(o.expr.clone()) }
+        } else {
+            exprs = all_exprs(lw.f.m.flow.steps)
+            for o in lw.f.m.flow.outputs { exprs.push(o.expr.clone()) }
+        }
+        lw.subflows[b.k].outputs = [flow_lang.OutputDef { name: f.clone(), expr: b.assigned.get_cloned_str(f) ?? "" } for f in fields_read(exprs, b.id, b.assigned)]
+    }
+}

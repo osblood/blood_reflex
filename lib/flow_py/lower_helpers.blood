@@ -1,0 +1,197 @@
+/// Helpers: a `def` without `await` becomes one expression.
+///
+/// `x = …` is `cel.bind`, `if c: return a` is `c ? a : …`, and `acc = init` with `for x in xs:` behind it is
+/// `xs.reduce(acc, x, init, step)`.
+namespace flow_py
+
+/// Where the name of a `def` stands.
+priv fn name_place(lw: Lower, s: Stmt, name: str) -> At {
+    let at = s.start
+    if first_of(lw.src[s.start..s.end].clone(), "def $name") is .Some(i) { at = s.start + i + 4 }
+    At { start: at, end: at + name.len() }
+}
+
+/// The type behind `:` or `->`.
+priv fn type_of(lw: Lower, t: Option<Node>) -> str { if t is .Some(n) { from_py(text_of(lw, n)) } else { "" } }
+
+/// Is the first statement a text? None: it is not.
+priv fn docstring_of(lw: Lower, body: [Stmt]) -> Option<Header> {
+    if body.len() == 0 { return .None }
+    let .Expr { value } = body[0].s else { return .None }
+    if value.e is .Str { .. } { .Some(docstring(text_of(lw, value), value.start)) } else { .None }
+}
+
+/// Helper `k` of a flow whose own helpers begin at place `base`. It sees every helper before it.
+priv fn lower_helper(mut lw: Lower, k: u64, base: u64, s: Stmt) {
+    let .Def { def } = s.s else { return }
+    let path = "/functions/$k"
+    let lead = leading(mut lw, s.start)
+    let name = def.name.clone()
+    let at = name_place(lw, s, name)
+    put_span(mut lw, path, at_stmt(s))
+    for d in def.decorators { err(mut lw, at_node(d), path, "decorators are not supported in pyflow") }
+    let twice = false
+    for i in base..base + k { if lw.f.names.helpers[i] == name { twice = true } }
+    if !flow_lang.is_ident(name) || is_reserved(name) || among(name, PY_FUNCS) || among(name, NO_SUCH) || cel.is_function(name) || twice {
+        err(mut lw, at, "$path/name", "helper '$name' must match [a-z][a-z0-9_]*, be defined once and not be a builtin, a module or a reserved word")
+    }
+    if lw.awaits.any({ a => a >= s.start && a < s.end }) {
+        err(mut lw, at, path, "a helper is a plain `def` without await (it lowers to one CEL expression); the Flow itself is the `async def`")
+        return
+    }
+    let p = def.params
+    if p.rest.len() + p.keywords.len() + p.positional.len() + p.named.len() > 0 { err(mut lw, at, path, "a helper takes plain parameters: def name(a: T, b: U) -> R:") }
+    let params: Vec<flow_lang.ParamDef> = []
+    for a in p.args {
+        let place = At { start: a.start, end: a.end }
+        if a.or_else is .Some(_) { err(mut lw, place, path, "helper parameters have no defaults") }
+        if !flow_lang.is_ident(a.name) || is_reserved(a.name) || params.any({ x => x.name == a.name }) {
+            err(mut lw, place, path, "parameter '${a.name}' must be a unique [a-z][a-z0-9_]* and not a builtin, a module or a reserved word")
+        }
+        params.push(flow_lang.ParamDef { name: a.name.clone(), r#type: type_of(lw, a.annotation) })
+    }
+    let result = type_of(lw, def.returns)
+    if result.is_empty() { err(mut lw, at, path, "a helper declares its result type: def name(…) -> T:") }
+    let description = lead.description
+    let first: u64 = 0
+    if docstring_of(lw, def.body) is .Some(h) {
+        if h.args.len() > 0 || h.doc.tags.len() > 0 {
+            let .Expr { value } = def.body[0].s else { return }
+            err(mut lw, at_node(value), path, "a helper's docstring is its description (no Args: section, no @tags)")
+        }
+        description = h.doc.description
+        first = 1
+    }
+    let names = Names { helpers: lw.f.names.helpers.slice(0, base + k), in_helper: true }
+    let locals: Vec<str> = [x.name.clone() for x in params]
+    let body = helper_body(names, def.body[first..], locals, at_stmt(s)) catch { Fault { at: place, message } => {
+        err(mut lw, place, "$path/body", message)
+        ""
+    } }
+    lw.f.m.flow.functions.push(flow_lang.FunctionDef { name, params, result, body, description })
+}
+
+priv fn stmt_fault(s: Stmt, message: str) -> Fault { Fault { at: at_stmt(s), message: message.clone() } }
+
+/// The plain name that a statement in a helper gives a value.
+priv fn local_name(t: Node) -> str fails { Fault } {
+    let s = name_in(t)
+    if s.is_empty() { fail fault(t, "assign a plain name") }
+    if is_dunder(s) || is_reserved(s) { fail fault(t, "'$s' is a builtin, a module or a reserved word: pick another name") }
+    s
+}
+
+priv fn with_name(locals: Vec<str>, name: str) -> Vec<str> {
+    let l = locals.clone()
+    l.push(name.clone())
+    l
+}
+
+/// `c ? yes : no`
+priv fn choice(c: Shown, yes: str, no: str) -> str {
+    "${wrap(c, flow_lang.P_COND + 1)} ? ${wrap(Shown { s: yes.clone(), p: flow_lang.cel_prec(yes) }, flow_lang.P_COND)} : ${wrap(Shown { s: no.clone(), p: flow_lang.cel_prec(no) }, flow_lang.P_COND)}"
+}
+
+/// `within`: what is told about when a `return` is missing.
+priv fn helper_body(n: Names, body: [Stmt], locals: Vec<str>, within: At) -> str fails { Fault } {
+    if body.len() == 0 { fail Fault { at: within, message: "a helper ends with `return <value>`" } }
+    let first = body[0].clone()
+    match first.s {
+        .Pass => helper_body(n, body[1..], locals, within)?,
+        .Return { value } => {
+            if body.len() > 1 { fail stmt_fault(body[1], "unreachable: nothing runs after return") }
+            let .Some(v) = value else { fail stmt_fault(first, "return a value") }
+            cel_of(n, locals, v)?
+        },
+        .Assign { targets, value } => {
+            if targets.len() != 1 { fail stmt_fault(first, "assign one plain name: x = …") }
+            helper_assign(n, body[1..], locals, within, targets[0], value)?
+        },
+        .Annotated { target, value, .. } => {
+            let .Some(v) = value else { fail stmt_fault(first, "assign one plain name: x = …") }
+            helper_assign(n, body[1..], locals, within, target, v)?
+        },
+        .If { when, body: yes, no } => {
+            if !ends_in_return(yes) { fail stmt_fault(first, "in a helper an `if` returns: if c: return a (then the code for the other case)") }
+            let c = to_cel(n, locals, when)?
+            let t = helper_body(n, yes, locals, at_stmt(first))?
+            if ends_in_return(no) && body.len() > 1 { fail stmt_fault(body[1], "unreachable: both branches return") }
+            let rest: Vec<Stmt> = no.clone()
+            for s in body[1..] { rest.push(s.clone()) }
+            choice(c, t, helper_body(n, rest, locals, within)?)
+        },
+        .For { is_async, .. } if !is_async => fail stmt_fault(first, "initialise the accumulator right before the loop: acc = init, then for x in xs: acc = …"),
+        _ => fail stmt_fault(first, "a helper holds assignments (x = …), `if c: return …`, a `for` loop that updates one accumulator, and ends with `return <value>`"),
+    }
+}
+
+/// `target = value`, and what comes behind it.
+priv fn helper_assign(n: Names, rest: [Stmt], locals: Vec<str>, within: At, target: Node, value: Node) -> str fails { Fault } {
+    let v = local_name(target)?
+    let init = ""
+    let next: u64 = 0
+    if rest.len() > 0 && rest[0].s is .For { is_async, .. } && !is_async {
+        init = helper_fold(n, locals, v, value, rest[0])?
+        next = 1
+    } else { init = cel_of(n, locals, value)? }
+    let body = helper_body(n, rest[next..], with_name(locals, v), within)?
+    if body == v { init } else { "cel.bind($v, $init, $body)" }
+}
+
+/// `acc = init` and the loop `f` behind it.
+priv fn helper_fold(n: Names, locals: Vec<str>, acc: str, init: Node, f: Stmt) -> str fails { Fault } {
+    let .For { target, iter, body, no, .. } = f.s else { return "" }
+    if no.len() > 0 { fail stmt_fault(no[0], "no else on a for loop") }
+    let x = local_name(target) catch { Fault { at, .. } => fail Fault { at, message: "for x in xs: one loop variable" } }
+    if x == acc { fail fault(target, "the loop variable is not the accumulator") }
+    let assigned = all_assigned(body)
+    if !assigned.contains(acc) { fail stmt_fault(f, "the loop updates the accumulator '$acc': $acc = $acc + …, or $acc += …") }
+    for o in assigned { if o != acc && (locals.contains(o) || o == x) { fail stmt_fault(f, "a helper loop updates one accumulator ('$acc'); '$o' is set outside the loop") } }
+    let start = cel_of(n, locals, init)?
+    let list = wrap(to_cel(n, locals, iter)?, flow_lang.P_POST)
+    let step = helper_step(n, body, acc, with_name(with_name(locals, acc), x))?
+    "$list.reduce($acc, $x, $start, $step)"
+}
+
+/// What `acc` is after the statements of a loop.
+priv fn helper_step(n: Names, body: [Stmt], acc: str, locals: Vec<str>) -> str fails { Fault } {
+    if body.len() == 0 { return acc.clone() }
+    let first = body[0].clone()
+    let shape = "a loop body updates the accumulator: acc = …, acc += …, if c: acc = … (with local names x = … before)"
+    let name = ""
+    let value = ""
+    match first.s {
+        .Pass => return helper_step(n, body[1..], acc, locals)?,
+        .Assign { targets, value: v } => {
+            if targets.len() != 1 { fail stmt_fault(first, shape) }
+            name = local_name(targets[0])?
+            value = cel_of(n, locals, v)?
+        },
+        .Annotated { target, value: v, .. } => {
+            let .Some(x) = v else { fail stmt_fault(first, shape) }
+            name = local_name(target)?
+            value = cel_of(n, locals, x)?
+        },
+        .Change { target, op, value: v } => {
+            name = local_name(target)?
+            if !locals.contains(name) { fail fault(target, "'$name' has no value yet") }
+            let p: u8 = match op {
+                "+" | "-" => flow_lang.P_ADD,
+                "*" | "/" | "//" | "%" => flow_lang.P_MUL,
+                _ => fail stmt_fault(first, "only += -= *= /= //= %="),
+            }
+            value = "$name ${if op == "//" { "/" } else { op }} ${wrap(to_cel(n, locals, v)?, p + 1)}"
+        },
+        .If { when, body: yes, no } => {
+            let c = to_cel(n, locals, when)?
+            let t = helper_step(n, yes, acc, locals)?
+            name = acc.clone()
+            value = choice(c, t, helper_step(n, no, acc, locals)?)
+        },
+        _ => fail stmt_fault(first, shape),
+    }
+    if body.len() == 1 && name == acc { return value }
+    let inner = if locals.contains(name) { locals.clone() } else { with_name(locals, name) }
+    let rest = helper_step(n, body[1..], acc, inner)?
+    if rest == name { value } else { "cel.bind($name, $value, $rest)" }
+}

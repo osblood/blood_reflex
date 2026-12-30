@@ -1,0 +1,109 @@
+/// Blocks that become a flow of their own: a `try` in the middle of a flow, and the bodies of loops.
+///
+/// What such a block reads from outside are its inputs, and what is read of it afterwards are its outputs.
+namespace flow_py
+
+/// A block that is being made.
+priv struct Body {
+    /// Its number among the flows of the document.
+    priv k: u64,
+    priv saved: Frame,
+    priv from_error: u64,
+    /// The names that could be used outside, with their CEL.
+    priv outer: Map<str, str>,
+    priv parent: Option<u64>,
+}
+
+/// Begins a block. `extra` are more names that come in, `state` those that a loop carries on.
+priv fn begin_body(mut lw: Lower, extra: Vec<str>, state: Vec<str>) -> Body {
+    let outer = visible(lw)
+    let k = lw.subflows.len()
+    lw.subflows.push(flow_lang.SubFlow {})
+    // No two steps have one id, in the block or around it.
+    let ids = lw.f.m.ids.clone()
+    let saved = fresh(mut lw)
+    lw.f.m.ids = ids
+    for n in outer.keys() { bind(mut lw, n, .Input) }
+    for n in extra { bind(mut lw, n, .Input) }
+    lw.f.state = state.clone()
+    let parent = lw.cur_block
+    lw.cur_block = .Some(k)
+    Body { k, saved, from_error: lw.errors.len(), outer, parent }
+}
+
+/// Ends it. Gives what was made.
+priv fn end_body(mut lw: Lower, b: Body) -> Frame {
+    lw.cur_block = b.parent
+    std.mem.replace(mut lw.f, b.saved.clone())
+}
+
+priv fn needed_input(name: str) -> flow_lang.InputDef { flow_lang.InputDef { name: name.clone(), required: true } }
+
+/// Puts the flow of a block in its place among the flows.
+priv fn keep_body(mut lw: Lower, b: Body, made: Frame, name: str, inputs: Vec<str>, outputs: Vec<flow_lang.OutputDef>) {
+    let f = as_subflow(made.m.flow, true)
+    f.name = name.clone()
+    f.inputs = [needed_input(n) for n in inputs]
+    if outputs.len() > 0 { f.outputs = outputs.clone() }
+    lw.subflows[b.k] = f
+    move_under(mut lw, b.k, made.map, b.from_error)
+}
+
+/// A free name `<base>_body`.
+priv fn body_name(mut lw: Lower, base: str) -> str {
+    let name = made_name(lw, "${base}_body")
+    let _ = lw.sub_names.insert(name.clone())
+    name
+}
+
+/// The first step that is not for cleaning up.
+priv fn first_step(made: Frame) -> str {
+    for s in made.m.flow.steps { if s.phase is .None { return s.id.clone() } }
+    ""
+}
+
+/// A `try` that cleans up, in the middle of a flow: the flow `<first step>_block`, and a step that runs it.
+priv fn lower_inline_block(mut lw: Lower, s: Stmt) {
+    let d = leading(mut lw, s.start)
+    let b = begin_body(mut lw, [], [])
+    lower_fail_path(mut lw, s)
+    let assigned: Map<str, str> = Map.new()
+    let own = lw.f.names.scopes[0].clone()
+    for n in flow_lang.sorted_keys(own) {
+        if own.get_cloned_str(n) is .Some(x) && x is .Input { continue }
+        if meaning(lw.f.names, n) is .Cel { text } { assigned.insert(n.clone(), text) }
+    }
+    let made = end_body(mut lw, b)
+    let steps = made.m.flow.steps.clone()
+    let first = first_step(made)
+    if first.is_empty() {
+        err(mut lw, at_stmt(s), "", "an inline block (try … except: … raise / finally:) holds at least one step")
+        return
+    }
+    if !steps.any({ x => x.phase is .Some(_) }) {
+        err(mut lw, at_stmt(s), "", "an inline block needs cleanup: steps in `except Exception: … raise` or `finally:`")
+        return
+    }
+    let base = "${first}_block"
+    let name = base.clone()
+    let n: u64 = 2
+    while lw.sub_names.contains(name) || taken(lw, name) {
+        name = "${base}_$n"
+        n += 1
+    }
+    let _ = lw.sub_names.insert(name.clone())
+    let reads = fields_read(all_exprs(steps), "in", b.outer)
+    keep_body(mut lw, b, made, name, reads, [])
+    let step = flow_lang.Step { id: name.clone(), kind: .Flow, body: name.clone(), args: pick(b.outer, reads) }
+    let _ = push_step(mut lw, step, d, at_try(s), true)
+    awaited(mut lw, [name.clone()])
+    for x in assigned.keys() { bind(mut lw, x, .Local { cel: "$name.$x" }) }
+    lw.blocks.push(Block { id: name, k: b.k, assigned, parent: lw.cur_block })
+}
+
+/// The entries of `names`, sorted.
+priv fn pick(m: Map<str, str>, names: Vec<str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for n in flow_lang.sorted(flow_lang.set_of(names)) { out.insert(n.clone(), m.get_cloned_str(n) ?? "") }
+    out
+}

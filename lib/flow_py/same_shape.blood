@@ -1,0 +1,52 @@
+/// Are two expressions the same, wherever they stand?
+namespace flow_py
+
+priv fn same_shape(a: cel.Node, b: cel.Node) -> bool {
+    match a.e {
+        .Lit { lit } => b.e is .Lit { lit: x } && same_literal(lit, x),
+        .Ident { name } => b.e is .Ident { name: x } && name == x,
+        .Select { operand, field } => b.e is .Select { operand: o, field: f } && field == f && same_shape(operand.view(), o.view()),
+        .Has { operand, field } => b.e is .Has { operand: o, field: f } && field == f && same_shape(operand.view(), o.view()),
+        .OptSelect { operand, field } => b.e is .OptSelect { operand: o, field: f } && field == f && same_shape(operand.view(), o.view()),
+        .Index { operand, index } => b.e is .Index { operand: o, index: i } && same_shape(operand.view(), o.view()) && same_shape(index.view(), i.view()),
+        .OptIndex { operand, index } => b.e is .OptIndex { operand: o, index: i } && same_shape(operand.view(), o.view()) && same_shape(index.view(), i.view()),
+        .Call { target, func, args } => b.e is .Call { target: t, func: f, args: x } && func == f && same_maybe(target, t) && same_shapes(args, x),
+        .List { items } => b.e is .List { items: x } && same_shapes(items, x),
+        .Map { entries } => {
+            let .Map { entries: x } = b.e else { return false }
+            if entries.len() != x.len() { return false }
+            for i in 0..x.len() { if !same_shape(entries[i].key, x[i].key) || !same_shape(entries[i].value, x[i].value) { return false } }
+            true
+        },
+        .Unary { op, e } => b.e is .Unary { op: o, e: x } && op == o && same_shape(e.view(), x.view()),
+        .Binary { op, l, r } => b.e is .Binary { op: o, l: x, r: y } && op == o && same_shape(l.view(), x.view()) && same_shape(r.view(), y.view()),
+        .Cond { c, t, f } => b.e is .Cond { c: x, t: y, f: z } && same_shape(c.view(), x.view()) && same_shape(t.view(), y.view()) && same_shape(f.view(), z.view()),
+        .Comprehension { kind, range, bound, body } => b.e is .Comprehension { kind: k, range: r, bound: v, body: x } && kind == k && bound == v && same_shape(range.view(), r.view()) && same_shape(body.view(), x.view()),
+        .Bind { bound, init, body } => b.e is .Bind { bound: v, init: i, body: x } && bound == v && same_shape(init.view(), i.view()) && same_shape(body.view(), x.view()),
+        .Comprehension2 { kind, range, var1, var2, filter, body } => {
+            let .Comprehension2 { kind: k, range: r, var1: v, var2: w, filter: f, body: x } = b.e else { return false }
+            kind == k && var1 == v && var2 == w && same_maybe(filter, f) && same_shape(range.view(), r.view()) && same_shape(body.view(), x.view())
+        },
+        .Fold { range, acc, bound, init, step } => {
+            let .Fold { range: r, acc: v, bound: w, init: i, step: x } = b.e else { return false }
+            acc == v && bound == w && same_shape(range.view(), r.view()) && same_shape(init.view(), i.view()) && same_shape(step.view(), x.view())
+        },
+    }
+}
+
+/// `0.0` and `-0.0` are two values here.
+priv fn same_literal(a: cel.Lit, b: cel.Lit) -> bool {
+    if a is .Double { value } && b is .Double { value: x } { return value.to_bits() == x.to_bits() }
+    a == b
+}
+
+priv fn same_shapes(a: Vec<cel.Node>, b: Vec<cel.Node>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_shape(a[i], b[i]) { return false } }
+    true
+}
+
+priv fn same_maybe(a: Option<Box<cel.Node>>, b: Option<Box<cel.Node>>) -> bool {
+    let .Some(x) = a else { return b is .None }
+    b is .Some(y) && same_shape(x.view(), y.view())
+}

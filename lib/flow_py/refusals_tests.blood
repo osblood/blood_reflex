@@ -1,0 +1,66 @@
+/// What is refused, and that the message says why. Most of Python is.
+namespace flow_py
+
+/// The texts that are read, or whose errors do not say `why`.
+priv fn not_refused(all: Vec<(str, str)>, before: str, behind_: str, indented: bool) -> str {
+    let wrong: Vec<str> = []
+    for (body, why) in all {
+        let m = errors_of(if indented { around(body) } else { "$before$body$behind_" })
+        if m.starts_with("accepted") || !m.contains(why) { wrong.push("$body\n  expected '$why' in: $m") }
+    }
+    std.text.join(wrong, "\n")
+}
+
+test "no modules, no system, no way around" { assert not_refused(refused_bodies(), "", "", true) == "" }
+test "forms that are not known" { assert not_refused(refused_forms(), "", "", true) == "" }
+test "cleaning up in a wrong place" { assert not_refused(refused_cleanups(), "", "", true) == "" }
+test "loops with a wrong body" { assert not_refused(refused_loops(), "", "", true) == "" }
+test "flows beside the first one" { assert not_refused(refused_sub_flows(), "", "", false) == "" }
+
+test "helpers" {
+    assert not_refused(refused_helpers(), "", "\n\n\nasync def t():\n    pass\n", false) == ""
+    // A helper has the name for itself, and is no flow.
+    assert !errors_of("def h(a: int) -> int:\n    return a\n\n\nasync def t():\n    h = 1\n").starts_with("accepted")
+    assert !errors_of("def h(a: int) -> int:\n    return a\n").starts_with("accepted")
+}
+
+test "outside the flow stands nothing else" {
+    let texts: Vec<str> = [
+        "import os\nasync def t():\n    pass\n",
+        "async def t():\n    pass\nasync def t():\n    pass\n",
+        "a = 1\nasync def t():\n    pass\n",
+        "def t():\n    pass\n",
+        "@decorator\nasync def t():\n    pass\n",
+        "async def t(*args):\n    pass\n",
+        "async def t(**kw):\n    pass\n",
+        "",
+    ]
+    for t in texts { assert !errors_of(t).starts_with("accepted") }
+}
+
+test "a text that is too long or too deep" {
+    assert errors_of("async def t():\n    a = \"${"x".repeat(300 * 1024)}\"\n").contains("document is larger than 262144 bytes")
+    assert errors_of("async def t(x):\n    a = ${"[".repeat(200)}x${"]".repeat(200)}\n").contains("nested deeper than 64 levels")
+}
+
+test "errors stand where the fault is" {
+    // Columns count characters, and places count bytes.
+    let a = errors_of("async def t(x):\n    é = \"ü\"\n    a = x << 2\n")
+    assert a.contains("bit operators") && a.contains("@3:9")
+    assert errors_of("async def t(x):\n    s = \"ü\"\n    a = eval(\"1\")\n").ends_with("@3:9")
+    assert errors_of("async def t(x):\n    a = (1\n").starts_with("/: syntax:")
+    // An expression in a tag.
+    assert errors_of("async def t(x):\n    # @expect r.n << 2\n    r = await svc.d.m()\n").ends_with("@2:15")
+    // All of them, and not only the first.
+    assert errors_of("async def t(x):\n    a = eval(\"1\")\n    b = x @ x\n    c = x << 1\n").split("\n").len() == 3
+}
+
+test "an input cannot have the name of a builtin" {
+    for n in ["len", "str", "int", "float", "hasattr", "text", "enumerate"] {
+        let m = errors_of("async def t($n: int):\n    pass\n")
+        assert m.contains("/inputs/0/name") && m.contains("a builtin")
+    }
+    // These two mean something only when they are called.
+    for n in ["any", "all"] { assert read("async def t($n: int):\n    pass\n").inputs[0].name == n }
+    assert !errors_of("async def t():\n    all = await a.b.c()\n    bad = [s for s in all if s.ok]\n    return {\"all\": all, \"bad\": bad}\n").contains("a step name matches")
+}

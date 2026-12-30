@@ -1,0 +1,217 @@
+/// Calls in an expression: `String(x)`, `Math.max(a, b)`, `Object.keys(m)`, helpers and the functions of CEL.
+namespace flow_js
+
+priv const GLOBALS_HELP: str = "builtins: String Number parseInt Math.* Object.keys/values/fromEntries Array.from lists.* sets.* math.* cel.bind, CEL functions (size timestamp duration count …) and this document's helper functions"
+
+priv fn args_of(n: Names, mut t: Vec<str>, args: Vec<Node>) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    for a in args { out.push(to_cel(n, mut t, plain_arg(a)?)?) }
+    out
+}
+
+priv fn all_args(n: Names, mut t: Vec<str>, args: Vec<Node>) -> str fails { Fault } { std.text.join(args_of(n, mut t, args)?, ", ") }
+
+/// The one argument.
+priv fn one_arg(args: Vec<Node>, at: flow_lang.Span) -> Node fails { Fault } {
+    if args.len() != 1 { return wrong(at, "expected 1 argument")? }
+    plain_arg(args[0])?
+}
+
+priv fn convert_call(n: Names, mut t: Vec<str>, callee: Node, args: Vec<Node>, optional: bool, at: flow_lang.Span) -> Cel fails { Fault } {
+    if optional { return wrong(at, "optional calls (?.()) are not supported")? }
+    if name_of(callee) is .Some(name) { return convert_function(n, mut t, name, args, at)? }
+    match callee.e {
+        .Field { of_, name, optional: dots, .. } => {
+            if dots { return wrong(callee.at, "a method on an optional value: give a default first ((a?.b ?? '').trim())")? }
+            let on = of_.view()
+            if name_of(on) is .Some(space) && !t.contains(space) {
+                if convert_namespace(n, mut t, space, name, args, at)? is .Some(c) { return c.clone() }
+            }
+            let path = dotted(callee)
+            if path.len() == 3 && !t.contains(path[0]) && meaning(n, path[0]) is .Unknown { return wrong(at, "a service call is a step of its own: const x = await service.domain.method({…})")? }
+            if name == "test" && on.e is .Regex { pattern, flags } {
+                if !flags.is_empty() { return wrong(on.at, "regex flags are not supported")? }
+                if args.len() != 1 { return wrong(at, "/re/.test(s) takes one argument")? }
+                let subject = part(n, mut t, plain_arg(args[0])?, flow_lang.P_POST)?
+                return cel_of("$subject.matches(${cel_text(pattern, false)})", flow_lang.P_POST)
+            }
+            convert_method(n, mut t, MethodCall { on: of_.get(), name: name.clone(), args: args.clone(), at })?
+        },
+        _ => wrong(callee.at, "only builtin methods can be called here")?,
+    }
+}
+
+/// `f(…)`
+priv fn convert_function(n: Names, mut t: Vec<str>, name: str, args: Vec<Node>, at: flow_lang.Span) -> Cel fails { Fault } {
+    let to: str = match name { "String" => "string", "Number" | "parseFloat" => "double", "parseInt" => "int", _ => "" }
+    if !to.is_empty() {
+        if args.len() != 1 { return wrong(at, "expected 1 argument(s)")? }
+        return cel_of("$to(${all_args(n, mut t, args)?})", 9)
+    }
+    if is_helper(n, name) || cel_builtin(name) { return cel_of("$name(${all_args(n, mut t, args)?})", 9) }
+    wrong(at, "'$name(…)' inside an expression: a Flow call is a step of its own (const x = await $name({…})); $GLOBALS_HELP")?
+}
+
+/// `Math.max` is `math.greatest`.
+priv fn math_name(f: str) -> str {
+    match f {
+        "max" => "math.greatest",
+        "min" => "math.least",
+        "abs" | "ceil" | "floor" | "round" | "trunc" | "sign" | "sqrt" | "pow" => "math.$f",
+        _ => "",
+    }
+}
+
+/// `Math.f(…)`, `lists.f(…)` and such. None: `space` is not a namespace.
+priv fn convert_namespace(n: Names, mut t: Vec<str>, space: str, f: str, args: Vec<Node>, at: flow_lang.Span) -> Option<Cel> fails { Fault } {
+    let c = match space {
+        "Math" => {
+            let name = math_name(f)
+            if name.is_empty() { return wrong(at, "Math.$f is not supported; jsflow has Math.max Math.min Math.abs Math.ceil Math.floor Math.round Math.trunc Math.sign Math.sqrt Math.pow")? }
+            if (f == "max" || f == "min") && args.len() == 1 && args[0].e is .Spread { e } { cel_of("$name(${to_cel(n, mut t, e.view())?})", 9) } else { cel_of("$name(${all_args(n, mut t, args)?})", 9) }
+        },
+        "Object" => match f {
+            "keys" => cel_of("${part(n, mut t, one_arg(args, at)?, flow_lang.P_POST)?}.map(k, k)", flow_lang.P_POST),
+            "values" => cel_of("${part(n, mut t, one_arg(args, at)?, flow_lang.P_POST)?}.transformList(k, v, v)", flow_lang.P_POST),
+            "fromEntries" => convert_from_entries(n, mut t, args, at)?,
+            "entries" => return wrong(at, "Object.entries(m) is usable as Object.entries(m).map(([k, v]) => …) or inside Object.fromEntries(…)")?,
+            _ => return wrong(at, "jsflow has Object.keys, Object.values, Object.entries(…).map and Object.fromEntries")?,
+        },
+        "Array" => {
+            if f != "from" { return wrong(at, "jsflow has Array.from({ length: n }, (_, i) => i)")? }
+            convert_range(n, mut t, args, at)?
+        },
+        "math" | "lists" | "sets" | "cel" => {
+            if space == "cel" && f == "bind" { return .Some(convert_bind(n, mut t, args, at)?) }
+            if !cel.is_function("$space.$f") { return wrong(at, "'$space.$f' is not a CEL function ('$space' is a CEL namespace)")? }
+            cel_of("$space.$f(${all_args(n, mut t, args)?})", 9)
+        },
+        _ => return .None,
+    }
+    .Some(c)
+}
+
+/// `cel.bind(v, init, body)`
+priv fn convert_bind(n: Names, mut t: Vec<str>, args: Vec<Node>, at: flow_lang.Span) -> Cel fails { Fault } {
+    if args.len() != 3 { return wrong(at, "cel.bind(v, init, body)")? }
+    let .Some(v) = name_of(args[0]) else { return wrong(args[0].at, "cel.bind(v, init, body): v is a name")? }
+    let init = to_cel(n, mut t, plain_arg(args[1])?)?
+    let body = with_vars(n, mut t, [v.clone()], plain_arg(args[2])?)?
+    cel_of("cel.bind($v, $init, $body)", 9)
+}
+
+/// `Array.from({ length: n }, (_, i) => i)` is `lists.range(n)`.
+priv fn convert_range(n: Names, mut t: Vec<str>, args: Vec<Node>, at: flow_lang.Span) -> Cel fails { Fault } {
+    let shape = "Array.from is only Array.from({ length: n }, (_, i) => i) (= lists.range(n))"
+    if args.len() == 2 && args[0].e is .Object { props } && args[1].e is .Arrow { f } {
+        if props.len() != 1 || props[0].spread || props[0].computed || !is_name(props[0].key, "length") { return wrong(at, shape)? }
+        let ps = arrow_params(f.view())?
+        if ps.len() != 2 || ps[1].value is .Some(_) { return wrong(at, shape)? }
+        if !is_name(arrow_value(f.view())?, ps[1].name) { return wrong(at, shape)? }
+        return cel_of("lists.range(${to_cel(n, mut t, props[0].value)?})", 9)
+    }
+    wrong(at, shape)?
+}
+
+/// A parameter of an arrow function: `x`, or `[k, v]` with both names.
+priv struct Var {
+    name: str
+    value: Option<str>
+}
+
+priv fn arrow_params(f: Func) -> Vec<Var> fails { Fault } {
+    if f.is_async || f.params.rest is .Some(_) { return wrong(f.at, "a plain arrow function: x => …")? }
+    let out: Vec<Var> = []
+    for p in f.params.items {
+        if p.init is .Some(_) { return wrong(p.at, "a parameter is a plain name (no default)")? }
+        match p.pattern.p {
+            .Name { name } => out.push(Var { name: name.clone(), value: .None }),
+            .List { items, rest } => {
+                if items.len() != 2 || rest is .Some(_) { return wrong(p.at, "a parameter is a plain name")? }
+                let k = item_name(items[0])
+                let v = item_name(items[1])
+                if k is .None || v is .None { return wrong(p.pattern.at, "an entry is ([k, v]) => …")? }
+                out.push(Var { name: k ?? "", value: v })
+            },
+            _ => return wrong(p.at, "a parameter is a plain name")?,
+        }
+    }
+    out
+}
+
+priv fn item_name(p: Option<Pattern>) -> Option<str> { if p is .Some(x) { plain_name(x) } else { .None } }
+
+/// The one expression of an arrow function.
+priv fn arrow_value(f: Func) -> Node fails { Fault } {
+    if f.value is .Some(v) { return v.clone() }
+    let at = if f.body is .Some(b) { b.at } else { f.at }
+    wrong(at, "the arrow body is one expression: x => x.status === 'ok'")?
+}
+
+/// The arrow function that is the one argument of a method.
+priv struct ArrowArg {
+    vars: Vec<Var>
+    value: Node
+}
+
+priv fn arrow_arg(c: MethodCall) -> ArrowArg fails { Fault } {
+    let m = c.name.clone()
+    if c.args.len() > 0 && c.args[0].e is .Arrow { f } {
+        if c.args.len() != 1 { return wrong(c.at, ".$m() takes one arrow function")? }
+        let vars = arrow_params(f.view())?
+        return ArrowArg { vars, value: arrow_value(f.view())? }
+    }
+    wrong(c.at, ".$m() takes an arrow function: xs.$m(x => …)")?
+}
+
+/// Two expressions of one thought: a test and a value, or a key and a value.
+priv struct Two {
+    a: Node
+    b: Node
+}
+
+/// `p ? [e] : []`
+priv fn keep_of(e: Node) -> Option<Two> {
+    if strip(e).e is .Cond { c, yes, no } && strip(yes.view()).e is .Array { items: y } && strip(no.view()).e is .Array { items: z } {
+        if z.is_empty() && y.len() == 1 && is_item(y[0]) { return .Some(Two { a: c.get(), b: y[0].clone() }) }
+    }
+    .None
+}
+
+/// `[k, v]`
+priv fn pair_of(e: Node) -> Option<Two> {
+    if strip(e).e is .Array { items } && items.len() == 2 && is_item(items[0]) && is_item(items[1]) { return .Some(Two { a: items[0].clone(), b: items[1].clone() }) }
+    .None
+}
+
+/// `Object.entries(m).filter(([k, v]) => p).map(([k, v]) => e)`, in its parts.
+priv struct EntriesMap {
+    m: Node
+    k: str
+    v: str
+    filter: Option<Node>
+    value: Node
+}
+
+priv fn entries_map(c: MethodCall) -> Option<EntriesMap> fails { Fault } {
+    let m = entries_of(c.on)
+    let filter: Option<MethodCall> = .None
+    if m is .None {
+        let .Some(f) = method_call(c.on) else { return .None }
+        if f.name != "filter" { return .None }
+        m = entries_of(f.on)
+        if m is .None { return .None }
+        filter = .Some(f)
+    }
+    let a = arrow_arg(MethodCall { on: Node {}, name: "map", args: c.args.clone(), at: c.at })?
+    let k = if a.vars.len() == 1 { a.vars[0].name.clone() } else { "" }
+    let v: Option<str> = if a.vars.len() == 1 { a.vars[0].value.clone() } else { .None }
+    let .Some(value_name) = v else { return wrong(c.at, "over Object.entries(m) the arrow takes one entry: ([k, v]) => …")? }
+    let test_: Option<Node> = .None
+    if filter is .Some(f) {
+        let b = arrow_arg(f)?
+        if b.vars.len() != 1 || b.vars[0].name != k || b.vars[0].value != .Some(value_name.clone()) { return wrong(f.at, "filter and map take the same entry names: ([$k, $value_name]) => …")? }
+        test_ = .Some(b.value.clone())
+    }
+    .Some(EntriesMap { m: m ?? Node {}, k, v: value_name, filter: test_, value: a.value.clone() })
+}

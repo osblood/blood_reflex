@@ -1,0 +1,224 @@
+/// Which sub-flows are written in place: those that one step runs, and that are read back exactly as they were. The others are functions.
+namespace flow_js
+
+/// A sub-flow that may be written in place, with the flow and the step that run it.
+priv struct Candidate {
+    sub: flow_lang.SubFlow
+    caller: u64
+    step: u64
+}
+
+/// Does `sub` stay as it is when it is written in the step `s` of `caller`? `inline`: the ones that are in place.
+priv fn fits(caller: flow_lang.Flow, s: flow_lang.Step, sub: flow_lang.SubFlow, inline: Set<str>, taken: Set<str>) -> bool {
+    match s.kind {
+        .Foreach => fits_each(caller, s, sub, inline, taken),
+        .Loop => fits_loop(caller, s, sub, inline, taken),
+        _ => fits_block(caller, s, sub, inline),
+    }
+}
+
+priv fn in_place(d: flow_lang.Flow, subs: Vec<flow_lang.SubFlow>) -> Set<str> {
+    let callers: Vec<flow_lang.Flow> = [d.clone()]
+    for s in subs { callers.push(flow_lang.sub_as_flow(s)) }
+    let left: Vec<Candidate> = []
+    for sub in subs {
+        if !sub.inline { continue }
+        let runs: Vec<Candidate> = []
+        for c in 0..callers.len() { for k in 0..callers[c].steps.len() { if callers[c].steps[k].body == sub.name { runs.push(Candidate { sub: sub_named(subs, sub.name) ?? sub.clone(), caller: c, step: k }) } } }
+        if runs.len() == 1 && callers[runs[0].caller].name != sub.name && !(left.any { x => x.sub.name == sub.name }) { left.push(runs[0].clone()) }
+    }
+    let taken: Set<str> = Set.new()
+    for s in subs { let _ = taken.insert(s.name.clone()) }
+    for c in callers {
+        let _ = taken.insert(c.name.clone())
+        for s in c.steps { let _ = taken.insert(s.id.clone()) }
+        for x in c.inputs { let _ = taken.insert(x.name.clone()) }
+    }
+    while true {
+        let names = flow_lang.set_of([c.sub.name.clone() for c in left])
+        let good: Vec<Candidate> = []
+        for c in left { if fits(callers[c.caller], callers[c.caller].steps[c.step], c.sub, names, taken) { good.push(c.clone()) } }
+        if good.len() == left.len() { return names }
+        left = good
+    }
+    Set.new()
+}
+
+/// Every field of `root` that a flow reads.
+priv fn all_fields(d: flow_lang.Flow, root: str) -> Set<str> {
+    let out = fields_read(d.steps, root)
+    for o in d.outputs { note_fields(mut out, o.expr, root) }
+    out
+}
+
+/// Nothing but inputs, outputs and steps, and the inputs are only names.
+priv fn is_plain_sub(s: flow_lang.SubFlow) -> bool {
+    s.functions.is_empty() && s.limits is .None && s.on_failure is .None && s.inflight is .None && (s.node ?? "").is_empty() && s.title.is_empty() && s.description.is_empty() && s.outputs.all { o => o.description.is_empty() } && s.inputs.all { x => x.r#type.is_empty() && x.r#default.is_empty() && x.description.is_empty() && x.required }
+}
+
+/// Do the inputs have the names of the arguments?
+priv fn same_names(sub: flow_lang.SubFlow, s: flow_lang.Step) -> bool { flow_lang.sorted(flow_lang.set_of([x.name.clone() for x in sub.inputs])) == flow_lang.sorted_keys(s.args) }
+
+priv fn has_step(d: flow_lang.Flow, id: str) -> bool { d.steps.any { s => s.id == id } }
+
+priv fn has_input(d: flow_lang.Flow, name: str) -> bool { d.inputs.any { x => x.name == name } }
+
+/// Is a step of the sub-flow also a step or an input outside?
+priv fn clashes(caller: flow_lang.Flow, sub: flow_lang.SubFlow) -> bool { sub.steps.any { s => has_step(caller, s.id) || has_input(caller, s.id) } }
+
+/// Is `value` how the caller itself writes the name `n`?
+priv fn is_own_name(caller: flow_lang.Flow, inline: Set<str>, n: str, value: str) -> bool {
+    if has_step(caller, n) && value == n { return true }
+    let given = false
+    for s in caller.steps {
+        if !(inline.contains(s.body) && (s.kind == .Flow || s.kind == .Loop) && all_fields(caller, s.id).contains(n)) { continue }
+        if value == "${s.id}.$n" { return true }
+        given = true
+    }
+    value == "in.$n" && !has_step(caller, n) && !given
+}
+
+/// `<first step>_block`, or with a number behind it.
+priv fn is_block_name(name: str, first: str) -> bool {
+    let .Some(rest) = without(name, "${first}_block") else { return false }
+    if rest.is_empty() { return true }
+    let .Some(k) = without(rest, "_") else { return false }
+    !k.is_empty() && std.bytes.of_str(k).all { c => flow_lang.is_digit(c) }
+}
+
+/// A `try` with a fail path in the middle of the code.
+priv fn fits_block(caller: flow_lang.Flow, s: flow_lang.Step, sub: flow_lang.SubFlow, inline: Set<str>) -> bool {
+    if s.kind != .Flow || s.id != sub.name || s.body != sub.name || sub.steps.is_empty() { return false }
+    let cleans = sub.steps.any { x => is_cleanup(x) }
+    if !is_block_name(sub.name, sub.steps[0].id) || !cleans || !is_plain_sub(sub) { return false }
+    // The function of the caller must not look like a fail path itself.
+    if caller.steps.len() == 1 && !is_cleanup(caller.steps[0]) { return false }
+    if !same_names(sub, s) || clashes(caller, sub) { return false }
+    for x in sub.inputs { if !is_own_name(caller, inline, x.name, s.args.get_cloned(x.name) ?? "") { return false } }
+    let read = all_fields(caller, s.id)
+    for o in sub.outputs {
+        let n = o.name.clone()
+        let named_ = (o.expr == n && sub.steps.any { x => x.id == n }) || sub.steps.any { x => inline.contains(x.body) && x.kind == .Flow && o.expr == "${x.id}.$n" }
+        if !named_ || !read.contains(n) || has_step(caller, n) || has_input(caller, n) { return false }
+    }
+    // Who reads the block is in the same arm.
+    for x in caller.steps { if x.id != s.id && x.when != s.when && fields_read([x.clone()], s.id).len() > 0 { return false } }
+    if !s.when.is_empty() {
+        let out: Set<str> = Set.new()
+        for o in caller.outputs { note_fields(mut out, o.expr, s.id) }
+        if out.len() > 0 { return false }
+    }
+    true
+}
+
+/// Is `name` what the reader makes of `base`: `base`, or `base_<k>` when the ones before it are taken?
+priv fn is_made_from(name: str, base: str, taken: Set<str>) -> bool {
+    if name == base { return true }
+    let .Some(rest) = without(name, "${base}_") else { return false }
+    let k = flow_lang.small(rest) ?? 0
+    if k < 2 || "$k" != rest || !taken.contains(base) { return false }
+    for j in 2..k { if !taken.contains("${base}_$j") { return false } }
+    true
+}
+
+/// Are these the names of what a body reads from outside: sorted, and each as the caller writes it?
+priv fn good_captures(caller: flow_lang.Flow, s: flow_lang.Step, names: Vec<flow_lang.InputDef>, inline: Set<str>) -> bool {
+    for k in 1..names.len() { if std.text.cmp(names[k - 1].name, names[k].name) != .Less { return false } }
+    names.all { x => is_own_name(caller, inline, x.name, s.args.get_cloned(x.name) ?? "") }
+}
+
+/// A loop over a list.
+priv fn fits_each(caller: flow_lang.Flow, s: flow_lang.Step, sub: flow_lang.SubFlow, inline: Set<str>, taken: Set<str>) -> bool {
+    if s.body != sub.name || !is_plain_sub(sub) || sub.inputs.is_empty() || s.args.get_cloned(sub.inputs[0].name) != .Some("item") { return false }
+    let n = sub.inputs.len()
+    let first: u64 = if n > 1 && s.args.get_cloned(sub.inputs[1].name) == .Some("index") { 2 } else { 1 }
+    if !same_names(sub, s) || !good_captures(caller, s, sub.inputs.slice(first, n), inline) { return false }
+    let base = ""
+    if collected(caller, s.id) is .Some(k) {
+        let t = caller.steps[k].clone()
+        let want = flow_lang.Step { id: t.id.clone(), kind: .Transform, expr: t.expr.clone(), when: s.when.clone(), phase: s.phase }
+        if !t.same(want) || s.mode == .Some(.Collect) || sub.outputs.len() != 1 || sub.outputs[0].name != "value" { return false }
+        if (caller.steps.any { x => x.id != t.id && x.id != s.id && reads_step(x, s.id) }) || (caller.outputs.any { o => names_read(o.expr).contains(s.id) }) { return false }
+        base = t.id.clone()
+    } else {
+        // Its error can be read, its value never.
+        if sub.outputs.len() > 0 || sub.steps.is_empty() { return false }
+        let id = s.id.clone()
+        if (caller.steps.any { x => x.id != id && (x.branch == id || x.when.any { w => gate_of(w) == id } || flow_lang.step_exprs(x).any { e => reads_root(e, id) }) }) || (caller.outputs.any { o => reads_root(o.expr, id) }) { return false }
+        base = sub.steps[0].id.clone()
+    }
+    is_made_from(s.id, "${base}_each", taken) && is_made_from(sub.name, "${base}_body", taken) && !clashes(caller, sub)
+}
+
+/// Can the name `x` start as the state of a loop with this value?
+priv fn good_start(caller: flow_lang.Flow, inline: Set<str>, x: str, value: str) -> bool {
+    for s in caller.steps {
+        if s.id != x { continue }
+        if s.kind == .Transform && s.expr.ends_with(".map(x, x.value)") { return false }
+        if value != x { return is_own_name(caller, inline, x, value) }
+        return s.kind == .Call || s.kind == .Transform || s.kind == .Validate || (s.kind == .Flow && !inline.contains(s.body))
+    }
+    is_own_name(caller, inline, x, value)
+}
+
+/// `do … while`. Its state is its outputs, which are also its first inputs. Each is set by the steps `<name>_next…`.
+priv fn fits_loop(caller: flow_lang.Flow, s: flow_lang.Step, sub: flow_lang.SubFlow, inline: Set<str>, taken: Set<str>) -> bool {
+    let k = sub.outputs.len()
+    if s.body != sub.name || !is_plain_sub(sub) || k == 0 || sub.inputs.len() < k { return false }
+    let state: Vec<str> = [o.name.clone() for o in sub.outputs]
+    for j in 0..k { if sub.inputs[j].name != state[j] { return false } }
+    if !is_made_from(s.id, "${state[0]}_loop", taken) || !is_made_from(sub.name, "${state[0]}_body", taken) { return false }
+    if !same_names(sub, s) || !good_captures(caller, s, sub.inputs.slice(k, sub.inputs.len()), inline) { return false }
+    for x in state { if !good_start(caller, inline, x, s.args.get_cloned(x) ?? "") { return false } }
+    // Its end reads the state only.
+    let refs = cel.parse_refs(s.until) catch { cel.CelError { .. } => return false }
+    for r in refs {
+        let .Some(f) = r.field else { return false }
+        if r.root != "item" || !(sub.inputs.any { x => x.name == f }) { return false }
+    }
+    // And all after the loop too.
+    let exprs: Vec<str> = [o.expr.clone() for o in caller.outputs]
+    for x in caller.steps { for e in flow_lang.step_exprs(x) { exprs.push(e.clone()) } }
+    for e in exprs { if !e.is_empty() && !reads_only(e, s.id, state) { return false } }
+    if clashes(caller, sub) { return false }
+    let d = flow_lang.sub_as_flow(sub)
+    let none: Set<str> = Set.new()
+    let p = printer(d, [], none)
+    let ids = flow_lang.set_of([x.id.clone() for x in d.steps])
+    for j in 0..k { if !good_state(p, state[j], d.outputs[j].expr, ids) { return false } }
+    true
+}
+
+/// Does `e` read only fields in `names` of `root`?
+priv fn reads_only(e: str, root: str, names: Vec<str>) -> bool {
+    let refs = cel.parse_refs(e) catch { cel.CelError { .. } => return false }
+    for r in refs { if r.root == root && !names.contains(r.field ?? "") { return false } }
+    true
+}
+
+/// Can a body set the state `x` in the order in which it is written: all that reads one value of it comes before the next?
+priv fn good_state(p: Printer, x: str, last: str, ids: Set<str>) -> bool {
+    let steps = p.d.steps.clone()
+    let sets: Vec<u64> = []
+    for i in 0..steps.len() { if is_made_from(steps[i].id, "${x}_next", ids) { sets.push(i) } }
+    let n = sets.len()
+    if n == 0 || last != steps[sets[n - 1]].id { return false }
+    for v in sets {
+        let kind = steps[v].kind
+        if !(kind == .Call || kind == .Flow || kind == .Transform || kind == .Validate || (kind == .Foreach && steps[v].concurrency != 1)) { return false }
+    }
+    for r in 0..steps.len() {
+        // Which values of `x` it reads: 0 is the one that comes in.
+        let read: Vec<u64> = []
+        if fields_read([steps[r].clone()], "in").contains(x) { read.push(0) }
+        for v in 0..n { if (flow_lang.step_exprs(steps[r]).any { e => reads_root(e, steps[sets[v]].id) }) { read.push(v + 1) } }
+        if read.len() > 1 { return false }
+        if read.is_empty() || read[0] >= n { continue }
+        let next = sets[read[0]]
+        if next == r || p.before[next].contains(r) { continue }
+        let pure_ = (steps[r].kind == .Transform || steps[r].kind == .Validate) && r < next && p.deps[r].items_view().all { k => p.before[next].contains(k) }
+        if !pure_ { return false }
+    }
+    for o in p.d.outputs { for v in sets.slice(0, n - 1) { if reads_root(o.expr, steps[v].id) { return false } } }
+    true
+}

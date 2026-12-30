@@ -1,0 +1,201 @@
+/// Types: how Python writes them, and how a flow does.
+///
+/// `str` is `string`, `float` is `number`, `list[Job]` is `[Job]`, `Job | None` and `Optional[Job]` are `Job?`,
+/// `dict[str, Job]` is `{string: Job}`, `svc.domain.Job` is `svc/domain/Job`, and `Any` is no type. A type between quotes is
+/// taken as it is. What is not understood stays as written: the check tells about it.
+namespace flow_py
+
+@derive(Eq)
+priv enum PyType {
+    Named { name: str },
+    List { of: Box<PyType> },
+    Dict { of: Box<PyType> },
+    Nullable { of: Box<PyType> },
+    /// `Literal['a', 'b']` is `'a' | 'b'`.
+    OneOf { values: Vec<str> },
+    None,
+    Any,
+}
+
+/// Walks through the text of a type.
+priv struct TypeReader { priv s: str, priv i: u64 = 0 }
+
+priv fn type_eat(mut p: TypeReader, sign: str) -> bool {
+    p.i = flow_lang.skip_ascii_ws(p.s, p.i)
+    if !flow_lang.stands(p.s, p.i, sign) { return false }
+    p.i += sign.len()
+    true
+}
+
+/// `a | b`. Only `None` can stand beside a type.
+priv fn union_type(mut p: TypeReader) -> Option<PyType> {
+    let found: Option<PyType> = .None
+    let nullable = false
+    let n: u64 = 0
+    while true {
+        let t = one_type(mut p)?
+        if t is .None { nullable = true } else {
+            found = .Some(t)
+            n += 1
+        }
+        if !type_eat(mut p, "|") { break }
+    }
+    if n != 1 { return .None }
+    let t = found?
+    .Some(if nullable { .Nullable { of: Box.new(t) } } else { t })
+}
+
+priv fn one_type(mut p: TypeReader) -> Option<PyType> {
+    if type_eat(mut p, "(") {
+        let t = union_type(mut p)?
+        return if type_eat(mut p, ")") { .Some(t) } else { .None }
+    }
+    let from_ = p.i
+    while p.i < p.s.len() && (flow_lang.is_id(p.s.byte(p.i)) || p.s.byte(p.i) == '.') { p.i += 1 }
+    if p.i == from_ { return .None }
+    let name = p.s[from_..p.i].clone()
+    let words = name.split(".")
+    let last = words[words.len() - 1].clone()
+    if last == "Literal" && type_eat(mut p, "[") { return literal_type(mut p) }
+    if type_eat(mut p, "[") {
+        let a = union_type(mut p)?
+        let b: Option<PyType> = .None
+        if type_eat(mut p, ",") { b = .Some(union_type(mut p)?) }
+        if !type_eat(mut p, "]") { return .None }
+        if b is .Some(v) {
+            let text_keys = a is .Named { name: key } && key == "string"
+            if text_keys && (last == "dict" || last == "Dict" || last == "Mapping") { return .Some(.Dict { of: Box.new(v) }) }
+            return .None
+        }
+        return match last {
+            "list" | "List" | "Sequence" => .Some(.List { of: Box.new(a) }),
+            "Optional" => .Some(.Nullable { of: Box.new(a) }),
+            _ => .None,
+        }
+    }
+    .Some(match name {
+        "None" => .None,
+        "Any" | "typing.Any" => .Any,
+        "str" => .Named { name: "string" },
+        "float" => .Named { name: "number" },
+        _ => .Named { name: name.replace(".", "/") },
+    })
+}
+
+/// Behind `Literal[`.
+priv fn literal_type(mut p: TypeReader) -> Option<PyType> {
+    let values: Vec<str> = []
+    while true {
+        p.i = flow_lang.skip_ascii_ws(p.s, p.i)
+        let q = flow_lang.byte_at(p.s, p.i)
+        if !is_quote(q) { return .None }
+        let e = p.i + 1
+        while e < p.s.len() && p.s.byte(e) != q { e += 1 }
+        if e >= p.s.len() { return .None }
+        values.push(p.s[p.i + 1..e].clone())
+        p.i = e + 1
+        if !type_eat(mut p, ",") { break }
+    }
+    if type_eat(mut p, "]") { .Some(.OneOf { values }) } else { .None }
+}
+
+priv fn flow_type(t: PyType) -> str {
+    match t {
+        .Named { name } => name.clone(),
+        .List { of } => "[${flow_type(of.view())}]",
+        .Dict { of } => "{string: ${flow_type(of.view())}}",
+        .Nullable { of } => "${flow_type(of.view())}?",
+        .OneOf { values } => std.text.join(["'$v'" for v in values], " | "),
+        .None | .Any => "",
+    }
+}
+
+/// The type of a flow for a type in Python.
+pub fn from_py(src: str) -> str {
+    let t = flow_lang.trimmed(src)
+    let n = t.len()
+    if n >= 2 && is_quote(t.byte(0)) && t.byte(n - 1) == t.byte(0) {
+        let inner = t[1..n - 1].clone()
+        if !inner.contains(if t.byte(0) == '"' { "\"" } else { "'" }) {
+            // Python between quotes is that type, and anything else stays with its spaces.
+            let v = from_py(inner)
+            return if v == flow_lang.trimmed(inner) { inner } else { v }
+        }
+    }
+    let p = TypeReader { s: t.clone() }
+    let .Some(ty) = union_type(mut p) else { return t }
+    if flow_lang.skip_ascii_ws(t, p.i) != n { return t }
+    if ty is .Any { "" } else { flow_type(ty) }
+}
+
+/// The type of a flow at `p.i`.
+priv fn read_flow_type(mut p: TypeReader) -> Option<PyType> {
+    p.i = flow_lang.after_space(p.s, p.i, p.s.len())
+    let t: PyType = .Any
+    if flow_lang.stands(p.s, p.i, "'") {
+        let values: Vec<str> = []
+        while true {
+            if !flow_eat(mut p, "'") { return .None }
+            let e = p.i
+            while e < p.s.len() && p.s.byte(e) != '\'' { e += 1 }
+            if e >= p.s.len() { return .None }
+            values.push(p.s[p.i..e].clone())
+            p.i = e + 1
+            if !flow_eat(mut p, "|") { break }
+        }
+        t = .OneOf { values }
+    } else if flow_eat(mut p, "[") {
+        let of = read_flow_type(mut p)?
+        if !flow_eat(mut p, "]") { return .None }
+        t = .List { of: Box.new(of) }
+    } else if flow_eat(mut p, "{") {
+        if !flow_eat(mut p, "string") || !flow_eat(mut p, ":") { return .None }
+        let of = read_flow_type(mut p)?
+        if !flow_eat(mut p, "}") { return .None }
+        t = .Dict { of: Box.new(of) }
+    } else {
+        let from_ = p.i
+        while p.i < p.s.len() && (flow_lang.is_id(p.s.byte(p.i)) || p.s.byte(p.i) == '/') { p.i += 1 }
+        let name = p.s[from_..p.i].clone()
+        for part in name.split("/") { if !is_py_name(part) { return .None } }
+        t = .Named { name }
+    }
+    while flow_lang.stands(p.s, p.i, "?") {
+        p.i += 1
+        t = .Nullable { of: Box.new(t) }
+    }
+    .Some(t)
+}
+
+/// Over `sign`, with spaces before it. Without `sign` nothing is taken.
+priv fn flow_eat(mut p: TypeReader, sign: str) -> bool {
+    let i = flow_lang.after_space(p.s, p.i, p.s.len())
+    if !flow_lang.stands(p.s, i, sign) { return false }
+    p.i = i + sign.len()
+    true
+}
+
+priv fn python_type(t: PyType) -> str {
+    match t {
+        .Named { name } => if name == "string" { "str" } else if name == "number" { "float" } else { name.replace("/", ".") },
+        .List { of } => "list[${python_type(of.view())}]",
+        .Dict { of } => "dict[str, ${python_type(of.view())}]",
+        .Nullable { of } => {
+            let inner = python_type(of.view())
+            if of.view() is .Nullable { .. } { inner } else { "$inner | None" }
+        },
+        .OneOf { values } => "Literal[${std.text.join(["'$v'" for v in values], ", ")}]",
+        .None | .Any => "Any",
+    }
+}
+
+/// The type in Python. Between quotes when Python cannot say it.
+pub fn to_py(t: str) -> str {
+    let quoted_ = "\"${t.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    let p = TypeReader { s: t.clone() }
+    let .Some(ty) = read_flow_type(mut p) else { return quoted_ }
+    if !flow_lang.is_blank(t, p.i, t.len()) { return quoted_ }
+    let s = python_type(ty)
+    let back = from_py(s)
+    if back == t || back == t.replace(" ", "").replace(":", ": ") { s } else { quoted_ }
+}

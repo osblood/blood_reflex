@@ -1,0 +1,65 @@
+/// All flows of the Rust tests: written as Rust writes them, and read back. And texts with a fault: the errors that Rust gives.
+namespace flow_py
+
+test "the corpus is read, and written as it stands there" {
+    let wrong: Vec<str> = []
+    for (name, text) in corpus_texts() {
+        let d = read(text)
+        if print(d) != text || round_trip(d) != text { wrong.push(name.clone()) }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+priv fn wrong_flows(all: Vec<(str, str, str)>) -> str {
+    let wrong: Vec<str> = []
+    for (name, hflow, printed) in all {
+        let p = flow_lang.parse(hflow) catch { flow_lang.Refused { .. } => {
+            wrong.push("$name: no hflow")
+            continue
+        } }
+        let again = round_trip(p.flow)
+        if again != printed { wrong.push("$name: $again") }
+    }
+    std.text.join(wrong, "\n")
+}
+
+test "every flow of the hflow and jsflow tests, part 1" { assert wrong_flows(flow_texts_1()) == "" }
+test "every flow of the hflow and jsflow tests, part 2" { assert wrong_flows(flow_texts_2()) == "" }
+test "every flow of the hflow and jsflow tests, part 3" { assert wrong_flows(flow_texts_3()) == "" }
+
+test "a document with loops in place is the same flow in hflow" {
+    let seen: u64 = 0
+    for (name, text) in corpus_texts() {
+        if name != "inline_loops" { continue }
+        seen += 1
+        let d = read(text)
+        assert subs_of(d).any({ s => s.inline })
+        let p = flow_lang.parse(flow_lang.print(d))?
+        assert norm(p.flow).same(norm(d))
+    }
+    assert seen == 1
+}
+
+test "broken texts get the errors that Rust gives" {
+    let wrong: Vec<str> = []
+    for (text, errors) in broken_texts() {
+        let mine = errors_of(text)
+        if mine != errors { wrong.push("$text\n$mine") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a text that is half written never stops the program" {
+    let refused_: u64 = 0
+    for (_, text) in corpus_texts() {
+        let i: u64 = 0
+        while i < text.len() {
+            if text.is_char_boundary(i) && (try parse(text[0..i].clone())) is .Err(e) {
+                assert !e.errors.is_empty() && e.errors.all { x => x.span.start <= x.span.end && x.span.end <= i }
+                refused_ += 1
+            }
+            i += 7
+        }
+    }
+    assert refused_ > 100
+}

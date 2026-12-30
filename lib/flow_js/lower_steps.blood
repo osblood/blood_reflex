@@ -1,0 +1,277 @@
+/// Steps: what an expression starts, and the tags of a step.
+namespace flow_js
+
+/// Names that no step and no input can have.
+priv fn is_scope_name(n: str) -> bool { n == "in" || n == "err" || n == "item" || n == "index" }
+
+/// Ways out that JavaScript has elsewhere.
+priv fn is_way_out(n: str) -> bool {
+    match n {
+        "require" | "eval" | "Function" | "fetch" | "process" | "globalThis" | "window" | "self" | "setTimeout" | "setInterval" | "queueMicrotask" | "console" | "Deno" | "Bun" | "import" | "XMLHttpRequest" | "WebSocket" | "Reflect" | "Proxy" | "Symbol" | "Atomics" | "SharedArrayBuffer" => true,
+        _ => false,
+    }
+}
+
+/// Is `name` free for a step? If not, says why.
+priv fn check_new_name(mut l: Lower, name: str, at_: flow_lang.Span) -> bool {
+    if !flow_lang.is_ident(name) || is_scope_name(name) { err(mut l, at_, "", "'$name': a step name matches [a-z][a-z0-9_]* and is not in/err/item/index") }
+    else if l.make.ids.contains(name) { err(mut l, at_, "", "'$name' is already a step") }
+    else if bind_of(l.names, name) is .Some(b) { err(mut l, at_, "", if b is .Input { "NAME_CLASH: '$name' is both a step and an input" } else { "'$name' is already defined" }) }
+    else { return true }
+    false
+}
+
+/// `base`, or else `base_2`, `base_3` …
+priv fn auto_id(l: Lower, name: str) -> str {
+    let base = if flow_lang.is_ident(name) { name.clone() } else { "step" }
+    let id = base.clone()
+    let n: u64 = 2
+    while l.make.ids.contains(id) || known(l.names, id) {
+        id = "${base}_$n"
+        n += 1
+    }
+    id
+}
+
+/// The same for a name that the document must not have either. `all`: not even in a place that is not seen here.
+priv fn fresh_id(l: Lower, base: str, all: bool) -> str {
+    let id = base.clone()
+    let n: u64 = 2
+    while l.make.ids.contains(id) || known(l.names, id) || (l.subs.any { s => s.name == id }) || l.make.flow.name == id || (all && l.taken.contains(id)) {
+        id = "${base}_$n"
+        n += 1
+    }
+    id
+}
+
+/// The function `f` in `Promise.all(xs.map(f))`, and `xs`.
+priv struct MapCall {
+    list: Node
+    all: Node
+    map: MethodCall
+}
+
+priv fn call_args(e: Node) -> Vec<Node> { if e.e is .Call { args, .. } { args.clone() } else { [] } }
+
+priv fn callee_path(e: Node) -> Vec<str> { if e.e is .Call { callee, .. } { dotted(callee.view()) } else { [] } }
+
+priv fn is_promise_all(e: Node) -> bool {
+    let p = callee_path(e)
+    p.len() == 2 && p[0] == "Promise" && p[1] == "all"
+}
+
+/// `Promise.all(xs.map(…))`
+priv fn map_call(e: Node) -> Option<MapCall> {
+    let args = call_args(e)
+    if !is_promise_all(e) || args.is_empty() { return .None }
+    if args[0].e is .Call { callee, args: inner, .. } && callee.view().e is .Field { of_, name, .. } && name == "map" {
+        return .Some(MapCall { list: of_.get(), all: e.clone(), map: MethodCall { on: of_.get(), name: "map", args: inner.clone(), at: args[0].at } })
+    }
+    .None
+}
+
+/// The items of `Promise.all([a, b])`.
+priv fn promise_list(e: Node) -> Option<Vec<Node>> {
+    let args = call_args(e)
+    if !is_promise_all(e) || args.len() != 1 { return .None }
+    if args[0].e is .Array { items } && (items.all { x => is_item(x) }) { return .Some(items.clone()) }
+    .None
+}
+
+/// `Promise.all(xs.map(f))` where the body is written in `f`: not `item => body({ … })`.
+priv struct MapInPlace {
+    list: Node
+    f: Func
+}
+
+priv fn map_in_place(e: Node) -> Option<MapInPlace> {
+    if call_args(e).len() != 1 { return .None }
+    let .Some(m) = map_call(e) else { return .None }
+    if m.map.args.len() != 1 { return .None }
+    if m.map.args[0].e is .Arrow { f } {
+        if !f.view().is_async && f.view().value is .Some(v) && v.e is .Call { callee, .. } && callee.view().e is .Name { .. } { return .None }
+        return .Some(MapInPlace { list: m.list.clone(), f: f.get() })
+    }
+    .None
+}
+
+/// What a call starts. None: it starts nothing. `awaited`: it has an `await`, so it is a flow even when a helper has the same name.
+priv fn launch_of(n: Names, e: Node, awaited: bool) -> Option<flow_lang.Launch> fails { Fault } {
+    let path = callee_path(e)
+    if path.is_empty() { return .None }
+    let first = path[0].clone()
+    let free = !known(n, first)
+    if free && is_way_out(first) { return wrong(e.at, "jsflow has no '$first': no modules, globals or system access; the only effects are catalog calls (svc.domain.method) and other Flows")? }
+    if free && path.len() == 3 { return .Some(flow_lang.Launch { kind: .Call { call: std.text.join(path, "/") }, args: record_arg(n, e)?, span: e.at }) }
+    if free && path.len() == 1 && first != "String" && first != "Number" && first != "parseInt" && first != "parseFloat" && (awaited || !(n.helpers.contains(first) || cel_builtin(first))) {
+        return .Some(flow_lang.Launch { kind: .Flow { body: first }, args: record_arg(n, e)?, span: e.at })
+    }
+    if map_call(e) is .Some(m) { return .Some(launch_each(n, m)?) }
+    .None
+}
+
+/// `Promise.all(xs.map(item => body({ x: item })))`
+priv fn launch_each(n: Names, m: MapCall) -> flow_lang.Launch fails { Fault } {
+    let shape = "for each item: Promise.all(xs.map(item => body({ x: item }))) — the body is another Flow"
+    let none: Vec<str> = []
+    let list = to_cel(n, mut none, m.list)?
+    if m.map.args.len() == 1 && m.map.args[0].e is .Arrow { f } {
+        let ps = f.view().params.items.clone()
+        if call_args(m.all).len() != 1 || f.view().is_async || ps.is_empty() || ps.len() > 2 { return wrong(m.map.args[0].at, shape)? }
+        let inner = n.clone()
+        let scope: Map<str, Bind> = Map.new()
+        for k in 0..ps.len() {
+            let .Some(name) = plain_name(ps[k].pattern) else { return wrong(ps[k].at, shape)? }
+            scope.insert(name, .Local { cel: if k == 0 { "item" } else { "index" } })
+        }
+        inner.scopes.push(scope)
+        let .Some(value) = f.view().value else { return wrong(if f.view().body is .Some(b) { b.at } else { f.view().at }, shape)? }
+        if value.e is .Call { callee, .. } && name_of(callee.view()) is .Some(body) { return flow_lang.Launch { kind: .Foreach { list, body, seq: false }, args: record_arg(inner, value)?, span: m.all.at } }
+        return wrong(value.at, shape)?
+    }
+    wrong(m.map.at, shape)?
+}
+
+/// The one record of a call, `f({ name: value })`.
+priv fn record_arg(n: Names, call: Node) -> Vec<flow_lang.LaunchArg> fails { Fault } {
+    let shape = "a call takes one record of named arguments: f({ name: value })"
+    let args = call_args(call)
+    if args.is_empty() { return [] }
+    if args.len() > 1 { return wrong(call.at, shape)? }
+    if args[0].e is .Object { props } {
+        let none: Vec<str> = []
+        let given = named_args(n, mut none, props)?
+        let out: Vec<flow_lang.LaunchArg> = []
+        for k in 0..given.len() { out.push(flow_lang.LaunchArg { name: given[k].name.clone(), expr: given[k].cel.clone(), span: props[k].at }) }
+        return out
+    }
+    wrong(args[0].at, shape)?
+}
+
+/// The name that a step gets when the text gives none: that of the method or the flow.
+priv fn launch_base(l: flow_lang.Launch) -> str {
+    match l.kind {
+        .Call { call } => {
+            let parts = call.split("/")
+            parts[parts.len() - 1].clone()
+        },
+        .Flow { body } => body.clone(),
+        .Foreach { body, .. } => "${body}_each",
+    }
+}
+
+/// Adds the step of a launch, after the frontier. Gives its number.
+priv fn launch(mut l: Lower, id: str, what: flow_lang.Launch, doc: Doc, at_: flow_lang.Span) -> u64 {
+    let s = flow_lang.launch_step(mut l.map, l.make.flow.steps.len(), id, what)
+    add_step(mut l, s, doc, at_, true)
+}
+
+/// A value that is computed: a step without a call.
+priv fn transform(mut l: Lower, name: str, init: Node, doc: Doc, at_: flow_lang.Span) {
+    let i = l.make.flow.steps.len()
+    let .Some(e) = cel_or_err(mut l, init, "/steps/$i/expr") else { return }
+    l.map.spans.insert("/steps/$i/expr", init.at)
+    let s = flow_lang.Step { id: name.clone(), kind: .Transform, expr: e }
+    if tag_of(doc, "validate") is .Some(t) {
+        s.kind = .Validate
+        if braced(t.text) is .Some(x) { s.r#type = from_jsdoc(x.0) }
+        if s.r#type.is_empty() { err(mut l, at_, "/steps/$i/type", "@validate {Type}") }
+    }
+    let _ = add_step(mut l, s, doc, at_, false)
+}
+
+/// Adds a step, with the conditions around it, its tags and its place in the order.
+priv fn add_step(mut l: Lower, move new: flow_lang.Step, doc: Doc, at_: flow_lang.Span, ordered: bool) -> u64 {
+    let s = new
+    let path = "/steps/${l.make.flow.steps.len()}"
+    l.map.spans.insert(path.clone(), at_)
+    s.description = doc.description.clone()
+    if s.when.is_empty() { s.when = l.when.clone() }
+    s.guard = l.guard.clone()
+    let after = apply_tags(mut l, mut s, doc, path)
+    l.make.add_step(s, after, ordered)
+}
+
+/// `a && b`, with `( )` where needed.
+priv fn both(a: str, b: str) -> str {
+    if a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    "${wrap(cel_of(a, flow_lang.cel_prec(a)), flow_lang.P_AND)} && ${wrap(cel_of(b, flow_lang.cel_prec(b)), flow_lang.P_AND)}"
+}
+
+/// The tags in the comment of a step. Gives the names in `@after`.
+priv fn apply_tags(mut l: Lower, mut s: flow_lang.Step, doc: Doc, path: str) -> Option<Vec<str>> {
+    let after: Option<Vec<str>> = .None
+    let seen: Set<str> = Set.new()
+    for t in doc.tags {
+        let here = tag_span(t)
+        let v = flow_lang.trimmed(t.text)
+        match t.name {
+            "label" | "node" | "key" | "expect" | "guard" | "after" | "when" | "timeout" | "retry" | "max" | "parallel" | "mode" | "delay" | "type" | "validate" | "join" | "example" | "see" => {},
+            _ => {
+                err(mut l, here, path, "unknown tag @${t.name}; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join")
+                continue
+            },
+        }
+        if !seen.insert(t.name.clone()) {
+            err(mut l, here, path, "@${t.name} is given twice")
+            continue
+        }
+        match t.name {
+            "label" => s.label = unquote(v),
+            "node" => s.node = v,
+            "key" | "expect" | "guard" => match (try tag_expr(l.names, s.id, v, t.at + t.name.len() + 2)) {
+                .Ok(c) => match t.name {
+                    "key" => s.key = c,
+                    "expect" => s.expect = c,
+                    _ => s.guard = both(s.guard, c),
+                },
+                .Err(e) => fault(mut l, e, "$path/${t.name}"),
+            },
+            "after" => after = .Some(list_of(v)),
+            "when" => s.when = list_of(v),
+            "timeout" => if flow_lang.duration(v) is .Some(ms) { s.timeout_ms = ms.to_u64() } else { err(mut l, here, "$path/timeout_ms", "@timeout <duration>, e.g. 10s") },
+            "delay" => if flow_lang.duration(v) is .Some(ms) { s.delay_ms = ms.to_u64() } else { err(mut l, here, "$path/delay_ms", "@delay <duration>, e.g. 5s") },
+            "retry" => if flow_lang.parse_retry(v) is .Some(r) { s.retry = .Some(r) } else { err(mut l, here, "$path/retry", "@retry N [every|backoff <duration>] [max <duration>] (@retry 1 = no retry)") },
+            "max" => if flow_lang.small(v) is .Some(n) { s.max_items = n } else { err(mut l, here, "$path/max_items", "@max <number>") },
+            "parallel" => if flow_lang.small(v) is .Some(n) { s.concurrency = n } else { err(mut l, here, "$path/concurrency", "@parallel <number>") },
+            "mode" => match v {
+                "fail_fast" => s.mode = .Some(.FailFast),
+                "collect" => s.mode = .Some(.Collect),
+                _ => err(mut l, here, "$path/mode", "@mode fail_fast | collect"),
+            },
+            "type" => if braced(v) is .Some(x) { s.r#type = from_jsdoc(x.0) } else { err(mut l, here, "$path/type", "@type {Type}") },
+            _ => {},
+        }
+    }
+    after
+}
+
+/// An expression in a tag. It can read the step `id` itself. `at_`: where the text starts.
+priv fn tag_expr(n: Names, id: str, text: str, at_: u64) -> str fails { Fault } {
+    let .Some(e) = read_one(text) else { return wrong(span(at_, at_ + text.len()), "not a JavaScript expression: $text")? }
+    let inner = n.clone()
+    let scope: Map<str, Bind> = Map.new()
+    scope.insert(id.clone(), .Step { id: id.clone() })
+    inner.scopes.push(scope)
+    let none: Vec<str> = []
+    to_cel(inner, mut none, e) catch { Fault { text: why, at } => fail Fault { text: why, at: span(at.start + at_, at.end + at_) } }
+}
+
+/// These steps were awaited: they join the frontier.
+priv fn awaited(mut l: Lower, ids: Vec<str>) {
+    let f = l.make.frontier.clone()
+    for id in ids { if !f.contains(id) { f.push(id.clone()) } }
+    set_frontier(mut l, f)
+}
+
+/// The frontier is `f`, without the steps that come before another one in it.
+priv fn set_frontier(mut l: Lower, f: Vec<str>) {
+    let out: Vec<str> = []
+    for x in f {
+        let covered = false
+        for y in f { if y != x && l.make.before.get_view(y) is .Some(b) && b.contains(x) { covered = true } }
+        if !covered { out.push(x.clone()) }
+    }
+    l.make.frontier = out
+}

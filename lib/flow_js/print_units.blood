@@ -1,0 +1,225 @@
+/// Branches, `try` and the fail path, and the bodies that are written in place.
+namespace flow_js
+
+/// A `let` for a value that is read outside its block. A `try` in place has one for each output, and the state of a loop has them before it.
+priv fn declare(mut p: Printer, i: u64, ind: str) {
+    let names: Vec<str> = [p.d.steps[i].id.clone()]
+    if block_sub(p, i) is .Some(sub) { names = [o.name.clone() for o in sub.outputs] }
+    else if p.d.steps[i].kind == .Loop && loop_sub(p, i) is .Some(_) { return }
+    for n in names { if p.declared.insert(n.clone()) { p.out.push("${ind}let $n;\n") } }
+}
+
+/// Declares what is made in the steps `m` and read outside them.
+priv fn hoist(mut p: Printer, m: Vec<u64>, ind: str) {
+    for i in m {
+        let outside = p.readers[i].items_view().any { r => r == OUTPUT || !m.contains(r) }
+        let joined = match p.place[i] { .Join { .. } | .TryValue { .. } => true, _ => false }
+        if !outside || joined || p.set_as.contains(i) || p.hoisted.contains(i) || p.d.steps[i].kind == .Branch { continue }
+        let _ = p.hoisted.insert(i)
+        declare(mut p, i, ind)
+    }
+}
+
+/// Goes on behind a branch: the frontier is what the arms have left.
+priv fn write_branch(mut p: Printer, b: u64, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let inside = steps_in(p, .Branch { b })
+    hoist(mut p, inside, ind)
+    let joins: Vec<u64> = []
+    for j in 0..p.place.len() { if (p.place[j] == .Join { b }) { joins.push(j) } }
+    for j in joins {
+        p.out.push(join_text(p, j, p.place[b], ind, sc, p.d.steps[j].arms.len() < 2))
+        p.out.push("${ind}let ${p.d.steps[j].id};\n")
+    }
+    let s = p.d.steps[b].clone()
+    p.out.push(step_doc(p, b, own_after(s), ind, sc))
+    let start = p.frontier.clone()
+    let all = start.clone()
+    let n = s.arms.len()
+    for k in 0..n {
+        let arm = s.arms[k].clone()
+        let last = arm.expr.is_empty() && k == n - 1
+        let usual = if last { "else" } else if k == 0 { "then" } else { "elif$k" }
+        let label = if arm.name == usual { "" } else { "${arm.name}: " }
+        // Behind the `}` of the arm before it, on the same line.
+        if k > 0 { p.out = p.out[0..p.out.len() - 1].clone() }
+        p.out.push(if k == 0 { "$ind${s.id}: if (${js(arm.expr, sc)}) $label{\n" } else if last { " else $label{\n" } else { " else if (${js(arm.expr, sc)}) $label{\n" })
+        p.frontier = start.clone()
+        write_block(mut p, .Arm { b, k }, depth + 1, sc)
+        for j in joins {
+            for a in p.d.steps[j].arms {
+                if a.name == arm.name {
+                    p.out.push("$ind$IND${p.d.steps[j].id} = ${js(a.expr, sc)};\n")
+                    break
+                }
+            }
+        }
+        p.out.push("$ind}\n")
+        for f in p.frontier { if !all.contains(f) { all.push(f) } }
+    }
+    p.frontier = last_ones(p, all)
+    for i in inside { let _ = p.ready.insert(i) }
+}
+
+/// All steps in a block, however deep.
+priv fn in_level(p: Printer, level: Place) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.d.steps.len() { if item_at(p, i, level) is .Some(_) { out.push(i) } }
+    out
+}
+
+/// `try { main } catch (e) { …; throw e; } finally { … }`
+priv fn write_fail_path(mut p: Printer, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let main = in_level(p, .FailMain)
+    let fails = in_level(p, .FailCatch)
+    let finals = in_level(p, .FailFinally)
+    hoist(mut p, main, ind)
+    hoist(mut p, fails, ind)
+    hoist(mut p, finals, ind)
+    if p.hoisted.len() > 0 && !p.out.is_empty() && !p.out.ends_with("{\n") { p.out.push("\n") }
+    // This `catch` gets the name `e`, not one inside it.
+    let e = if fails.is_empty() { "" } else { new_name(mut p, "e") }
+    p.out.push("${ind}try {\n")
+    write_block(mut p, .FailMain, depth + 1, sc)
+    for i in main { let _ = p.ready.insert(i) }
+    if fails.len() > 0 {
+        p.out.push("$ind} catch ($e) {\n")
+        p.frontier = []
+        write_block(mut p, .FailCatch, depth + 1, sc)
+        if !p.out.ends_with("{\n") { p.out.push("\n") }
+        p.out.push("$ind${IND}throw $e;\n")
+    }
+    if finals.len() > 0 {
+        p.out.push("$ind} finally {\n")
+        p.frontier = []
+        write_block(mut p, .FailFinally, depth + 1, sc)
+    }
+    p.out.push("$ind}\n")
+    for i in fails { let _ = p.ready.insert(i) }
+    for i in finals { let _ = p.ready.insert(i) }
+}
+
+/// `try { x } catch (e) { … }`
+priv fn write_try(mut p: Printer, x: u64, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let inside = steps_in(p, .Try { x })
+    hoist(mut p, inside, ind)
+    let value = p.values.get_cloned(x)
+    if value is .Some(j) {
+        p.out.push(join_text(p, j, .TryValue { x }, ind, sc, false))
+        let name = p.d.steps[j].id.clone()
+        if p.declared.insert(name.clone()) { p.out.push("${ind}let $name;\n") }
+    }
+    let after = p.frontier.clone()
+    p.out.push("${ind}try {\n")
+    write_block(mut p, .TryBody { x }, depth + 1, sc)
+    let e = new_name(mut p, "e")
+    let inner = sc.clone()
+    inner.err.insert(p.d.steps[x].id.clone(), e.clone())
+    p.out.push("$ind} catch ($e) {\n")
+    write_block(mut p, .Catch { x }, depth + 1, inner)
+    if value is .Some(j) {
+        let other = p.d.steps[j].arms[1].expr.clone()
+        if !p.idx.contains(other) { p.out.push("$ind$IND${p.d.steps[j].id} = ${js(other, inner)};\n") }
+    }
+    p.out.push("$ind}\n")
+    let n = after.len()
+    for h in 0..p.place.len() { if (p.place[h] == .Catch { x }) { after.push(h) } }
+    if after.len() == n { after.push(x) }
+    p.frontier = last_ones(p, after)
+    for i in inside { let _ = p.ready.insert(i) }
+}
+
+/// A printer for a body in place. It takes no name that is used outside.
+priv fn inner_printer(p: Printer, sub: flow_lang.SubFlow) -> Printer {
+    let q = printer(flow_lang.sub_as_flow(sub), p.subs, p.inline)
+    for n in p.names.items_view() { let _ = q.names.insert(n.clone()) }
+    q
+}
+
+/// Takes over what a body in place has written.
+priv fn take_inner(mut p: Printer, q: Printer) {
+    p.out.push(q.out)
+    for n in q.names.items_view() { let _ = p.names.insert(n.clone()) }
+}
+
+/// A loop over a list with its body: `for (…) { … }`, or `await Promise.all(xs.map(async (item) => { … }))`.
+priv fn write_each_body(mut p: Printer, i: u64, sub: flow_lang.SubFlow, depth: u64, sc: Scope) {
+    let s = p.d.steps[i].clone()
+    let ind = indent(depth)
+    let list = collected(p.d, s.id)
+    let item = sub.inputs[0].name.clone()
+    let index: Option<str> = if sub.inputs.len() > 1 && s.args.get_cloned(sub.inputs[1].name) == .Some("index") { .Some(sub.inputs[1].name.clone()) } else { .None }
+    let name = ""
+    let set = false
+    if list is .Some(t) {
+        name = p.set_as.get_cloned(t) ?? p.d.steps[t].id.clone()
+        set = p.set_as.contains(t) || p.hoisted.contains(t)
+    }
+    let seq = s.concurrency == 1 && !set
+    p.seq = seq
+    p.out.push(step_doc(p, i, after_tag(p, i), ind, sc))
+    p.seq = false
+    if seq {
+        if list is .Some(_) { p.out.push("${ind}const $name = [];\n") }
+        p.out.push("${ind}for (${for_head(s, item, index, sc)}) {\n")
+    } else {
+        let left = if list is .None { "" } else if set { "$name = " } else { "const $name = " }
+        let vars = if index is .Some(x) { "($item, $x)" } else { "($item)" }
+        p.out.push("$ind${left}await Promise.all(${js_on(s.expr, sc)}.map(async $vars => {\n")
+    }
+    let q = inner_printer(p, sub)
+    set_places(mut q)
+    let own = top_scope(q)
+    write_block(mut q, .Top, depth + 1, own)
+    take_inner(mut p, q)
+    if list is .Some(_) && sub.outputs.len() > 0 {
+        let v = js(sub.outputs[0].expr, own)
+        p.out.push(if seq { "$ind$IND$name.push($v);\n" } else { "$ind${IND}return $v;\n" })
+    }
+    p.out.push(if seq { "$ind}\n" } else { "$ind}));\n" })
+    if list is .Some(t) { let _ = p.ready.insert(t) }
+    done_step(mut p, i)
+}
+
+/// `do { … } while (…);` with its body. In it each step `<name>_next…` sets the name.
+priv fn write_loop_body(mut p: Printer, i: u64, sub: flow_lang.SubFlow, depth: u64, sc: Scope) {
+    let s = p.d.steps[i].clone()
+    let ind = indent(depth)
+    p.out.push(step_doc(p, i, after_tag(p, i), ind, sc))
+    let q = inner_printer(p, sub)
+    let ids = flow_lang.set_of([x.id.clone() for x in sub.steps])
+    for o in sub.outputs {
+        for k in 0..sub.steps.len() {
+            if is_made_from(sub.steps[k].id, "${o.name}_next", ids) {
+                q.alias.insert(sub.steps[k].id.clone(), o.name.clone())
+                q.set_as.insert(k, o.name.clone())
+            }
+        }
+    }
+    set_places(mut q)
+    let own = top_scope(q)
+    p.out.push("${ind}do {\n")
+    write_block(mut q, .Top, depth + 1, own)
+    take_inner(mut p, q)
+    let ends = sc.clone()
+    ends.item_fields = true
+    p.out.push("$ind} while (${js_not(s.until, ends)});\n")
+    done_step(mut p, i)
+}
+
+/// A `try` with a fail path in the middle of the code.
+priv fn write_try_block(mut p: Printer, i: u64, sub: flow_lang.SubFlow, depth: u64) {
+    let sc = top_scope(p)
+    p.out.push(step_doc(p, i, after_tag(p, i), indent(depth), sc))
+    let q = inner_printer(p, sub)
+    q.declared = p.declared.clone()
+    for k in 0..sub.steps.len() { if q.declared.contains(sub.steps[k].id) { let _ = q.hoisted.insert(k) } }
+    set_places(mut q)
+    let own = top_scope(q)
+    write_block(mut q, .Top, depth, own)
+    take_inner(mut p, q)
+    for n in q.declared.items_view() { let _ = p.declared.insert(n.clone()) }
+    done_step(mut p, i)
+}

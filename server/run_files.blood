@@ -1,0 +1,214 @@
+/// What a run leaves in files: its events, its values and its log. The same files as those of the Rust service:
+/// `<data>/runs/ctx-0/<run>/events.jsonl`, `log.jsonl`, and `payloads/<ref>.json` with the paths to hide in `<ref>.redact`.
+namespace reflex.run
+
+priv const HIDDEN: str = "<redacted>"
+priv const PREVIEW: u64 = 512
+
+/// JSON in its one form: sorted keys.
+pub fn canonical_text(v: std.json.Value) -> str { flow_types.canonical(v).encode() }
+
+pub fn text_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn empty_object() -> std.json.Value { std.json.object().finish() }
+
+priv fn parts_of(path: str) -> Vec<str> { [p.clone() for p in path.split(".") if !p.is_empty()] }
+
+/// Puts [[HIDDEN]] in the place that `segs` names from `at` on. Lists are gone through.
+priv fn hide_at(v: std.json.Value, segs: Vec<str>, at: u64, mut any: bool) -> std.json.Value {
+    if at >= segs.len() { return v.clone() }
+    match v {
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() {
+                let k = keys.get(i).clone()
+                if k != segs[at] { o.push(k, values.get(i)); continue }
+                if at + 1 == segs.len() { any = true; o.push(k, text_value(HIDDEN)) } else { o.push(k, hide_at(values.get(i), segs, at + 1, mut any)) }
+            }
+            o.finish()
+        },
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(hide_at(items.get(i), segs, at, mut any)) }
+            .List { items: out }
+        },
+        _ => v.clone(),
+    }
+}
+
+/// The value without what stands at the dotted `paths`, and whether there was something.
+pub fn redact(v: std.json.Value, paths: Vec<str>) -> (std.json.Value, bool) {
+    let out = v.clone()
+    let any = false
+    for p in paths { out = hide_at(out, parts_of(p), 0, mut any) }
+    (out, any)
+}
+
+priv fn values_at(v: std.json.Value, segs: Vec<str>, at: u64, mut out: Vec<str>) {
+    if at >= segs.len() {
+        let counts = match v { .Null => false, .Bool { .. } => false, .Str { value } => !value.is_empty(), _ => true }
+        if counts { out.push(canonical_text(v)) }
+        return
+    }
+    match v {
+        .Object { .. } => if v.get_view(segs[at]) is .Some(x) { values_at(x, segs, at + 1, mut out) },
+        .List { items } => for i in 0..items.len() { values_at(items.get(i), segs, at, mut out) },
+        _ => (),
+    }
+}
+
+/// What is hidden at `paths`, as canonical JSON, to hide it wherever it turns up again. Not nothing, a flag or an
+/// empty text: other fields have those too.
+pub fn redacted_values(v: std.json.Value, paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths { values_at(v, parts_of(p), 0, mut out) }
+    out
+}
+
+priv fn find_secrets(v: std.json.Value, place: str, secrets: Map<str, bool>, mut out: Vec<str>) {
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let p = if place.is_empty() { keys.get(i).clone() } else { "$place.${keys.get(i)}" }
+            if secrets.contains(canonical_text(values.get(i))) { out.push(p) } else { find_secrets(values.get(i), p, secrets, mut out) }
+        },
+        .List { items } => {
+            // A path cannot name one element, so the whole list is hidden.
+            if !place.is_empty() { for i in 0..items.len() { if secrets.contains(canonical_text(items.get(i))) { out.push(place.clone()); return } } }
+            for i in 0..items.len() { find_secrets(items.get(i), place, secrets, mut out) }
+        },
+        _ => (),
+    }
+}
+
+/// The paths in `v` with one of `secrets`, for [[redact]].
+pub fn secret_paths(v: std.json.Value, secrets: Map<str, bool>) -> Vec<str> {
+    let found: Vec<str> = []
+    if secrets.len() == 0 { return found }
+    find_secrets(v, "", secrets, mut found)
+    found.sort()
+    let out: Vec<str> = []
+    for p in found { if out.len() == 0 || out[out.len() - 1] != p { out.push(p.clone()) } }
+    out
+}
+
+/// At most 512 bytes of the value, for events and lists, without what is hidden.
+priv fn preview(v: std.json.Value, text: str, paths: Vec<str>) -> (str, bool) {
+    let shown = text.clone()
+    let any = false
+    if paths.len() > 0 { let (r, a) = redact(v, paths); shown = canonical_text(r); any = a }
+    if shown.len() <= PREVIEW { return (shown, any) }
+    ("${shown[0..std.text.floor_char_boundary(shown, PREVIEW - 3)]}…", any)
+}
+
+pub fn runs_folder() -> str needs { reflex.Folders } { "${reflex.Folders.data()}/runs/ctx-0" }
+pub fn run_folder(run: str) -> str needs { reflex.Folders } { "${runs_folder()}/${run.replace("/", "_").replace(".", "_")}" }
+
+priv fn hex16(text: str) -> str { let h = reflex.compiler.content_hash(text); h[0..32].clone() }
+
+/// Keeps a value of a run under the hash of its text.
+pub fn put_payload(run: str, v: std.json.Value, paths: Vec<str>) -> PayloadRef needs { std.sys.Fs, reflex.Folders } fails { reflex.FileTrouble } {
+    let text = canonical_text(v)
+    let h = hex16(text)
+    let dir = "${run_folder(run)}/payloads"
+    let path = "$dir/$h.json"
+    if !reflex.has_file(path) {
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
+        reflex.write_file("$dir/$h.tmp", text)?
+        std.sys.Fs.rename("$dir/$h.tmp", path) catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
+    }
+    if paths.len() > 0 { reflex.write_file("$dir/$h.redact", std.text.join(paths, "\n"))? }
+    let (shown, redacted) = preview(v, text, paths)
+    PayloadRef { ref: h.clone(), size_bytes: text.len(), content_hash: h, preview: shown, redacted }
+}
+
+/// The value as it was, for the run itself. Only a ref of this run: no path.
+pub fn payload_value(run: str, ref: str) -> Option<std.json.Value> needs { std.sys.Fs, reflex.Folders } {
+    if ref.is_empty() || ref.contains("/") || ref.contains(".") { return .None }
+    let text: Option<str> = try reflex.read_file("${run_folder(run)}/payloads/$ref.json")
+    let .Some(t) = text else { return .None }
+    let v: Option<std.json.Value> = try std.json.Value.parse(t)
+    v
+}
+
+/// The value as a reader may see it.
+pub fn payload_text(run: str, ref: str) -> Option<(str, bool)> needs { std.sys.Fs, reflex.Folders } {
+    let .Some(v) = payload_value(run, ref) else { return .None }
+    let listed: Option<str> = try reflex.read_file("${run_folder(run)}/payloads/$ref.redact")
+    let paths: Vec<str> = if listed is .Some(l) { std.text.lines(l) } else { [] }
+    let (r, any) = redact(v, paths)
+    .Some((canonical_text(r), any))
+}
+
+priv fn put_error(mut w: std.json.Writer, e: StepError) {
+    w.key("error")
+    w.begin_object()
+    w.field_str("class", store.word(e.class))
+    w.field_i64("code", e.code)
+    w.field_str("data_ref", e.data_ref)
+    w.field_str("message", e.message)
+    w.end_object()
+}
+
+/// One line of the file of events: the keys sorted, as Rust writes them.
+pub fn event_text(e: RunEvent) -> str {
+    let w = std.json.Writer.with_capacity(640)
+    w.begin_object()
+    w.field_i64("at", e.at.secs)
+    w.field_u64("attempt", e.attempt.to_u64())
+    w.field_u64("duration_ms", e.duration_ms)
+    w.field_str("endpoint", e.endpoint)
+    if e.error is .Some(x) { put_error(mut w, x) }
+    w.field_str("from_state", e.from_state)
+    w.field_str("iteration", e.iteration)
+    w.field_str("kind", store.word(e.kind))
+    w.field_str("method_id", e.method_id)
+    w.key("payload")
+    w.begin_object()
+    w.field_str("content_hash", e.payload.content_hash)
+    w.field_str("preview", e.payload.preview)
+    w.field_bool("redacted", e.payload.redacted)
+    w.field_str("ref", e.payload.ref)
+    w.field_u64("size_bytes", e.payload.size_bytes)
+    w.end_object()
+    w.field_str("reason", e.reason)
+    w.field_str("rpc_id", e.rpc_id)
+    w.field_str("run_sid", e.run_sid)
+    w.field_str("schema_hash", e.schema_hash)
+    w.field_u64("seq", e.seq)
+    w.field_str("step_id", e.step_id)
+    w.field_str("to_state", e.to_state)
+    w.end_object()
+    w.finish()
+}
+
+/// All events of a run after number `after`. A line that cannot be read, such as one cut off by a crash, is left out.
+pub fn read_events(run: str, after: u64) -> Vec<RunEvent> needs { std.sys.Fs, reflex.Folders } {
+    let text: Option<str> = try reflex.read_file("${run_folder(run)}/events.jsonl")
+    let out: Vec<RunEvent> = []
+    let .Some(t) = text else { return out }
+    for line in t.split("\n") {
+        if line.is_empty() { continue }
+        let e: Option<RunEvent> = try std.json.decode<RunEvent>(line)
+        if e is .Some(x) && x.seq > after { out.push(x) }
+    }
+    out
+}
+
+pub fn read_log(run: str) -> Vec<RunLogLine> needs { std.sys.Fs, reflex.Folders } {
+    let text: Option<str> = try reflex.read_file("${run_folder(run)}/log.jsonl")
+    let out: Vec<RunLogLine> = []
+    let .Some(t) = text else { return out }
+    for line in t.split("\n") {
+        if line.is_empty() { continue }
+        let l: Option<RunLogLine> = try std.json.decode<RunLogLine>(line)
+        if l is .Some(x) { out.push(x) }
+    }
+    out
+}
+
+/// Removes all files of a run. False: there were none.
+pub fn drop_files(run: str) -> bool needs { std.sys.Fs, reflex.Folders } fails { reflex.FileTrouble } {
+    let dir = run_folder(run)
+    if !reflex.has_file(dir) { return false }
+    std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
+    true
+}

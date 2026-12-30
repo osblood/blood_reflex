@@ -1,0 +1,657 @@
+/// Flows as hflow, and the Python that the Rust service prints for each. From the tests of the Rust crates for hflow and jsflow. Part 3 of 3.
+namespace flow_py
+
+/// The name, the hflow, and the Python.
+priv fn flow_texts_3() -> Vec<(str, str, str)> {
+    [
+        (r##"deploy_site.jsflow"##, r##"# Create a VM, point DNS at it and probe it; undo the VM when anything fails.
+flow deploy_site
+node gw_amsterdam
+
+input name: string
+
+lock_take = hero_db.locks.lock_take(name=name)
+
+vm = tf.vm.vm_create(name=name)
+    after lock_take
+
+record = dns.records.record_set(ip=vm.ip, name=name)
+    node gw_brussels
+
+probe_site = probe_site(url=record.url)
+    node local
+
+note = err.probe_site.message
+
+on fail
+vm_stop = tf.vm.vm_stop(id=vm.id)
+    guard vm.state == 'running'
+
+vm_delete = tf.vm.vm_delete(id=vm.id)
+    after vm_stop
+
+finally
+lock_release = hero_db.locks.lock_release(name=name)
+
+output url = record.url
+"##, r##"async def deploy_site(name: str):
+    """Create a VM, point DNS at it and probe it; undo the VM when anything fails.
+
+    @node gw_amsterdam
+    """
+    try:
+        await hero_db.locks.lock_take(name=name)
+
+        vm = await tf.vm.vm_create(name=name)
+
+        # @node gw_brussels
+        record = await dns.records.record_set(ip=vm.ip, name=name)
+
+        try:
+            # @node local
+            probe_site = await probe_site(url=record.url)
+        except Exception as e:
+            note = e.message
+    except Exception:
+        # @guard vm.state == "running"
+        await tf.vm.vm_stop(id=vm.id)
+
+        await tf.vm.vm_delete(id=vm.id)
+        raise
+    finally:
+        await hero_db.locks.lock_release(name=name)
+
+    return {
+        "url": record.url,
+    }
+"##),
+        (r##"failed_logs.jsflow"##, r##"# Logs of every failed job.
+flow failed_logs "Failed job logs"
+
+jobs = hero_proc.jobs.job_list_full()
+
+failed = jobs.filter(j, j.status == 'failed')
+
+logs = each failed -> job_tail(job=item)
+    parallel 4
+    mode collect
+
+output logs
+output count = size(failed)
+"##, r##"import asyncio
+
+
+async def failed_logs():
+    """Logs of every failed job.
+
+    @title Failed job logs
+    """
+    jobs = await hero_proc.jobs.job_list_full()
+
+    failed = [j for j in jobs if j.status == "failed"]
+
+    # @parallel 4
+    # @mode collect
+    logs = await asyncio.gather(*(job_tail(job=item) for item in failed))
+
+    return {
+        "logs": logs,
+        "count": len(failed),
+    }
+"##),
+        (r##"inline_loops.jsflow"##, r##"# Restart the failed jobs of a service, then wait for a fresh run to settle.
+flow restart_failed
+
+input service: string
+input reason: string
+
+jobs = hero_proc.jobs.job_list(filter={service=service})
+
+failed = jobs.filter(j, j.status == 'failed')
+
+statuses = each failed as job
+logs = hero_proc.jobs.job_logs(sid=job.sid)
+
+job_restart = hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+    guard size(logs) > 0
+
+value job.status
+end
+
+each failed as i, job
+    after statuses_each
+    parallel 4
+job_note = hero_proc.jobs.job_note(position=i, sid=job.sid)
+end
+
+sizes = each failed as job
+    after job_note_each
+    parallel 0
+info = hero_proc.jobs.job_get(sid=job.sid)
+
+value info.size
+end
+
+run = hero_proc.jobs.job_start(name=service)
+    after sizes_each
+
+loop
+    max 20
+    delay 5s
+run = hero_proc.jobs.job_get(sid=run.sid)
+until run.status != 'running'
+
+output statuses
+output sizes
+output final = run.status
+"##, r##"async def restart_failed(service: str, reason: str):
+    """Restart the failed jobs of a service, then wait for a fresh run to settle."""
+    jobs = await hero_proc.jobs.job_list(filter={"service": service})
+
+    failed = [j for j in jobs if j.status == "failed"]
+
+    statuses = []
+    for job in failed:
+        logs = await hero_proc.jobs.job_logs(sid=job.sid)
+
+        # @guard len(logs) > 0
+        await hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+        statuses.append(job.status)
+
+    # @parallel 4
+    for i, job in enumerate(failed):
+        await hero_proc.jobs.job_note(position=i, sid=job.sid)
+
+    # @parallel 0
+    sizes = []
+    for job in failed:
+        info = await hero_proc.jobs.job_get(sid=job.sid)
+        sizes.append(info.size)
+
+    run = await hero_proc.jobs.job_start(name=service)
+
+    # @max 20
+    # @delay 5s
+    while True:
+        run = await hero_proc.jobs.job_get(sid=run.sid)
+        if run.status != "running":
+            break
+
+    return {
+        "statuses": statuses,
+        "sizes": sizes,
+        "final": run.status,
+    }
+"##),
+        (r##"job_report.jsflow"##, r##"# Report on the failed jobs of a service, restarting them one by one.
+flow job_report "Job report"
+
+input service: string
+input since: timestamp
+input weights: {string: double}
+
+# How many of the jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.reduce(n, j, 0, j.status == 'failed' ? n + 1 : n)
+# Share of a in a + b, 0 when both are 0.
+fn share(a: int, b: int) -> double = cel.bind(t, a + b, t == 0 ? 0.0 : double(a) / double(t))
+
+jobs = hero_proc.jobs.job_list_full(filter={service=service})
+
+failed = failed_count(jobs)
+
+recent = jobs.filter(j, has(j.created) and timestamp(j.created) > since)
+
+by_sid = jobs.transformMapEntry(i, j, {j.sid: i})
+
+newest = jobs.sortBy(j, j.?created.orValue('')).map(j, j.sid).last().orValue('')
+
+top = math.greatest(jobs.map(j, j.attempts))
+
+w = weights[?service].orValue(1.0)
+
+label = string(service) + ': ' + string(failed) + ' failed (' + string('%.2f'.format([share(failed, size(jobs)) * w])) + ')'
+
+restarted = each jobs.filter(j, j.status == 'failed') -> restart_one(job=item)
+    parallel 1
+    mode collect
+
+output failed
+output recent
+output by_sid
+output newest
+output top
+output label
+output restarted
+"##, r##"import functools
+
+
+def failed_count(jobs: list[hero_proc.jobs.Job]) -> int:
+    """How many of the jobs failed."""
+    return functools.reduce(lambda n, j: n + 1 if j.status == "failed" else n, jobs, 0)
+
+
+def share(a: int, b: int) -> double:
+    """Share of a in a + b, 0 when both are 0."""
+    t = a + b
+    return 0.0 if t == 0 else float(a) / float(t)
+
+
+async def job_report(service: str, since: timestamp, weights: dict[str, double]):
+    """Report on the failed jobs of a service, restarting them one by one.
+
+    @title Job report
+    """
+    w = weights.get(service, 1.0)
+
+    jobs = await hero_proc.jobs.job_list_full(filter={"service": service})
+
+    failed = failed_count(jobs)
+
+    recent = [j for j in jobs if hasattr(j, "created") and timestamp(j.created) > since]
+
+    by_sid = jobs.transformMapEntry(i, j, {j.sid: i})
+
+    newest = [j.sid for j in sorted(jobs, key=lambda j: getattr(j, "created", ""))][-1].orValue("")
+
+    top = max(j.attempts for j in jobs)
+
+    label = f"{service}: {failed} failed ({'%.2f'.format([share(failed, len(jobs)) * w])})"
+
+    # @mode collect
+    restarted = [await restart_one(job=item) for item in [j for j in jobs if j.status == "failed"]]
+
+    return {
+        "failed": failed,
+        "recent": recent,
+        "by_sid": by_sid,
+        "newest": newest,
+        "top": top,
+        "label": label,
+        "restarted": restarted,
+    }
+"##),
+        (r##"job_tail.jsflow"##, r##"# Last 20 log lines of one job.
+flow job_tail
+
+input job: hero_proc/jobs/Job
+
+sid = validate job.sid as string
+
+lines = hero_proc.jobs.job_logs(req={sid=sid, lines=20})
+
+output lines
+"##, r##"async def job_tail(job: hero_proc.jobs.Job):
+    """Last 20 log lines of one job."""
+    # @validate str
+    sid = job.sid
+
+    lines = await hero_proc.jobs.job_logs(req={"sid": sid, "lines": 20})
+
+    return {
+        "lines": lines,
+    }
+"##),
+        (r##"nested_loops.jsflow"##, r##"# Loops inside loops, a loop body with its own fail path, and a loop whose
+# condition reads an input.
+flow nested_loops
+
+input name: string
+input limit: number
+
+groups = svc.groups.list(name=name)
+
+counts = each groups as i, g
+names = each g.members as m
+get = svc.members.get(group=g.id, id=m.id, n=i)
+
+value get
+end
+
+value size(names)
+end
+
+each groups as g
+    after counts_each
+lock = svc.locks.take(id=g.id, name=name)
+
+touch = svc.groups.touch(id=g.id, lock=lock.id)
+
+finally
+release = svc.locks.release(id=g.id)
+end
+
+n = 0
+
+loop
+    after lock_each
+    max 50
+r = svc.counter.bump(n=n)
+
+n = r.n
+until not (n < limit)
+
+output counts
+output n
+"##, r##"async def nested_loops(name: str, limit: float):
+    """Loops inside loops, a loop body with its own fail path, and a loop whose
+    condition reads an input.
+    """
+    n = 0
+
+    groups = await svc.groups.list(name=name)
+
+    counts = []
+    for i, g in enumerate(groups):
+        names = []
+        for m in g.members:
+            get = await svc.members.get(group=g.id, id=m.id, n=i)
+            names.append(get)
+        counts.append(len(names))
+
+    for g in groups:
+        try:
+            lock = await svc.locks.take(id=g.id, name=name)
+
+            await svc.groups.touch(id=g.id, lock=lock.id)
+        finally:
+            await svc.locks.release(id=g.id)
+
+    # @max 50
+    while True:
+        r = await svc.counter.bump(n=n)
+
+        n = r.n
+        if not n < limit:
+            break
+
+    return {
+        "counts": counts,
+        "n": n,
+    }
+"##),
+        (r##"optional_values.jsflow"##, r##"flow optional_values
+
+actions = hero_proc.jobs.action_list_full()
+
+backup = actions.filter(a, has(a.name) and a.name == 'backup')
+
+names = actions.map(a, has(a.name) ? a.name : '')
+
+res = hero_code.code.list(input={})
+    after actions
+
+repos = validate res.repos as [hero_code/code/RepoStatus]
+
+sids = hero_proc.jobs.job_list()
+    after res
+
+first = size(sids) > 0 ? sids[0] : ''
+
+output backup
+output names
+output repos
+output first
+"##, r##"async def optional_values():
+    actions = await hero_proc.jobs.action_list_full()
+
+    backup = [a for a in actions if hasattr(a, "name") and a.name == "backup"]
+
+    names = [a.name if hasattr(a, "name") else "" for a in actions]
+
+    res = await hero_code.code.list(input={})
+
+    # @validate list[hero_code.code.RepoStatus]
+    repos = res.repos
+
+    sids = await hero_proc.jobs.job_list()
+
+    first = sids[0] if len(sids) > 0 else ""
+
+    return {
+        "backup": backup,
+        "names": names,
+        "repos": repos,
+        "first": first,
+    }
+"##),
+        (r##"placed.jsflow"##, r##"# Run the same work on two nodes.
+flow placed
+
+input service: string
+
+a = restart_one(job=service)
+    node gw_a
+
+many = each [service] -> restart_one(job=item)
+    node gw_b
+    after a
+    parallel 2
+
+seq = each [service] -> restart_one(job=item)
+    node gw_c
+    after many
+    parallel 1
+
+settle = loop poll_job(job=service) until item.job.status == 'succeeded'
+    node gw_d
+    after seq
+    max 5
+
+output a
+output many
+output seq
+output settle
+"##, r##"import asyncio
+
+
+async def placed(service: str):
+    """Run the same work on two nodes."""
+    # @node gw_a
+    a = await restart_one(job=service)
+
+    # @node gw_b
+    # @parallel 2
+    many = await asyncio.gather(*(restart_one(job=item) for item in [service]))
+
+    # @node gw_c
+    seq = [await restart_one(job=item) for item in [service]]
+
+    # @node gw_d
+    # @max 5
+    settle = {"job": service}
+    while True:
+        settle = await poll_job(**settle)
+        if settle.job.status == "succeeded":
+            break
+
+    return {
+        "a": a,
+        "many": many,
+        "seq": seq,
+        "settle": settle,
+    }
+"##),
+        (r##"poll_job.jsflow"##, r##"# One polling round: fetch the job again, count the round.
+flow poll_job
+
+input job: hero_proc/jobs/Job
+input round: int
+
+sid = validate job.sid as string
+
+fresh = hero_proc.jobs.job_get(sid=sid)
+
+output job = fresh
+output round = round + 1
+"##, r##"async def poll_job(job: hero_proc.jobs.Job, round: int):
+    """One polling round: fetch the job again, count the round."""
+    # @validate str
+    sid = job.sid
+
+    fresh = await hero_proc.jobs.job_get(sid=sid)
+
+    return {
+        "job": fresh,
+        "round": round + 1,
+    }
+"##),
+        (r##"restart_failed_jobs.jsflow"##, r##"# Lists a service's jobs, keeps the failed ones and restarts each.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted
+input limit: int = 50  # at most this many
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+
+failed: [Job] = list.filter(j, j.status == 'failed' and j.attempts < 5)
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    mode collect
+
+summary = join route
+    none: 'nothing to do'
+    some: string(size(restarted)) + ' restarted'
+
+output results = restarted  # per-job outcome
+output summary
+"##, r##"import asyncio
+
+
+async def restart_failed_jobs(service: str, limit: int = 50):
+    """Lists a service's jobs, keeps the failed ones and restarts each.
+
+    Args:
+        service: Service whose jobs are restarted
+        limit: at most this many
+
+    @title Restart the failed jobs of a service
+    @folder ops/processes
+    """
+    # every job of the service
+    list = await hero_proc.jobs.job_list(filter={"service": service}, limit=limit)
+
+    failed: list[Job] = [j for j in list if j.status == "failed" and j.attempts < 5]
+
+    # @branch route
+    if len(failed) == 0:  # @arm none
+        summary = "nothing to do"
+    else:  # @arm some
+        # @parallel 4
+        # @mode collect
+        restarted = await asyncio.gather(*(restart_one(job=item) for item in failed))
+        summary = f"{len(restarted)} restarted"
+
+    return {
+        # per-job outcome
+        "results": restarted,
+        "summary": summary,
+    }
+"##),
+        (r##"settle_job.jsflow"##, r##"# Poll a job until it finished, failed, or ten rounds passed.
+flow settle_job
+
+input start: hero_proc/jobs/Job
+
+s = loop poll_job(job=start, round=0) until not (item.round < 10 and item.job.status != 'succeeded' and item.job.status != 'failed')
+    max 50
+    delay 2s
+
+output status = s.job.status
+output rounds = s.round
+"##, r##"async def settle_job(start: hero_proc.jobs.Job):
+    """Poll a job until it finished, failed, or ten rounds passed."""
+    # @max 50
+    # @delay 2s
+    s = {"job": start, "round": 0}
+    while True:
+        s = await poll_job(**s)
+        if not (s.round < 10 and s.job.status != "succeeded" and s.job.status != "failed"):
+            break
+
+    return {
+        "status": s.job.status,
+        "rounds": s.round,
+    }
+"##),
+        (r##"site_blocks.jsflow"##, r##"# Lock, provision a VM in its own block, find an address with a fallback.
+flow site_blocks
+
+input name: string
+
+lock_take = hero_db.locks.lock_take(name=name)
+
+try
+    after lock_take
+vm = tf.vm.vm_create(name=name)
+
+vm_start = tf.vm.vm_start(id=vm.id)
+
+on fail
+vm_delete = tf.vm.vm_delete(id=vm.id)
+end
+
+ip_ok = dns_primary.lookup.resolve(name=name)
+    after vm_block
+
+ip_failed = dns_backup.lookup.resolve(name=name)
+    when ip_ok.failed
+
+ip = join ip_ok
+    ok: ip_ok
+    failed: ip_failed
+
+probe = probe_vm(address=ip.address, id=vm.id)
+
+output ok = probe.ok
+
+# Probe a VM at an address.
+flow probe_vm
+
+input id: string
+input address: string
+
+res = tf.vm.vm_probe(address=address, id=id)
+
+output ok = res.ok
+"##, r##"async def site_blocks(name: str):
+    """Lock, provision a VM in its own block, find an address with a fallback."""
+    await hero_db.locks.lock_take(name=name)
+
+    try:
+        vm = await tf.vm.vm_create(name=name)
+
+        await tf.vm.vm_start(id=vm.id)
+    except Exception:
+        await tf.vm.vm_delete(id=vm.id)
+        raise
+
+    try:
+        ip = await dns_primary.lookup.resolve(name=name)
+    except Exception:
+        ip = await dns_backup.lookup.resolve(name=name)
+
+    probe = await probe_vm(address=ip.address, id=vm.id)
+
+    return {
+        "ok": probe.ok,
+    }
+
+
+async def probe_vm(id: str, address: str):
+    """Probe a VM at an address."""
+    res = await tf.vm.vm_probe(address=address, id=id)
+
+    return {
+        "ok": res.ok,
+    }
+"##),
+    ]
+}

@@ -1,0 +1,587 @@
+/// Runs over a service that a test makes up: the cases of the tests of the Rust executor.
+namespace reflex.run
+
+/// What a method answers from its `from`-th call on, after `ms`. `$sid` in the answer is the one that was asked.
+priv struct Rule { method: str, from: u64 = 1, sid: str = "", ms: u64 = 0, got: Got }
+
+priv struct Heap { calls: Vec<(str, str, Option<str>)>, counts: Map<str, u64>, live: u64 = 0, peak: u64 = 0 }
+
+/// Counts itself out when it ends, also when it is given up.
+priv fn answer_of(rules: Vec<Rule>, heap: std.sync.Mutex<Heap>, a: Ask) -> Got needs { std.tasks.Tasks } {
+    let given: Option<std.json.Value> = try std.json.Value.parse(a.params)
+    let sid: str = match given { .Some(p) => match p.get_view("sid") { .Some(s) => s.as_str() ?? "", .None => "" }, .None => "" }
+    let n = heap.with { mut h =>
+        let n = (h.counts.lookup(a.method) ?? 0) + 1
+        let _ = h.counts.insert(a.method.clone(), n)
+        h.calls.push((a.method.clone(), a.params.clone(), a.behalf.person.clone()))
+        h.live += 1
+        if h.live > h.peak { h.peak = h.live }
+        n
+    }
+    defer heap.with { mut h => h.live -= 1 }
+    let found: Option<Rule> = .None
+    for r in rules { if r.method == a.method && n >= r.from && (r.sid.is_empty() || r.sid == sid) { found = .Some(r.clone()) } }
+    let .Some(r) = found else { return .Application { code: -32601, message: "no mock for ${a.method}", data: .None } }
+    if r.ms > 0 { let _ = try std.tasks.sleep(std.time.millis(std.num.min(r.ms, a.timeout_ms).to_i64())) }
+    if r.ms > a.timeout_ms { return .TimedOut { sent: true } }
+    match r.got {
+        .Ok { value } => { let v: Option<std.json.Value> = try std.json.Value.parse(value.encode().replace("SID", sid)); .Ok { value: v ?? .Null } },
+        g => g.clone(),
+    }
+}
+
+priv layer Transport.Told(rules: Vec<Rule>, heap: std.sync.Mutex<Heap>): Transport needs { std.tasks.Tasks } {
+    fn prepare(a: Ask) -> Result<Ready, Got> { .Ok(Ready { path: "", kind: "", session: [], packed: Packed { id: [], params: [] } }) }
+    fn send(a: Ask, r: Ready) -> Got { answer_of(rules, heap, a) }
+}
+
+pub layer Rows.Kept(steps: std.sync.Mutex<Vec<StepRun>>): Rows {
+    fn save_steps(rows: Vec<StepRun>) -> Result<Vec<str>, str> {
+        steps.with { mut all =>
+            let sids: Vec<str> = []
+            for r in rows {
+                let at = all.len()
+                for i in 0..all.len() { if all[i].step_id == r.step_id && all[i].iteration == r.iteration { at = i } }
+                if at == all.len() { all.push(r.clone()) } else { all[at] = r.clone() }
+                sids.push("s$at")
+            }
+            Result.Ok(sids)
+        }
+    }
+    fn save_run(run: Run) { () }
+}
+
+pub layer Silent: rpcbin.Live {
+    fn publish(topic: str, name: str, json: str) { () }
+    fn finish(topic: str, name: str, json: str) { () }
+}
+
+/// Says stop when an event of this kind is there for this step.
+priv struct Stop { kind: EventKind, step: str, times: u32 = 1 }
+
+priv struct Case {
+    rules: Vec<Rule>, plan: reflex.compiler.CompiledPlan, inputs: str = "{}",
+    options: Options = Options { behalf: Behalf { person: .Some("9b2e41c7d0a8f00d9b2e41c7d0a8f00d9b2e41c7") } },
+    stops: Vec<Stop> = [],
+    restored: Vec<(str, Restored)> = [],
+}
+
+priv struct Seen { run: Run, outputs: str, inputs: str, events: Vec<RunEvent>, steps: Vec<StepRun>, calls: Vec<(str, str, Option<str>)>, peak: u64, ms: u64 }
+
+priv fn Seen.count(s: Seen, method: str) -> u64 { let n: u64 = 0; for c in s.calls { if c.0 == method { n += 1 } }; n }
+priv fn Seen.at(s: Seen, iter: str, step: str) -> StepRun {
+    for r in s.steps { if r.iteration == iter && r.step_id == step { return r.clone() } }
+    panic("no step $iter/$step")
+}
+priv fn Seen.step(s: Seen, step: str) -> StepRun { s.at("", step) }
+priv fn Seen.kinds(s: Seen, kind: EventKind) -> u64 { let n: u64 = 0; for e in s.events { if e.kind == kind { n += 1 } }; n }
+priv fn Seen.first(s: Seen, kind: EventKind) -> u64 { for i in 0..s.events.len() { if s.events[i].kind == kind { return i } }; 1000000 }
+priv fn Seen.error(s: Seen) -> StepError { s.run.error.clone() ?? step_error(.Unknown, "none") }
+
+priv fn watch_events(run: str, stops: Vec<Stop>) needs { std.tasks.Tasks, std.sys.Fs, reflex.Folders, reflex.Memory } {
+    for s in stops {
+        while true {
+            let there = false
+            for e in read_events(run, 0) { if e.kind == s.kind && e.step_id == s.step { there = true } }
+            if there { break }
+            let slept: bool = try { std.tasks.sleep(std.time.millis(5))?; true } catch { _ => false }
+            if !slept { return }
+        }
+        let _ = reflex.Memory.cancel(run, s.times)
+    }
+}
+
+priv fn run_case(c: Case) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+    let steps: std.sync.Mutex<Vec<StepRun>> = std.sync.Mutex.new([])
+    let counts: Map<str, u64> = Map.new()
+    let heap: std.sync.Mutex<Heap> = std.sync.Mutex.new(Heap { calls: [], counts })
+    let memory = std.sync.Mutex.new(reflex.nothing_kept(0, []))
+    let seen = run_in(c, steps, heap, memory)
+    let _ = std.sync.Mutex.into_inner(move memory)
+    seen.steps = std.sync.Mutex.into_inner(move steps)
+    let h = std.sync.Mutex.into_inner(move heap)
+    seen.calls = h.calls.clone()
+    seen.peak = h.peak
+    seen
+}
+
+priv fn go(start: Start, c: Case, files: std.sync.Mutex<OpenRun>, heap: std.sync.Mutex<Heap>) -> Run needs { Rows, rpcbin.Live, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+    provide { Journal.Of("r1", files), Transport.Told(c.rules, heap) } { go_on(start, c) }
+}
+
+priv fn go_on(start: Start, c: Case) -> Run needs { Journal, Transport, Rows, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+    scope {
+        let watcher = fork { watch_events("r1", c.stops) }
+        let run = execute(start)
+        std.tasks.Task.cancel(move watcher)
+        run
+    }
+}
+
+priv fn run_in(c: Case, steps: std.sync.Mutex<Vec<StepRun>>, heap: std.sync.Mutex<Heap>, memory: std.sync.Mutex<reflex.Kept>) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { std.sys.MemFs, Silent, reflex.Folders.At("/p", "/d", "/v"), reflex.Memory.Of(memory), Rows.Kept(steps) } {
+        let _ = reflex.Memory.claim("r1")
+        let given: Option<std.json.Value> = try std.json.Value.parse(c.inputs)
+        let restored: Map<str, Restored> = Map.new()
+        for (k, r) in c.restored { let _ = restored.insert(k.clone(), r.clone()) }
+        let none = PayloadRef {}
+        let run = Run {
+            plan_sid: "", plan_hash: "h", flow_sid: "", flow_name: c.plan.flow_name.clone(), status: .Queued, inputs: none.clone(), outputs: none, counts: StepCounts {},
+            started_at: rpcbin.Time { secs: 0 }, finished_at: rpcbin.Time { secs: 0 }, sid: .Some("r1"),
+        }
+        let start = Start { run, plan: c.plan.clone(), inputs: flow_types.canonical(given ?? .Null), options: c.options.clone(), restored, rows: [], resumed: c.restored.len() > 0 }
+        let opened = open_run("r1") catch { reflex.FileTrouble { text } => panic(text) }
+        let files = std.sync.Mutex.new(opened)
+        let from = std.sys.Clock.now()
+        let run = go(start, c, files, heap)
+        let ms = (std.sys.Clock.now() - from) / 1000000
+        close_run_files(std.sync.Mutex.into_inner(move files))
+        let outputs: str = match payload_value("r1", run.outputs.r#ref) { .Some(v) => v.encode(), .None => "" }
+        let hidden: str = match payload_text("r1", run.inputs.r#ref) { .Some(t) => t.0.clone(), .None => "" }
+        Seen { run, outputs, inputs: hidden, events: read_events("r1", 0), steps: [], calls: [], peak: 0, ms }
+    }
+}
+
+priv fn value_of(json: str) -> std.json.Value { let v: Option<std.json.Value> = try std.json.Value.parse(json); v ?? .Null }
+priv fn job(sid: str, status: str) -> Got { .Ok { value: value_of("{\"service\":\"svc\",\"sid\":\"$sid\",\"status\":\"$status\",\"tags\":[]}") } }
+priv fn ok(json: str) -> Got { .Ok { value: value_of(json) } }
+priv fn no(code: i64, message: str) -> Got { .Application { code, message: message.clone(), data: .None } }
+priv fn on(method: str, got: Got) -> Rule { Rule { method: method.clone(), got: got.clone() } }
+priv fn slow(method: str, ms: u64, got: Got) -> Rule { Rule { method: method.clone(), ms, got: got.clone() } }
+/// The jobs of a list, each `failed`.
+priv fn failed_jobs(names: Vec<str>) -> Got { ok("[${std.text.join(["{\"service\":\"svc\",\"sid\":\"$n\",\"status\":\"failed\",\"tags\":[]}" for n in names], ",")}]") }
+
+priv fn plan_for(text: str, bodies: Vec<str>, overlays: Vec<reflex.research.PolicyOverlay>) -> reflex.compiler.CompiledPlan {
+    let flows: Map<str, reflex.define.Flow> = Map.new()
+    for b in bodies { let f = loaded(b); let _ = flows.insert(f.name.clone(), f) }
+    let one = loaded(RESTART_ONE)
+    let _ = flows.insert("restart_one", one)
+    let limits = reflex.system.SystemLimits { max_parallel: 8, max_runs_active: 16, run_timeout_ms: 60000, call_timeout_ms: 5000, max_steps: 500, max_foreach_items: 1000, max_payload_bytes: 1048576, cel_cost_limit: 1000000, cel_max_depth: 32 }
+    let env = reflex.compiler.Env { catalog: test_catalog(overlays), caller: reflex.catalog.Caller { trusted: true }, limits, flows }
+    let out = reflex.compiler.compile(loaded(text), env)
+    let .Some(p) = out.plan else { return panic(std.text.join([d.message.clone() for d in out.diagnostics], "\n")) }
+    p.clone()
+}
+priv fn loaded(text: str) -> reflex.define.Flow { reflex.define.load(text) catch { reflex.define.Misshapen { lines } => panic(std.text.join(lines, "\n")) } }
+priv fn doc(body: str) -> str { "O:\nname = \"t\"\n\n$body" }
+priv fn plan(body: str) -> reflex.compiler.CompiledPlan { plan_for(doc(body), [], []) }
+priv fn with_head(body: str, head: str) -> reflex.compiler.CompiledPlan { plan_for("O:\nname = \"t\"\n$head\n\n$body", [], []) }
+
+test "a run writes down intent, sent, response and outputs" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: [on("job_get", job("SID", "running")), on("job_stop", job("SID", "stopped"))] })
+        assert s.run.status == RunStatus.Succeeded && s.run.counts.succeeded == 2
+        assert s.outputs == "{\"status\":\"stopped\"}"
+        assert s.calls[1].1 == "{\"sid\":\"j7\"}"
+        assert s.calls[0].2 == .Some("9b2e41c7d0a8f00d9b2e41c7d0a8f00d9b2e41c7")
+        assert s.first(.DispatchIntent) < s.first(.DispatchSent) && s.first(.DispatchSent) < s.first(.Response)
+        assert s.events[0].kind == EventKind.RunStarted && s.events[s.events.len() - 1].kind == EventKind.RunFinished
+        for i in 0..s.events.len() { assert s.events[i].seq == i + 1 }
+        assert s.run.last_seq == s.events.len()
+        assert s.step("stop").attempts.len() == 1 && s.step("stop").attempts[0].ok
+    }
+}
+
+test "steps that do not wait for each other run at the same time" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(BESIDE), rules: [slow("log_tail", 300, ok("[\"a\",\"b\"]")), slow("system_stats", 300, ok("{\"cpu_percent\":12.5,\"jobs\":3}"))] })
+        assert s.run.status == RunStatus.Succeeded && s.peak == 2
+        assert s.ms < 550
+        assert s.outputs == "{\"report\":{\"cpu\":12.5,\"lines\":2}}"
+    }
+}
+
+priv fn two_ways(mode: str) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+    run_case(Case { plan: with_head(TWO_WAYS, "on_failure = \"$mode\""), rules: [on("job_get", no(-32000, "no such job")), slow("log_tail", 100, ok("[]")), on("system_stats", ok("{\"cpu_percent\":1.0,\"jobs\":0}"))] })
+}
+
+test "a failure stops the run, or only what needs the step" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = two_ways("fail_fast")
+        assert s.run.status == RunStatus.Failed && s.run.failed_step == "bad"
+        assert s.error().class == ErrorClass.Application && s.error().code == -32000
+        assert s.step("after_bad").state == StepState.Skipped && s.step("after_bad").reason == "upstream bad failed"
+        assert s.count("system_stats") == 0 && s.step("other").state == StepState.Cancelled
+        let t = two_ways("continue")
+        assert t.run.status == RunStatus.Failed && t.count("system_stats") == 1
+        assert t.step("after_bad").state == StepState.Skipped
+    }
+}
+
+test "a step that reads the error of another one lets the run go on" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(HANDLED), rules: [on("process_find", ok("{\"name\":\"nginx\"}"))] })
+        assert s.run.status == RunStatus.Succeeded
+        assert s.step("pid").state == StepState.Failed && s.step("stop").state == StepState.Skipped
+        assert s.count("process_stop") == 0 && s.outputs.contains("not stopped: value is absent")
+    }
+}
+
+test "a branch takes one arm and a join takes its value" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rules = [on("bulk_import", ok("4")), on("import", ok("1"))]
+        let s = run_case(Case { plan: plan(BRANCHED), inputs: "{\"items\":[\"a\",\"b\",\"c\",\"d\"]}", rules: rules.to_vec() })
+        assert s.run.status == RunStatus.Succeeded && s.step("size").condition == "large"
+        assert s.step("one").reason == "arm 'small' not taken ('large' chosen)"
+        assert s.outputs == "{\"count\":4}" && s.kinds(.Condition) == 1
+        let t = run_case(Case { plan: plan(BRANCHED), inputs: "{\"items\":[\"a\"]}", rules: rules.to_vec() })
+        assert t.outputs == "{\"count\":1}"
+    }
+}
+
+test "only a method that may be called twice is tried again" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let gone = Got.Transport { sent: false, message: "connection refused" }
+        let s = run_case(Case { plan: plan(RETRIED), rules: [on("get", gone), Rule { method: "get", from: 3, got: ok("\"v\"") }] })
+        assert s.run.status == RunStatus.Succeeded && s.step("fetch").attempts.len() == 3
+        assert !s.step("fetch").attempts[0].ok && s.step("fetch").attempts[2].ok && s.kinds(.RetryScheduled) == 2
+        let p = plan("[[steps]]\nid = \"stop\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_stop\"\nargs = { sid = \"'j'\" }\nretry = { max_attempts = 5 }\n")
+        let t = run_case(Case { plan: p, rules: [on("job_stop", no(1, "busy"))] })
+        assert t.run.status == RunStatus.Failed && t.count("job_stop") == 1
+    }
+}
+
+test "a wrong answer and a late one have their own class" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let p = plan("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\nretry = { max_attempts = 3 }\n")
+        let s = run_case(Case { plan: p, rules: [on("job_get", ok("{\"sid\":\"j\",\"status\":\"exploded\"}"))] })
+        assert s.error().class == ErrorClass.Contract && s.error().message.contains("/status")
+        assert s.count("job_get") == 1 && s.kinds(.ContractViolation) == 1
+        let q = plan("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\ntimeout_ms = 100\n")
+        let t = run_case(Case { plan: q, rules: [slow("job_get", 2000, job("j", "running"))] })
+        assert t.error().class == ErrorClass.Timeout && t.error().message == "no response within 100 ms after send"
+    }
+}
+
+test "params are looked at before anything is sent" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let p = plan("[[steps]]\nid = \"five\"\nkind = \"transform\"\nexpr = \"5\"\n\n[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\n")
+        let five = p.steps[0].clone()
+        let other = p.steps[1].clone()
+        let (a, b) = if five.id == "five" { (five, other) } else { (other, five) }
+        let .Some(c) = b.call.clone() else { return panic("no call") }
+        let .Some(x) = a.expr.clone() else { return panic("no expression") }
+        c.args[0].expr = x
+        b.call = .Some(c)
+        p.steps = [a, b]
+        let s = run_case(Case { plan: p, rules: [on("job_get", job("j", "running"))] })
+        assert s.error().class == ErrorClass.Contract && s.error().message.contains("param sid violates string")
+        assert s.calls.is_empty() && s.kinds(.DispatchIntent) == 0
+    }
+}
+
+test "a guard that is false leaves out the step and what needs it" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(GUARDED), rules: [on("job_get", job("j", "succeeded")), on("job_stop", job("j", "stopped"))] })
+        assert s.run.status == RunStatus.Succeeded && s.step("stop").state == StepState.Skipped
+        assert s.step("stop").reason.contains("guard is false") && s.step("again").state == StepState.Skipped && s.count("job_stop") == 0
+    }
+}
+
+test "expect waits until it is true" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(EXPECTS), rules: [on("job_get", job("j", "running")), Rule { method: "job_get", from: 3, got: job("j", "succeeded") }] })
+        assert s.run.status == RunStatus.Succeeded && s.step("job").attempts.len() == 3
+        let t = run_case(Case { plan: plan(EXPECTS.replace("retry = { max_attempts = 5, delay_ms = 5 }\n", "")), rules: [on("job_get", job("j", "running"))] })
+        assert t.error().class == ErrorClass.Validation && t.error().message.contains("expect is false")
+    }
+}
+
+test "a cancel lets a call that is out come to its end" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(SLOW_PAIR), rules: [slow("job_get", 300, job("j", "running")), on("job_stop", job("j", "stopped"))], stops: [Stop { kind: .DispatchSent, step: "slow" }] })
+        assert s.run.status == RunStatus.Cancelled && s.step("slow").state == StepState.Succeeded
+        assert s.step("next").state == StepState.Cancelled && s.count("job_stop") == 0 && s.kinds(.RunCancelRequested) == 1
+    }
+}
+
+test "abandon and a kill do not wait, and say that nobody knows" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rules = [slow("job_get", 3000, job("j", "running"))]
+        let s = run_case(Case { plan: with_head(SLOW_PAIR, "inflight = \"abandon\""), rules: rules.to_vec(), stops: [Stop { kind: .DispatchSent, step: "slow" }] })
+        assert s.run.status == RunStatus.Unknown && s.step("slow").state == StepState.Unknown && s.ms < 1000
+        let t = run_case(Case { plan: plan(SLOW_PAIR), rules: rules.to_vec(), stops: [Stop { kind: .DispatchSent, step: "slow", times: KILLED }] })
+        assert t.run.status == RunStatus.Unknown && t.step("slow").state == StepState.Unknown && t.ms < 1000
+    }
+}
+
+test "a run that takes too long fails with a limit" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: with_head(SLOW_PAIR, "limits = { run_timeout_ms = 200 }"), rules: [slow("job_get", 600, job("j", "running"))] })
+        assert s.run.status == RunStatus.Failed && s.error().class == ErrorClass.Limit && s.error().message == "run timeout exceeded"
+    }
+}
+
+test "foreach collects in the order of its list" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rules = [
+            on("job_list", ok("[${std.text.join(["{\"service\":\"svc\",\"sid\":\"$n\",\"status\":\"${if n == "b" { "running" } else { "failed" }}\",\"tags\":[]}" for n in ["a", "b", "c", "d", "e"]], ",")}]")),
+            slow("job_retry", 50, job("SID", "running")), Rule { method: "job_retry", sid: "a", ms: 200, got: job("SID", "running") }, Rule { method: "job_retry", sid: "c", ms: 10, got: no(7, "cannot retry c") },
+        ]
+        let s = run_case(Case { plan: plan_for(RESTART_ALL, [], []), inputs: "{\"service\":\"svc\"}", rules: rules.to_vec() })
+        assert s.run.status == RunStatus.Succeeded
+        let .Some(res) = value_of(s.outputs).get_view("results") else { return panic("no results") }
+        let .List { items } = res else { return panic("no list") }
+        assert items.len() == 4
+        assert items.get(0).encode().contains("\"sid\":\"a\"") && items.get(3).encode().contains("\"sid\":\"e\"")
+        assert items.get(1).encode().contains("cannot retry c") && items.get(1).encode().contains("\"ok\":false")
+        assert s.peak <= 4 && s.kinds(.IterationFinished) == 4
+        assert s.at("restart[0]", "retry").state == StepState.Succeeded && s.at("restart[1]", "retry").state == StepState.Failed
+    }
+}
+
+test "foreach fails with its first failure, and takes no list that is too long" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let first = plan_for(RESTART_ALL.replace("mode = \"collect\"\n", ""), [], [])
+        let s = run_case(Case { plan: first.clone(), inputs: "{\"service\":\"s\"}", rules: [on("job_list", failed_jobs(["a", "b"])), on("job_retry", no(1, "nope"))] })
+        assert s.run.status == RunStatus.Failed && s.run.failed_step == "restart" && s.error().message.contains("iteration 0 failed")
+        let t = run_case(Case { plan: plan_for(RESTART_ALL, [], []), inputs: "{\"service\":\"s\"}", rules: [on("job_list", failed_jobs(["$i" for i in 0..60]))] })
+        assert t.error().class == ErrorClass.Limit && t.count("job_retry") == 0
+        // The class of what went wrong inside stays.
+        let u = run_case(Case { plan: first, inputs: "{\"service\":\"s\"}", rules: [on("job_list", failed_jobs(["a", "b"])), on("job_retry", ok("{\"sid\":\"a\",\"status\":\"exploded\"}"))] })
+        assert u.error().class == ErrorClass.Contract && u.error().message.starts_with("iteration ") && u.error().message.contains("retry: ")
+    }
+}
+
+priv fn five(text: str, options: Options) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+    run_case(Case { plan: plan_for(text, [], []), inputs: "{\"service\":\"svc\"}", options: options.clone(), rules: [on("job_list", failed_jobs(["a", "b", "c", "d", "e"])), slow("job_retry", 80, job("SID", "running"))] })
+}
+
+test "how many go on at the same time" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let me = Options { behalf: Behalf {} }
+        let s = five(RESTART_ALL.replace("concurrency = 4\n", ""), me)
+        assert s.run.status == RunStatus.Succeeded && s.peak == 5
+        let s = five(RESTART_ALL.replace("concurrency = 4\n", "concurrency = 1\n"), me)
+        assert s.run.status == RunStatus.Succeeded && s.peak == 1
+        let few = me.clone()
+        few.per_service = 2
+        let s = five(RESTART_ALL, few)
+        assert s.run.status == RunStatus.Succeeded && s.count("job_retry") == 5 && s.peak == 2
+        // The flows inside share what the run may have.
+        let s = five("$RESTART_ALL\n[limits]\nmax_parallel = 2\n", me)
+        assert s.run.status == RunStatus.Succeeded && s.count("job_retry") == 5 && s.peak <= 2
+    }
+}
+
+test "what is hidden is in no preview, no text and no result" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let hide = reflex.research.PolicyOverlay { pattern: "hero_proc/jobs/job_get", priority: 1, redact: ["service"] }
+        let text = doc("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\n\n[[outputs]]\nname = \"who\"\nexpr = \"job.service\"\n")
+        let s = run_case(Case { plan: plan_for(text, [], [hide]), rules: [on("job_get", ok("{\"service\":\"secret-svc\",\"sid\":\"j\",\"status\":\"running\",\"tags\":[]}"))] })
+        assert s.run.status == RunStatus.Succeeded
+        let r = s.events[s.first(.Response)].payload.clone()
+        assert r.redacted && !r.preview.contains("secret-svc")
+        assert s.run.outputs.redacted && !s.run.outputs.preview.contains("secret-svc")
+    }
+}
+
+test "a hundred steps" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let text = "[[inputs]]\nname = \"n\"\ntype = \"int\"\nrequired = true\n\n[[steps]]\nid = \"s0\"\nkind = \"transform\"\nexpr = \"in.n + 1\"\n"
+        let v: Vec<i64> = [2]
+        for i in 1..100u64 {
+            let before = if i >= 3 { "s${i - 1} + s${i - 3}" } else { "s${i - 1}" }
+            text = "$text\n[[steps]]\nid = \"s$i\"\nkind = \"transform\"\nexpr = \"($before) % 1000\"\n"
+            v.push((if i >= 3 { v[i - 1] + v[i - 3] } else { v[i - 1] }) % 1000)
+        }
+        let s = run_case(Case { plan: plan("$text\n[[outputs]]\nname = \"out\"\nexpr = \"s99\"\n"), inputs: "{\"n\":1}", rules: [] })
+        assert s.run.status == RunStatus.Succeeded && s.run.counts.succeeded == 100
+        assert s.outputs == "{\"out\":${v[99]}}"
+    }
+}
+
+test "a step runs another flow, and fails with it" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let get = on("job_get", job("SID", "failed"))
+        let s = run_case(Case { plan: plan(CALLS_A_FLOW), inputs: "{\"sid\":\"j1\"}", rules: [get.clone(), on("job_retry", job("SID", "running"))] })
+        assert s.run.status == RunStatus.Succeeded && s.outputs == "{\"status\":\"running\"}"
+        assert s.calls[1].1 == "{\"sid\":\"j1\"}" && s.at("again", "retry").state == StepState.Succeeded && s.steps.len() == 3
+        let t = run_case(Case { plan: plan(CALLS_A_FLOW), inputs: "{\"sid\":\"j1\"}", rules: [get.clone(), on("job_retry", no(3, "locked"))] })
+        assert t.run.failed_step == "again" && t.error().message.contains("retry: locked")
+        let handled = CALLS_A_FLOW.replace("[[outputs]]\nname = \"status\"\nexpr = \"again.job.status\"\n", "[[steps]]\nid = \"why\"\nkind = \"transform\"\nexpr = \"err.again.message\"\n\n[[outputs]]\nname = \"why\"\nexpr = \"why\"\n")
+        let u = run_case(Case { plan: plan(handled), inputs: "{\"sid\":\"j1\"}", rules: [get.clone(), on("job_retry", no(3, "locked"))] })
+        assert u.run.status == RunStatus.Succeeded
+    }
+}
+
+priv fn looping(most: str, delay: str) -> reflex.compiler.CompiledPlan { plan_for(doc(LOOPING.replace("MAX", most).replace("delay_ms = 5", "delay_ms = $delay")), [POLL], []) }
+
+test "a loop gives its outputs to its next round until it is done" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: looping("10", "5"), rules: [on("job_get", job("j1", "running")), Rule { method: "job_get", from: 4, got: job("j1", "succeeded") }] })
+        assert s.run.status == RunStatus.Succeeded && s.outputs == "{\"tries\":3}"
+        let places: Vec<str> = [r.iteration.clone() for r in s.steps if !r.iteration.is_empty()]
+        assert places == ["settle[0]", "settle[1]", "settle[2]"]
+        let t = run_case(Case { plan: looping("3", "5"), rules: [on("job_get", job("j1", "running"))] })
+        assert t.error().class == ErrorClass.Validation && t.error().message.contains("did not converge in 3") && t.count("job_get") == 4
+    }
+}
+
+test "a cancel ends the wait of a loop" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: looping("10", "60000"), rules: [on("job_get", job("j1", "running"))], stops: [Stop { kind: .IterationFinished, step: "settle" }] })
+        assert s.run.status == RunStatus.Cancelled && s.ms < 2000
+    }
+}
+
+test "a step that takes too long closes the flow that it runs" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let text = doc("[[steps]]\nid = \"sub\"\nkind = \"flow\"\nbody = \"probe\"\ntimeout_ms = 100\n")
+        let s = run_case(Case { plan: plan_for(text, [PROBE], []), rules: [slow("job_get", 3000, job("j", "running"))] })
+        assert s.run.status == RunStatus.Failed && s.error().class == ErrorClass.Timeout && s.ms < 1500
+        assert s.at("sub", "stop").state == StepState.Failed && s.kinds(.IterationFinished) == 1
+        // One that changes something may still do it.
+        let t = run_case(Case { plan: plan_for(text, [PROBE.replace("job_get", "job_stop")], []), rules: [slow("job_stop", 3000, job("j", "stopped"))] })
+        assert t.run.status == RunStatus.Unknown && t.at("sub", "stop").state == StepState.Unknown
+    }
+}
+
+priv fn usual() -> Vec<Rule> { [on("job_get", job("j", "running")), on("job_stop", job("j", "stopped")), on("job_retry", job("j", "running")), on("system_stats", ok("{\"cpu_percent\":1.0,\"jobs\":0}"))] }
+priv fn usual_but(r: Rule) -> Vec<Rule> { let all = usual(); all.push(r.clone()); all }
+
+test "a failure runs the fail path and stays the error of the run" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("job_stop", no(-32000, "stop refused"))) })
+        assert s.run.status == RunStatus.Failed && s.run.failed_step == "stop"
+        assert s.step("undo").state == StepState.Succeeded && s.count("job_retry") == 1
+        assert s.step("why").state == StepState.Succeeded && s.step("stats").state == StepState.Succeeded
+        assert s.events[s.first(.Log)].reason == "fail path: 3 steps"
+    }
+}
+
+test "without a failure only finally runs" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual() })
+        assert s.run.status == RunStatus.Succeeded && s.step("undo").reason == "fail path not taken: the run succeeded" && s.step("why").state == StepState.Skipped
+        assert s.count("job_retry") == 0 && s.step("stats").state == StepState.Succeeded && s.outputs == "{\"status\":\"stopped\"}"
+    }
+}
+
+test "only what was done is undone, and a failed finally fails the run" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("job_get", no(-32000, "no such job"))) })
+        assert s.run.failed_step == "job" && s.step("undo").reason == "upstream job failed" && s.step("stats").state == StepState.Succeeded
+        let t = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("system_stats", no(-32000, "stats down"))) })
+        assert t.run.status == RunStatus.Failed && t.run.failed_step == "stats"
+    }
+}
+
+test "the first cancel cleans up and the second one stops that" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(slow("job_stop", 200, job("j", "stopped"))), stops: [Stop { kind: .DispatchSent, step: "stop" }] })
+        assert s.run.status == RunStatus.Cancelled && s.step("undo").state == StepState.Succeeded && s.step("stats").state == StepState.Succeeded
+        let text = FAIL_PATH.replace("phase = \"finally\"\ncall = \"hero_proc/system/system_stats\"\nafter = [\"stop\"]", "phase = \"fail\"\ncall = \"hero_proc/system/system_stats\"\nafter = [\"undo\"]")
+        let rules = usual_but(slow("job_stop", 200, job("j", "stopped")))
+        rules.push(slow("job_retry", 200, job("j", "running")))
+        let t = run_case(Case { plan: plan(text), rules, stops: [Stop { kind: .DispatchSent, step: "stop" }, Stop { kind: .DispatchSent, step: "undo" }] })
+        assert t.run.status == RunStatus.Cancelled && t.step("undo").state == StepState.Succeeded
+        assert t.step("stats").state == StepState.Cancelled && t.count("system_stats") == 0
+    }
+}
+
+test "the time of the run does not cut its cleaning up" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rules = usual_but(slow("job_stop", 2000, job("j", "stopped")))
+        rules.push(slow("job_retry", 300, job("j", "running")))
+        let s = run_case(Case { plan: with_head(FAIL_PATH, "inflight = \"abandon\"\nlimits = { run_timeout_ms = 200 }"), rules })
+        assert s.run.status == RunStatus.Failed && s.error().message == "run timeout exceeded" && s.step("undo").state == StepState.Succeeded
+    }
+}
+
+test "a flow that is run cleans up by itself" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let refused = usual_but(on("job_stop", no(-32000, "stop refused")))
+        let s = run_case(Case { plan: plan_for(doc(OUTER), [INNER], []), rules: refused.clone() })
+        assert s.run.failed_step == "sub" && s.at("sub", "undo").state == StepState.Succeeded
+        assert s.step("outer_undo").state == StepState.Succeeded && s.count("job_retry") == 1
+        let t = run_case(Case { plan: plan(SUB_FLOW), rules: refused })
+        assert t.run.failed_step == "made" && t.at("made", "undo").state == StepState.Succeeded
+    }
+}
+
+test "a join goes on with the way that worked" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(OUTCOME), rules: usual() })
+        assert s.run.status == RunStatus.Succeeded && s.step("ip_failed").state == StepState.Skipped && s.outputs == "{\"status\":\"running\"}"
+        let down = usual_but(on("job_get", no(-32000, "primary down")))
+        let t = run_case(Case { plan: plan(OUTCOME), rules: down.clone() })
+        assert t.run.status == RunStatus.Succeeded && t.step("ip_ok").state == StepState.Failed && t.outputs == "{\"status\":\"stopped\"}"
+        down.push(on("job_stop", no(-32000, "backup down")))
+        let u = run_case(Case { plan: plan(OUTCOME), rules: down })
+        assert u.run.status == RunStatus.Failed && u.run.failed_step == "ip_failed"
+    }
+}
+
+test "who was refused is not asked again with more rights" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let p = plan("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j7'\" }\nretry = { max_attempts = 1 }\n")
+        for code in [-32001i64, -32000, -32002, -32003, -32602] {
+            let s = run_case(Case { plan: p.clone(), rules: [on("job_get", no(code, "refused"))], options: Options { behalf: Behalf { person: .Some("x1") } } })
+            assert s.calls.len() == 1 && s.calls[0].2 == .Some("x1") && s.run.status == RunStatus.Failed
+        }
+        let s = run_case(Case { plan: p, rules: [on("job_get", no(-32001, "refused"))], options: Options { behalf: Behalf {} } })
+        assert s.calls.len() == 1 && s.calls[0].2 is .None
+    }
+}
+
+/// Changes the jobs one after the other, then fails.
+priv fn changing(sids: Vec<str>) -> reflex.compiler.CompiledPlan {
+    let back = reflex.research.RestoreSpec { id_param: "sid", read_method: "job_get", version_field: "status", restore_method: "job_stop", restore_id_param: "sid", restore_version_param: "to", restore_wrap: "req" }
+    let text = ""
+    for i in 0..sids.len() { text = "$text[[steps]]\nid = \"w$i\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_retry\"\nargs = { sid = \"'${sids[i]}'\" }\n${if i > 0 { "after = [\"w${i - 1}\"]\n" } else { "" }}\n" }
+    text = "$text[[steps]]\nid = \"bad\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_delete\"\nargs = { sid = \"'x'\" }\nretry = { max_attempts = 1 }\nafter = [\"w${sids.len() - 1}\"]\n"
+    plan_for(doc(text), [], [reflex.research.PolicyOverlay { pattern: "hero_proc/jobs/job_retry", priority: 1, restore: .Some(back) }])
+}
+priv fn versions(last: Got) -> Vec<Rule> { [on("job_get", ok("{\"status\":\"v1\"}")), Rule { method: "job_get", from: 3, got: ok("{\"status\":\"v9\"}") }, on("job_retry", job("SID", "running")), on("job_stop", ok("true")), on("job_delete", last)] }
+
+test "a run that fails puts back what it changed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: changing(["a"]), rules: versions(no(-32602, "bad cell ref")) })
+        assert s.run.failed_step == "bad" && s.count("job_retry") == 1
+        assert s.calls[s.calls.len() - 1].1 == "{\"req\":{\"sid\":\"a\",\"to\":\"v1\"}}"
+        assert s.error().message == "bad cell ref (restored hero_proc/jobs/a \"v1\")"
+        assert run_case(Case { plan: changing(["a"]), rules: versions(ok("true")) }).count("job_stop") == 0
+        let t = run_case(Case { plan: changing(["a", "b", "a"]), rules: versions(no(-32602, "bad cell ref")) })
+        let n = t.calls.len()
+        assert t.count("job_stop") == 2 && t.count("job_get") == 2 && t.calls[n - 2].1.contains("\"b\"") && t.calls[n - 1].1.contains("\"a\"")
+    }
+}
+
+test "what could not be put back is told" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rules = versions(no(-32602, "bad cell ref"))
+        rules.push(on("job_stop", no(-32000, "gone")))
+        let s = run_case(Case { plan: changing(["a"]), rules })
+        assert s.error().message.contains("restore FAILED") && s.events[s.first(.Log)].reason.contains("restore FAILED")
+    }
+}
+
+priv fn sealed(deny: str) -> Options { Options { behalf: Behalf {}, sealed: .Some(reflex.catalog.ai_services(deny)) } }
+
+test "a sealed run sends nothing to a model" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: usual(), options: sealed("hero_proc.jobs") })
+        assert s.error().message.starts_with("AI_SERVICE_SEALED") && s.error().code == -32040 && s.calls.is_empty()
+        let t = run_case(Case { plan: plan_for(RESTART_ALL, [], []), inputs: "{\"service\":\"svc\"}", rules: [on("job_list", failed_jobs(["a", "b"])), on("job_retry", job("SID", "running"))], options: sealed("hero_proc/jobs/job_retry") })
+        assert t.count("job_list") == 1 && t.count("job_retry") == 0
+        let .Some(e) = t.at("restart[0]", "retry").error else { return panic("no error") }
+        assert e.message.starts_with("AI_SERVICE_SEALED")
+    }
+}
+
+test "what was done before a restart is not done again" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let done = Restored { state: .Succeeded, value: .Some(value_of("{\"service\":\"svc\",\"sid\":\"j7\",\"status\":\"running\",\"tags\":[]}")) }
+        let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: usual(), restored: [("job", done)] })
+        assert s.run.status == RunStatus.Succeeded && s.count("job_get") == 0 && s.count("job_stop") == 1 && s.kinds(.RunStarted) == 0
+    }
+}
+
+/// The test cannot go on.
+priv fn panic<T>(why: str) -> T {
+    let none: Vec<T> = []
+    assert why == ""
+    let .Some(x) = none.try_pop() else { return panic(why) }
+    x
+}

@@ -1,0 +1,65 @@
+/// All lexemes of a text. `match`, `case` and `type` are words of the language only at the start of a line that looks so, and names elsewhere.
+namespace flow_py
+
+priv fn is_soft(t: Lexeme) -> bool { is_sign(t, "match") || is_sign(t, "case") || is_sign(t, "type") }
+
+/// `line_start`: the text is a program, and not one expression.
+priv fn lexemes(src: str, base: u64, line_start: bool) -> Vec<Lexeme> {
+    let lx = new_lexer(src, base)
+    let all: Vec<Lexeme> = []
+    while true {
+        let t = next_lexeme(mut lx)
+        // At the end of the text inside brackets the same fault would come for ever.
+        let last = t.kind == .End || (t.kind == .Bad && at_end(lx) && lx.given >= lx.ready.len() && lx.nesting > 0)
+        all.push(t)
+        if last { break }
+    }
+    let first = line_start
+    let round = false
+    for i in 0..all.len() {
+        all[i].after_round = round
+        if all[i].kind != .BlankEnd { round = is_sign(all[i], "(") }
+        if is_soft(all[i]) && !(first && (if all[i].text == "type" { is_type_line(all, i + 1) } else { is_match_line(all, i + 1) })) { all[i].kind = .Name }
+        match all[i].kind {
+            .BlankEnd | .Comment => {},
+            .LineEnd | .Indent | .Dedent => first = true,
+            _ => first = false,
+        }
+    }
+    all
+}
+
+/// Has the line a colon of its own, and not directly behind the word?
+priv fn is_match_line(all: Vec<Lexeme>, from_: u64) -> bool {
+    let depth: i64 = 0
+    let in_lambda = false
+    let found = false
+    for i in from_..all.len() {
+        let t = all[i].clone()
+        if t.kind == .LineEnd || t.kind == .Bad || t.kind == .End { break }
+        if t.kind != .Sign { continue }
+        match t.text {
+            "lambda" if depth == 0 => in_lambda = true,
+            ":" if depth == 0 => {
+                if in_lambda { in_lambda = false } else if i != from_ { found = true }
+            },
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            _ => {},
+        }
+    }
+    found
+}
+
+/// A name, and a `=` behind it: `type Name[T] = …`.
+priv fn is_type_line(all: Vec<Lexeme>, from_: u64) -> bool {
+    if all[from_].kind != .Name && !is_soft(all[from_]) { return false }
+    let depth: i64 = 0
+    for i in from_ + 1..all.len() {
+        let t = all[i].clone()
+        if t.kind == .LineEnd || t.kind == .Bad || t.kind == .End { break }
+        if is_sign(t, "=") && depth == 0 { return true }
+        if is_sign(t, "[") { depth += 1 } else if is_sign(t, "]") { depth -= 1 } else if depth <= 0 { break }
+    }
+    false
+}

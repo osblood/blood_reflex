@@ -1,0 +1,191 @@
+/// What is kept while a flow is written, and in which block each step goes.
+///
+/// Python gives a name its value before it is used, and does things in the order of `await`. So the steps are written in the order
+/// of what they need. A step that runs in one arm only stands in that arm, a join is a name that each arm gives a value, and a
+/// step for a failure stands in `except`.
+namespace flow_py
+
+/// The order here is the order in which the blocks are looked at.
+@derive(Copy, Eq)
+priv enum PlaceKind {
+    Top,
+    /// Arm `arm` of branch `of`.
+    Arm,
+    /// Written with branch `of`: a join.
+    Join,
+    /// In the `try` of step `of`: only that step.
+    TryBody,
+    /// In its `except`.
+    Catch,
+    /// In the `except` around the whole flow.
+    Fail,
+    /// In the `finally` of the whole flow.
+    Finally,
+    /// In the `try` that gives join `of` its value: only the step `<of>_ok`.
+    OkBody,
+    /// In the `except` of that.
+    OkCatch,
+    /// That join itself.
+    OkJoin,
+}
+
+@derive(Copy, Eq)
+priv struct Place { priv kind: PlaceKind, priv of: u64 = 0, priv arm: u64 = 0 }
+
+@derive(Copy, Eq)
+priv enum ItemKind { Step, Branch, Try, Outcome }
+
+/// One thing in a block: a step, or a statement with steps in it.
+@derive(Copy, Eq)
+priv struct Item { priv kind: ItemKind, priv of: u64 }
+
+priv struct Writer {
+    priv d: flow_lang.Flow,
+    priv index: Map<str, u64> = Map.new(),
+    /// What each step needs: for its values, its gate, and its order.
+    priv deps: Vec<Set<u64>> = [],
+    /// All before a step, without its own `after`: what the reader leaves out of the frontier.
+    priv before_data: Vec<Set<u64>> = [],
+    /// All before a step.
+    priv before: Vec<Set<u64>> = [],
+    priv place: Vec<Place> = [],
+    /// Where the statement of a `try` stands.
+    priv outer: Map<u64, Place> = Map.new(),
+    /// Does anything read the value of the step?
+    priv read: Vec<bool> = [],
+    priv out: str = "",
+    /// The steps that are written.
+    priv done: Set<u64> = Set.new(),
+    priv frontier: Vec<u64> = [],
+    priv names: Set<str> = Set.new(),
+    /// The other flows of the document.
+    priv subs: Map<str, flow_lang.Flow>,
+    /// Those that are written in place.
+    priv inline: Set<str>,
+    /// Steps with another name in the text.
+    priv rename: Map<u64, str> = Map.new(),
+    /// A foreach, and the step that makes a list of what it gives.
+    priv collected: Map<u64, u64> = Map.new(),
+    /// More steps that a step comes behind, only for the look: the values of a loop come in the order of their names.
+    priv extra: Map<u64, Set<u64>> = Map.new(),
+}
+
+priv fn at_top() -> Place { Place { kind: .Top } }
+
+/// The block of a step by its phase.
+priv fn phase_place(s: flow_lang.Step) -> Place {
+    let .Some(p) = s.phase else { return at_top() }
+    match p {
+        .Fail => Place { kind: .Fail },
+        .Finally => Place { kind: .Finally },
+        _ => at_top(),
+    }
+}
+
+priv fn step_place(w: Writer, i: u64) -> Place { phase_place(w.d.steps[i]) }
+
+priv fn add_items(mut s: Set<u64>, more: Set<u64>) { for x in more.items_view() { let _ = s.insert(x) } }
+
+priv fn new_writer(d: flow_lang.Flow, subs: Map<str, flow_lang.Flow>, inline: Set<str>) -> Writer {
+    let w = Writer { d: d.clone(), subs: subs.clone(), inline: inline.clone() }
+    let n = d.steps.len()
+    for i in 0..n {
+        w.index.insert(d.steps[i].id.clone(), i)
+        w.place.push(at_top())
+        w.read.push(false)
+        let _ = w.names.insert(d.steps[i].id.clone())
+    }
+    for x in d.inputs { let _ = w.names.insert(x.name.clone()) }
+    let data: Vec<Set<u64>> = []
+    for i in 0..n {
+        let s = d.steps[i].clone()
+        let near: Vec<str> = []
+        for e in flow_lang.step_exprs(s) { if !e.is_empty() { for r in refs_of(e) { near.push(step_of(r)) } } }
+        for g in s.when { near.push(before_dot(g)) }
+        near.push(s.branch.clone())
+        let mine: Set<u64> = Set.new()
+        for x in near { if w.index.get_cloned_str(x) is .Some(j) && j != i { let _ = mine.insert(j) } }
+        data.push(mine.clone())
+        for x in s.after { if w.index.get_cloned_str(x) is .Some(j) && j != i { let _ = mine.insert(j) } }
+        w.deps.push(mine)
+    }
+    w.before = all_before(w.deps)
+    for i in 0..n {
+        let all: Set<u64> = Set.new()
+        for j in data[i].items_view() {
+            let _ = all.insert(j)
+            add_items(mut all, w.before[j])
+            w.read[j] = true
+        }
+        w.before_data.push(all)
+    }
+    for o in d.outputs { for r in refs_of(o.expr) { if w.index.get_cloned_str(r.root) is .Some(j) { w.read[j] = true } } }
+    for i in 0..n { if d.steps[i].kind == .Foreach && inline.contains(d.steps[i].body) && collector(d, d.steps[i]) is .Some(t) { w.collected.insert(i, t) } }
+    find_places(mut w)
+    w
+}
+
+/// All that comes before each step, from what comes directly before it.
+priv fn all_before(deps: Vec<Set<u64>>) -> Vec<Set<u64>> {
+    let all = deps.clone()
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..all.len() {
+            let mine = all[i].clone()
+            for j in all[i].items_view() { for x in all[j].items_view() { if x != i { let _ = mine.insert(x) } } }
+            if mine.len() > all[i].len() {
+                all[i] = mine
+                changed = true
+            }
+        }
+    }
+    all
+}
+
+/// Is step `i` a loop with its body in place?
+priv fn is_inline_loop(w: Writer, i: u64) -> bool {
+    let k = w.d.steps[i].kind
+    (k == .Foreach || k == .Loop) && w.inline.contains(w.d.steps[i].body)
+}
+
+/// Does step `i` run a block that is written in place?
+priv fn is_block(w: Writer, i: u64) -> bool { w.d.steps[i].kind == .Flow && w.inline.contains(w.d.steps[i].body) }
+
+/// Is step `i` written by the loop whose values it collects?
+priv fn is_collector(w: Writer, i: u64) -> bool {
+    for e in w.collected.entries() { if e.1 == i { return true } }
+    false
+}
+
+/// The names that blocks in place give: `<block>.<x>` is `x`.
+priv fn block_names(w: Writer) -> Map<str, Set<str>> {
+    let out: Map<str, Set<str>> = Map.new()
+    for i in 0..w.d.steps.len() {
+        if !is_block(w, i) && !(is_inline_loop(w, i) && w.d.steps[i].kind == .Loop) { continue }
+        let names: Set<str> = Set.new()
+        if w.subs.get_cloned_str(w.d.steps[i].body) is .Some(f) { for o in f.outputs { let _ = names.insert(o.name.clone()) } }
+        out.insert(w.d.steps[i].id.clone(), names)
+    }
+    out
+}
+
+/// The scope for the body of this writer. `taken`: the names of values around it.
+priv fn body_scope(w: Writer, taken: Set<str>) -> Scope {
+    let sc = Scope { taken: taken.clone(), blocks: block_names(w) }
+    for n in w.names.items_view() { let _ = sc.taken.insert(n.clone()) }
+    for e in sc.blocks.entries() { for n in e.1.items_view() { let _ = sc.taken.insert(n.clone()) } }
+    sc
+}
+
+/// A free name: `base`, `base2`, `base3`, …
+priv fn fresh_name(mut w: Writer, base: str) -> str {
+    let name = base.clone()
+    let k: u64 = 2
+    while w.names.contains(name) || !is_py_name(name) {
+        name = "$base$k"
+        k += 1
+    }
+    let _ = w.names.insert(name.clone())
+    name
+}

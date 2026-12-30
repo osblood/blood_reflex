@@ -1,0 +1,233 @@
+/// What the names in an expression mean, and small steps on its tree.
+namespace flow_js
+
+/// What a name stands for.
+priv enum Bind {
+    Input,
+    /// A step whose value is there.
+    Step { id: str },
+    /// A call that was started and not awaited yet.
+    Pending { id: str },
+    /// A promise that was awaited without a name for its value.
+    Awaited,
+    /// `let x;`: a number in `lets`.
+    Let { i: u64 },
+    /// This text: `err.x`, `item`, `index`.
+    Local { cel: str },
+    /// Not a value here: the text says why.
+    Refused { why: str },
+}
+
+priv struct LetVar {
+    name: str
+    doc: Doc = Doc {}
+    span: flow_lang.Span = flow_lang.Span {}
+    /// The step it names, once it is set.
+    value: Option<str> = .None
+    /// The branch that it joins, and the value of each arm that set it.
+    join: Option<str> = .None
+    arms: Vec<flow_lang.Arm> = []
+    /// The state of a loop that is written in place: each time it is set is a new step.
+    state: bool = false
+}
+
+/// All names that an expression can use.
+priv struct Names {
+    scopes: Vec<Map<str, Bind>> = []
+    lets: Vec<LetVar> = []
+    helpers: Vec<str> = []
+    /// Inside a helper: no inputs and no steps.
+    helper: bool = false
+}
+
+priv enum Meaning {
+    /// Written so.
+    Cel { cel: str },
+    Bad { why: str },
+    Unknown,
+}
+
+/// What the nearest scope says of a name.
+priv fn bind_of(n: Names, name: str) -> Option<Bind> {
+    for k in 0..n.scopes.len() { if n.scopes[n.scopes.len() - 1 - k].get_cloned(name) is .Some(b) { return .Some(b.clone()) } }
+    .None
+}
+
+priv fn known(n: Names, name: str) -> bool { n.scopes.any { s => s.contains(name) } }
+
+priv fn meaning(n: Names, js: str) -> Meaning {
+    if n.helper { return .Bad { why: "'$js': a helper sees only its parameters and its own consts (no inputs, no steps)" } }
+    let .Some(b) = bind_of(n, js) else { return .Unknown }
+    match b {
+        .Input => .Cel { cel: "in.$js" },
+        .Step { id } => .Cel { cel: id.clone() },
+        .Local { cel: c } => .Cel { cel: c.clone() },
+        .Refused { why } => .Bad { why: why.clone() },
+        .Pending { .. } => .Bad { why: "'$js' is a promise: await it first (const v = await $js)" },
+        .Awaited => .Bad { why: "'$js' is a promise; name its value: const v = await $js" },
+        .Let { i } => match n.lets[i].value {
+            .Some(id) => .Cel { cel: id.clone() },
+            .None => .Bad { why: "'$js' has no value yet here" },
+        },
+    }
+}
+
+priv fn is_helper(n: Names, name: str) -> bool { n.helpers.contains(name) && (n.helper || !known(n, name)) }
+
+priv fn wrong<T>(at: flow_lang.Span, text: str) -> T fails { Fault } { fail Fault { text: text.clone(), at } }
+
+/// An expression as it is stored, and how strongly it holds together.
+priv struct Cel {
+    s: str
+    p: u8
+}
+
+priv fn cel_of(s: str, p: u8) -> Cel { Cel { s: s.clone(), p } }
+
+/// In `( )` when it holds together less than `need`.
+priv fn wrap(c: Cel, need: u8) -> str { if c.p < need { "(${c.s})" } else { c.s.clone() } }
+
+/// A function of CEL that is used by its own name.
+priv fn cel_builtin(name: str) -> bool { !name.contains(".") && cel.is_function(name) }
+
+/// A text as CEL writes it. `lines`: line ends stay as they are.
+priv fn cel_text(s: str, lines: bool) -> str {
+    let o = "'"
+    for c in s.chars() {
+        match c {
+            '\\' => o.push("\\\\"),
+            '\'' => o.push("\\'"),
+            '\n' => o.push(if lines { "\n" } else { "\\n" }),
+            '\r' => o.push("\\r"),
+            '\t' => o.push(if lines { "\t" } else { "\\t" }),
+            _ => if c < 0x20 { o.push("\\u${std.text.fmt_hex_u64(c.to_u64(), 4)}") } else { std.text.push_scalar(mut o, c) },
+        }
+    }
+    o.push("'")
+    o
+}
+
+priv fn number_text(value: f64, raw: str) -> str {
+    let plain = !raw.is_empty() && flow_lang.is_digit(raw.byte(0)) && !raw.ends_with(".")
+    for c in std.bytes.of_str(raw) { if !flow_lang.is_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' { plain = false } }
+    if plain { return raw.clone() }
+    if is_small_whole(value) { return "${value.to_i64()}" }
+    debug_number(value)
+}
+
+priv fn is_small_whole(x: f64) -> bool { std.f64.fract(x) == 0.0 && x < 9.0e15 && x > -9.0e15 }
+
+/// The digits that count of a number, without its sign, and how many of them stand before the point (it can be less than 0).
+priv struct Digits {
+    s: str
+    point: i64
+}
+
+priv fn digits_of(x: f64) -> Digits {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    let digits = ""
+    let point: i64 = -1
+    let exp: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 'e' || c == 'E' {
+            exp = flow_lang.whole(s[i + 1..].clone()) ?? 0
+            break
+        }
+        if c == '.' { point = digits.len().to_i64() } else if c != '-' { digits.push(s[i..i + 1]) }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    point += exp
+    while digits.len() > 1 && digits.starts_with("0") {
+        digits = digits[1..].clone()
+        point -= 1
+    }
+    while digits.len() > 1 && digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    if digits == "0" { point = 1 }
+    Digits { s: digits, point }
+}
+
+/// `1.5e17`
+priv fn with_exponent(d: Digits) -> str { "${d.s[0..1]}${if d.s.len() > 1 { "." } else { "" }}${d.s[1..]}e${d.point - 1}" }
+
+/// `0.25` or `5.0`
+priv fn without_exponent(d: Digits) -> str {
+    if d.point <= 0 { return "0.${std.text.repeat("0", (0 - d.point).to_u64())}${d.s}" }
+    let n = d.point.to_u64()
+    if n >= d.s.len() { "${d.s}${std.text.repeat("0", n - d.s.len())}.0" } else { "${d.s[0..n]}.${d.s[n..]}" }
+}
+
+/// A number as Rust shows it: `0.5`, `1e-7`, `1.5e17`.
+priv fn debug_number(x: f64) -> str {
+    let d = digits_of(x)
+    if d.point > 16 || d.point < -3 { with_exponent(d) } else { without_exponent(d) }
+}
+
+/// `a.b.c` as its names. Empty: it is something else.
+priv fn dotted(e: Node) -> Vec<str> {
+    match e.e {
+        .Name { name } => [name.clone()],
+        .Field { of_, name, optional, .. } => {
+            let v = dotted(of_.view())
+            if optional || v.is_empty() { return [] }
+            v.push(name.clone())
+            v
+        },
+        _ => [],
+    }
+}
+
+priv fn is_path(e: Node, path: str) -> bool { std.text.join(dotted(e), ".") == path }
+
+/// Without the `( )` around it.
+priv fn strip(e: Node) -> Node { if e.e is .Paren { e: x } { strip(x.view()) } else { e.clone() } }
+
+/// `x` of `f(x)`: not `...x`.
+priv fn plain_arg(e: Node) -> Node fails { Fault } {
+    if e.e is .Spread { .. } { return wrong(e.at, "spread is not supported here")? }
+    e.clone()
+}
+
+/// `0` or `-1` as a number.
+priv fn whole_number(e: Node) -> Option<i64> {
+    match strip(e).e {
+        .Num { value, .. } => if is_small_whole(value) { .Some(value.to_i64()) } else { .None },
+        .Unary { op, e: x } => if op == "-" && whole_number(x.view()) is .Some(n) { .Some(0 - n) } else { .None },
+        _ => .None,
+    }
+}
+
+/// `on.name(args)`
+priv struct MethodCall {
+    on: Node
+    name: str
+    args: Vec<Node>
+    at: flow_lang.Span
+}
+
+priv fn method_call(e: Node) -> Option<MethodCall> {
+    let x = strip(e)
+    if x.e is .Call { callee, args, optional } && !optional {
+        if callee.view().e is .Field { of_, name, optional: dots, .. } && !dots { return .Some(MethodCall { on: of_.get(), name: name.clone(), args: args.clone(), at: x.at }) }
+    }
+    .None
+}
+
+/// `m` of `Object.entries(m)`.
+priv fn entries_of(e: Node) -> Option<Node> {
+    if strip(e).e is .Call { callee, args, .. } && args.len() == 1 && is_path(callee.view(), "Object.entries") && !(args[0].e is .Spread { .. }) { return .Some(args[0].clone()) }
+    .None
+}
+
+priv fn is_item(e: Node) -> bool { match e.e { .Spread { .. } | .Hole => false, _ => true } }
+
+/// Does the word `w` stand in the text?
+priv fn mentions(s: str, w: str) -> bool {
+    let i: u64 = 0
+    while i + w.len() <= s.len() {
+        if flow_lang.stands(s, i, w) && (i == 0 || !flow_lang.is_id(s.byte(i - 1))) && !flow_lang.is_id(flow_lang.byte_at(s, i + w.len())) { return true }
+        i += 1
+    }
+    false
+}

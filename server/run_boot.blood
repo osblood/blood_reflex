@@ -1,0 +1,84 @@
+/// Goes through the runs that were not over when this program stopped.
+namespace reflex.run
+
+/// Works on a run that nothing drives: the caller has claimed it.
+priv enum Task { Recover, Kill }
+
+priv struct Report { run: Run, decision: Option<Decision> = .None, trouble: str = "" }
+
+priv fn work_on(open: std.sync.Mutex<OpenRun>, run: Run, what: Task) -> Report
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
+{
+    let id: str = run.sid.clone() ?? ""
+    let rows = steps_of(id)?
+    provide { Journal.Of(id, open), Rows.Stored } {
+        match what {
+            .Kill => Report { run: end_killed(run, rows) },
+            .Recover => {
+                let plan: Result<(reflex.check.Plan, reflex.compiler.CompiledPlan), rpcbin.Fault> = try reflex.check.load_plan(run.plan_sid)
+                match plan {
+                    .Ok(p) => { let d = decide(run, rows, p.1, options_of(run)); Report { run: d.run.clone(), decision: .Some(d) } },
+                    .Err(e) => { let why = "cannot load plan ${run.plan_sid}: ${e.text}"; Report { run: end_lost(run, rows, why), trouble: "$id: ended unknown: $why" } },
+                }
+            }
+        }
+    }
+}
+
+priv fn with_files(run: Run, what: Task) -> Report
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
+{
+    let o = open_run(run.sid.clone() ?? "") catch { reflex.FileTrouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } }
+    let open = std.sync.Mutex.new(o)
+    let r: Result<Report, rpcbin.Fault> = try work_on(open, run, what)
+    close_run_files(std.sync.Mutex.into_inner(move open))
+    r?
+}
+
+/// Ends a run that does not go on here.
+pub fn kill_idle(sid: str) -> Run needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault } {
+    if !reflex.Memory.claim(sid) { fail store.refused("run $sid is being started or recovered; try again") }
+    let r: Result<Run, rpcbin.Fault> = try { let now = load_run(sid)?; if is_ended(now.status) { now } else { with_files(now, .Kill)?.run } }
+    reflex.Memory.release(sid)
+    r?
+}
+
+/// Resumes what can go on, and ends the rest.
+pub fn recover_all() -> reflex.system.RecoverReport
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } fails { rpcbin.Fault }
+{
+    let out = reflex.system.RecoverReport {}
+    let open: Vec<str> = []
+    for s in [RunStatus.Queued, RunStatus.Running, RunStatus.Cancelling] {
+        for r in store.having<Run>([store.word_cell("status", store.word(s))])? { if r.sid is .Some(id) { if !is_ended(r.status) && !open.contains(id) { open.push(id.clone()) } } }
+    }
+    for id in open {
+        // One that goes on here is not ours, and one that ended meanwhile neither.
+        if !reflex.Memory.claim(id) { continue }
+        let r: Result<Option<Report>, rpcbin.Fault> = try { let now = load_run(id)?; if is_ended(now.status) { Option.None } else { Option.Some(with_files(now, .Recover)?) } }
+        let goes = false
+        match r {
+            .Err(e) => out.notes.push("$id: ${e.text}"),
+            .Ok(.None) => (),
+            .Ok(.Some(x)) => {
+                out.runs_checked += 1
+                if x.decision is .Some(d) {
+                    out.attempts_unknown += d.lost
+                    out.notes.push(d.note.clone())
+                    if d.unknown { out.runs_unknown += 1 }
+                    if d.go_on is .Some(s) { out.runs_resumed += 1; goes = true; Runner.begin(s) }
+                } else { out.runs_unknown += 1; out.notes.push(x.trouble.clone()) }
+            }
+        }
+        if !goes { reflex.Memory.release(id) }
+    }
+    out
+}
+
+/// At the start of this program, next to its calls.
+pub fn recover_at_start() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } {
+    provide { store.Place.Is(reflex.CONTRACT, 0) } {
+        let r = recover_all() catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: recovery: $text"); return } }
+        for n in r.notes { std.sys.Stdio.eprintln("reflex: recovery: $n") }
+    }
+}

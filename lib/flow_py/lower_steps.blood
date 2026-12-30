@@ -1,0 +1,135 @@
+/// Steps: how they come into the flow, and the tags in their comments.
+namespace flow_py
+
+/// The tags that a step can have.
+priv const STEP_TAGS: [str; 18] = [
+    "label", "node", "key", "expect", "guard", "after", "when", "timeout", "retry", "max", "parallel", "mode", "delay", "type", "validate", "join", "example", "see",
+]
+
+/// The step of a call. It comes after what was waited for.
+priv fn launch(mut lw: Lower, id: str, l: flow_lang.Launch, d: Doc, at: At) -> u64 {
+    let s = flow_lang.launch_step(mut lw.f.map, lw.f.m.flow.steps.len(), id, l)
+    push_step(mut lw, s, d, at, true)
+}
+
+/// A value that is no call.
+priv fn transform(mut lw: Lower, name: str, value: Node, d: Doc, at: At) {
+    let i = lw.f.m.flow.steps.len()
+    let .Some(expr) = cel_or_told(mut lw, value, "/steps/$i/expr") else { return }
+    put_span(mut lw, "/steps/$i/expr", at_node(value))
+    let s = flow_lang.Step { id: name.clone(), kind: .Transform, expr }
+    if tag(d, "validate") is .Some(t) {
+        s.kind = .Validate
+        s.r#type = from_py(t.text)
+        if s.r#type.is_empty() { err(mut lw, at, "/steps/$i/type", "@validate T") }
+    }
+    let _ = push_step(mut lw, s, d, at, false)
+}
+
+/// Adds a step, with the gate of the place where it stands and the tags of `d`. Gives its number.
+priv fn push_step(mut lw: Lower, new: flow_lang.Step, d: Doc, at: At, ordered: bool) -> u64 {
+    let s = new.clone()
+    let path = "/steps/${lw.f.m.flow.steps.len()}"
+    put_span(mut lw, path, at)
+    s.description = d.description.clone()
+    if s.when.len() == 0 { s.when = lw.f.when.clone() }
+    s.guard = lw.f.guard.clone()
+    s.phase = lw.f.phase
+    let after = step_tags(mut lw, mut s, d, path)
+    lw.f.m.add_step(s, after, ordered)
+}
+
+/// `a && b`, when both are there.
+priv fn both(a: str, b: str) -> str {
+    if a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    "${and_part(a)} && ${and_part(b)}"
+}
+
+priv fn and_part(x: str) -> str {
+    let n: Option<cel.Node> = try cel.parse(x, 64)
+    let .Some(p) = n else { return "($x)" }
+    if p.e is .Cond { .. } || (p.e is .Binary { op, .. } && op == .Or) { "($x)" } else { x.clone() }
+}
+
+/// A number that is not negative.
+priv fn count_of(v: str) -> Option<u32> { if flow_lang.whole(v) is .Some(n) && n >= 0 { .Some(low32(n)) } else { .None } }
+
+/// Puts the tags in the step. Gives the steps of an `@after`.
+priv fn step_tags(mut lw: Lower, mut s: flow_lang.Step, d: Doc, path: str) -> Option<Vec<str>> {
+    let after: Option<Vec<str>> = .None
+    let seen: Set<str> = Set.new()
+    for t in d.tags {
+        let at = at_tag(t)
+        if !among(t.name, STEP_TAGS) {
+            err(mut lw, at, path, "unknown tag @${t.name}; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join")
+            continue
+        }
+        if !seen.insert(t.name.clone()) {
+            err(mut lw, at, path, "@${t.name} is given twice")
+            continue
+        }
+        let v = flow_lang.trimmed(t.text)
+        match t.name {
+            "after" => after = .Some(name_list(v)),
+            "key" | "expect" | "guard" => step_condition(mut lw, mut s, t, v, path),
+            _ => {
+                let why = step_tag(mut s, t.name, v)
+                if !why.0.is_empty() { err(mut lw, at, "$path/${why.0}", why.1) }
+            },
+        }
+    }
+    after
+}
+
+/// `@key`, `@expect` and `@guard`: an expression, in which the step has its value.
+priv fn step_condition(mut lw: Lower, mut s: flow_lang.Step, t: Tag, v: str, path: str) {
+    let from_ = t.at + 1 + t.name.len() + 1
+    if v.is_empty() { from_ = t.at } else if first_of(lw.src[t.at..].clone(), v) is .Some(i) { from_ = t.at + i }
+    let own: Map<str, Bind> = Map.new()
+    own.insert(s.id.clone(), .Step { id: s.id.clone() })
+    let n = lw.f.names.clone()
+    n.scopes.push(own)
+    let c = tag_cel(n, v, from_) catch { Fault { at, message } => {
+        err(mut lw, at, "$path/${t.name}", message)
+        return
+    } }
+    match t.name {
+        "key" => s.key = c,
+        "expect" => s.expect = c,
+        _ => s.guard = both(s.guard, c),
+    }
+}
+
+/// The CEL of an expression in a tag. `at`: where it stands.
+priv fn tag_cel(n: Names, v: str, at: u64) -> str fails { Fault } {
+    let e = read_alone(v, at, 0) catch { NotPython { .. } => fail Fault { at: At { start: at, end: at + v.len() }, message: "not a Python expression: $v" } }
+    cel_of(n, [], e)?
+}
+
+/// Every other tag. Gives the field and the message when something is wrong, or "".
+priv fn step_tag(mut s: flow_lang.Step, name: str, v: str) -> (str, str) {
+    match name {
+        "label" => s.label = unquote(v),
+        "node" => s.node = v.clone(),
+        "when" => s.when = name_list(v),
+        "timeout" => if flow_lang.duration(v) is .Some(ms) { s.timeout_ms = ms.to_u64() } else { return ("timeout_ms", "@timeout <duration>, e.g. 10s") },
+        "delay" => if flow_lang.duration(v) is .Some(ms) { s.delay_ms = ms.to_u64() } else { return ("delay_ms", "@delay <duration>, e.g. 5s") },
+        "retry" => if flow_lang.parse_retry(v) is .Some(r) { s.retry = .Some(r) } else {
+            return ("retry", "@retry N [every|backoff <duration>] [max <duration>] (@retry 1 = no retry)")
+        },
+        "max" => if count_of(v) is .Some(n) { s.max_items = n } else { return ("max_items", "@max <number>") },
+        "parallel" => if count_of(v) is .Some(n) { s.concurrency = n } else { return ("concurrency", "@parallel <number>") },
+        "mode" => match v {
+            "fail_fast" => s.mode = .Some(.FailFast),
+            "collect" => s.mode = .Some(.Collect),
+            _ => return ("mode", "@mode fail_fast | collect"),
+        },
+        "type" => if s.kind != .Validate {
+            // `Any` on a join says that every arm is good. Elsewhere it says nothing.
+            s.r#type = if s.kind == .Join && (v == "Any" || v == "typing.Any") { "void" } else { from_py(v) }
+        },
+        _ => {},
+    }
+    ("", "")
+}

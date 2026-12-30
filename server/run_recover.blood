@@ -1,0 +1,130 @@
+/// Runs that did not end before this program stopped. A call that was written down but not sent can be sent now. One that
+/// was sent and has no answer may have done its work: it is never sent again blindly. The run goes on only when all of
+/// those, and all that is still to do, may be done twice; else it ends as `unknown`.
+namespace reflex.run
+
+priv struct Try { step: str, iter: str, intent: bool = false, sent: bool = false, answer: bool = false }
+
+/// `(step, iteration)` of every call that was sent and has no answer.
+pub fn unanswered(events: Vec<RunEvent>) -> Vec<(str, str)> {
+    let at: Map<str, u64> = Map.new()
+    let all: Vec<Try> = []
+    for e in events {
+        if e.rpc_id.is_empty() { continue }
+        let i = at.lookup(e.rpc_id) ?? all.len()
+        if i == all.len() { all.push(Try { step: e.step_id.clone(), iter: e.iteration.clone() }); at.insert(e.rpc_id.clone(), i) }
+        match e.kind { .DispatchIntent => all[i].intent = true, .DispatchSent => all[i].sent = true, .Response => all[i].answer = true, _ => () }
+    }
+    [(t.step.clone(), t.iter.clone()) for t in all if t.intent && t.sent && !t.answer]
+}
+
+/// What is still to do and may not be done twice. A step that runs a flow does it again, so all in it counts.
+priv fn unsafe_left(p: reflex.compiler.CompiledPlan, rows: Vec<StepRun>) -> u64 {
+    let n: u64 = 0
+    for s in p.steps {
+        let done = false
+        for r in rows { if r.iteration.is_empty() && r.step_id == s.id && is_over(r.state) { done = true } }
+        if done { continue }
+        if s.call is .Some(c) { if !c.resend_safe() { n += 1 } }
+        else if s.runs() is .Some(key) { if p.bodies.get_view_str(key) is .Some(b) { if b.has_unsafe() { n += 1 } } }
+    }
+    for r in rows { if !is_over(r.state) && !r.iteration.is_empty() && !p.step_is_safe(r.iteration, r.step_id) { n += 1 } }
+    n
+}
+
+/// How a run ends that does not go on.
+priv struct Closing { status: RunStatus, error: StepError, why: str, note: str }
+
+priv fn told(kind: EventKind, step: str, iter: str, reason: str) -> RunEvent { let e = blank_event(kind); e.step_id = step.clone(); e.iteration = iter.clone(); e.reason = reason.clone(); e }
+
+/// Ends a run and its open steps.
+priv fn close(before: Run, rows: Vec<StepRun>, lost: Vec<(str, str)>, c: Closing) -> Run needs { Journal, Rows, std.sys.Clock } {
+    let changed: Vec<StepRun> = []
+    for (step, iter) in lost { let _ = Journal.event(told(.Recovered, step, iter, "attempt of $step was sent but no response was recorded: outcome unknown"), .ByKind) }
+    for r in rows {
+        let x = r.clone()
+        if lost.contains((r.step_id.clone(), r.iteration.clone())) { x.state = .Unknown; x.reason = "sent before a crash; outcome unknown"; x.finished_at = reflex.at(reflex.now()) }
+        else if !is_over(r.state) { x.state = .Cancelled; x.reason = c.why.clone() }
+        else { continue }
+        changed.push(x)
+    }
+    if changed.len() > 0 { if Rows.save_steps(changed) is .Err(why) { Journal.log(.Error, "", "step store failed: $why") } }
+    let run = before.clone()
+    run.status = c.status
+    run.error = .Some(c.error.clone())
+    let now = reflex.now()
+    run.finished_at = reflex.at(now)
+    if run.started_at.secs > 0 { run.duration_s = .Some(std.num.max(now - run.started_at.secs, 0).to_u64()) }
+    let e = told(.RunFinished, "", "", c.note)
+    e.to_state = store.word(c.status)
+    run.last_seq = Journal.event(e, .ByKind).seq
+    Rows.save_run(run)
+    run
+}
+
+/// What was decided for one run.
+pub struct Decision { pub go_on: Option<Start> = .None, pub unknown: bool = false, pub lost: u32 = 0, pub note: str = "", pub run: Run }
+
+/// Ends a run that nothing drives, because somebody killed it.
+pub fn end_killed(run: Run, rows: Vec<StepRun>) -> Run needs { Journal, Rows, std.sys.Clock, std.sys.Fs, reflex.Folders } {
+    let sid: str = run.sid.clone() ?? ""
+    let why = "not executing in this daemon"
+    close(run, rows, unanswered(read_events(sid, 0)), Closing { status: .Cancelled, error: step_error(.Cancelled, "killed: $why"), why: "killed", note: "$sid: killed: $why" })
+}
+
+/// Ends a run that cannot go on, such as one whose plan is gone.
+pub fn end_lost(run: Run, rows: Vec<StepRun>, why: str) -> Run needs { Journal, Rows, std.sys.Clock, std.sys.Fs, reflex.Folders } {
+    let sid: str = run.sid.clone() ?? ""
+    close(run, rows, unanswered(read_events(sid, 0)), Closing {
+        status: .Unknown, error: step_error(.Unknown, "not resumed after a restart: $why"), why: "not resumed after a restart: the run could not be resumed", note: "$sid: ended unknown: $why",
+    })
+}
+
+/// How the steps of a run had ended.
+priv fn restored_of(run: str, rows: Vec<StepRun>) -> Map<str, Restored> needs { std.sys.Fs, reflex.Folders } {
+    let out: Map<str, Restored> = Map.new()
+    for r in rows {
+        if !is_over(r.state) { continue }
+        let x = Restored { state: r.state }
+        if !r.output.ref.is_empty() { x.value = payload_value(run, r.output.ref) }
+        if r.error is .Some(e) { x.error = .Some(error_value(e, [])) }
+        out.insert(key_of(r.iteration, r.step_id), x)
+    }
+    out
+}
+
+pub fn decide(run: Run, rows: Vec<StepRun>, p: reflex.compiler.CompiledPlan, options: Options) -> Decision needs { Journal, Rows, std.sys.Clock, std.sys.Fs, reflex.Folders } {
+    let sid: str = run.sid.clone() ?? ""
+    let lost = unanswered(read_events(sid, 0))
+    let bad: u64 = 0
+    for (step, iter) in lost { if !p.step_is_safe(iter, step) { bad += 1 } }
+    let d = Decision { lost: lost.len().to_u32(), run: run.clone() }
+    // Somebody had said stop: it stops, and nothing more is sent.
+    if run.cancel_requested || run.status == RunStatus.Cancelling {
+        let unknown = bad > 0
+        d.note = "$sid: cancel was requested before the restart; ended ${if unknown { "unknown" } else { "cancelled" }}"
+        let error = if unknown { step_error(.Unknown, "cancelled across a crash with $bad attempt(s) of unknown outcome") } else { step_error(.Cancelled, "cancelled") }
+        d.run = close(run, rows, lost, Closing { status: if unknown { .Unknown } else { .Cancelled }, error, why: "cancelled: the run's cancel was requested before a crash", note: d.note.clone() })
+        return d
+    }
+    if lost.is_empty() || (bad == 0 && unsafe_left(p, rows) == 0) {
+        let restored = restored_of(sid, rows)
+        let again = if lost.is_empty() { "" } else { ", ${lost.len()} idempotent unknown attempt(s) re-dispatched" }
+        d.note = "$sid: resumed (${restored.len()} steps restored$again)"
+        let _ = Journal.event(told(.Recovered, "", "", d.note), .ByKind)
+        d.run.status = .Running
+        let inputs = payload_value(sid, run.inputs.ref) ?? empty_object()
+        // One that was only waiting for its turn begins as a new one.
+        let begun = run.started_at.secs > 0
+        if begun { Rows.save_run(d.run) }
+        d.go_on = .Some(Start { run: d.run.clone(), plan: p.clone(), inputs, options: options.clone(), restored, rows: rows.clone(), resumed: begun })
+        return d
+    }
+    d.note = "$sid: ended unknown (${lost.len()} unknown attempt(s))"
+    d.unknown = true
+    d.run = close(run, rows, lost, Closing {
+        status: .Unknown, error: step_error(.Unknown, "crash with ${lost.len()} attempt(s) of unknown outcome; remaining work is not idempotent"),
+        why: "not resumed after a crash: the run's outcome is unknown", note: d.note.clone(),
+    })
+    d
+}

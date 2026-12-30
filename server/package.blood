@@ -11,6 +11,8 @@ Package {
         Dep { name: "flow_types" },
         Dep { name: "cel" },
         Dep { name: "flow_lang" },
+        Dep { name: "flow_js" },
+        Dep { name: "json_wire" },
         Dep { name: "event_log", caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "toml", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },

@@ -1,0 +1,166 @@
+/// Reads `with` and `match`. A flow has neither, so these only find out whether the text is Python, and where it ends.
+namespace flow_py
+
+priv fn read_with(mut r: Reader, at: u64) -> Stmt fails { NotPython } {
+    take(mut r)?
+    if on(r, "(") {
+        // The brackets are around the items, or belong to the first value. The way that comes furthest counts.
+        let one = r.clone()
+        let a = try read_items_in_brackets(mut one)
+        if a is .Ok(_) { r = one } else {
+            let two = r.clone()
+            let b = try read_items(mut two)
+            if b is .Ok(_) { r = two } else {
+                let e = if one.i > two.i { a } else { b }
+                if e is .Err(why) { fail why }
+            }
+        }
+    } else { read_items(mut r)? }
+    let body = read_block(mut r)?
+    Stmt { s: .Other { word: "with" }, start: at, end: block_end(body) }
+}
+
+priv fn read_item(mut r: Reader) fails { NotPython } {
+    let _ = read_value(mut r)?
+    if eat(mut r, "as")? { let _ = read_binary(mut r, 1)? }
+}
+
+priv fn read_items(mut r: Reader) fails { NotPython } {
+    read_item(mut r)?
+    while eat(mut r, ",")? { read_item(mut r)? }
+    if !on(r, ":") { fail unexpected(r) }
+}
+
+priv fn read_items_in_brackets(mut r: Reader) fails { NotPython } {
+    need(mut r, "(")?
+    read_item(mut r)?
+    while eat(mut r, ",")? && !on(r, ")") { read_item(mut r)? }
+    need(mut r, ")")?
+    if !on(r, ":") { fail unexpected(r) }
+}
+
+priv fn read_match(mut r: Reader) -> Stmt fails { NotPython } {
+    let at = start(r)
+    take(mut r)?
+    let first = read_starred_or_named(mut r)?
+    let _ = read_more(mut r, move first)?
+    need(mut r, ":")?
+    need_kind(mut r, .LineEnd)?
+    need_indent(mut r)?
+    let e: u64 = 0
+    while true {
+        need(mut r, "case")?
+        read_pattern(mut r)?
+        while eat(mut r, ",")? && !on(r, "if") && !on(r, ":") { read_pattern(mut r)? }
+        if eat(mut r, "if")? { let _ = read_named(mut r)? }
+        e = block_end(read_block(mut r)?)
+        if kind(r) == .Dedent { break }
+    }
+    take(mut r)?
+    Stmt { s: .Other { word: "match" }, start: at, end: e }
+}
+
+/// Like `value_ends`, for a pattern.
+priv fn pattern_ends(r: Reader) fails { NotPython } {
+    match sign(r) {
+        "," | ":" | "|" | "as" | "if" | ")" | "]" | "}" => {},
+        _ => fail unexpected(r),
+    }
+}
+
+/// `a | b as name`
+priv fn read_pattern(mut r: Reader) fails { NotPython } {
+    deeper(mut r)?
+    let at = start(r)
+    read_closed_pattern(mut r)?
+    while eat(mut r, "|")? { read_closed_pattern(mut r)? }
+    if eat(mut r, "as")? {
+        let name = need_name(mut r)?
+        if name == "_" {
+            pattern_ends(r)?
+            fail wrong(at, "cannot use '_' as a target")
+        }
+    }
+    r.depth -= 1
+}
+
+priv fn read_closed_pattern(mut r: Reader) fails { NotPython } {
+    if kind(r) == .Name {
+        let _ = read_dotted(mut r)?
+        if on(r, "(") { read_class_pattern(mut r)? }
+        return
+    }
+    match sign(r) {
+        "*" => {
+            take(mut r)?
+            let _ = need_name(mut r)?
+        },
+        "(" | "[" => {
+            let close = if on(r, "(") { ")" } else { "]" }
+            take(mut r)?
+            while !on(r, close) {
+                read_pattern(mut r)?
+                if !eat(mut r, ",")? { break }
+            }
+            need(mut r, close)?
+        },
+        "{" => read_dict_pattern(mut r)?,
+        _ => read_literal_pattern(mut r)?,
+    }
+}
+
+priv fn need_number(mut r: Reader) fails { NotPython } {
+    match kind(r) {
+        .Int | .Float | .Complex => take(mut r)?,
+        _ => fail unexpected(r),
+    }
+}
+
+/// None, True, False, strings, or a number: `-1`, `1+2j`.
+priv fn read_literal_pattern(mut r: Reader) fails { NotPython } {
+    if eat(mut r, "None")? || eat(mut r, "True")? || eat(mut r, "False")? { return }
+    if kind(r) == .Str {
+        let _ = read_strings(mut r, true)?
+        return
+    }
+    let _ = eat(mut r, "-")?
+    need_number(mut r)?
+    if eat(mut r, "+")? || eat(mut r, "-")? { need_number(mut r)? }
+}
+
+priv fn read_dict_pattern(mut r: Reader) fails { NotPython } {
+    need(mut r, "{")?
+    while !on(r, "}") {
+        if eat(mut r, "**")? {
+            let _ = need_name(mut r)?
+            let _ = eat(mut r, ",")?
+            break
+        }
+        if kind(r) == .Name {
+            let _ = need_name(mut r)?
+            if !on(r, ".") { fail unexpected(r) }
+            take(mut r)?
+            let _ = read_dotted(mut r)?
+        } else { read_literal_pattern(mut r)? }
+        need(mut r, ":")?
+        read_pattern(mut r)?
+        if !eat(mut r, ",")? { break }
+    }
+    need(mut r, "}")?
+}
+
+/// `Point(1, y=2)`
+priv fn read_class_pattern(mut r: Reader) fails { NotPython } {
+    need(mut r, "(")?
+    let named = false
+    while !on(r, ")") {
+        if named || (kind(r) == .Name && next_on(r, "=")) {
+            named = true
+            let _ = need_name(mut r)?
+            need(mut r, "=")?
+        }
+        read_pattern(mut r)?
+        if !eat(mut r, ",")? { break }
+    }
+    need(mut r, ")")?
+}

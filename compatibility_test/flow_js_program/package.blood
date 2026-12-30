@@ -1,0 +1,9 @@
+/// Runs `flow_js` on texts of the standard input, for `flow_js.py` beside this folder. Not part of the service.
+Package {
+    name: "flow_js_program"
+    entry: "flow_js_program.main"
+    deps: [
+        Dep { name: "flow_js", source: .Path { path: "../../lib/flow_js" } }
+        Dep { name: "flow_lang", source: .Path { path: "../../lib/flow_lang" } }
+    ]
+}

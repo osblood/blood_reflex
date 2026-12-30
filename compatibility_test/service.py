@@ -18,8 +18,32 @@ def call(service, domain, method, params):
     return json.loads(r.stdout.replace(NAME, RUST))
 
 
+server, base = None, None
+
+
+def start():
+    """Starts the service on `base` and waits until it answers."""
+    global server
+    log = open(data / "compare.log", "a")
+    server = subprocess.Popen([repo / "target/hreflex", "--server", NAME, base], stdout=log, stderr=log)
+    for _ in range(200):
+        if server.poll() is not None or (socket.exists() and call(NAME, "system", "system_ping", {}) == "pong"):
+            break
+        time.sleep(0.05)
+    if server.poll() is not None or not socket.exists():
+        sys.exit(f"it does not start: see {data}/compare.log")
+
+
+def crash():
+    """Stops it as a power cut does, and starts it again."""
+    server.kill()
+    server.wait(20)
+    start()
+
+
 @contextlib.contextmanager
 def running():
+    global base
     if not caller.exists():
         sys.exit(f"{caller} is not there: make build in blood_router")
     data.mkdir(parents=True, exist_ok=True)
@@ -30,20 +54,16 @@ def running():
     except BlockingIOError:
         sys.exit(f"{NAME} is in use by another test")
     base = data / f"compare_{os.getpid()}.sqlite"
-    log = open(data / "compare.log", "w")
-    server = subprocess.Popen([repo / "target/hreflex", "--server", NAME, base], stdout=log, stderr=log)
+    (data / "compare.log").write_text("")
     try:
-        for _ in range(100):
-            if socket.exists() or server.poll() is not None:
-                break
-            time.sleep(0.05)
-        if not socket.exists():
-            sys.exit(f"it does not start: see {data}/compare.log")
+        start()
         yield NAME
     finally:
-        server.terminate()
-        server.wait(20)
+        if server:
+            server.terminate()
+            server.wait(20)
         shutil.rmtree(home / f"hero/cfg/{NAME}_ai_profiles", ignore_errors=True)
         shutil.rmtree(str(base).removesuffix(".sqlite") + "_log", ignore_errors=True)
-        for f in [*data.glob(base.name + "*"), data / "limits.json"]:
+        shutil.rmtree(data / "runs", ignore_errors=True)
+        for f in [*data.glob(base.name + "*"), data / "limits.json", data / "plan_reuse.json"]:
             f.unlink(missing_ok=True)

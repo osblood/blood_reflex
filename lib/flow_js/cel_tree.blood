@@ -1,0 +1,68 @@
+/// The tree of an expression as text, without the places in it: two expressions mean the same when these are equal.
+namespace flow_js
+
+priv fn put_tree(mut o: str, name: str, words: Vec<str>, nodes: Vec<cel.Node>) {
+    o.push("($name")
+    for w in words {
+        o.push(" ${w.len()}:")
+        o.push(w)
+    }
+    for n in nodes {
+        o.push(" ")
+        tree(mut o, n)
+    }
+    o.push(")")
+}
+
+priv fn tree(mut o: str, n: cel.Node) {
+    match n.e {
+        .Lit { lit } => match lit {
+            .Int { value } => o.push("$value"),
+            .Double { value } => {
+                o.push("d")
+                std.text.push_f64_shortest(mut o, value)
+            },
+            .Str { value } => put_tree(mut o, "str", [value.clone()], []),
+            .Bool { value } => o.push("$value"),
+            .Null => o.push("null"),
+        },
+        .Ident { name } => put_tree(mut o, "name", [name.clone()], []),
+        .Select { operand, field } => put_tree(mut o, ".", [field.clone()], [operand.get()]),
+        .Has { operand, field } => put_tree(mut o, "has", [field.clone()], [operand.get()]),
+        .OptSelect { operand, field } => put_tree(mut o, ".?", [field.clone()], [operand.get()]),
+        .Index { operand, index } => put_tree(mut o, "at", [], [operand.get(), index.get()]),
+        .OptIndex { operand, index } => put_tree(mut o, "at?", [], [operand.get(), index.get()]),
+        .Call { target, func, args } => if target is .Some(t) {
+            let all: Vec<cel.Node> = [t.get()]
+            for a in args { all.push(a.clone()) }
+            put_tree(mut o, "method", [func.clone()], all)
+        } else { put_tree(mut o, "call", [func.clone()], args) },
+        .List { items } => put_tree(mut o, "list", [], items),
+        .Map { entries } => {
+            let all: Vec<cel.Node> = []
+            for e in entries {
+                all.push(e.key.clone())
+                all.push(e.value.clone())
+            }
+            put_tree(mut o, "map", [], all)
+        },
+        .Unary { op, e } => put_tree(mut o, op.name(), [], [e.get()]),
+        .Binary { op, l, r } => put_tree(mut o, op.name(), [], [l.get(), r.get()]),
+        .Cond { c, t, f } => put_tree(mut o, "if", [], [c.get(), t.get(), f.get()]),
+        .Comprehension { kind, range, bound, body } => put_tree(mut o, "each", [kind.name(), bound.clone()], [range.get(), body.get()]),
+        .Comprehension2 { kind, range, var1, var2, filter, body } => {
+            let all: Vec<cel.Node> = [range.get(), body.get()]
+            if filter is .Some(f) { all.push(f.get()) }
+            put_tree(mut o, "each2", [kind.name(), var1.clone(), var2.clone()], all)
+        },
+        .Bind { bound, init, body } => put_tree(mut o, "bind", [bound.clone()], [init.get(), body.get()]),
+        .Fold { range, acc, bound, init, step } => put_tree(mut o, "fold", [acc.clone(), bound.clone()], [range.get(), init.get(), step.get()]),
+    }
+}
+
+/// The tree of a node.
+priv fn shape(n: cel.Node) -> str {
+    let o = ""
+    tree(mut o, n)
+    o
+}

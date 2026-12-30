@@ -1,0 +1,160 @@
+/// The statements of a block: calls are started as early as they can be, and awaited when something needs them.
+namespace flow_js
+
+/// A call that was started and not awaited. `name`: of its promise, once that is written.
+priv struct Started {
+    i: u64
+    name: Option<str> = .None
+}
+
+/// A block that is being written.
+priv struct Block {
+    ind: str
+    depth: u64
+    scope: Scope
+    started: Vec<Started> = []
+    first: bool = true
+}
+
+/// An empty line between two statements.
+priv fn gap(mut p: Printer, mut b: Block) {
+    if !b.first { p.out.push("\n") }
+    b.first = false
+}
+
+priv fn write_block(mut p: Printer, level: Place, depth: u64, sc: Scope) {
+    let left = match order_of(p, level) { .Ok(v) => v, .Err(_) => items_of(p, level) }
+    let b = Block { ind: indent(depth), depth, scope: sc.clone() }
+    while !left.is_empty() {
+        let k: u64 = 0
+        while k < left.len() && !(needs_of(p, left[k]).items_view().all { d => p.ready.contains(d) }) { k += 1 }
+        if k < left.len() {
+            write_item(mut p, mut b, left[k])
+            left = without_at(left, k)
+            continue
+        }
+        // Await what the first one needs.
+        let needs = needs_of(p, left[0])
+        let now: Vec<u64> = []
+        for s in b.started { if needs.contains(s.i) { now.push(s.i) } }
+        if now.is_empty() {
+            // The order does not allow this. If it happens after all: write it.
+            add_u64(mut p.ready, needs)
+            continue
+        }
+        gap(mut p, mut b)
+        await_calls(mut p, mut b, now)
+    }
+    if b.started.len() > 0 {
+        gap(mut p, mut b)
+        let all: Vec<u64> = [s.i for s in b.started]
+        await_calls(mut p, mut b, all)
+    }
+}
+
+/// The sub-flow of a loop that is written in place.
+priv fn loop_sub(p: Printer, i: u64) -> Option<flow_lang.SubFlow> {
+    let s = p.d.steps[i].clone()
+    if (s.kind == .Foreach || s.kind == .Loop) && p.inline.contains(s.body) { sub_named(p.subs, s.body) } else { .None }
+}
+
+/// The same for a `try` in place.
+priv fn block_sub(p: Printer, i: u64) -> Option<flow_lang.SubFlow> {
+    let s = p.d.steps[i].clone()
+    if s.kind == .Flow && p.inline.contains(s.body) { sub_named(p.subs, s.body) } else { .None }
+}
+
+priv fn write_item(mut p: Printer, mut b: Block, it: Item) {
+    let depth = b.depth
+    if it is .Step { i } {
+        let s = p.d.steps[i].clone()
+        if p.written.contains(i) {
+            let _ = p.ready.insert(i)
+            return
+        }
+        if loop_sub(p, i) is .Some(sub) {
+            write_started(mut p, mut b)
+            gap(mut p, mut b)
+            if s.kind == .Loop { write_loop_body(mut p, i, sub, depth, b.scope) } else { write_each_body(mut p, i, sub, depth, b.scope) }
+            return
+        }
+        if block_sub(p, i) is .Some(sub) {
+            write_started(mut p, mut b)
+            gap(mut p, mut b)
+            write_try_block(mut p, i, sub, depth)
+            return
+        }
+        let one_by_one = s.kind == .Foreach && s.concurrency == 1 && !p.hoisted.contains(i)
+        if awaitable(s) && !one_by_one {
+            b.started.push(Started { i })
+            return
+        }
+        if one_by_one || s.kind == .Loop { write_started(mut p, mut b) }
+        gap(mut p, mut b)
+        if one_by_one { write_for(mut p, i, b.ind, b.scope) } else if s.kind == .Loop { write_loop(mut p, i, b.ind, b.scope) } else { write_value(mut p, i, b.ind, b.scope) }
+        return
+    }
+    write_started(mut p, mut b)
+    gap(mut p, mut b)
+    match it {
+        .Branch { b: x } => write_branch(mut p, x, depth, b.scope),
+        .Try { x } => write_try(mut p, x, depth, b.scope),
+        _ => write_fail_path(mut p, depth, b.scope),
+    }
+}
+
+/// Writes the calls that have no promise yet: `const x_p = f({ … });`. `but`: not these.
+priv fn write_started_but(mut p: Printer, mut b: Block, but: Vec<u64>) {
+    for k in 0..b.started.len() {
+        let i = b.started[k].i
+        if b.started[k].name is .Some(_) || but.contains(i) { continue }
+        let name = new_name(mut p, "${p.d.steps[i].id}_p")
+        p.out.push(step_doc(p, i, after_tag(p, i), b.ind, b.scope))
+        p.out.push("${b.ind}const $name = ${call_text(p, i, b.scope, b.ind)};\n")
+        b.started[k].name = .Some(name)
+    }
+}
+
+priv fn write_started(mut p: Printer, mut b: Block) { write_started_but(mut p, mut b, []) }
+
+/// The promise of a started call, or the call itself.
+priv fn started_text(p: Printer, b: Block, s: Started, ind: str) -> str { if s.name is .Some(n) { n.clone() } else { call_text(p, s.i, b.scope, ind) } }
+
+/// The comment of a call that has no promise.
+priv fn started_doc(p: Printer, b: Block, s: Started, ind: str) -> str { if s.name is .Some(_) { "" } else { step_doc(p, s.i, after_tag(p, s.i), ind, b.scope) } }
+
+/// Awaits these calls: in one statement, or with `Promise.all`.
+priv fn await_calls(mut p: Printer, mut b: Block, now: Vec<u64>) {
+    write_started_but(mut p, mut b, now)
+    // A value with a `let` outside is set by a line of its own.
+    let own: Vec<u64> = []
+    for s in b.started { if now.contains(s.i) && (p.hoisted.contains(s.i) || p.set_as.contains(s.i)) { own.push(s.i) } }
+    let n = now.len() - own.len()
+    if own.len() > 0 && n > 0 {
+        let others: Vec<u64> = []
+        for s in b.started { if !own.contains(s.i) { others.push(s.i) } }
+        write_started_but(mut p, mut b, others)
+    }
+    let group: Vec<Started> = []
+    let alone: Vec<Started> = []
+    let rest: Vec<Started> = []
+    for s in b.started { if !now.contains(s.i) { rest.push(s.clone()) } else if own.contains(s.i) { alone.push(s.clone()) } else { group.push(s.clone()) } }
+    let word = if (group.any { s => p.states.contains(s.i) }) { "let" } else { "const" }
+    let ind = b.ind.clone()
+    if n == 1 {
+        p.out.push(started_doc(p, b, group[0], ind))
+        p.out.push("$ind$word ${p.d.steps[group[0].i].id} = await ${started_text(p, b, group[0], ind)};\n")
+    } else if n > 1 {
+        let names: Vec<str> = [p.d.steps[s.i].id.clone() for s in group]
+        p.out.push("$ind$word [${std.text.join(names, ", ")}] = await Promise.all([\n")
+        for s in group { p.out.push("${started_doc(p, b, s, "$ind$IND")}$ind$IND${started_text(p, b, s, "$ind$IND")},\n") }
+        p.out.push("$ind]);\n")
+    }
+    for s in alone {
+        p.out.push(started_doc(p, b, s, ind))
+        p.out.push("$ind${p.set_as.get_cloned(s.i) ?? p.d.steps[s.i].id.clone()} = await ${started_text(p, b, s, ind)};\n")
+    }
+    b.started = rest
+    for i in now { let _ = p.ready.insert(i) }
+    await_steps(mut p, now)
+}

@@ -1,0 +1,317 @@
+/// Steps that call a method: the params, the places, the attempts and what an answer means.
+namespace reflex.run
+
+/// The longest wait between two attempts that grows, when the flow sets no limit.
+priv const MOST_BACKOFF_MS: u64 = 30000
+
+priv fn failure_of(class: ErrorClass, message: str) -> Outcome { .Fail { error: step_error(class, message), violations: [] } }
+
+/// Begins a call. Nothing is sent yet: that is for [[Work.send_queued]].
+pub fn Work.begin_call(mut w: Work, plans: Vec<Flat>, g: u64, i: u64) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let f: view Flat = plans[w.graphs[g].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let .Some(c) = s.call else { w.ended.push((g, i, failure_of(.Contract, "no call"))); return }
+    // Before the params are computed: not even the request is written down.
+    if w.options.sealed is .Some(ai) { if ai.matches(c.method_id) is .Some(entry) {
+        let e = step_error(.Validation, reflex.catalog.sealed_message(c.method_id, entry))
+        e.code = reflex.catalog.SEALED_ERROR_CODE
+        w.ended.push((g, i, .Fail { error: e, violations: [] }))
+        return
+    } }
+    let params = match params_of(f, c, w.graphs[g].values) { .Ok(v) => v.clone(), .Err(e) => { w.ended.push((g, i, .Fail { error: e.clone(), violations: [] })); return } }
+    let inputs = w.keep(params, c.redact)
+    let row = w.row(w.graphs[g].iter.clone(), s.id)
+    w.rows[row].inputs = inputs.clone()
+    w.touch(row)
+    w.last_id += 1
+    let job = CallJob { id: w.last_id, graph: g, step: i, params: params.encode(), inputs, phase: .Queued }
+    if c.mutating { if c.restore is .Some(r) { if resource_of(params, r.id_param) is .Some(id) {
+        job.resource = id.clone()
+        job.slot = "${c.node}|${c.r#service}|${c.domain}|$id|${r.restore_method}"
+        job.phase = .Awaiting
+    } } }
+    w.calls.push(job)
+}
+
+priv fn params_of(f: Flat, c: reflex.compiler.PCall, vals: cel.Values) -> Result<std.json.Value, StepError> {
+    let params = match bind(f, c.args, vals, c.by_position) { .Ok(v) => v.clone(), .Err(e) => return .Err(e.clone()) }
+    let .Some(k) = c.key else { return .Ok(params) }
+    let key = match eval(f.plan, k, vals) { .Ok(.Some(v)) => v.as_str() ?? v.encode(), .Ok(.None) => return .Ok(params), .Err(e) => return .Err(e.clone()) }
+    if c.by_position || c.key_param.is_empty() || (params.get_view(c.key_param) is .Some(_)) { return .Ok(params) }
+    let all = cel.Values.of(params)
+    cel.Values.set(mut all, c.key_param, text_value(key))
+    .Ok(all.value())
+}
+
+/// The thing that a change is about: named in its params, or one level deeper in a request.
+priv fn resource_of(params: std.json.Value, name: str) -> Option<str> {
+    if params.get_view(name) is .Some(v) { if v.as_str() is .Some(s) { return .Some(s) } }
+    let .Object { values, .. } = params else { return .None }
+    for i in 0..values.len() { if values.get(i).get_view(name) is .Some(v) { if v.as_str() is .Some(s) { return .Some(s) } } }
+    .None
+}
+
+priv fn Work.ask_of(w: Work, c: reflex.compiler.PCall, step: str, method: str, params: str, ms: u64) -> Ask {
+    Ask {
+        node: c.node.clone(), r#service: c.r#service.clone(), domain: c.domain.clone(), method: method.clone(), schema_hash: c.schema_hash.clone(), params: params.clone(),
+        timeout_ms: std.num.max(ms, 1), behalf: w.options.behalf.clone(), flow: if w.run.is_empty() || step.is_empty() { "" } else { "${w.run}:$step" },
+    }
+}
+
+/// Sends what has a place. Tells whether a step ended.
+pub fn Work.send_queued(mut w: Work, plans: Vec<Flat>) -> bool needs { Journal, std.sys.Clock, reflex.Memory } {
+    w.crowded = false
+    let most = std.num.max(plans[0].plan.limits.max_parallel, 1).to_u64()
+    let n: u64 = 0
+    while n < w.calls.len() {
+        let waits = match w.calls[n].phase { .Queued => true, .Awaiting => true, _ => false }
+        if !waits { n += 1; continue }
+        let (g, i) = (w.calls[n].graph, w.calls[n].step)
+        let f: view Flat = plans[w.graphs[g].plan]
+        let s: view reflex.compiler.PStep = f.plan.steps[i]
+        if w.is_stopped(key_of(w.graphs[g].iter, s.id)) {
+            let _ = try w.calls.remove(n)
+            w.ended.push((g, i, .Cancelled { reason: "cancelled before dispatch" }))
+            continue
+        }
+        let .Some(c) = s.call else { n += 1; continue }
+        if w.calls[n].phase is .Awaiting && !w.may_send(c, s, n) { n += 1; continue }
+        // One run has so many calls out, whatever its flows want.
+        if w.flying >= most { n += 1; continue }
+        let same = w.by_method.lookup(c.method_id) ?? 0
+        if c.max_concurrency > 0 && same >= c.max_concurrency.to_u64() { n += 1; continue }
+        if w.options.per_service > 0 && !reflex.Memory.take_place(c.r#service, w.options.per_service) { w.crowded = true; n += 1; continue }
+        w.flying += 1
+        let _ = w.by_method.insert(c.method_id.clone(), same + 1)
+        w.dispatch(c, s, n)
+        n += 1
+    }
+    w.ended.len() > 0
+}
+
+/// The version of what a call changes is read once in a run, before the first change. Whether the call can go.
+priv fn Work.may_send(mut w: Work, c: reflex.compiler.PCall, s: reflex.compiler.PStep, n: u64) -> bool {
+    let slot = w.calls[n].slot.clone()
+    for x in w.captured { if x.slot == slot { w.calls[n].phase = .Queued; return true } }
+    if w.capturing.contains(slot) { return false }
+    let .Some(r) = c.restore else { return true }
+    w.capturing.push(slot)
+    w.calls[n].phase = .Capturing
+    let o = std.json.object()
+    o.push(r.id_param, text_value(w.calls[n].resource))
+    let ask = w.ask_of(c, s.id, r.read_method, o.finish().encode(), s.timeout_ms)
+    w.launch.push((w.calls[n].id, Flight { ask, sent: .None, flush: .Lazy }))
+    false
+}
+
+/// What every event of an attempt says.
+priv fn Work.base_event(w: Work, c: reflex.compiler.PCall, step: str, job: CallJob, kind: EventKind) -> RunEvent {
+    let iter = w.graphs[job.graph].iter.clone()
+    let e = blank_event(kind)
+    e.step_id = step.clone()
+    e.rpc_id = "${w.run}:${key_of(iter, step)}:${job.attempt}"
+    e.iteration = iter
+    e.attempt = job.attempt
+    e.method_id = c.method_id.clone()
+    e.endpoint = endpoint_of(c.node, c.r#service, c.domain)
+    e.schema_hash = c.schema_hash.clone()
+    e
+}
+
+priv fn Work.dispatch(mut w: Work, c: reflex.compiler.PCall, s: reflex.compiler.PStep, n: u64) needs { Journal, std.sys.Clock } {
+    w.calls[n].attempt += 1
+    w.calls[n].phase = .Flying
+    w.calls[n].since = std.sys.Clock.now()
+    let job = w.calls[n].clone()
+    // For a change this is on the disk before anything is sent.
+    let flush = flush_of(c.mutating)
+    let intent = w.base_event(c, s.id, job, .DispatchIntent)
+    intent.payload = job.inputs.clone()
+    let _ = Journal.event(intent, flush)
+    let none = rpcbin.Time { secs: 0 }
+    let row = w.row(w.graphs[job.graph].iter.clone(), s.id)
+    w.rows[row].attempts.push(Attempt { attempt: job.attempt, rpc_id: intent.rpc_id.clone(), endpoint: intent.endpoint.clone(), intent_at: rpcbin.Time { secs: reflex.now() }, sent_at: none.clone(), finished_at: none })
+    w.touch(row)
+    let ask = w.ask_of(c, s.id, c.rpc_name, job.params, s.timeout_ms)
+    w.launch.push((job.id, Flight { ask, sent: .Some(w.base_event(c, s.id, job, .DispatchSent)), flush }))
+}
+
+priv fn Work.give_places(mut w: Work, c: reflex.compiler.PCall) needs { reflex.Memory } {
+    w.flying -= 1
+    let n = w.by_method.lookup(c.method_id) ?? 1
+    let _ = w.by_method.insert(c.method_id.clone(), n - 1)
+    if w.options.per_service > 0 { reflex.Memory.give_place(c.r#service) }
+}
+
+/// Takes a call away. Its task is stopped when it was out.
+priv fn Work.drop_call(mut w: Work, c: reflex.compiler.PCall, n: u64) needs { reflex.Memory } {
+    let id = w.calls[n].id
+    let slot = w.calls[n].slot.clone()
+    match w.calls[n].phase {
+        .Flying => { w.give_places(c); w.drop.push(id) },
+        .Capturing => { w.capturing.retain { x => x != slot }; w.drop.push(id) },
+        _ => (),
+    }
+    w.launch.retain { x => x.0 != id }
+    let _ = try w.calls.remove(n)
+}
+
+/// Gives up the call of a step when it is out. One that waits ends by itself.
+pub fn Work.drop_flying(mut w: Work, f: Flat, g: u64, i: u64) -> bool needs { reflex.Memory } {
+    let .Some(c) = f.plan.steps[i].call else { return false }
+    for n in 0..w.calls.len() { if w.calls[n].graph == g && w.calls[n].step == i && w.calls[n].phase is .Flying { w.drop_call(c, n); return true } }
+    false
+}
+
+pub fn Work.drop_calls_under(mut w: Work, plans: Vec<Flat>, root: str) needs { reflex.Memory } {
+    let n: u64 = 0
+    while n < w.calls.len() {
+        let (g, i) = (w.calls[n].graph, w.calls[n].step)
+        if w.graphs[g].iter.is_empty() || !is_under(w.graphs[g].iter, root) { n += 1; continue }
+        if plans[w.graphs[g].plan].plan.steps[i].call is .Some(c) { w.drop_call(c, n) } else { n += 1 }
+    }
+}
+
+/// What one attempt came to.
+priv struct Judged { out: Outcome, again: bool = false, payload: PayloadRef }
+
+priv fn Work.judge(mut w: Work, f: Flat, s: reflex.compiler.PStep, c: reflex.compiler.PCall, job: CallJob, got: Got) -> Judged needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let none = PayloadRef {}
+    match got {
+        .Ok { value } => {
+            let wrong = flow_types.validate_value(f.plan.types, value, c.result)
+            let kept = w.keep(value, c.redact)
+            if wrong.is_empty() { return Judged { out: .Ok { value: value.clone() }, payload: kept } }
+            let texts = texts_of(wrong)
+            let all = std.text.join(texts, "; ")
+            // Every field is there with its type, and only a limit is broken, such as a name where an id was promised: the
+            // service does not keep to its own schema. That is written down, and the flow goes on.
+            let mild = flow_types.only_constraints(wrong)
+            let e = w.base_event(c, s.id, job, .ContractViolation)
+            e.reason = if mild { "kept (shape fits, constraint broken): $all" } else { all.clone() }
+            e.payload = kept.clone()
+            let _ = Journal.event(e, .ByKind)
+            if mild { return Judged { out: .Ok { value: value.clone() }, payload: kept } }
+            Judged { out: .Fail { error: step_error(.Contract, "response violates ${flow_types.render_ref(f.plan.types, c.result)}: $all"), violations: texts }, payload: kept }
+        },
+        .Application { code, message, data } => {
+            let e = step_error(.Application, message)
+            e.code = code
+            let kept = none
+            if data is .Some(d) { kept = w.keep(d, c.redact); e.data_ref = kept.r#ref.clone() }
+            Judged { out: .Fail { error: e, violations: [] }, again: true, payload: kept }
+        },
+        .Transport { sent, message } => Judged { out: failure_of(.Transport, "$message${if sent { " (request was sent)" } else { "" }}"), again: true, payload: none },
+        .TimedOut { sent } => Judged { out: failure_of(.Timeout, "no response within ${s.timeout_ms} ms${if sent { " after send" } else { "" }}"), again: true, payload: none },
+        .Protocol { message } => Judged { out: failure_of(.Protocol, message), payload: none },
+    }
+}
+
+/// `expect`: a good answer can still be the wrong one, such as a job that is not done. Then the attempt failed, and with
+/// the attempts of the step this is how a flow waits for something.
+priv fn Work.expected(mut w: Work, f: Flat, s: reflex.compiler.PStep, c: reflex.compiler.PCall, g: u64, j: Judged) -> Judged {
+    let .Some(x) = c.expect else { return j.clone() }
+    let .Ok { value } = j.out else { return j.clone() }
+    cel.Values.set(mut w.graphs[g].values, s.id, value)
+    let said = eval(f.plan, x, w.graphs[g].values)
+    cel.Values.remove(mut w.graphs[g].values, s.id)
+    match said {
+        .Ok(v) => if is_yes(v) { j.clone() } else { Judged { out: failure_of(.Validation, "expect is false: ${x.source}"), again: true, payload: j.payload.clone() } },
+        .Err(e) => Judged { out: .Fail { error: e.clone(), violations: [] }, payload: j.payload.clone() },
+    }
+}
+
+priv fn pause_of(r: reflex.compiler.PRetry, attempt: u32) -> u64 {
+    let ms = r.delay_ms
+    if r.backoff { for _ in 1..std.num.min(attempt, 21) { if ms < 1000000000000 { ms = ms * 2 } } }
+    if r.max_delay_ms > 0 { std.num.min(ms, r.max_delay_ms) } else if r.backoff { std.num.min(ms, std.num.max(MOST_BACKOFF_MS, r.delay_ms)) } else { ms }
+}
+
+/// An answer came.
+pub fn Work.heard(mut w: Work, plans: Vec<Flat>, h: Heard) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders, reflex.Memory } {
+    let at: Option<u64> = .None
+    for n in 0..w.calls.len() { if w.calls[n].id == h.id { at = .Some(n) } }
+    let .Some(n) = at else { return }
+    let job = w.calls[n].clone()
+    let f: view Flat = plans[w.graphs[job.graph].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[job.step]
+    let .Some(c) = s.call else { return }
+    if job.phase is .Capturing { w.keep_version(c, s, n, h.got); return }
+    w.give_places(c)
+    let ran = (std.sys.Clock.now() - job.since) / 1000000
+    let j = w.judge(f, s, c, job, h.got)
+    j = w.expected(f, s, c, job.graph, j)
+    let failed: Option<StepError> = match j.out { .Fail { error, .. } => .Some(error.clone()), _ => .None }
+    let ok = failed is .None
+    let text = match failed { .Some(e) => e.message.clone(), .None => "ok" }
+    let e = w.base_event(c, s.id, job, .Response)
+    e.duration_ms = ran
+    e.payload = j.payload.clone()
+    e.error = failed.clone()
+    e.reason = text.clone()
+    let _ = Journal.event(e, flush_of(c.mutating))
+    let iter = w.graphs[job.graph].iter.clone()
+    let row = w.row(iter, s.id)
+    let secs = rpcbin.Time { secs: reflex.now() }
+    let last = w.rows[row].attempts.len()
+    if last > 0 {
+        w.rows[row].attempts[last - 1].sent_at = secs.clone()
+        w.rows[row].attempts[last - 1].finished_at = secs
+        w.rows[row].attempts[last - 1].duration_ms = ran
+        w.rows[row].attempts[last - 1].ok = ok
+        w.rows[row].attempts[last - 1].error = failed
+    }
+    w.touch(row)
+    if ok || !j.again || job.attempt >= s.retry.max_attempts || w.is_stopped(key_of(iter, s.id)) {
+        let _ = try w.calls.remove(n)
+        w.ended.push((job.graph, job.step, j.out.clone()))
+        return
+    }
+    let pause = pause_of(s.retry, job.attempt)
+    let r = w.base_event(c, s.id, job, .RetryScheduled)
+    r.reason = "attempt ${job.attempt} failed ($text); retrying in $pause ms"
+    let _ = Journal.event(r, .ByKind)
+    w.calls[n].phase = .Resting { until: std.sys.Clock.now() + pause * 1000000 }
+}
+
+/// Why a call that is not a step of its own did not work.
+pub fn why_not(got: Got) -> str {
+    match got {
+        .Ok { .. } => "",
+        .Application { code, message, .. } => "$message (code $code)",
+        .Transport { message, .. } => message.clone(),
+        .TimedOut { .. } => "no response in time",
+        .Protocol { message } => message.clone(),
+    }
+}
+
+priv fn Work.keep_version(mut w: Work, c: reflex.compiler.PCall, s: reflex.compiler.PStep, n: u64, got: Got) {
+    let slot = w.calls[n].slot.clone()
+    let id = w.calls[n].resource.clone()
+    w.capturing.retain { x => x != slot }
+    w.calls[n].phase = .Queued
+    let .Some(r) = c.restore else { return }
+    let version: Option<std.json.Value> = match got { .Ok { value } => match value.get_view(r.version_field) { .Some(v) => if v.is_null() { .None } else { .Some(v.to_owned()) }, .None => .None }, _ => .None }
+    if version is .Some(v) {
+        w.captured.push(Captured { ask: w.ask_of(c, "", "", "", 30000), slot, id, version: v.clone(), spec: r.clone() })
+        return
+    }
+    let why = match got { .Ok { .. } => "${r.read_method} answered without `${r.version_field}`", other => "${r.read_method} failed: ${why_not(other)}" }
+    w.lost.push("${c.method_id} $id: $why")
+}
+
+/// What the clock says to calls that wait for their next attempt.
+pub fn Work.tick_calls(mut w: Work, plans: Vec<Flat>, now: u64) {
+    let n: u64 = 0
+    while n < w.calls.len() {
+        let .Resting { until } = w.calls[n].phase else { n += 1; continue }
+        let (g, i) = (w.calls[n].graph, w.calls[n].step)
+        if w.is_stopped(key_of(w.graphs[g].iter, plans[w.graphs[g].plan].plan.steps[i].id)) {
+            let _ = try w.calls.remove(n)
+            w.ended.push((g, i, .Cancelled { reason: "cancelled during a retry wait" }))
+            continue
+        }
+        if now >= until { w.calls[n].phase = .Queued }
+        n += 1
+    }
+}

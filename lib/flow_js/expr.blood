@@ -1,0 +1,210 @@
+/// A JavaScript expression as CEL. Each form that is allowed has one exact spelling in CEL, and the printer writes each spelling back in one of these forms. All else is an error.
+///
+/// `t` holds the variables of the arrow functions around an expression.
+namespace flow_js
+
+priv fn to_cel(n: Names, mut t: Vec<str>, e: Node) -> str fails { Fault } { convert(n, mut t, e)?.s }
+
+/// The CEL of `e`, in `( )` when it holds together less than `need`.
+priv fn part(n: Names, mut t: Vec<str>, e: Node, need: u8) -> str fails { Fault } { wrap(convert(n, mut t, e)?, need) }
+
+/// The same with more variables.
+priv fn with_vars(n: Names, mut t: Vec<str>, vars: Vec<str>, e: Node) -> str fails { Fault } {
+    let more = t.clone()
+    for v in vars { more.push(v.clone()) }
+    to_cel(n, mut more, e)?
+}
+
+priv fn convert_name(n: Names, t: Vec<str>, name: str, at: flow_lang.Span) -> Cel fails { Fault } {
+    if t.contains(name) { return cel_of(name, 9) }
+    if name == "undefined" { return wrong(at, "`undefined` is only a presence test here: write `a.b !== undefined`")? }
+    if name == "NaN" || name == "Infinity" { return wrong(at, "`$name` is not a jsflow value")? }
+    match meaning(n, name) {
+        .Cel { cel: s } => cel_of(s, if s.contains(".") { flow_lang.P_POST } else { 9 }),
+        .Bad { why } => wrong(at, why)?,
+        .Unknown => wrong(at, "unknown name '$name': not an input, a step or a builtin (jsflow has no globals, modules or system access)")?,
+    }
+}
+
+priv fn convert(n: Names, mut t: Vec<str>, e: Node) -> Cel fails { Fault } {
+    match e.e {
+        .Bool { value } => cel_of(if value { "true" } else { "false" }, 9),
+        .Null => cel_of("null", 9),
+        .Num { value, raw } => cel_of(number_text(value, raw), 9),
+        .Text { value } => cel_of(cel_text(value, false), 9),
+        .Template { parts, values } => convert_template(n, mut t, parts, values, .None, e.at)?,
+        .Tagged { tag, quasi } => {
+            let .Some(name) = name_of(tag.view()) else { return wrong(tag.view().at, "a template tag is a language name: json`…`")? }
+            if quasi.view().e is .Template { parts, values } { return convert_template(n, mut t, parts, values, .Some(name), quasi.view().at)? }
+            wrong(e.at, "this expression is not supported in jsflow")?
+        },
+        .Name { name } => convert_name(n, t, name, e.at)?,
+        .Paren { e: x } => convert(n, mut t, x.view())?,
+        .Array { items } => convert_array(n, mut t, items)?,
+        .Object { props } => cel_of(convert_record(n, mut t, props)?, 9),
+        .Field { of_, name, name_at, optional } => {
+            let obj = part(n, mut t, of_.view(), flow_lang.P_POST)?
+            if is_forbidden(name) { return wrong(name_at, "'$name' is not a field")? }
+            if optional { cel_of("$obj.?$name", flow_lang.P_POST) } else if name == "length" { cel_of("size($obj)", 9) } else { cel_of("$obj.$name", flow_lang.P_POST) }
+        },
+        .Index { of_, index, optional } => {
+            let obj = part(n, mut t, of_.view(), flow_lang.P_POST)?
+            let i = to_cel(n, mut t, index.view())?
+            cel_of("$obj[${if optional { "?" } else { "" }}$i]", flow_lang.P_POST)
+        },
+        .Chain { e: x } => if x.view().e is .Hidden { .. } { wrong(e.at, "this optional chain is not supported")? } else { convert(n, mut t, x.view())? },
+        .Unary { op, e: x } => {
+            if op != "!" && op != "-" { return wrong(e.at, "operator '$op' is not supported")? }
+            cel_of("$op${part(n, mut t, x.view(), flow_lang.P_UNARY)?}", flow_lang.P_UNARY)
+        },
+        .Binary { op, l, r } => convert_binary(n, mut t, op, l.view(), r.view(), e.at)?,
+        .Logical { op, l, r } => {
+            if op == "??" { return convert_default(n, mut t, l.view(), r.view())? }
+            let p = if op == "&&" { flow_lang.P_AND } else { flow_lang.P_OR }
+            let a = part(n, mut t, l.view(), p)?
+            let b = part(n, mut t, r.view(), p + 1)?
+            cel_of("$a $op $b", p)
+        },
+        .Cond { c, yes, no } => {
+            let a = part(n, mut t, c.view(), flow_lang.P_COND + 1)?
+            // In CEL the middle one holds no `?:` without `( )`.
+            let y = part(n, mut t, yes.view(), flow_lang.P_COND + 1)?
+            let z = part(n, mut t, no.view(), flow_lang.P_COND)?
+            cel_of("$a ? $y : $z", flow_lang.P_COND)
+        },
+        .Call { callee, args, optional } => convert_call(n, mut t, callee.view(), args, optional, e.at)?,
+        .Await { .. } => wrong(e.at, "await belongs on its own statement: const x = await …")?,
+        .Assign { .. } => wrong(e.at, "assignments are statements, not expressions")?,
+        .Arrow { .. } => wrong(e.at, "functions are values only as filter/map/some/every/reduce/sortBy arguments")?,
+        .Regex { .. } => wrong(e.at, "a regex is only usable as /re/.test(s)")?,
+        .This => wrong(e.at, "`this` does not exist in jsflow")?,
+        .New { .. } => wrong(e.at, "`new` is not supported in jsflow (only [...new Set(xs)] for distinct)")?,
+        _ => wrong(e.at, "this expression is not supported in jsflow")?,
+    }
+}
+
+priv fn is_forbidden(name: str) -> bool { name == "__proto__" || name == "prototype" || name == "constructor" }
+
+priv fn convert_array(n: Names, mut t: Vec<str>, items: Vec<Node>) -> Cel fails { Fault } {
+    if items.len() == 1 && items[0].e is .Spread { e } {
+        // `[...new Set(xs)]`: each value once.
+        if strip(e.view()).e is .New { callee, args } && is_name(callee.view(), "Set") && args.len() == 1 {
+            let xs = part(n, mut t, plain_arg(args[0])?, flow_lang.P_POST)?
+            return cel_of("$xs.distinct()", flow_lang.P_POST)
+        }
+        return wrong(items[0].at, "spread is only [...new Set(xs)] (distinct) and [...s].reverse().join('') (reverse text)")?
+    }
+    let out: Vec<str> = []
+    for x in items {
+        if x.e is .Spread { .. } { return wrong(x.at, "spread is not supported in jsflow")? }
+        if x.e is .Hole { return wrong(x.at, "holes in arrays are not supported")? }
+        out.push(to_cel(n, mut t, x)?)
+    }
+    cel_of("[${std.text.join(out, ", ")}]", 9)
+}
+
+/// Is this a property with a value: not `...x`, no method?
+priv fn check_prop(p: Prop) fails { Fault } {
+    if p.spread { return wrong(p.at, "spread is not supported in jsflow")? }
+    if p.method || p.accessor { return wrong(p.at, "methods, getters and setters are not supported")? }
+}
+
+/// The name of a property that is a name or a text.
+priv fn key_name(p: Prop) -> Option<str> {
+    if p.computed { return .None }
+    match p.key.e { .Name { name } => .Some(name.clone()), .Text { value } => .Some(value.clone()), _ => .None }
+}
+
+/// A record as a map of CEL.
+priv fn convert_record(n: Names, mut t: Vec<str>, props: Vec<Prop>) -> str fails { Fault } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for p in props {
+        check_prop(p)?
+        let key = ""
+        if p.computed { key = to_cel(n, mut t, p.key)? } else {
+            let .Some(k) = key_name(p) else { return wrong(p.key.at, "a key is a name, a string or [expr]")? }
+            if is_forbidden(k) { return wrong(p.key.at, "'$k' is not a field name")? }
+            key = cel_text(k, false)
+        }
+        if !seen.insert(key.clone()) { return wrong(p.key.at, "$key is given twice")? }
+        out.push("$key: ${to_cel(n, mut t, p.value)?}")
+    }
+    "{${std.text.join(out, ", ")}}"
+}
+
+/// An argument by name, in the record of a call.
+priv struct Named {
+    name: str
+    cel: str
+}
+
+/// The arguments in the record of a call: the names are names or texts.
+priv fn named_args(n: Names, mut t: Vec<str>, props: Vec<Prop>) -> Vec<Named> fails { Fault } {
+    let out: Vec<Named> = []
+    for p in props {
+        check_prop(p)?
+        let .Some(name) = key_name(p) else { return wrong(p.key.at, "a key is a name or a string")? }
+        if is_forbidden(name) { return wrong(p.key.at, "'$name' is not a field name")? }
+        if (out.any { x => x.name == name }) { return wrong(p.key.at, "'$name' is given twice")? }
+        let value = to_cel(n, mut t, p.value)?
+        out.push(Named { name, cel: value })
+    }
+    out
+}
+
+priv fn convert_template(n: Names, mut t: Vec<str>, parts: Vec<Part>, values: Vec<Node>, tag: Option<str>, at: flow_lang.Span) -> Cel fails { Fault } {
+    let out: Vec<str> = []
+    for k in 0..parts.len() {
+        let .Some(text) = parts[k].cooked else { return wrong(parts[k].at, "invalid escape in template")? }
+        if !text.is_empty() { out.push(cel_text(text, true)) }
+        if k < values.len() { out.push("string(${to_cel(n, mut t, values[k])?})") }
+    }
+    let s = if out.is_empty() { "''" } else { std.text.join(out, " + ") }
+    let .Some(name) = tag else { return cel_of(s, if out.len() > 1 { flow_lang.P_ADD } else { 9 }) }
+    if name == "md" { return cel_of(s, if out.len() > 1 { flow_lang.P_ADD } else { 9 }) }
+    for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || flow_lang.is_digit(c) || c == '_') { return wrong(at, "a template tag is a lower-case language name: json`…`")? } }
+    cel_of("text('$name', $s)", 9)
+}
+
+/// `x ?? d` is `x.orValue(d)`, and the last step of `x` may then find nothing: `a.b ?? d` is `a.?b.orValue(d)`.
+priv fn convert_default(n: Names, mut t: Vec<str>, l: Node, r: Node) -> Cel fails { Fault } {
+    let left = match l.e {
+        .Field { of_, name, optional, .. } => if !optional && name != "length" { "${part(n, mut t, of_.view(), flow_lang.P_POST)?}.?$name" } else { part(n, mut t, l, flow_lang.P_POST)? },
+        .Index { of_, index, optional } => if !optional {
+            let obj = part(n, mut t, of_.view(), flow_lang.P_POST)?
+            "$obj[?${to_cel(n, mut t, index.view())?}]"
+        } else { part(n, mut t, l, flow_lang.P_POST)? },
+        _ => part(n, mut t, l, flow_lang.P_POST)?,
+    }
+    cel_of("$left.orValue(${to_cel(n, mut t, r)?})", flow_lang.P_POST)
+}
+
+/// `a.b` in `a.b !== undefined`.
+priv fn convert_presence(n: Names, mut t: Vec<str>, l: Node) -> str fails { Fault } {
+    let field = if l.e is .Chain { e } { e.get() } else { l.clone() }
+    if field.e is .Field { of_, name, optional, .. } && !optional { return "has(${part(n, mut t, of_.view(), flow_lang.P_POST)?}.$name)" }
+    "${part(n, mut t, l, flow_lang.P_POST)?}.hasValue()"
+}
+
+priv fn convert_binary(n: Names, mut t: Vec<str>, op: str, l: Node, r: Node, at: flow_lang.Span) -> Cel fails { Fault } {
+    let equal = op == "===" || op == "=="
+    let differs = op == "!==" || op == "!="
+    if (equal || differs) && is_name(r, "undefined") {
+        let there = convert_presence(n, mut t, l)?
+        return if equal { cel_of("!$there", flow_lang.P_UNARY) } else { cel_of(there, 9) }
+    }
+    if op == "**" {
+        let a = to_cel(n, mut t, l)?
+        return cel_of("math.pow($a, ${to_cel(n, mut t, r)?})", 9)
+    }
+    let p = match op {
+        "===" | "==" | "!==" | "!=" | "<" | "<=" | ">" | ">=" | "in" => flow_lang.P_REL,
+        "+" | "-" => flow_lang.P_ADD,
+        "*" | "/" | "%" => flow_lang.P_MUL,
+        _ => return wrong(at, "operator '$op' is not supported")?,
+    }
+    let a = part(n, mut t, l, p)?
+    let b = part(n, mut t, r, p + 1)?
+    cel_of("$a ${if equal { "==" } else if differs { "!=" } else { op.clone() }} $b", p)
+}

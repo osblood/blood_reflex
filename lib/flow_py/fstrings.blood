@@ -1,0 +1,163 @@
+/// The parts of an f-string: text, and `{value!conversion:spec}`. A value is Python of its own, read by a new reader.
+namespace flow_py
+
+priv fn f_wrong(at: u64, message: str) -> NotPython { wrong(at, "f-string: $message") }
+
+priv fn str_node(p: Inside, s: str) -> Node { Node { e: .Str { value: s.clone(), triple: false }, start: p.start, end: p.end } }
+
+/// The parts from here to the end, or to the `}` of the value around it. `nested`: 1 inside a format, 2 is too deep.
+priv fn fstring_parts(mut p: Inside, nested: u64, depth: u64) -> Vec<Node> fails { NotPython } {
+    if nested >= 2 { fail f_wrong(in_here(p), "expressions nested too deeply") }
+    let out: Vec<Node> = []
+    let text = ""
+    while !in_end(p) {
+        let c = in_peek(p)
+        if c == '{' {
+            let _ = in_next(mut p)
+            if nested == 0 {
+                if in_end(p) { fail f_wrong(in_here(p), "expecting '}'") }
+                if in_peek(p) == '{' {
+                    let _ = in_next(mut p)
+                    text.push("{")
+                    continue
+                }
+            }
+            if !text.is_empty() { out.push(str_node(p, text)) }
+            text = ""
+            for x in formatted_value(mut p, nested, depth)? { out.push(x.clone()) }
+        } else if c == '}' {
+            if nested > 0 { break }
+            let _ = in_next(mut p)
+            if in_end(p) || in_peek(p) != '}' { fail f_wrong(in_here(p), "single '}' is not allowed") }
+            let _ = in_next(mut p)
+            text.push("}")
+        } else if c == '\\' && !p.raw {
+            let _ = in_next(mut p)
+            if !in_end(p) && (in_peek(p) == '{' || in_peek(p) == '}') { text.push("\\") } else { text.push(escaped(mut p)?) }
+        } else { text.push_scalar(in_next(mut p)) }
+    }
+    if !text.is_empty() { out.push(str_node(p, text)) }
+    out
+}
+
+priv fn opening_of(c: u32) -> str {
+    match c {
+        ')' => "(",
+        ']' => "[",
+        _ => "{",
+    }
+}
+
+/// What the text of one `{…}` says.
+priv struct Hole {
+    priv text: str = "",
+    priv open: Vec<str> = [],
+    priv conversion: str = "",
+    priv spec: Option<Box<Node>> = .None,
+    /// `{x=}` shows the text of the value too.
+    priv shows_itself: bool = false,
+    priv behind: str = "",
+}
+
+/// Behind the `{`, up to and with the `}`.
+priv fn formatted_value(mut p: Inside, nested: u64, depth: u64) -> Vec<Node> fails { NotPython } {
+    let h = Hole {}
+    let at = in_here(p)
+    while !in_end(p) {
+        let c = in_next(mut p)
+        let outer = h.open.len() == 0
+        let before_equal = !in_end(p) && in_peek(p) == '='
+        if before_equal && (c == '!' || c == '=' || c == '>' || c == '<') {
+            h.text.push_scalar(c)
+            h.text.push("=")
+            let _ = in_next(mut p)
+        } else if c == '!' && outer { conversion(mut p, mut h)? }
+        else if c == '=' && outer { h.shows_itself = true }
+        else if c == ':' && outer {
+            let parts = format_parts(mut p, nested, depth)?
+            h.spec = .Some(Box.new(Node { e: .Joined { parts, triple: false }, start: p.start, end: p.end }))
+        } else if c == '(' || c == '{' || c == '[' {
+            h.text.push_scalar(c)
+            h.open.push(std.text.from_scalar(c))
+        } else if c == ')' || c == ']' || (c == '}' && !outer) {
+            let close = std.text.from_scalar(c)
+            if outer { fail f_wrong(in_here(p), "unmatched '$close'") }
+            let last = h.open[h.open.len() - 1].clone()
+            if last != opening_of(c) { fail f_wrong(in_here(p), "closing parenthesis '$close' does not match opening parenthesis '$last'") }
+            h.open.truncate(h.open.len() - 1)
+            h.text.push(close)
+        } else if c == '}' { return hole_nodes(p, h, at, depth)? }
+        else if c == '"' || c == '\'' { quoted(mut p, mut h, c)? }
+        else if c == ' ' && h.shows_itself { h.behind.push(" ") }
+        else if c == '\\' { fail f_wrong(in_here(p), "unterminated string") }
+        else if h.shows_itself { fail f_wrong(in_here(p), "expecting '}'") }
+        else { h.text.push_scalar(c) }
+    }
+    fail f_wrong(in_here(p), "expecting '}'")
+}
+
+priv fn no_value(h: Hole, p: Inside) fails { NotPython } {
+    if flow_lang.trimmed(h.text).is_empty() { fail f_wrong(in_here(p), "empty expression not allowed") }
+}
+
+/// Behind a `!`.
+priv fn conversion(mut p: Inside, mut h: Hole) fails { NotPython } {
+    no_value(h, p)?
+    if in_end(p) { fail f_wrong(in_here(p), "expecting '}'") }
+    let c = in_next(mut p)
+    if c != 's' && c != 'a' && c != 'r' { fail f_wrong(in_here(p), "invalid conversion character") }
+    h.conversion = std.text.from_scalar(c)
+    if in_end(p) || (in_peek(p) != '}' && in_peek(p) != ':') { fail f_wrong(in_here(p), "expecting '}'") }
+}
+
+/// A string inside the value, with its quotes.
+priv fn quoted(mut p: Inside, mut h: Hole, quote: u32) fails { NotPython } {
+    h.text.push_scalar(quote)
+    while true {
+        if in_end(p) { fail f_wrong(in_here(p), "unterminated string") }
+        let c = in_next(mut p)
+        h.text.push_scalar(c)
+        if c == quote { return }
+    }
+}
+
+/// Behind the `:`, up to the `}`.
+priv fn format_parts(mut p: Inside, nested: u64, depth: u64) -> Vec<Node> fails { NotPython } {
+    let out: Vec<Node> = []
+    let text = ""
+    while !in_end(p) && in_peek(p) != '}' {
+        if in_peek(p) != '{' {
+            text.push_scalar(in_next(mut p))
+            continue
+        }
+        if !text.is_empty() { out.push(str_node(p, text)) }
+        text = ""
+        for x in fstring_parts(mut p, nested + 1, depth)? { out.push(x.clone()) }
+    }
+    if !text.is_empty() { out.push(str_node(p, text)) }
+    out
+}
+
+priv fn hole_nodes(p: Inside, h: Hole, at: u64, depth: u64) -> Vec<Node> fails { NotPython } {
+    no_value(h, p)?
+    let v = read_alone("(${h.text})", at - 1, depth) catch { NotPython { message, .. } => fail if message == TOO_DEEP { wrong(0, TOO_DEEP) } else { f_wrong(at, message) } }
+    let out: Vec<Node> = []
+    let how = h.conversion.clone()
+    if h.shows_itself {
+        out.push(str_node(p, "${h.text}="))
+        out.push(str_node(p, h.behind))
+        if how.is_empty() && h.spec is .None { how = "r" }
+    }
+    out.push(Node { e: .Formatted { value: Box.new(v), conversion: how, spec: h.spec.clone() }, start: p.start, end: p.end })
+    out
+}
+
+/// A text that is one expression.
+priv fn read_alone(src: str, base: u64, depth: u64) -> Node fails { NotPython } {
+    let r = reader(src, base, false)?
+    r.depth = depth + 1
+    let v = read_values(mut r)?
+    while kind(r) == .LineEnd { take(mut r)? }
+    if kind(r) != .End { fail unexpected(r) }
+    v
+}

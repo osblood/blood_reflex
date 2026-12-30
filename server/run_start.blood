@@ -1,0 +1,160 @@
+/// Starts runs. Everything is looked at before the run exists; then it goes to the task that drives runs.
+namespace reflex.run
+
+/// Takes runs that are ready to go.
+pub shareable service Runner {
+    fn begin(s: Start)
+    /// Somebody follows this run: when it is over by then, that has to be told.
+    fn followed(run: str)
+}
+
+/// The label of a run that shows something on a screen. It is always sealed.
+priv const VIEW: str = "view "
+
+/// What a start asks for.
+pub struct Wanted {
+    pub plan_sid: str,
+    pub inputs: str = "",
+    pub label: str = "",
+    pub rerun_of: str = "",
+    pub origin: Option<RunOrigin> = .None,
+    pub acts_for: Option<str> = .None,
+    pub sealed: bool = false,
+    /// The plan was made from the contracts as they are now.
+    pub fresh: bool = false,
+}
+
+/// Only this Hero and its administrators start flows.
+pub fn must_start() needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if !who.box && !who.admin { fail reflex.forbidden("only this box itself and its administrators may start or schedule flows") }
+}
+
+/// Whom the calls of a run are for. From the run, never from who asks now: after a restart that is this Hero.
+pub fn options_of(r: Run) -> Options needs { std.sys.Fs, std.sys.Net, std.sys.Clock, reflex.Folders, reflex.Router, reflex.Memory } {
+    let b = Behalf {}
+    let person: Option<str> = if r.acts_for.is_empty() { .None } else { .Some(r.acts_for.clone()) }
+    if !r.source_key.is_empty() { b.source_key = r.source_key.clone(); b.source_user = person.clone() }
+    // Without a person and not from this Hero itself: a call without a name.
+    else if person is .None && !r.requested_by.is_empty() { b.person = .Some("") }
+    else { b.person = person.clone() }
+    let o = Options { behalf: b, per_service: reflex.system.limits().max_inflight_per_service ?? 0 }
+    if r.sealed { o.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
+    o
+}
+
+/// Refuses a plan when a method it calls is another one by now.
+priv fn check_pins(p: reflex.check.Plan) needs { sql.Db, store.Place, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
+    let targets: Vec<(str, str)> = []
+    for x in p.pinned { targets.push((if x.node.is_empty() { "local" } else { x.node.clone() }, x.method_id.clone())) }
+    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)
+    for x in p.pinned {
+        let .Some(m) = c.catalog.method_on(x.method_id, x.node) else { fail store.refused("${x.method_id} is no longer served (hero_router's catalog does not list it)") }
+        if m.schema_hash != x.schema_hash { fail store.refused("contract of ${x.method_id} changed since the plan was compiled (pinned ${x.schema_hash}, now ${m.schema_hash}); check the Flow again") }
+        if !m.nodes.contains(x.node) { fail store.refused("node '${x.node}' no longer serves ${x.method_id}") }
+    }
+}
+
+/// Whether the flow of a plan, or one that it runs, is sealed. Refuses a plan that is out of date.
+priv fn is_sealed(row: reflex.check.Plan, p: reflex.compiler.CompiledPlan) -> bool
+    needs { sql.Db, store.Place, reflex.Memory, reflex.router_services.ServicesCalls, std.sys.Stdio } fails { rpcbin.Fault }
+{
+    if p.bodies.len() == 0 {
+        if row.flow_sid.is_empty() { return false }
+        let f: Option<reflex.define.Flow> = try reflex.define.load_flow(row.flow_sid)
+        return match f { .Some(x) => x.sealed, .None => false }
+    }
+    let flows = reflex.check.flows_for(row.flow_sid)?
+    if p.stale(flows) is .Some(why) { fail store.refused(why) }
+    for f in flows {
+        if !f.sealed { continue }
+        if f.sid == Option.Some(row.flow_sid.clone()) { return true }
+        for (_, b) in p.bodies.entries() { if b.flow_name == f.name { return true } }
+    }
+    false
+}
+
+priv fn check_reach(who: reflex.catalog.Caller, row: reflex.check.Plan, p: reflex.compiler.CompiledPlan) fails { rpcbin.Fault } {
+    let outside: Vec<str> = []
+    let writes: Vec<str> = []
+    for (id, changes, _) in p.calls() {
+        if !who.reaches(id) && !outside.contains(id) { outside.push(id.clone()) }
+        if changes && !writes.contains(id) { writes.push(id.clone()) }
+    }
+    outside.sort()
+    if outside.len() > 0 { fail reflex.forbidden("SERVICE_NOT_ALLOWED: the plan calls ${std.text.join(outside, ", ")}, outside what this run may reach") }
+    if who.read_only && writes.len() > 0 { fail reflex.forbidden("MUTATING_NOT_ALLOWED: this run may only read, and the plan calls ${std.text.join(writes, ", ")}") }
+    if !who.covers(row.capabilities) { fail reflex.forbidden("running this plan needs claims ${std.json.encode(row.capabilities)}") }
+}
+
+priv fn new_id() -> str needs { sql.Db, store.Place, RunIds } fails { rpcbin.Fault } {
+    let id = RunIds.next()
+    while store.exists<Run>(id)? { id = RunIds.next() }
+    id
+}
+
+pub fn start(w: Wanted, who: reflex.catalog.Caller) -> Run
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, RunIds, Runner,
+        reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    must_start()?
+    let (row, plan) = reflex.check.load_plan(w.plan_sid)?
+    if !w.fresh { check_pins(row)? }
+    let of_flow = is_sealed(row, plan)?
+    check_reach(who, row, plan)?
+    let inputs = parse_inputs(plan, w.inputs) catch { BadInputs { lines } => fail store.refused(std.text.join(lines, "; ")) }
+    let most: u64 = reflex.system.limits().max_runs_active.to_u64()
+    let active = reflex.Memory.active()
+    if most > 0 && active >= most { fail rpcbin.Fault { status: 1, code: -32003, text: "$active runs active: max_runs_active = $most" } }
+    let from = rpcbin.Caller.who()
+    let id = new_id()?
+    let person: str = from.user_key.clone() ?? ""
+    if w.acts_for is .Some(u) { let t = std.text.trim(u); if !t.is_empty() { person = std.text.upper(t) } }
+    let run = Run {
+        plan_sid: w.plan_sid.clone(), plan_hash: row.plan_hash.clone(), flow_sid: row.flow_sid.clone(), flow_name: row.flow_name.clone(), flow_revision: row.flow_revision,
+        status: .Queued, label: w.label.clone(), origin: w.origin.clone(),
+        requested_by: if from.box { "" } else if who.subject.is_empty() { "anonymous" } else { who.subject.clone() },
+        acts_for: person, source_key: from.router_key.clone() ?? "", rerun_of: w.rerun_of.clone(), sealed: w.sealed || w.label.starts_with(VIEW) || of_flow,
+        inputs: PayloadRef {}, outputs: PayloadRef {}, counts: StepCounts {}, started_at: reflex.at(0), finished_at: reflex.at(0),
+    }
+    let bound = bind_folder(plan, inputs, id)
+    run.inputs = put_payload(id, bound, secret_inputs(plan)) catch { reflex.FileTrouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } }
+    while !make_run(run, id)? { fail rpcbin.Fault { status: 1, code: -32603, text: "run $id is there already" } }
+    let stored = load_run(id)?
+    let _ = reflex.Memory.claim(id)
+    Runner.begin(Start { run: stored.clone(), plan, inputs: bound, options: options_of(stored), restored: Map.new(), rows: [] })
+    stored
+}
+
+/// Checks a flow as it is now, and starts it when nothing is wrong with it.
+pub fn start_flow(req: RunFlowArgs, who: reflex.catalog.Caller) -> RunFlowResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, RunIds, Runner,
+        reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
+{
+    let flow = reflex.define.load_flow(req.flow_sid)?
+    if req.node is .Some(n) { if !std.text.trim(n).is_empty() { flow.node = .Some(std.text.trim(n)) } }
+    let sealed = req.sealed == Option.Some(true) || req.label.starts_with(VIEW)
+    let w = Wanted { plan_sid: "", inputs: req.inputs.clone(), label: req.label.clone(), origin: req.origin.clone(), acts_for: req.acts_for.clone(), sealed, fresh: true }
+    // A plan of this revision, made from contracts that are still the same, is used again.
+    let key: Option<str> = if who.limited() { .None } else { reflex.check.reuse_key(flow, who, sealed)? }
+    if key is .Some(k) { if reflex.check.reused(k) is .Some(plan) {
+        w.plan_sid = plan.clone()
+        let r: Result<Run, rpcbin.Fault> = try start(w, who)
+        match r {
+            .Ok(run) => return RunFlowResult { started: true, run_sid: run.sid.clone() ?? "", plan_sid: plan.clone() },
+            // What was wrong is said by the full check, or by the start after it.
+            .Err(_) => reflex.check.remember(k, ""),
+        }
+    } }
+    let c = reflex.check.check_as(flow, true, sealed, who)?
+    if !c.valid {
+        let lines: Vec<str> = ["${store.word(d.code)} ${d.step}: ${d.message}" for d in c.diagnostics if d.is_error()]
+        return RunFlowResult { error_count: lines.len().to_u32(), errors: [l.clone() for l in lines[0..std.num.min(lines.len(), 10)]] }
+    }
+    w.plan_sid = c.plan_sid.clone()
+    let run = start(w, who)?
+    if key is .Some(k) { reflex.check.remember(k, c.plan_sid) }
+    RunFlowResult { started: true, run_sid: run.sid.clone() ?? "", plan_sid: c.plan_sid.clone() }
+}

@@ -29,7 +29,7 @@ test "tags are written in one way, and keep their order" {
     assert retagged(now, .Some([]), [], []).is_empty()
 }
 
-priv fn read(text: str) -> Flow { let r = try read_hflow(text); match r { .Ok(x) => x.flow.clone(), .Err(_) => Flow { status: .Draft } } }
+priv fn read(text: str) -> Flow { let r = try read_script(.Hflow, text); match r { .Ok(x) => x.flow.clone(), .Err(_) => Flow { status: .Draft } } }
 
 const TWO: str = "flow test_same \"a probe\"\n\ninput n: int\n\nfirst = n + 1\nsecond = first * 2\n\noutput out = second\n"
 

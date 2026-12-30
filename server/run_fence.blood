@@ -1,0 +1,79 @@
+/// What a start may limit its run to: services, methods, or only reading.
+namespace reflex.run
+
+/// A service that callers know by another name than its own.
+priv const OTHER_NAMES: [(str, str); 1] = [("forge", "hero_forge_api_server")]
+
+priv fn own_name(r#service: str) -> str { for (a, b) in OTHER_NAMES { if a == r#service { return b.clone() } }; r#service.clone() }
+
+priv const FORM: str = "write it as <service>/<domain>/<method>, e.g. hero_proc/jobs/service_status or hero_proc/jobs/*"
+
+priv fn has_glob(t: str) -> bool { t.contains("*") || t.contains("?") || t.contains("[") }
+
+/// Why these methods would not limit what was meant: an entry only says something about the service it names.
+pub fn bad_methods(services: Vec<str>, methods: Vec<str>, known: Option<Vec<str>>) -> Option<str> {
+    let only: Vec<str> = [std.text.trim(s) for s in services if !std.text.trim(s).is_empty()]
+    for m in methods {
+        let entry = std.text.trim(m)
+        if entry.is_empty() { continue }
+        let shown = std.json.encode(entry)
+        let parts = entry.split("/")
+        let whole = parts.len() == 3
+        for p in parts { if p.is_empty() { whole = false } }
+        if !whole { return .Some("allow_methods entry $shown is not a method id: $FORM") }
+        let r#service = parts[0].clone()
+        if has_glob(r#service) || r#service.contains(".") { return .Some("allow_methods entry $shown: the service must be named exactly, not a pattern: $FORM") }
+        if !only.is_empty() && !only.contains(r#service) { return .Some("allow_methods entry $shown names ${r#service}, which allow_services (${std.text.join(only, ", ")}) does not") }
+        if known is .Some(k) { if !k.contains(r#service) { return .Some("allow_methods entry $shown names ${r#service}, which is not a service here") } }
+    }
+    .None
+}
+
+/// A method in a domain that its service does not have stands for the one with that name in any domain.
+pub fn fit_domains(methods: Vec<str>, domains: Map<str, Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in methods {
+        let parts = std.text.trim(m).split("/")
+        let fit = m.clone()
+        if parts.len() == 3 { if domains.get_view_str(parts[0]) is .Some(d) { if !has_glob(parts[1]) && !d.contains(parts[1]) { fit = "${parts[0]}/*/${parts[2]}" } } }
+        out.push(fit)
+    }
+    out
+}
+
+/// All services that hero_router knows, here and on the Heroes it has looked at, with the domains of those here.
+priv fn known_services() -> Option<(Vec<str>, Map<str, Vec<str>>)> needs { reflex.router_catalog.CatalogCalls } {
+    let here: Option<Vec<reflex.router_catalog.CatalogService>> = try reflex.router_catalog.CatalogCalls.catalog_service_list_all(reflex.router_catalog.LocationRef { location: "local" })
+    let .Some(all) = here else { return .None }
+    let names: Vec<str> = []
+    let domains: Map<str, Vec<str>> = Map.new()
+    for s in all { names.push(s.r#service.clone()); domains.insert(s.r#service.clone(), s.domains.clone()) }
+    let others: Vec<reflex.router_catalog.CatalogLocation> = reflex.router_catalog.CatalogCalls.location_list() ?? []
+    for l in others {
+        if l.location == "local" || l.services == 0 { continue }
+        let there: Vec<reflex.router_catalog.CatalogService> = reflex.router_catalog.CatalogCalls.catalog_service_list(reflex.router_catalog.LocationRef { location: l.location.clone() }) ?? []
+        for s in there { if !names.contains(s.r#service) { names.push(s.r#service.clone()) } }
+    }
+    .Some((names, domains))
+}
+
+/// Who starts a run, with the limits of the start.
+pub fn fenced(may_change: Option<bool>, services: Option<Vec<str>>, methods: Option<Vec<str>>) -> reflex.catalog.Caller needs { rpcbin.Caller, reflex.router_catalog.CatalogCalls } fails { rpcbin.Fault } {
+    let who = reflex.catalog.caller()
+    who.read_only = may_change == Option.Some(false)
+    for s in services ?? [] { let n = own_name(std.text.trim(s)); if !n.is_empty() && !who.services.contains(n) { who.services.push(n) } }
+    let list: Vec<str> = []
+    for m in methods ?? [] {
+        let t = std.text.trim(m)
+        if t.is_empty() { continue }
+        let parts = t.split("/")
+        list.push(if parts.len() > 1 { "${own_name(parts[0])}${t[parts[0].len()..]}" } else { t })
+    }
+    if list.is_empty() { return who }
+    let known = known_services()
+    let names: Option<Vec<str>> = match known { .Some(k) => .Some(k.0.clone()), .None => .None }
+    if bad_methods(who.services, list, names) is .Some(why) { fail store.refused(why) }
+    if known is .Some(k) { list = fit_domains(list, k.1) }
+    who.methods.push(list)
+    who
+}

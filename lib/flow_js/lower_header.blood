@@ -1,0 +1,156 @@
+/// The head of a flow: the tags above the function, its inputs, and what it returns.
+namespace flow_js
+
+/// The words between commas, without empty ones.
+priv fn list_of(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in v.split(",") {
+        let t = flow_lang.trimmed(x)
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+/// `local`, or the name of another node.
+priv fn is_node(v: str) -> bool { !v.is_empty() && std.bytes.of_str(v).all { c => flow_lang.is_id(c) || c == '-' || c == '.' } }
+
+/// `"a title"` or a title without quotes.
+priv fn unquote(text: str) -> str {
+    let v = flow_lang.trimmed(text)
+    if v.len() >= 2 && v.starts_with("\"") && v.ends_with("\"") { v[1..v.len() - 1].clone().replace("\\\"", "\"") } else { v }
+}
+
+priv fn lower_header(mut l: Lower, doc: Doc) {
+    for t in doc.tags {
+        let here = tag_span(t)
+        let v = t.text.clone()
+        let path = if t.name == "version" { "/dsl_version" } else { "/${t.name}" }
+        match t.name {
+            "title" | "folder" | "tags" | "version" | "on_failure" | "inflight" | "limits" | "node" | "param" | "returns" | "return" | "example" | "see" => l.map.spans.insert(path.clone(), here),
+            _ => {
+                err(mut l, here, "", "unknown tag @${t.name} on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param")
+                continue
+            },
+        }
+        if l.is_sub && (t.name == "folder" || t.name == "tags" || t.name == "version") {
+            err(mut l, here, path, "@${t.name} belongs to the document's Flow, not to a sub-Flow")
+            continue
+        }
+        match t.name {
+            "title" => l.make.flow.title = unquote(v),
+            "folder" => l.make.flow.folder = v,
+            "tags" => {
+                l.make.flow.tags = list_of(v)
+                let bad = l.make.flow.tags.any { x => !flow_lang.is_ident(x) }
+                if bad { err(mut l, here, path, "@tags a, b: each tag matches [a-z][a-z0-9_]*") }
+            },
+            "version" => if flow_lang.small(v) is .Some(n) { l.make.flow.dsl_version = n } else { err(mut l, here, path, "@version takes a number") },
+            "on_failure" => match v {
+                "fail_fast" => l.make.flow.on_failure = .Some(.FailFast),
+                "continue" => l.make.flow.on_failure = .Some(.Continue),
+                _ => err(mut l, here, path, "@on_failure fail_fast | continue"),
+            },
+            "inflight" => match v {
+                "let_finish" => l.make.flow.inflight = .Some(.LetFinish),
+                "abandon" => l.make.flow.inflight = .Some(.Abandon),
+                _ => err(mut l, here, path, "@inflight let_finish | abandon"),
+            },
+            "node" => if is_node(v) { l.make.flow.node = .Some(v) } else { err(mut l, here, path, "@node <name>: the node the Flow's calls run on") },
+            "limits" => match flow_lang.parse_limits(v) {
+                .Ok(x) => l.make.flow.limits = .Some(x),
+                .Err(m) => err(mut l, here, path, "@$m"),
+            },
+            _ => {},
+        }
+    }
+}
+
+/// `@param {type} [name=1] - text`
+priv struct ParamTag {
+    ty: str = ""
+    optional: bool = false
+    text: str = ""
+}
+
+priv fn param_tags(doc: Doc) -> Map<str, ParamTag> {
+    let out: Map<str, ParamTag> = Map.new()
+    for t in doc.tags {
+        if t.name != "param" { continue }
+        let ty = ""
+        let rest = flow_lang.trimmed(t.text)
+        if braced(t.text) is .Some(x) {
+            if !x.0.is_empty() { ty = from_jsdoc(x.0) }
+            rest = flow_lang.trimmed(x.1)
+        }
+        let optional = rest.starts_with("[")
+        let start: u64 = if optional { 1 } else { 0 }
+        let e = start
+        if optional { e = next_of(rest, 1, "]") ?? rest.len() } else { while e < rest.len() && flow_lang.after_space(rest, e, rest.len()) == e { e = flow_lang.next_char(rest, e) } }
+        let behind = if optional && e < rest.len() { e + 1 } else { e }
+        let name = flow_lang.trimmed(rest[start..e].clone().split("=")[0])
+        let parts = name.split(".")
+        let text = flow_lang.trimmed(rest[behind..].clone())
+        while text.starts_with("-") { text = text[1..].clone() }
+        out.insert(parts[parts.len() - 1].clone(), ParamTag { ty, optional, text: flow_lang.trimmed(text) })
+    }
+    out
+}
+
+/// `({ a, b = 1 })`
+priv fn lower_inputs(mut l: Lower, f: Func, doc: Doc) {
+    let tags = param_tags(doc)
+    let shape = "the inputs are one destructured record: async function name({ a, b = 1 })"
+    if f.params.rest is .Some(r) { err(mut l, r, "/inputs", "no rest parameters") }
+    if f.params.items.is_empty() { return }
+    if f.params.items.len() > 1 { return err(mut l, f.params.at, "/inputs", shape) }
+    let p = f.params.items[0].clone()
+    let whole = p.pattern.clone()
+    if whole.p is .Record { props, rest } {
+        if rest is .Some(r) { err(mut l, r, "/inputs", "no rest inputs") }
+        for x in props { lower_input(mut l, x, mut tags) }
+    } else { err(mut l, p.at, "/inputs", shape) }
+}
+
+priv fn lower_input(mut l: Lower, x: PatternProp, mut tags: Map<str, ParamTag>) {
+    let path = "/inputs/${l.make.flow.inputs.len()}"
+    let name = plain_name(x.value)
+    let value: Option<Node> = .None
+    if x.shorthand && x.value.p is .Default { left, right } {
+        name = plain_name(left.view())
+        value = .Some(right.get())
+        if name is .None { return err(mut l, x.at, path, "an input is a plain name: { service, limit = 50 }") }
+    }
+    let n = name.clone() ?? ""
+    if !x.shorthand || name is .None { return err(mut l, x.at, path, "an input is a plain name: { service, limit = 50 } (no renaming)") }
+    if !flow_lang.is_ident(n) || is_scope_name(n) { err(mut l, x.at, "$path/name", "input '$n' must match [a-z][a-z0-9_]* and not be in/err/item/index") }
+    l.map.spans.insert(path.clone(), x.at)
+    let start = if value is .Some(e) { cel_or_err(mut l, e, "$path/default") ?? "" } else { "" }
+    let t = tags.remove(n) ?? ParamTag {}
+    let required = start.is_empty() && !t.optional
+    let text = t.text.clone()
+    if without(text, "(required)") is .Some(r) {
+        required = true
+        text = flow_lang.trimmed(r)
+    }
+    l.make.flow.inputs.push(flow_lang.InputDef { name: n.clone(), r#type: t.ty.clone(), required, r#default: start, description: text })
+    bind(mut l, n, .Input)
+}
+
+/// `return { name: value }`
+priv fn lower_outputs(mut l: Lower, s: Stmt) {
+    let value: Option<Node> = if s.s is .Return { e } { e.clone() } else { .None }
+    let .Some(v) = value else { return }
+    if v.e is .Object { props } { for p in props { lower_output(mut l, p, s.at) } } else { err(mut l, s.at, "/outputs", "return a record of outputs: return { name: value }") }
+}
+
+priv fn lower_output(mut l: Lower, p: Prop, all: flow_lang.Span) {
+    if p.spread { return err(mut l, all, "/outputs", "no spread in outputs") }
+    let path = "/outputs/${l.make.flow.outputs.len()}"
+    let doc = doc_of(mut l, p.at)
+    let name: Option<str> = if p.computed { .None } else { name_of(p.key) }
+    let .Some(n) = name else { return err(mut l, p.at, path, "an output name is a plain name") }
+    if !flow_lang.is_ident(n) { err(mut l, p.at, "$path/name", "output '$n' must match [a-z][a-z0-9_]*") }
+    l.map.spans.insert(path.clone(), p.at)
+    let e = cel_or_err(mut l, p.value, "$path/expr") ?? ""
+    l.make.flow.outputs.push(flow_lang.OutputDef { name: n, expr: e, description: doc.description.clone() })
+}

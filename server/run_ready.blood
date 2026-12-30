@@ -1,0 +1,184 @@
+/// When a step may begin, and the steps that are only computed.
+namespace reflex.run
+
+pub enum Turn { Wait, Go, Skip { why: str } }
+
+/// The arm that a branch took; "" when none.
+priv fn arm_of(g: Graph, branch: str) -> str { match g.values.look(branch) { .Some(v) => v.as_str() ?? "", .None => "" } }
+
+priv fn state_at(f: Flat, g: Graph, step: str) -> StepState { match f.places.lookup(step) { .Some(i) => g.states[i], .None => .Pending } }
+
+/// A step is ready when all that it waits for is over and ended as it needs it. Else it is skipped, and says why.
+pub fn turn_of(f: Flat, g: Graph, i: u64) -> Turn {
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    for d in s.deps { if !is_over(state_at(f, g, d.step)) { return .Wait } }
+    for d in s.deps {
+        let st = state_at(f, g, d.step)
+        let word = store.word(st)
+        match d.kind {
+            "data" => if st != StepState.Succeeded { return .Skip { why: "upstream ${d.step} $word" } },
+            "error" => {
+                if st == StepState.Succeeded { return .Skip { why: "handler: ${d.step} did not fail" } }
+                if st != StepState.Failed { return .Skip { why: "handler: ${d.step} $word" } }
+            },
+            "order" => {
+                // One that cleans up only waits for a main step, however that ended.
+                let after_main = !s.phase.is_empty() && (match f.places.lookup(d.step) { .Some(n) => f.plan.steps[n].phase.is_empty(), .None => false })
+                if !after_main && (st == StepState.Failed || st == StepState.Unknown) { return .Skip { why: "after ${d.step}: it $word" } }
+            },
+            "gate" => {
+                if st != StepState.Succeeded { return .Skip { why: "branch ${d.step} $word" } }
+                let arm = arm_of(g, d.step)
+                if arm != d.arm { return .Skip { why: if arm.is_empty() { "no arm of '${d.step}' was taken" } else { "arm '${d.arm}' not taken ('$arm' chosen)" } } }
+            },
+            _ => (),
+        }
+    }
+    if s.kind != "join" { return .Go }
+    let arm = arm_of(g, s.branch)
+    if joins_outcome(f, s) {
+        match state_at(f, g, s.branch) {
+            .Succeeded => arm = "ok",
+            .Failed => arm = "failed",
+            other => return .Skip { why: "${s.branch} ${store.word(other)}" },
+        }
+    }
+    if arm.is_empty() { return .Skip { why: "no arm of '${s.branch}' was taken" } }
+    for d in s.deps {
+        if d.kind != "join" || d.arm != arm { continue }
+        let st = state_at(f, g, d.step)
+        if st != StepState.Succeeded { return .Skip { why: "arm '$arm' value ${d.step} ${store.word(st)}" } }
+    }
+    .Go
+}
+
+/// A join of how a step ended, and not of the arms of a branch.
+priv fn joins_outcome(f: Flat, s: reflex.compiler.PStep) -> bool { match f.places.lookup(s.branch) { .Some(n) => f.plan.steps[n].kind != "branch", .None => false } }
+
+priv fn cel_limits(p: reflex.compiler.CompiledPlan) -> cel.Limits { cel.Limits { max_cost: p.limits.cel_cost_limit, max_depth: std.num.max(p.limits.cel_max_depth, 64), max_input_bytes: p.limits.max_payload_bytes } }
+
+/// `.Ok(.None)`: the value is absent.
+pub fn eval(p: reflex.compiler.CompiledPlan, c: cel.Compiled, v: cel.Values) -> Result<Option<std.json.Value>, StepError> {
+    let out = cel.evaluate(c, v, cel_limits(p)) catch { cel.CelError { code, message, .. } => return .Err(step_error(if code == "CEL_COST" { .Limit } else { .Cel }, "${c.source}: $message")) }
+    .Ok(out)
+}
+
+/// Only what went wrong, without the text of the expression.
+pub fn eval_plain(p: reflex.compiler.CompiledPlan, c: cel.Compiled, v: cel.Values) -> Result<Option<std.json.Value>, str> {
+    let out = cel.evaluate(c, v, cel_limits(p)) catch { cel.CelError { message, .. } => return .Err(message.clone()) }
+    .Ok(out)
+}
+
+priv fn failed(class: ErrorClass, message: str) -> Outcome { .Fail { error: step_error(class, message), violations: [] } }
+
+pub fn is_yes(v: Option<std.json.Value>) -> bool { match v { .Some(x) => x.as_bool() ?? false, .None => false } }
+
+/// Text that holds JSON, such as what a script printed. Who writes that often gives a field that is absent as null.
+priv fn without_nulls(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() { if !values.get(i).is_null() { o.push(keys.get(i), without_nulls(values.get(i))) } }
+            o.finish()
+        },
+        .List { items } => { let out = std.buf.new<std.json.Value>(); for i in 0..items.len() { out.push(without_nulls(items.get(i))) }; .List { items: out } },
+        _ => v.clone(),
+    }
+}
+
+priv fn narrowed(p: reflex.compiler.CompiledPlan, v: std.json.Value, t: flow_types.TypeRef) -> std.json.Value {
+    let .Some(text) = v.as_str() else { return v.clone() }
+    if flow_types.validate_value(p.types, v, t).is_empty() { return v.clone() }
+    let read: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(raw) = read else { return v.clone() }
+    let parsed = flow_types.canonical(raw)
+    if flow_types.validate_value(p.types, parsed, t).is_empty() { return parsed }
+    let less = without_nulls(parsed)
+    if flow_types.validate_value(p.types, less, t).is_empty() { less } else { parsed }
+}
+
+pub fn texts_of(vs: Vec<flow_types.Violation>) -> Vec<str> { [v.text() for v in vs] }
+
+priv fn validated(p: reflex.compiler.CompiledPlan, s: reflex.compiler.PStep, c: cel.Compiled, vals: cel.Values) -> Outcome {
+    let target = (s.target ?? s.ok_type).clone()
+    match eval(p, c, vals) {
+        .Err(e) => .Fail { error: e.clone(), violations: [] },
+        .Ok(.None) => .Fail { error: step_error(.Validation, "value is absent"), violations: ["/: value is absent"] },
+        .Ok(.Some(x)) => {
+            let t = target.non_null()
+            let v = narrowed(p, x, t)
+            let wrong = texts_of(flow_types.validate_value(p.types, v, t))
+            if wrong.is_empty() { .Ok { value: v } } else { .Fail { error: step_error(.Validation, "value is not a ${flow_types.render_ref(p.types, target)}: ${std.text.join(wrong, "; ")}"), violations: wrong } }
+        },
+    }
+}
+
+/// `transform`, `validate`, `branch` and `join`: nothing leaves this service.
+pub fn compute(f: Flat, g: Graph, i: u64) -> Outcome {
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    match s.kind {
+        "transform" => {
+            let .Some(c) = s.expr else { return failed(.Cel, "no expression") }
+            match eval(f.plan, c, g.values) { .Ok(.Some(v)) => .Ok { value: v.clone() }, .Ok(.None) => failed(.Cel, "result is absent"), .Err(e) => .Fail { error: e.clone(), violations: [] } }
+        },
+        "validate" => { let .Some(c) = s.expr else { return failed(.Cel, "no expression") }; validated(f.plan, s, c, g.values) },
+        "branch" => {
+            for a in s.arms {
+                let .Some(c) = a.expr else { return .Ok { value: text_value(a.name) } }
+                match eval(f.plan, c, g.values) { .Ok(v) => if is_yes(v) { return .Ok { value: text_value(a.name) } }, .Err(e) => return .Fail { error: e.clone(), violations: [] } }
+            }
+            .Ok { value: text_value("") }
+        },
+        "join" => {
+            let arm = if joins_outcome(f, s) { if g.values.look(s.branch) is .Some(_) { "ok" } else { "failed" } } else { arm_of(g, s.branch) }
+            for a in s.arms {
+                if a.name != arm { continue }
+                let .Some(c) = a.expr else { break }
+                return match eval(f.plan, c, g.values) { .Ok(.Some(v)) => .Ok { value: v.clone() }, .Ok(.None) => failed(.Cel, "join value is absent"), .Err(e) => .Fail { error: e.clone(), violations: [] } }
+            }
+            failed(.Cel, "join has no arm '$arm'")
+        },
+        k => failed(.Contract, "cannot run $k inline"),
+    }
+}
+
+/// The params of a call. Each is looked at once more against its type before anything is sent.
+pub fn bind(f: Flat, args: Vec<reflex.compiler.PArg>, vals: cel.Values, by_position: bool) -> Result<std.json.Value, StepError> {
+    let named = std.json.object()
+    let placed: Vec<(u32, std.json.Value)> = []
+    let most: u64 = 0
+    for a in args {
+        let got = match eval(f.plan, a.expr, vals) { .Ok(v) => v.clone(), .Err(e) => return .Err(e.clone()) }
+        let .Some(v) = got else { if a.required { return .Err(step_error(.Cel, "${a.name} is absent")) }; continue }
+        if a.ty is .Some(t) {
+            let wrong = flow_types.validate_value(f.plan.types, v, t)
+            if wrong.len() > 0 { return .Err(step_error(.Contract, "param ${a.name} violates ${flow_types.render_ref(f.plan.types, t)}: ${std.text.join(texts_of(wrong), "; ")}")) }
+        }
+        named.push(a.name, v)
+        most = std.num.max(most, a.position.to_u64() + 1)
+        placed.push((a.position, v))
+    }
+    if !by_position { return .Ok(flow_types.canonical(named.finish())) }
+    let list: Vec<std.json.Value> = Vec.filled(most, std.json.Value.Null)
+    for (at, v) in placed { list[at.to_u64()] = v.clone() }
+    .Ok(flow_types.json_list(list))
+}
+
+/// What a flow gets as `in`: what was bound, and the usual value of what was left out.
+pub fn with_defaults(body: reflex.compiler.CompiledPlan, given: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    let has: Vec<str> = []
+    for (k, v) in given { o.push(k, v); has.push(k.clone()) }
+    for i in body.inputs {
+        if has.contains(i.name) || i.r#default.is_empty() { continue }
+        let v: Option<std.json.Value> = try std.json.Value.parse(i.r#default)
+        if v is .Some(x) { o.push(i.name, x) }
+    }
+    flow_types.canonical(o.finish())
+}
+
+pub fn body_inputs(f: Flat, args: Vec<reflex.compiler.PArg>, vals: cel.Values, body: reflex.compiler.CompiledPlan) -> Result<std.json.Value, StepError> {
+    let given: Vec<(str, std.json.Value)> = []
+    for a in args { match eval(f.plan, a.expr, vals) { .Ok(.Some(v)) => given.push((a.name.clone(), v.clone())), .Ok(.None) => (), .Err(e) => return .Err(e.clone()) } }
+    .Ok(with_defaults(body, given))
+}

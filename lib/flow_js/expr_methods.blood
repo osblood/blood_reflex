@@ -1,0 +1,179 @@
+/// Methods in an expression, and those that go through a list: `filter`, `map`, `reduce`.
+namespace flow_js
+
+priv const METHODS_HELP: str = "jsflow methods: filter map flatMap some every existsOne sortBy reduce includes startsWith endsWith trim split join toLowerCase toUpperCase slice substring charAt indexOf lastIndexOf replace replaceAll at flat toReversed toSorted toFixed, plus CEL's own (size count format distinct first last merge orValue hasValue getHours …)"
+
+priv fn post(s: str) -> Cel { cel_of(s, flow_lang.P_POST) }
+
+/// `s` of `[...s].reverse().join('')`.
+priv fn reversed_text(c: MethodCall) -> Option<Node> {
+    if c.name != "join" || c.args.len() != 1 { return .None }
+    if c.args[0].e is .Text { value } && value.is_empty() {} else { return .None }
+    let .Some(r) = method_call(c.on) else { return .None }
+    if (r.name != "reverse" && r.name != "toReversed") || !r.args.is_empty() { return .None }
+    if strip(r.on).e is .Array { items } && items.len() == 1 && items[0].e is .Spread { e } && !(strip(e.view()).e is .New { .. }) { return .Some(e.get()) }
+    .None
+}
+
+priv fn convert_method(n: Names, mut t: Vec<str>, c: MethodCall) -> Cel fails { Fault } {
+    let m = c.name.clone()
+    match m {
+        "map" | "filter" | "some" | "every" | "existsOne" | "exists_one" | "sortBy" | "countBy" | "flatMap" => return convert_loop(n, mut t, c)?,
+        "reduce" => return convert_reduce(n, mut t, c)?,
+        "transformMapEntry" => return convert_entry(n, mut t, c)?,
+        _ => {},
+    }
+    if reversed_text(c) is .Some(s) { return post("${part(n, mut t, s, flow_lang.P_POST)?}.reverse()") }
+    let r = part(n, mut t, c.on, flow_lang.P_POST)?
+    let count = c.args.len()
+    match m {
+        "at" => if count == 1 {
+            let i = whole_number(plain_arg(c.args[0])?) ?? 7
+            if i == 0 { return post("$r.first()") }
+            if i == -1 { return post("$r.last()") }
+            return wrong(c.at, "xs.at(0) is first(), xs.at(-1) is last(); any other index is xs[i]")?
+        },
+        "flat" => if count == 0 { return post("$r.flatten()") },
+        "toReversed" | "reverse" => if count == 0 { return post("$r.reverse()") },
+        "toSorted" | "sort" => {
+            if count == 0 { return post("$r.sort()") }
+            return wrong(c.at, "sort() takes no comparator: sort records with xs.sortBy(x => x.key)")?
+        },
+        "slice" => if count == 1 {
+            let a = to_cel(n, mut t, plain_arg(c.args[0])?)?
+            return post("$r.slice($a, size(${to_cel(n, mut t, c.on)?}))")
+        },
+        "replaceAll" | "replace" => {
+            if count == 2 {
+                let first = plain_arg(c.args[0])?
+                if first.e is .Regex { .. } { return wrong(first.at, "replace takes text, not a regex: s.replaceAll('a', 'b')")? }
+                return post("$r.replace(${all_args(n, mut t, c.args)?}${if m == "replace" { ", 1" } else { "" }})")
+            }
+            if m == "replaceAll" { return wrong(c.at, "s.replaceAll(a, b)")? }
+        },
+        "toFixed" => if count == 1 {
+            let digits = if strip(plain_arg(c.args[0])?).e is .Num { raw, .. } { raw.clone() } else { "" }
+            if digits.is_empty() || (std.bytes.of_str(digits).any { x => !flow_lang.is_digit(x) }) || (digits.len() > 1 && digits.starts_with("0")) { return wrong(c.at, "toFixed takes a whole number of digits: x.toFixed(2)")? }
+            return post("'%.${digits}f'.format([${to_cel(n, mut t, c.on)?}])")
+        },
+        "includes" => {
+            if count != 1 { return wrong(c.at, "expected 1 argument(s)")? }
+            return post("$r.contains(${all_args(n, mut t, c.args)?})")
+        },
+        "toLowerCase" => if count == 0 { return post("$r.lowerAscii()") },
+        "toUpperCase" => if count == 0 { return post("$r.upperAscii()") },
+        _ => {},
+    }
+    if cel_builtin(m) { return post("$r.$m(${all_args(n, mut t, c.args)?})") }
+    wrong(c.at, "'.$m()' is not supported; $METHODS_HELP")?
+}
+
+/// `p, ` in front of the value, when there is a filter.
+priv fn filter_text(n: Names, mut t: Vec<str>, vars: Vec<str>, filter: Option<Node>) -> str fails { Fault } {
+    if filter is .Some(p) { "${with_vars(n, mut t, vars, p)?}, " } else { "" }
+}
+
+priv fn convert_loop(n: Names, mut t: Vec<str>, c: MethodCall) -> Cel fails { Fault } {
+    let m = c.name.clone()
+    if m == "map" && entries_map(c)? is .Some(x) {
+        let on = part(n, mut t, x.m, flow_lang.P_POST)?
+        let vars: Vec<str> = [x.k.clone(), x.v.clone()]
+        let f = filter_text(n, mut t, vars, x.filter)?
+        return post("$on.transformList(${x.k}, ${x.v}, $f${with_vars(n, mut t, vars, x.value)?})")
+    }
+    if m == "filter" && entries_of(c.on) is .Some(_) { return wrong(c.at, "Object.entries(m).filter(…) is followed by .map(([k, v]) => …)")? }
+    let a = arrow_arg(c)?
+    let r = part(n, mut t, c.on, flow_lang.P_POST)?
+    let vars: Vec<str> = []
+    for v in a.vars {
+        if v.value is .Some(_) { return wrong(c.at, "([k, v]) => … is for Object.entries(m)")? }
+        vars.push(v.name.clone())
+    }
+    if m == "flatMap" && (vars.len() == 1 || vars.len() == 2) {
+        let .Some(k) = keep_of(a.value) else { return wrong(a.value.at, "flatMap is only xs.flatMap((x, i) => p ? [e] : []) (filter, then map)")? }
+        let p = with_vars(n, mut t, vars, k.a)?
+        let e = with_vars(n, mut t, vars, k.b)?
+        let x = vars[0].clone()
+        return post(if vars.len() == 2 { "$r.transformList(${vars[1]}, $x, $p, $e)" } else { "$r.filter($x, $p).map($x, $e)" })
+    }
+    let one: str = match m { "some" => "exists", "every" => "all", "existsOne" | "exists_one" => "exists_one", _ => m.clone() }
+    if vars.len() == 1 && m != "flatMap" { return post("$r.$one(${vars[0]}, ${with_vars(n, mut t, vars, a.value)?})") }
+    let two: str = match m { "map" => "transformList", "some" => "exists", "every" => "all", "existsOne" | "exists_one" => "existsOne", _ => "" }
+    if vars.len() == 2 && !two.is_empty() {
+        if vars[0] == vars[1] { return wrong(c.at, "two different names: (x, i) => …")? }
+        return post("$r.$two(${vars[1]}, ${vars[0]}, ${with_vars(n, mut t, vars, a.value)?})")
+    }
+    wrong(c.at, ".$m() takes x => … (map, some, every and existsOne also (x, i) => …)")?
+}
+
+/// `xs.reduce((acc, x) => step, init)`
+priv fn convert_reduce(n: Names, mut t: Vec<str>, c: MethodCall) -> Cel fails { Fault } {
+    let shape = "xs.reduce((acc, x) => step, init)"
+    if c.args.len() == 2 && c.args[0].e is .Arrow { f } {
+        let ps = arrow_params(f.view())?
+        if ps.len() != 2 || ps[0].value is .Some(_) || ps[1].value is .Some(_) { return wrong(c.args[0].at, shape)? }
+        let acc = ps[0].name.clone()
+        let x = ps[1].name.clone()
+        if acc == x { return wrong(c.args[0].at, "two different names: (acc, x) => …")? }
+        let r = part(n, mut t, c.on, flow_lang.P_POST)?
+        let init = to_cel(n, mut t, plain_arg(c.args[1])?)?
+        let step = with_vars(n, mut t, [acc.clone(), x.clone()], arrow_value(f.view())?)?
+        return post("$r.reduce($acc, $x, $init, $step)")
+    }
+    wrong(c.at, shape)?
+}
+
+/// `xs.transformMapEntry(i, x, p, {key: value})`, as CEL has it.
+priv fn convert_entry(n: Names, mut t: Vec<str>, c: MethodCall) -> Cel fails { Fault } {
+    let shape = "xs.transformMapEntry(i, x, [filter,] {key: value})"
+    if c.args.len() != 3 && c.args.len() != 4 { return wrong(c.at, shape)? }
+    let .Some(i) = name_of(c.args[0]) else { return wrong(c.at, shape)? }
+    let .Some(x) = name_of(c.args[1]) else { return wrong(c.at, shape)? }
+    let r = part(n, mut t, c.on, flow_lang.P_POST)?
+    let out: Vec<str> = []
+    for a in c.args.slice(2, c.args.len()) { out.push(with_vars(n, mut t, [i.clone(), x.clone()], plain_arg(a)?)?) }
+    post("$r.transformMapEntry($i, $x, ${std.text.join(out, ", ")})")
+}
+
+/// `Object.fromEntries(…)`: a map from the entries of a map, or of a list.
+priv fn convert_from_entries(n: Names, mut t: Vec<str>, args: Vec<Node>, at: flow_lang.Span) -> Cel fails { Fault } {
+    let shape = "Object.fromEntries takes Object.entries(m).map(([k, v]) => [k, e]) (transformMap), xs.map((x, i) => [key, value]) or xs.flatMap((x, i) => p ? [[key, value]] : []) (transformMapEntry)"
+    let one = one_arg(args, at)?
+    let .Some(c) = method_call(one) else { return wrong(at, shape)? }
+    if c.name == "map" && entries_map(c)? is .Some(x) {
+        let .Some(e) = pair_of(x.value) else { return wrong(x.value.at, "the map gives one entry: [key, value]")? }
+        let m = part(n, mut t, x.m, flow_lang.P_POST)?
+        let vars: Vec<str> = [x.k.clone(), x.v.clone()]
+        let f = filter_text(n, mut t, vars, x.filter)?
+        let value = with_vars(n, mut t, vars, e.b)?
+        if is_name(strip(e.a), x.k) { return post("$m.transformMap(${x.k}, ${x.v}, $f$value)") }
+        let key = with_vars(n, mut t, vars, e.a)?
+        return post("$m.transformMapEntry(${x.k}, ${x.v}, $f{$key: $value})")
+    }
+    if c.name != "map" && c.name != "flatMap" { return wrong(at, shape)? }
+    let a = arrow_arg(c)?
+    let entry = a.value.clone()
+    let filter: Option<Node> = .None
+    if c.name == "flatMap" {
+        let .Some(k) = keep_of(a.value) else { return wrong(a.value.at, shape)? }
+        filter = .Some(k.a.clone())
+        entry = k.b.clone()
+    }
+    let .Some(e) = pair_of(entry) else { return wrong(entry.at, "the map gives one entry: [key, value]")? }
+    let xs = part(n, mut t, c.on, flow_lang.P_POST)?
+    if a.vars.is_empty() || a.vars.len() > 2 || (a.vars.any { v => v.value is .Some(_) }) { return wrong(c.at, shape)? }
+    let vars: Vec<str> = [v.name.clone() for v in a.vars]
+    let f = filter_text(n, mut t, vars, filter)?
+    let key = with_vars(n, mut t, vars, e.a)?
+    let value = with_vars(n, mut t, vars, e.b)?
+    let i = "i_"
+    if vars.len() == 2 { i = vars[1].clone() } else {
+        for w in ["i", "j", "idx", "i2", "i3"] {
+            if w != vars[0] && !mentions("$f$key $value", w) && !t.contains(w) {
+                i = w.clone()
+                break
+            }
+        }
+    }
+    post("$xs.transformMapEntry($i, ${vars[0]}, $f{$key: $value})")
+}

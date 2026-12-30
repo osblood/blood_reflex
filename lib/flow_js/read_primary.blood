@@ -1,0 +1,210 @@
+/// The values themselves: names, literals, lists, records and templates.
+namespace flow_js
+
+priv fn read_primary(mut p: Reader) -> Node {
+    let s = p.tok.start
+    let here = tok_span(p)
+    match p.tok.kind.clone() {
+        "function" => return read_function_expr(mut p, s, false),
+        "async" => {
+            let t = peek(mut p)
+            if t.kind == "function" && !t.nl {
+                advance(mut p, true)
+                return read_function_expr(mut p, s, true)
+            }
+        },
+        "Identifier" => {},
+        "[" => return read_array(mut p),
+        "{" => return read_record(mut p),
+        "class" => {
+            read_class(mut p)
+            return node(.Class, since(p, s))
+        },
+        "@" => {
+            read_decorators(mut p)
+            if at(p, "class") { read_class(mut p) } else { unexpected(mut p) }
+            return node(.Class, since(p, s))
+        },
+        "this" => {
+            advance(mut p, true)
+            return node(.This, here)
+        },
+        "$${}" | "$${" => return read_template(mut p, false),
+        "new" => return read_new(mut p),
+        "super" => {
+            advance(mut p, true)
+            if !at(p, ".") && !at(p, "[") && !at(p, "(") { report(mut p, "'super' can only be used with function calls or in property accesses", here) }
+            return node(.Super, here)
+        },
+        "import" => return read_import_value(mut p),
+        "(" => return read_paren(mut p),
+        "/" | "/=" => return read_regex(mut p),
+        "'str" => {
+            let value = p.tok.text.clone()
+            advance(mut p, true)
+            return node(.Text { value }, here)
+        },
+        "true" | "false" => {
+            let value = at(p, "true")
+            advance(mut p, true)
+            return node(.Bool { value }, here)
+        },
+        "null" => {
+            advance(mut p, true)
+            return node(.Null, here)
+        },
+        k => if is_number(k) {
+            let raw = p.src[here.start..here.end].clone()
+            // `1e` without a number behind it.
+            let last = raw.byte(raw.len() - 1)
+            if k == "float" && (is_e(last) || last == '+' || last == '-') { stop(mut p, "Invalid Number", here) }
+            advance(mut p, true)
+            if k.ends_with("bigint") { return node(.BigNum, here) }
+            return node(.Num { value: number_value(raw, k), raw }, here)
+        },
+    }
+    let n = read_reference(mut p)
+    node(.Name { name: n.text }, n.at)
+}
+
+/// A name that is read, not declared.
+priv fn read_reference(mut p: Reader) -> Name {
+    let here = tok_span(p)
+    if !is_reference(p.tok, false, false) {
+        if p.tok.esc && (at(p, "in") || at(p, "instanceof")) { stop(mut p, "Keywords cannot contain escape characters", here) } else { unexpected(mut p) }
+        return Name { text: "", at: here }
+    }
+    check_name(mut p)
+    let text = word_text(p, p.tok)
+    advance(mut p, false)
+    Name { text, at: here }
+}
+
+/// `await` and `yield` are no names everywhere.
+priv fn check_name(mut p: Reader) {
+    let here = tok_span(p)
+    if at(p, "await") && p.around.await_ { report(mut p, "Cannot use `await` as an identifier in an async context", here) }
+    if at(p, "yield") && p.around.yield_ { report(mut p, "Cannot use `yield` as an identifier in a generator context", here) }
+}
+
+priv fn read_paren(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    let was = p.around
+    p.around.in_ = true
+    p.around.decorator = false
+    let a = p.tok.start
+    let items: Vec<Node> = []
+    let comma = read_list(mut p, ")") { r => items.push(read_value(mut r, true)) }
+    let inner = since(p, a)
+    p.around = was
+    if comma is .Some(c) {
+        let e = p.prev_end
+        stop(mut p, "Parenthesized expressions may not have a trailing comma.", span(c, e))
+        return Node {}
+    }
+    if items.is_empty() {
+        expect(mut p, ")")
+        let here = since(p, s)
+        stop(mut p, "Empty parenthesized expression", here)
+        return Node {}
+    }
+    expect(mut p, ")")
+    let e = if items.len() == 1 { items[0].clone() } else { node(.Sequence { items }, inner) }
+    node(.Paren { e: Box.new(e) }, since(p, s))
+}
+
+priv fn read_array(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    let was = p.around
+    p.around.in_ = true
+    p.around.decorator = false
+    let items: Vec<Node> = []
+    let comma = read_list(mut p, "]") { r => items.push(if at(r, ",") { node(.Hole, tok_span(r)) } else { read_item(mut r) }) }
+    p.around = was
+    if comma is .Some(c) && items.len() > 0 && items[items.len() - 1].e is .Spread { .. } { p.commas.insert(s, span(c, c + 1)) }
+    expect(mut p, "]")
+    node(.Array { items }, since(p, s))
+}
+
+/// A text with values in it. `tagged`: a wrong escape is no error.
+priv fn read_template(mut p: Reader, tagged: bool) -> Node {
+    let s = p.tok.start
+    let parts: Vec<Part> = []
+    let values: Vec<Node> = []
+    let last = at(p, "$${}")
+    template_text(mut p, mut parts, tagged, if last { 1 } else { 2 })
+    while !last && !over(p) {
+        values.push(read_inner(mut p))
+        template_again(mut p)
+        if at(p, "'tail") {
+            template_text(mut p, mut parts, tagged, 1)
+            last = true
+        } else if at(p, "$${expr}") { template_text(mut p, mut parts, tagged, 2) } else {
+            expect(mut p, "'tail")
+            break
+        }
+    }
+    if !last && p.fatal is .None { expect(mut p, "'tail") }
+    node(.Template { parts, values }, since(p, s))
+}
+
+/// `tail`: how much of the token closes the text.
+priv fn template_text(mut p: Reader, mut parts: Vec<Part>, tagged: bool, tail: u64) {
+    let here = span(p.tok.start + 1, p.tok.end - tail)
+    if p.tok.bad && !tagged { report(mut p, "Bad escape sequence in untagged template literal", here) }
+    parts.push(Part { cooked: if p.tok.bad { .None } else { .Some(p.tok.text.clone()) }, at: here })
+    advance(mut p, true)
+}
+
+priv fn read_regex(mut p: Reader) -> Node {
+    let s = p.tok.start
+    let sign_ = p.tok.clone()
+    let (pattern, flags) = regex_again(mut p)
+    if !p.lex.is_empty() {
+        p.tok = sign_
+        p.tok.kind = "/regexp/"
+        unexpected(mut p)
+        return Node {}
+    }
+    advance(mut p, true)
+    let here = since(p, s)
+    if flags.contains("u") && flags.contains("v") { report(mut p, "The 'u' and 'v' regular expression flags cannot be enabled at the same time", here) }
+    node(.Regex { pattern, flags }, here)
+}
+
+/// `import(…)`, `import.meta`
+priv fn read_import_value(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    if eat(mut p, ".") {
+        match p.tok.kind.clone() {
+            "meta" => {
+                advance(mut p, true)
+                let here = since(p, s)
+                report(mut p, "Unexpected import.meta expression", here)
+                return node(.Target, here)
+            },
+            "source" | "defer" => advance(mut p, true),
+            _ => {
+                advance(mut p, true)
+                let here = since(p, s)
+                stop(mut p, "The only valid property accesses on import are `import.meta`, `import.source()`, and `import.defer()`", here)
+                return Node {}
+            },
+        }
+    }
+    if !at(p, "(") {
+        unexpected(mut p)
+        return Node {}
+    }
+    advance(mut p, true)
+    let args = read_arguments(mut p)
+    let here = since(p, s)
+    if p.fatal is .Some(_) { return Node {} }
+    if args.is_empty() { stop(mut p, "import() requires a specifier.", here) }
+    else if (args.any { a => a.e is .Spread { .. } }) { stop(mut p, "Argument of dynamic import cannot be a spread element.", here) }
+    else if args.len() > 2 { stop(mut p, "Dynamic imports can only accept a module specifier and an optional set of attributes as arguments", here) }
+    node(.Import, here)
+}

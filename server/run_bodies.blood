@@ -1,0 +1,276 @@
+/// Steps that run another flow: once, for each item of a list, or again and again.
+namespace reflex.run
+
+priv fn failure(class: ErrorClass, message: str) -> Outcome { .Fail { error: step_error(class, message), violations: [] } }
+
+/// Begins a `foreach`, `flow` or `loop`.
+pub fn Work.begin_body(mut w: Work, plans: Vec<Flat>, g: u64, i: u64) needs { Journal, std.sys.Clock, reflex.Memory } {
+    match w.new_body(plans, g, i) {
+        .Ok(job) => {
+            w.bodies.push(job)
+            w.go_on(plans, w.bodies.len() - 1)
+        },
+        .Err(out) => w.ended.push((g, i, out)),
+    }
+}
+
+priv fn Work.new_body(w: Work, plans: Vec<Flat>, g: u64, i: u64) -> Result<BodyJob, Outcome> needs { std.sys.Clock } {
+    let f: view Flat = plans[w.graphs[g].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let root = key_of(w.graphs[g].iter, s.id)
+    if s.foreach is .Some(fe) {
+        let .Some(c) = s.expr else { return .Err(failure(.Cel, "no list")) }
+        let items: Vec<std.json.Value> = []
+        match eval(f.plan, c, w.graphs[g].values) {
+            .Ok(.Some(.List { items: found })) => for n in 0..found.len() { items.push(found.get(n).clone()) },
+            .Ok(_) => return .Err(failure(.Cel, "foreach list is not a list")),
+            .Err(e) => return .Err(.Fail { error: e.clone(), violations: [] }),
+        }
+        if fe.max_items > 0 && items.len() > fe.max_items.to_u64() { return .Err(failure(.Limit, "${items.len()} items exceed max_items ${fe.max_items}")) }
+        let .Some(body) = f.bodies.lookup(fe.body) else { return .Err(failure(.Contract, "body plan '${fe.body}' missing")) }
+        let width = if fe.concurrency == 0 { std.num.max(f.plan.limits.max_parallel, 1) } else { fe.concurrency }
+        return .Ok(BodyJob { graph: g, step: i, body, root, deadline: .None, after_ms: 0, kind: .Each, items, width: width.to_u64(), collect: fe.mode == "collect", results: Map.new(), state: .Null })
+    }
+    let .Some(sub) = s.sub else { return .Err(failure(.Contract, "plan of '${s.id}' missing")) }
+    let .Some(body) = f.bodies.lookup(sub.body) else { return .Err(failure(.Contract, "plan of '${sub.body}' missing")) }
+    let state = match body_inputs(f, sub.args, w.graphs[g].values, plans[body].plan) { .Ok(v) => v.clone(), .Err(e) => return .Err(.Fail { error: e.clone(), violations: [] }) }
+    let deadline: Option<u64> = if s.timeout_ms > 0 { .Some(std.sys.Clock.now() + s.timeout_ms * 1000000) } else { .None }
+    .Ok(BodyJob { graph: g, step: i, body, root, deadline, after_ms: s.timeout_ms, kind: if s.kind == "loop" { Kind.Again } else { Kind.Once }, items: [], results: Map.new(), state })
+}
+
+priv fn Work.job_of(w: Work, g: u64, i: u64) -> Option<u64> {
+    for n in 0..w.bodies.len() { if w.bodies[n].graph == g && w.bodies[n].step == i { return .Some(n) } }
+    .None
+}
+
+priv fn Work.end_body(mut w: Work, at: u64, move out: Outcome) {
+    let (g, i) = (w.bodies[at].graph, w.bodies[at].step)
+    let _ = try w.bodies.swap_remove(at)
+    w.ended.push((g, i, out))
+}
+
+/// Opens what can run now, or ends the step when nothing is left.
+priv fn Work.go_on(mut w: Work, plans: Vec<Flat>, at: u64) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let (g, i, body, root) = (w.bodies[at].graph, w.bodies[at].step, w.bodies[at].body, w.bodies[at].root.clone())
+    let f: view Flat = plans[w.graphs[g].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let own = Option.Some((g, i))
+    let (state, n) = (w.bodies[at].state.clone(), w.bodies[at].n)
+    match w.bodies[at].kind {
+        .Once => { w.open_iteration(s.id, root); w.open_graph(plans, body, root, own, state) },
+        .Again => {
+            if w.is_stopped(root) { w.end_body(at, move .Cancelled { reason: "cancelled between iterations" }); return }
+            let place = "$root[$n]"
+            w.open_iteration(s.id, place)
+            w.open_graph(plans, body, place, own, state)
+        },
+        .Each => w.next_items(plans, at),
+    }
+}
+
+priv fn Work.next_items(mut w: Work, plans: Vec<Flat>, at: u64) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let (g, i, body, root) = (w.bodies[at].graph, w.bodies[at].step, w.bodies[at].body, w.bodies[at].root.clone())
+    let f: view Flat = plans[w.graphs[g].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let .Some(fe) = s.foreach else { return }
+    while true {
+        let stopped = w.is_stopped(root)
+        if stopped || w.bodies[at].stop || w.bodies[at].open >= w.bodies[at].width || w.bodies[at].next >= w.bodies[at].items.len() { break }
+        let n = w.bodies[at].next
+        let x = w.bodies[at].items[n].clone()
+        w.bodies[at].next += 1
+        w.bodies[at].open += 1
+        cel.Values.set(mut w.graphs[g].values, "item", x)
+        cel.Values.set(mut w.graphs[g].values, "index", std.json.Value.from_i64(n.to_i64()))
+        let bound = body_inputs(f, fe.args, w.graphs[g].values, plans[body].plan)
+        cel.Values.remove(mut w.graphs[g].values, "item")
+        cel.Values.remove(mut w.graphs[g].values, "index")
+        match bound {
+            .Ok(v) => {
+                let place = "$root[$n]"
+                w.open_iteration(s.id, place)
+                w.open_graph(plans, body, place, .Some((g, i)), v)
+            },
+            .Err(e) => {
+                // Nothing of the step goes on after it failed.
+                w.abandon_children(plans, root, "the inputs of iteration $n failed")
+                w.end_body(at, move .Fail { error: e.clone(), violations: [] })
+                return
+            },
+        }
+    }
+    if w.bodies[at].open > 0 { return }
+    let out: Outcome = if w.is_stopped(root) { .Cancelled { reason: "cancelled during iteration" } } else { all_of(w.bodies[at].results, w.bodies[at].collect) }
+    w.end_body(at, move out)
+}
+
+/// What a foreach gives, in the order of its list.
+priv fn all_of(results: Map<u64, Outcome>, collect: bool) -> Outcome {
+    let keys: Vec<u64> = [k for (k, _) in results.entries()]
+    keys.sort()
+    let out: Vec<std.json.Value> = []
+    let bad: Option<(u64, StepError)> = .None
+    for k in keys {
+        match results.get_view(k) {
+            .Some(.Ok { value }) => if collect {
+                let o = std.json.object()
+                o.push("ok", std.json.Value.Bool { value: true })
+                o.push("value", value)
+                out.push(o.finish())
+            } else { out.push(value.clone()) },
+            .Some(.Fail { error, .. }) => {
+                if collect {
+                    let o = std.json.object()
+                    o.push("error", error_value(error, []))
+                    o.push("ok", std.json.Value.Bool { value: false })
+                    out.push(o.finish())
+                }
+                // One that was cancelled because of another one never hides the cause.
+                let better = match bad { .None => true, .Some(b) => b.1.class == ErrorClass.Cancelled && error.class != ErrorClass.Cancelled }
+                if better { bad = .Some((k, error.clone())) }
+            },
+            _ => (),
+        }
+    }
+    if !collect { if bad is .Some(b) { let e = b.1.clone(); e.message = "iteration ${b.0} failed: ${e.message}"; return .Fail { error: e, violations: [] } } }
+    .Ok { value: flow_types.canonical(flow_types.json_list(out)) }
+}
+
+/// A graph ended: the run is done, or the step that ran it goes on.
+pub fn Work.returned(mut w: Work, plans: Vec<Flat>, g: u64, end: GraphEnd) needs { Journal, std.sys.Clock, reflex.Memory } {
+    if !w.graphs[g].alive { return }
+    let place = w.graphs[g].iter.clone()
+    let parent = w.graphs[g].parent.clone()
+    w.close_graph(g)
+    let .Some((up, i)) = parent else { w.done = .Some(end.clone()); return }
+    let f: view Flat = plans[w.graphs[up].plan]
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let .Some(at) = w.job_of(up, i) else { return }
+    let each = s.foreach is .Some(_)
+    let (out, reason): (Outcome, str) = match end {
+        .Ok { value } => (.Ok { value: value.clone() }, "succeeded"),
+        .Failed { step, error } => {
+            let e = error.clone()
+            if each || !step.is_empty() { e.message = "$step: ${e.message}" }
+            let reason = "failed: ${e.message}"
+            (.Fail { error: e, violations: [] }, reason)
+        },
+        .Cancelled => (if each { failure(.Cancelled, "cancelled") } else { .Cancelled { reason: "cancelled inside the called Flow" } }, "cancelled"),
+    }
+    w.close_iteration(s.id, place, reason)
+    if each {
+        let n = index_of(place)
+        w.bodies[at].open -= 1
+        if !w.bodies[at].collect && !(out is .Ok { .. }) { w.bodies[at].stop = true }
+        let _ = w.bodies[at].results.insert(n, out)
+        w.next_items(plans, at)
+        return
+    }
+    if w.bodies[at].kind == Kind.Again && out is .Ok { value } { w.next_round(plans, at, value); return }
+    w.end_body(at, move out)
+}
+
+/// The number in `a/b[7]`.
+priv fn index_of(place: str) -> u64 {
+    let from: Option<u64> = try place.rfind("[")
+    let .Some(at) = from else { return 0 }
+    let n: Option<u64> = try std.text.parse_u64(place[at + 1..place.len() - 1])
+    n ?? 0
+}
+
+priv fn Work.next_round(mut w: Work, plans: Vec<Flat>, at: u64, out: std.json.Value) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let (g, i) = (w.bodies[at].graph, w.bodies[at].step)
+    let f: view Flat = plans[w.graphs[g].plan]
+    let .Some(sub) = f.plan.steps[i].sub else { return }
+    let state = cel.Values.of(w.bodies[at].state)
+    let feeds = sub.feeds.clone()
+    for name in feeds { if out.get_view(name) is .Some(v) { let x = v.to_owned(); cel.Values.set(mut state, name, x) } }
+    let now = state.value()
+    let n = w.bodies[at].n
+    if sub.until is .Some(u) {
+        cel.Values.set(mut w.graphs[g].values, "item", now)
+        cel.Values.set(mut w.graphs[g].values, "index", std.json.Value.from_i64(n.to_i64()))
+        let said = eval(f.plan, u, w.graphs[g].values)
+        cel.Values.remove(mut w.graphs[g].values, "item")
+        cel.Values.remove(mut w.graphs[g].values, "index")
+        match said {
+            .Ok(v) => if is_yes(v) { w.end_body(at, move .Ok { value: now }); return },
+            .Err(e) => { w.end_body(at, move .Fail { error: e.clone(), violations: [] }); return },
+        }
+    }
+    let most = std.num.max(sub.max_iterations, 1)
+    if n + 1 >= most { w.end_body(at, move failure(.Validation, "loop did not converge in $most iterations")); return }
+    let rest: Option<u64> = if sub.delay_ms > 0 { .Some(std.sys.Clock.now() + sub.delay_ms * 1000000) } else { .None }
+    w.bodies[at].state = now
+    w.bodies[at].n = n + 1
+    w.bodies[at].rest = rest.clone()
+    if rest is .None { w.go_on(plans, at) }
+}
+
+/// What the clock says to the steps that run flows.
+pub fn Work.tick_bodies(mut w: Work, plans: Vec<Flat>, now: u64) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let late: Vec<(u64, u64)> = []
+    let rested: Vec<(u64, u64)> = []
+    for b in w.bodies {
+        if b.deadline is .Some(d) && now >= d { late.push((b.graph, b.step)) }
+        if b.rest is .Some(t) { if now >= t || w.is_stopped(b.root) { rested.push((b.graph, b.step)) } }
+    }
+    for (g, i) in late {
+        // An outer one that was late has closed it.
+        let .Some(at) = w.job_of(g, i) else { continue }
+        let why = "not finished within ${w.bodies[at].after_ms} ms"
+        let root = w.bodies[at].root.clone()
+        w.abandon_children(plans, root, "step timeout ($why)")
+        if w.job_of(g, i) is .Some(still) { w.end_body(still, move failure(.Timeout, why)) }
+    }
+    for (g, i) in rested {
+        let .Some(at) = w.job_of(g, i) else { continue }
+        w.bodies[at].rest = .None
+        w.go_on(plans, at)
+    }
+}
+
+/// Closes all that runs under a step that is over: its graphs, their steps, and the calls that are out.
+priv fn Work.abandon_children(mut w: Work, plans: Vec<Flat>, root: str, why: str) needs { Journal, std.sys.Clock, reflex.Memory } {
+    for r in 0..w.rows.len() {
+        if is_over(w.rows[r].state) || !is_under(w.rows[r].iteration, root) { continue }
+        let (iter, step) = (w.rows[r].iteration.clone(), w.rows[r].step_id.clone())
+        if w.rows[r].state != StepState.Running { let _ = w.move_to(iter, step, .Cancelled, "$why: never started"); continue }
+        if changes_things(plans, iter, step) {
+            w.any_unknown = true
+            let _ = w.move_to(iter, step, .Unknown, "$why: abandoned in flight, the remote effect may still happen")
+        } else {
+            let text = "$why: abandoned in flight"
+            let _ = w.move_to(iter, step, .Failed, text)
+            w.rows[r].error = .Some(step_error(.Timeout, text))
+        }
+    }
+    w.drop_calls_under(plans, root)
+    for g in 0..w.graphs.len() { if w.graphs[g].alive && !w.graphs[g].iter.is_empty() && is_under(w.graphs[g].iter, root) { w.close_graph(g) } }
+    let left: Vec<BodyJob> = []
+    // The step itself stays: who called this ends it.
+    for b in w.bodies { if b.root == root || !is_under(b.root, root) { left.push(b.clone()) } }
+    w.bodies = left
+    let open: Vec<(str, str)> = []
+    for (iter, step) in w.open.entries() { if is_under(iter, root) { open.push((iter.clone(), step.clone())) } }
+    // The inner ones first, as they would have ended.
+    open.sort_by { a, b => b.0.cmp(a.0) }
+    for (iter, step) in open { w.close_iteration(step, iter, "timed out: $why") }
+}
+
+/// Whether the step at this place is a call that changes something.
+priv fn changes_things(plans: Vec<Flat>, iter: str, step: str) -> bool {
+    let at: u64 = 0
+    if !iter.is_empty() {
+        for part in iter.split("/") {
+            let end: Option<u64> = try part.find("[")
+            let .Some(n) = plans[at].places.lookup(part[0..end ?? part.len()]) else { return false }
+            let s: view reflex.compiler.PStep = plans[at].plan.steps[n]
+            let name = match s.foreach { .Some(fe) => fe.body.clone(), .None => match s.sub { .Some(b) => b.body.clone(), .None => "" } }
+            let .Some(next) = plans[at].bodies.lookup(name) else { return false }
+            at = next
+        }
+    }
+    let .Some(n) = plans[at].places.lookup(step) else { return false }
+    match plans[at].plan.steps[n].call { .Some(c) => c.mutating, .None => false }
+}

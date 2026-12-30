@@ -1,0 +1,200 @@
+/// Reads the statements of a Python text.
+namespace flow_py
+
+priv fn read_program(src: str) -> Vec<Stmt> fails { NotPython } {
+    let r = reader(src, 0, true)?
+    let out: Vec<Stmt> = []
+    while kind(r) != .End { if kind(r) == .LineEnd { take(mut r)? } else { read_statements(mut r, mut out)? } }
+    out
+}
+
+/// A line of small statements, or one statement with a block.
+priv fn read_statements(mut r: Reader, mut out: Vec<Stmt>) fails { NotPython } {
+    match sign(r) {
+        "if" => out.push(read_if(mut r)?),
+        "while" => out.push(read_while(mut r)?),
+        "for" => out.push(read_for(mut r, start(r), false)?),
+        "try" => out.push(read_try(mut r)?),
+        "with" => out.push(read_with(mut r, start(r))?),
+        "match" => out.push(read_match(mut r)?),
+        "def" | "class" | "@" | "async" => out.push(read_def(mut r)?),
+        _ => read_line(mut r, mut out)?,
+    }
+}
+
+priv fn read_line(mut r: Reader, mut out: Vec<Stmt>) fails { NotPython } {
+    while true {
+        let at = start(r)
+        let s = read_small(mut r)?
+        out.push(Stmt { s, start: at, end: end(r) })
+        if !eat(mut r, ";")? || kind(r) == .LineEnd { break }
+    }
+    need_kind(mut r, .LineEnd)?
+}
+
+/// The block behind a `:`, on the same line or below it.
+priv fn read_block(mut r: Reader) -> Vec<Stmt> fails { NotPython } {
+    need(mut r, ":")?
+    let out: Vec<Stmt> = []
+    if kind(r) != .LineEnd {
+        read_line(mut r, mut out)?
+        return out
+    }
+    take(mut r)?
+    need_indent(mut r)?
+    deeper(mut r)?
+    while true {
+        read_statements(mut r, mut out)?
+        if kind(r) == .Dedent { break }
+    }
+    r.depth -= 1
+    take(mut r)?
+    out
+}
+
+priv fn need_indent(mut r: Reader) fails { NotPython } {
+    match kind(r) {
+        .Indent => take(mut r)?,
+        .End => fail wrong(end(r), "unindent does not match any outer indentation level"),
+        _ => fail wrong(start(r), "expected an indented block"),
+    }
+}
+
+priv fn block_end(body: Vec<Stmt>) -> u64 { if body.len() == 0 { 0 } else { body[body.len() - 1].end } }
+
+/// The end of the last of these blocks that is there.
+priv fn last_end(blocks: Vec<Vec<Stmt>>) -> u64 {
+    let e: u64 = 0
+    for b in blocks { if b.len() > 0 { e = block_end(b) } }
+    e
+}
+
+/// The block of an `else:`, or none.
+priv fn read_else(mut r: Reader) -> Vec<Stmt> fails { NotPython } { if eat(mut r, "else")? { read_block(mut r)? } else { [] } }
+
+/// Behind `if` or `elif`. An `elif` is an `if` inside the `else`.
+priv fn read_if(mut r: Reader) -> Stmt fails { NotPython } {
+    let tests: Vec<Node> = []
+    let bodies: Vec<Vec<Stmt>> = []
+    let starts: Vec<u64> = []
+    while true {
+        starts.push(start(r))
+        take(mut r)?
+        tests.push(read_named(mut r)?)
+        bodies.push(read_block(mut r)?)
+        if !on(r, "elif") { break }
+    }
+    let no = read_else(mut r)?
+    let e = if no.len() > 0 { block_end(no) } else { block_end(bodies[bodies.len() - 1]) }
+    let i = tests.len()
+    while i > 1 {
+        i -= 1
+        no = [Stmt { s: .If { when: tests[i].clone(), body: bodies[i].clone(), no }, start: starts[i], end: e }]
+    }
+    Stmt { s: .If { when: tests[0].clone(), body: bodies[0].clone(), no }, start: starts[0], end: e }
+}
+
+priv fn read_while(mut r: Reader) -> Stmt fails { NotPython } {
+    let at = start(r)
+    take(mut r)?
+    let when = read_named(mut r)?
+    let body = read_block(mut r)?
+    let no = read_else(mut r)?
+    let e = last_end([body.clone(), no.clone()])
+    Stmt { s: .While { when: when, body, no }, start: at, end: e }
+}
+
+priv fn read_for(mut r: Reader, at: u64, is_async: bool) -> Stmt fails { NotPython } {
+    take(mut r)?
+    let target = read_targets(mut r)?
+    need(mut r, "in")?
+    let iter = read_values(mut r)?
+    let body = read_block(mut r)?
+    let no = read_else(mut r)?
+    let e = last_end([body.clone(), no.clone()])
+    Stmt { s: .For { is_async, target, iter, body, no }, start: at, end: e }
+}
+
+priv fn read_try(mut r: Reader) -> Stmt fails { NotPython } {
+    let at = start(r)
+    take(mut r)?
+    let body = read_block(mut r)?
+    if eat(mut r, "finally")? {
+        let last = read_block(mut r)?
+        let e = block_end(last)
+        return Stmt { s: .Try { body, handlers: [], no: [], finally: last, star: false }, start: at, end: e }
+    }
+    if !on(r, "except") { fail unexpected(r) }
+    let star = next_on(r, "*")
+    let handlers: Vec<Handler> = []
+    while on(r, "except") { handlers.push(read_except(mut r, star)?) }
+    let no = read_else(mut r)?
+    let last: Vec<Stmt> = if eat(mut r, "finally")? { read_block(mut r)? } else { [] }
+    let e = if last.len() > 0 { block_end(last) } else if no.len() > 0 { block_end(no) } else { handlers[handlers.len() - 1].end }
+    Stmt { s: .Try { body, handlers, no, finally: last, star }, start: at, end: e }
+}
+
+priv fn read_except(mut r: Reader, star: bool) -> Handler fails { NotPython } {
+    let at = start(r)
+    take(mut r)?
+    if star { need(mut r, "*")? }
+    let k: Option<Node> = .None
+    let name: Option<str> = .None
+    if star || !on(r, ":") {
+        k = .Some(read_value(mut r)?)
+        if eat(mut r, "as")? { name = .Some(need_name(mut r)?) }
+    }
+    let body = read_block(mut r)?
+    let e = block_end(body)
+    Handler { kind: k, name, body, start: at, end: e }
+}
+
+/// `def` and `class`, with what stands before them: `@…` lines and `async`.
+priv fn read_def(mut r: Reader) -> Stmt fails { NotPython } {
+    let decorators: Vec<Node> = []
+    while eat(mut r, "@")? {
+        decorators.push(read_named(mut r)?)
+        need_kind(mut r, .LineEnd)?
+    }
+    let at = start(r)
+    let is_async = eat(mut r, "async")?
+    if is_async && decorators.len() == 0 {
+        if on(r, "for") { return read_for(mut r, at, true)? }
+        if on(r, "with") { return read_with(mut r, at)? }
+    }
+    if !is_async && eat(mut r, "class")? {
+        let _ = need_name(mut r)?
+        read_type_params(mut r)?
+        if eat(mut r, "(")? {
+            let _ = read_arguments(mut r)?
+            need(mut r, ")")?
+        }
+        let body = read_block(mut r)?
+        return Stmt { s: .Class, start: at, end: block_end(body) }
+    }
+    need(mut r, "def")?
+    let name = need_name(mut r)?
+    read_type_params(mut r)?
+    need(mut r, "(")?
+    let params = read_params(mut r, ")", true)?
+    need(mut r, ")")?
+    if !on(r, ":") && !on(r, "->") { fail unexpected(r) }
+    all_different(params)?
+    let returns: Option<Node> = if eat(mut r, "->")? { .Some(read_value(mut r)?) } else { .None }
+    let body = read_block(mut r)?
+    let e = block_end(body)
+    Stmt { s: .Def { def: Def { is_async, name, params, returns, body, decorators } }, start: at, end: e }
+}
+
+/// `[T, *Ts, **P]`, or nothing.
+priv fn read_type_params(mut r: Reader) fails { NotPython } {
+    if !eat(mut r, "[")? { return }
+    while true {
+        if eat(mut r, "*")? || eat(mut r, "**")? { let _ = need_name(mut r)? } else {
+            let _ = need_name(mut r)?
+            if eat(mut r, ":")? { let _ = read_value(mut r)? }
+        }
+        if !eat(mut r, ",")? || on(r, "]") { break }
+    }
+    need(mut r, "]")?
+}

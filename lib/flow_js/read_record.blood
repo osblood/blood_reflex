@@ -1,0 +1,128 @@
+/// Records: `{ a: 1, b, ...c, d() { } }`, and the words that stand before a member.
+namespace flow_js
+
+priv fn read_record(mut p: Reader) -> Node {
+    let s = p.tok.start
+    expect(mut p, "{")
+    let was = p.around
+    p.around.in_ = true
+    p.around.decorator = false
+    let props: Vec<Prop> = []
+    let comma = read_list(mut p, "}") { r => props.push(read_prop(mut r)) }
+    p.around = was
+    if comma is .Some(c) && props.len() > 0 && props[props.len() - 1].spread { p.commas.insert(s, span(c, c + 1)) }
+    expect(mut p, "}")
+    node(.Object { props }, since(p, s))
+}
+
+priv fn misplaced(mut p: Reader, words: Vec<Name>, but_async: bool) {
+    for m in words { if !(but_async && m.text == "async") { report(mut p, "'${m.text}' modifier cannot be used here.", m.at) } }
+}
+
+priv fn read_prop(mut p: Reader) -> Prop {
+    let s = p.tok.start
+    if at(p, "...") {
+        let x = read_spread(mut p)
+        let value = if x.e is .Spread { e } { e.get() } else { Node {} }
+        return Prop { spread: true, value, at: x.at }
+    }
+    let words = read_modifiers(mut p, false)
+    if is_accessor(mut p) {
+        let getter = at(p, "get")
+        bump(mut p)
+        let (key, computed) = read_prop_name(mut p)
+        let f = read_method(mut p, false, false)
+        check_accessor(mut p, getter, f)
+        misplaced(mut p, words, false)
+        let here = f.at
+        return Prop { key, computed, accessor: true, value: node(.Function { f: Box.new(f) }, here), at: since(p, s) }
+    }
+    let star = eat(mut p, "*")
+    let is_ident = is_reference(p.tok, p.around.yield_, p.around.await_)
+    let (key, computed) = read_prop_name(mut p)
+    if star || at(p, "(") || at(p, "<") {
+        misplaced(mut p, words, true)
+        let f = read_method(mut p, (words.any { m => m.text == "async" }), star)
+        let here = f.at
+        return Prop { key, computed, method: true, value: node(.Function { f: Box.new(f) }, here), at: since(p, s) }
+    }
+    misplaced(mut p, words, false)
+    if !is_ident || at(p, ":") {
+        expect(mut p, ":")
+        let value = read_value(mut p, true)
+        return Prop { key, computed, value, at: since(p, s) }
+    }
+    if eat(mut p, "=") {
+        let _ = read_value(mut p, true)
+        let here = since(p, s)
+        p.covers.insert(s, here)
+    }
+    let value = key.clone()
+    Prop { key, value, shorthand: true, at: since(p, s) }
+}
+
+/// The name of a property, and is it `[computed]`?
+priv fn read_prop_name(mut p: Reader) -> (Node, bool) {
+    let here = tok_span(p)
+    if at(p, "'str") || is_number(p.tok.kind) { return (read_primary(mut p), false) }
+    if at(p, "[") {
+        bump(mut p)
+        let e = read_inner_value(mut p)
+        expect(mut p, "]")
+        return (e, true)
+    }
+    if at(p, "#identifier") {
+        let name = p.src[here.start + 1..here.end].clone()
+        bump(mut p)
+        report(mut p, "Private identifier '#$name' is not allowed in property names", here)
+        return (node(.Bad, here), false)
+    }
+    let n = read_word(mut p)
+    (node(.Name { name: n.text }, n.at), false)
+}
+
+/// `get x` or `set x`.
+priv fn is_accessor(mut p: Reader) -> bool {
+    if !at(p, "get") && !at(p, "set") { return false }
+    let t = peek(mut p)
+    t.kind == "[" || t.kind == "#identifier" || is_prop_name(t)
+}
+
+priv fn read_method(mut p: Reader, is_async: bool, generator: bool) -> Func {
+    let s = p.tok.start
+    read_function_rest(mut p, s, is_async, generator, false)
+}
+
+priv fn check_accessor(mut p: Reader, getter: bool, f: Func) {
+    let n = f.params.items.len()
+    let rest = f.params.rest is .Some(_)
+    if getter {
+        if n > 0 || rest { report(mut p, "A 'get' accessor must not have any formal parameters.", f.params.at) }
+        return
+    }
+    if f.params.rest is .Some(r) { report(mut p, "A 'set' accessor cannot have rest parameter.", r) }
+    else if n != 1 { report(mut p, "A 'set' accessor must have exactly one parameter.", f.params.at) }
+}
+
+/// Words such as `static` and `async` before a member.
+priv fn read_modifiers(mut p: Reader, in_class: bool) -> Vec<Name> {
+    let out: Vec<Name> = []
+    while is_modifier(p.tok.kind) {
+        let k = p.tok.kind.clone()
+        if k == "const" && !in_class { break }
+        let t = peek(mut p)
+        if !(is_word_or_private(t) || t.kind == "[" || t.kind == "{" || t.kind == "*" || t.kind == "...") { break }
+        let seen = out.any { m => m.text == k }
+        if k == "static" {
+            if seen || (in_class && t.kind == "{") { break }
+        } else if t.nl { break }
+        let here = tok_span(p)
+        bump(mut p)
+        let access = k == "public" || k == "private" || k == "protected"
+        let two = access && (out.any { m => m.text == "public" || m.text == "private" || m.text == "protected" })
+        if two { report(mut p, "Accessibility modifier already seen.", here) }
+        else if seen { report(mut p, "'$k' modifier already seen.", here) }
+        out.push(Name { text: k, at: here })
+    }
+    out
+}

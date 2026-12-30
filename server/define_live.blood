@@ -11,7 +11,7 @@ pub fn parse_document(format: DocFormat, text: str) -> Flow fails { Misshapen } 
     match format {
         .Tomlflow => load(text)?,
         .Json => load_json(text)?,
-        .Hflow => read_hflow(text)?.flow.clone(),
+        .Hflow | .Jsflow => read_script(format, text)?.flow.clone(),
         _ => fail Misshapen { lines: ["/: the format ${word_of(format)} is not read yet"] },
     }
 }
@@ -20,7 +20,7 @@ pub fn print_document(format: DocFormat, f: Flow, canonical: bool) -> str fails 
     match format {
         .Tomlflow => if canonical { dump(f) } else { dump_authored(f) },
         .Json => dump_json(f),
-        .Hflow => hflow_of(f) catch { Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "\n") } },
+        .Hflow | .Jsflow => script_of(format, f) catch { Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "\n") } },
         _ => rpcbin.not_made("the format ${word_of(format)}")?,
     }
 }
@@ -113,7 +113,7 @@ pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, 
     fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } {
         let places: Option<flow_lang.SourceMap> = .None
         let f: Flow = try {
-            if req.format == .Hflow { let r = read_hflow(req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { parse_document(req.format, req.content)? }
+            if is_script(req.format) { let r = read_script(req.format, req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { parse_document(req.format, req.content)? }
         } catch { Misshapen { lines } => return FlowImportResult { flow_sid: "", errors: lines } }
         let wrong = syntax_errors(f, req.content, places)
         if !wrong.is_empty() { return FlowImportResult { flow_sid: "", errors: wrong } }

@@ -1,0 +1,274 @@
+/// Which flows of a document can be written in place: as a `try` in the middle of a flow, or as the body of a loop.
+///
+/// Such a flow must have exactly the form that the reader makes, else it is written as a flow with a name.
+namespace flow_py
+
+priv fn refs_of(e: str) -> Vec<cel.Reference> { cel.parse_refs(e) catch { cel.CelError { .. } => [] } }
+
+/// The names behind `in.` or `err.` in an expression.
+priv fn fields_of(e: str, root: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.is_empty() { return out }
+    for r in refs_of(e) { if r.root == root && r.field is .Some(f) { out.push(f.clone()) } }
+    out
+}
+
+/// Every expression of a flow, those of its outputs too.
+priv fn flow_exprs(d: flow_lang.Flow) -> Vec<str> {
+    let out = all_exprs(d.steps)
+    for o in d.outputs { out.push(o.expr.clone()) }
+    out
+}
+
+/// The inputs that a flow reads.
+priv fn inputs_read(d: flow_lang.Flow) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for e in flow_exprs(d) { for f in fields_of(e, "in") { let _ = out.insert(f.clone()) } }
+    out
+}
+
+priv fn is_sorted(v: Vec<str>) -> bool {
+    let s = v.clone()
+    s.sort()
+    s == v
+}
+
+/// The step that a reference is about.
+priv fn step_of(r: cel.Reference) -> str { if r.root == "err" { r.field.clone() ?? "" } else { r.root.clone() } }
+
+/// The part before the first `.`.
+priv fn before_dot(s: str) -> str { s.split(".")[0].clone() }
+
+/// Nothing but steps, inputs and outputs, and nothing told about those.
+priv fn is_plain(sd: flow_lang.SubFlow) -> bool {
+    let told = !sd.title.is_empty() || !sd.description.is_empty() || sd.node is .Some(_) || sd.limits is .Some(_) || sd.on_failure is .Some(_) || sd.inflight is .Some(_) || sd.functions.len() > 0
+    if !sd.inline || told { return false }
+    for x in sd.inputs { if !x.r#type.is_empty() || !x.required || !x.r#default.is_empty() || !x.description.is_empty() { return false } }
+    !sd.outputs.any({ o => !o.description.is_empty() })
+}
+
+/// Is `v` a value that is called `k` outside: `k`, `in.k` or `<block>.k`?
+priv fn same_name(k: str, v: str) -> bool { v == k || v == "in.$k" || v.ends_with(".$k") }
+
+/// `sd` is a block with cleaning up, that step `r` of flow `e` runs.
+priv fn is_block_of(sd: flow_lang.SubFlow, r: flow_lang.Step, e: flow_lang.Flow) -> bool {
+    if !is_plain(sd) || r.kind != .Flow || r.id != sd.name || !sd.steps.any({ s => s.phase is .Some(_) }) { return false }
+    if !sd.name.starts_with("${sd.steps[0].id}_block") { return false }
+    let ins: Vec<str> = [x.name.clone() for x in sd.inputs]
+    let outs: Vec<str> = [o.name.clone() for o in sd.outputs]
+    if !is_sorted(ins) || !is_sorted(outs) || flow_lang.sorted(inputs_read(flow_lang.sub_as_flow(sd))) != flow_lang.sorted(flow_lang.set_of(ins)) || flow_lang.sorted_keys(r.args) != ins { return false }
+    for k in ins { if !same_name(k, r.args.get_cloned_str(k) ?? "") { return false } }
+    let read: Set<str> = Set.new()
+    for x in flow_exprs(e) { for f in fields_of(x, r.id) { let _ = read.insert(f.clone()) } }
+    for o in sd.outputs {
+        if !read.contains(o.name) { return false }
+        if o.expr == o.name { continue }
+        // Or it comes from a block inside this one.
+        let end = ".${o.name}"
+        if !o.expr.ends_with(end) { return false }
+        let from_ = o.expr[..o.expr.len() - end.len()].clone()
+        if !sd.steps.any({ s => s.id == from_ && s.kind == .Flow }) { return false }
+    }
+    true
+}
+
+/// Is it a step for a new value of `x`: `<x>_next` or `<x>_next_<number>`?
+priv fn is_next_of(id: str, x: str) -> bool {
+    let base = "${x}_next"
+    if !id.starts_with(base) { return false }
+    let rest = id[base.len()..].clone()
+    if rest.is_empty() { return true }
+    if rest.len() < 2 || !rest.starts_with("_") { return false }
+    for i in 1..rest.len() { if !flow_lang.is_digit(rest.byte(i)) { return false } }
+    true
+}
+
+/// The step that makes a list of what the foreach `s` gives: `xs = <s>.map(x, x.value)`, with nothing of its own.
+priv fn collector(e: flow_lang.Flow, s: flow_lang.Step) -> Option<u64> {
+    let want = "${s.id}.map(x, x.value)"
+    for i in 0..e.steps.len() {
+        let t = e.steps[i].clone()
+        if t.kind == .Transform && t.expr == want && t.when == s.when && t.guard == s.guard && t.phase == s.phase && t.description.is_empty() && t.label.is_empty()
+            && t.r#type.is_empty() && t.after.len() == 0 && t.node.is_empty() && t.timeout_ms == 0 && t.retry is .None && is_py_name(t.id) { return .Some(i) }
+    }
+    .None
+}
+
+/// All steps that come before each step.
+priv fn steps_before(d: flow_lang.Flow) -> Map<str, Set<str>> {
+    let all: Map<str, Set<str>> = Map.new()
+    let ids: Set<str> = Set.new()
+    for s in d.steps { let _ = ids.insert(s.id.clone()) }
+    for s in d.steps {
+        let m: Set<str> = Set.new()
+        let near: Vec<str> = s.after.clone()
+        for e in flow_lang.step_exprs(s) { for r in refs_of(e) { near.push(step_of(r)) } }
+        for w in s.when { near.push(before_dot(w)) }
+        near.push(s.branch.clone())
+        for x in near { if ids.contains(x) && x != s.id { let _ = m.insert(x.clone()) } }
+        all.insert(s.id.clone(), m)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for s in d.steps {
+            let mine = all.get_cloned_str(s.id) ?? Set.new()
+            let n = mine.len()
+            for x in mine.items() { if all.get_cloned_str(x) is .Some(more) { for y in more.items_view() { if y != s.id { let _ = mine.insert(y.clone()) } } } }
+            if mine.len() > n {
+                all.insert(s.id.clone(), mine)
+                changed = true
+            }
+        }
+    }
+    all
+}
+
+/// Does `e` read the value that is called `v`: `x`, `in.x` or `<block>.x`?
+priv fn reads_value(e: str, v: str) -> bool {
+    let root = before_dot(v)
+    let field: Option<str> = if root.len() < v.len() { .Some(v[root.len() + 1..].clone()) } else { .None }
+    refs_of(e).any({ r => r.root == root && (field is .None || r.field == field) })
+}
+
+/// Does all that reads `v` come before the step `id`?
+priv fn reads_before(d: flow_lang.Flow, before: Map<str, Set<str>>, id: str, v: str) -> bool {
+    let mine = before.get_cloned_str(id) ?? Set.new()
+    for s in d.steps { if s.id != id && !mine.contains(s.id) && flow_lang.step_exprs(s).any({ e => reads_value(e, v) }) { return false } }
+    true
+}
+
+/// Does anything in `e` read step `id`, other than step number `skip` and other than its `fields`?
+priv fn read_elsewhere(e: flow_lang.Flow, id: str, skip: Option<u64>, fields: Vec<str>) -> bool {
+    for k in 0..e.steps.len() {
+        let s = e.steps[k].clone()
+        if skip == .Some(k) || s.id == id { continue }
+        if s.branch == id || s.when.any({ w => before_dot(w) == id }) { return true }
+        for x in flow_lang.step_exprs(s) {
+            for r in refs_of(x) {
+                if r.root == "err" && r.field == .Some(id.clone()) { return true }
+                if r.root == id && !fields.contains(r.field ?? "") { return true }
+            }
+        }
+    }
+    for o in e.outputs { for r in refs_of(o.expr) { if r.root == id && !fields.contains(r.field ?? "") { return true } } }
+    false
+}
+
+/// `sd` is the body of the loop `r` in flow `e`.
+priv fn is_body_of(sd: flow_lang.SubFlow, r: flow_lang.Step, e: flow_lang.Flow) -> bool {
+    if !is_plain(sd) || r.body != sd.name || r.args.len() != sd.inputs.len() { return false }
+    // Cleaning up goes only with a foreach that makes no list.
+    if sd.steps.any({ s => s.phase is .Some(_) }) && (r.kind != .Foreach || sd.outputs.len() > 0) { return false }
+    for x in sd.inputs { if !is_py_name(x.name) || !r.args.contains(x.name) || sd.steps.any({ s => s.id == x.name }) { return false } }
+    let ins: Vec<str> = [x.name.clone() for x in sd.inputs]
+    match r.kind {
+        .Foreach => is_for_body(sd, r, e, ins),
+        .Loop => is_while_body(sd, r, e, ins),
+        _ => false,
+    }
+}
+
+priv fn is_for_body(sd: flow_lang.SubFlow, r: flow_lang.Step, e: flow_lang.Flow, ins: Vec<str>) -> bool {
+    if ins.len() == 0 || r.args.get_cloned_str(ins[0]) != .Some("item") { return false }
+    let k: u64 = if ins.len() > 1 && r.args.get_cloned_str(ins[1]) == .Some("index") { 2 } else { 1 }
+    let more: Vec<str> = ins.slice(k, ins.len())
+    let used = inputs_read(flow_lang.sub_as_flow(sd))
+    if !is_sorted(more) { return false }
+    for c in more { if !used.contains(c) || !same_name(c, r.args.get_cloned_str(c) ?? "") { return false } }
+    for u in used.items_view() { if !ins.contains(u) { return false } }
+    let base = ""
+    let skip: Option<u64> = .None
+    if sd.outputs.len() == 0 {
+        if sd.steps.len() == 0 { return false }
+        base = sd.steps[0].id.clone()
+    } else {
+        if sd.outputs.len() > 1 || sd.outputs[0].name != "value" { return false }
+        let .Some(t) = collector(e, r) else { return false }
+        base = e.steps[t].id.clone()
+        skip = .Some(t)
+    }
+    !read_elsewhere(e, r.id, skip, []) && r.id.starts_with("${base}_each") && sd.name.starts_with("${base}_body")
+}
+
+priv fn is_while_body(sd: flow_lang.SubFlow, r: flow_lang.Step, e: flow_lang.Flow, ins: Vec<str>) -> bool {
+    let state: Vec<str> = [o.name.clone() for o in sd.outputs]
+    let n = state.len()
+    if n == 0 || ins.len() < n || ins.slice(0, n) != state { return false }
+    let more: Vec<str> = ins.slice(n, ins.len())
+    if !is_sorted(more) { return false }
+    for c in ins { if !same_name(c, r.args.get_cloned_str(c) ?? "") { return false } }
+    // The test reads only `item.<input>`.
+    let found: Option<Vec<cel.Reference>> = try cel.parse_refs(r.until)
+    let .Some(until) = found else { return false }
+    for x in until { if x.root != "item" || !ins.contains(x.field ?? "") { return false } }
+    let d = flow_lang.sub_as_flow(sd)
+    let used = inputs_read(d)
+    for u in used.items_view() { if !ins.contains(u) { return false } }
+    for c in more { if !used.contains(c) && !until.any({ x => x.field == .Some(c.clone()) }) { return false } }
+    let inside = steps_before(d)
+    for o in sd.outputs {
+        // Its values one after the other: `in.x`, and then each step `<x>_next…`.
+        let value = "in.${o.name}"
+        let last = ""
+        for s in sd.steps {
+            if !is_next_of(s.id, o.name) { continue }
+            if !reads_before(d, inside, s.id, value) { return false }
+            value = s.id.clone()
+            last = s.id.clone()
+        }
+        if last.is_empty() || last != o.expr { return false }
+    }
+    // Before the loop the name has its value from before.
+    let outside = steps_before(e)
+    for x in state { if !reads_before(e, outside, r.id, r.args.get_cloned_str(x) ?? "") { return false } }
+    !read_elsewhere(e, r.id, .None, state) && r.id.starts_with("${state[0]}_loop") && sd.name.starts_with("${state[0]}_body")
+}
+
+priv fn subs_of(d: flow_lang.Flow) -> Vec<flow_lang.SubFlow> { d.subflows.clone() ?? [] }
+
+/// The names of the flows that are written in place. One step runs each of them.
+priv fn inline_set(d: flow_lang.Flow) -> Set<str> {
+    let subs = subs_of(d)
+    let flows: Vec<flow_lang.Flow> = [d.clone()]
+    for s in subs { flows.push(flow_lang.sub_as_flow(s)) }
+    let out: Set<str> = Set.new()
+    for sd in subs {
+        let runs: Vec<(u64, u64)> = []
+        for i in 0..flows.len() { for k in 0..flows[i].steps.len() { if !flows[i].steps[k].body.is_empty() && flows[i].steps[k].body == sd.name { runs.push((i, k)) } } }
+        if runs.len() != 1 { continue }
+        let e = flows[runs[0].0].clone()
+        let r = e.steps[runs[0].1].clone()
+        if is_block_of(sd, r, e) || is_body_of(sd, r, e) { let _ = out.insert(sd.name.clone()) }
+    }
+    out
+}
+
+/// The step that runs the flow `name`.
+priv fn runner(d: flow_lang.Flow, name: str) -> Option<flow_lang.Step> {
+    for s in d.steps { if s.body == name { return .Some(s.clone()) } }
+    for x in subs_of(d) { for s in x.steps { if s.body == name { return .Some(s.clone()) } } }
+    .None
+}
+
+priv fn is_loop_body(d: flow_lang.Flow, name: str) -> bool { runner(d, name) is .Some(s) && (s.kind == .Foreach || s.kind == .Loop) }
+
+priv fn sub_named(d: flow_lang.Flow, name: str) -> Option<flow_lang.SubFlow> {
+    for s in subs_of(d) { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// Has `back`, the text read again, the body `name` as `d` has it?
+priv fn same_body(d: flow_lang.Flow, back: flow_lang.Flow, name: str) -> bool {
+    let .Some(x) = sub_named(d, name) else { return false }
+    let .Some(y) = sub_named(back, name) else { return false }
+    let .Some(a) = runner(d, name) else { return false }
+    let .Some(b) = runner(back, name) else { return false }
+    let ids: Vec<str> = [s.id.clone() for s in x.steps]
+    let others: Vec<str> = [s.id.clone() for s in y.steps]
+    let ins: Vec<str> = [i.name.clone() for i in x.inputs]
+    let outs: Vec<str> = [o.name.clone() for o in x.outputs]
+    let ins2: Vec<str> = [i.name.clone() for i in y.inputs]
+    let outs2: Vec<str> = [o.name.clone() for o in y.outputs]
+    y.inline && ins == ins2 && outs == outs2 && flow_lang.sorted(flow_lang.set_of(ids)) == flow_lang.sorted(flow_lang.set_of(others)) && a.id == b.id && a.kind == b.kind
+}

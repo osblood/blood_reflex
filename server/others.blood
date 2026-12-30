@@ -4,14 +4,17 @@ namespace reflex
 pub shareable service Router { fn peer() -> rpcbin.Peer }
 pub layer Router.At(router: rpcbin.Peer): Router { fn peer() -> rpcbin.Peer { router.clone() } }
 
-/// `profiles` holds the AI profiles, `data` the rest that this service keeps as files.
+/// `profiles` holds the AI profiles, `data` the rest that this service keeps as files, and `shared` what all services of
+/// this Hero have together.
 pub shareable service Folders {
     fn profiles() -> str
     fn data() -> str
+    fn shared() -> str
 }
-pub layer Folders.At(profiles: str, data: str): Folders {
+pub layer Folders.At(profiles: str, data: str, shared: str): Folders {
     fn profiles() -> str { profiles.clone() }
     fn data() -> str { data.clone() }
+    fn shared() -> str { shared.clone() }
 }
 
 /// A session at service `name`, as this Hero itself. [[close_at]] ends it.

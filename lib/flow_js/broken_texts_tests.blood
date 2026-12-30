@@ -1,0 +1,2323 @@
+/// Texts with a fault, one for each kind of message, and what the Rust service says of them.
+namespace flow_js
+
+priv fn broken_texts() -> Vec<(str, str)> {
+    [
+        (r##""##, r##"/: expected `async function name({ inputs }) { … }` @1:1"##),
+        (r##"#"##, r##"/: syntax: Unexpected end of file @1:2"##),
+        (r##"\"##, r##"/: syntax: Invalid Unicode escape sequence @1:2"##),
+        (r##"a"##, r##"/: a jsflow document is one `async function name({ inputs }) { … }`, plus helper `function`s, and nothing else (no imports, no globals) @1:1"##),
+        (r##"{"##, r##"/: syntax: Expected `}` but found `EOF` @1:2"##),
+        (r##"}"##, r##"/: syntax: Unexpected token @1:1"##),
+        (r##"§"##, r##"/: syntax: Invalid Character `§` @1:1"##),
+        (r##"�"##, r##"/: syntax: File appears to be binary. @1:1"##),
+        (r##"/a"##, r##"/: syntax: Unterminated regular expression @1:1
+/: syntax: Unexpected token @1:1"##),
+        (r##"1a"##, r##"/: syntax: Invalid characters after number @1:2"##),
+        (r##"a!"##, r##"/: syntax: Expected a semicolon or an implicit semicolon after a statement, but found none @1:2"##),
+        (r##"();"##, r##"/: syntax: Empty parenthesized expression @1:1"##),
+        (r##"/**"##, r##"/: syntax: Unterminated multiline comment @1:1"##),
+        (r##"<a>"##, r##"/: syntax: Unexpected JSX expression @1:1"##),
+        (r##"a?."##, r##"/: syntax: Identifier expected after '?.' @1:2"##),
+        (r##"b';"##, r##"/: syntax: Unterminated string @1:2
+/: syntax: Expected a semicolon or an implicit semicolon after a statement, but found none @1:2"##),
+        (r##"(a,);"##, r##"/: syntax: Parenthesized expressions may not have a trailing comma. @1:3"##),
+        (r##"/a/z;"##, r##"/: syntax: Unexpected flag z in regular expression literal @1:4
+/: syntax: Unexpected token @1:1"##),
+        (r##"[1 2]"##, r##"/: syntax: Expected `,` or `]` but found `decimal` @1:4"##),
+        (r##"++f();"##, r##"/: syntax: Cannot assign to this expression @1:3"##),
+        (r##"/a/gg;"##, r##"/: syntax: Flag g is mentioned twice in regular expression literal @1:5
+/: syntax: Unexpected token @1:1"##),
+        (r##"/a/uv;"##, r##"/: syntax: The 'u' and 'v' regular expression flags cannot be enabled at the same time @1:1"##),
+        (r##"a
+=> b"##, r##"/: syntax: Line terminator not permitted before arrow @2:1"##),
+        (r##"a?.`x`"##, r##"/: syntax: Tagged template expressions are not permitted in an optional chain @1:4"##),
+        (r##"export"##, r##"/: syntax: Cannot use export statement outside a module @1:1
+/: syntax: Unexpected token @1:7"##),
+        (r##"import"##, r##"/: syntax: Cannot use import statement outside a module @1:1
+/: syntax: Expected `from` but found `EOF` @1:7"##),
+        (r##"return"##, r##"/: syntax: A 'return' statement can only be used within a function body. @1:1"##),
+        (r##"======="##, r##"/: syntax: Encountered diff marker @1:1"##),
+        (r##"try {} "##, r##"/: syntax: Missing catch or finally clause @1:7"##),
+        (r##"x as y;"##, r##"/: syntax: Type assertion expressions can only be used in TypeScript files. @1:1"##),
+        (r##"-a ** b;"##, r##"/: syntax: A unary expression with the '-' operator cannot be used as the left operand of an exponentiation expression @1:1"##),
+        (r##"new.foo;"##, r##"/: syntax: The only valid meta property for new is new.target @1:1"##),
+        (r##"throw
+a;"##, r##"/: syntax: Illegal newline after throw @1:1"##),
+        (r##"using a;"##, r##"/: syntax: Using declarations must have an initializer. @1:7"##),
+        (r##"yield a;"##, r##"/: syntax: A 'yield' expression is only allowed in a generator body. @1:1"##),
+        (r##"({#a: 1})"##, r##"/: syntax: Private identifier '#a' is not allowed in property names @1:3"##),
+        (r##"({async a"##, r##"/: syntax: 'async' modifier cannot be used here. @1:3
+/: syntax: Expected `}` but found `EOF` @1:10"##),
+        (r##"x = `a\u{`"##, r##"/: syntax: Bad escape sequence in untagged template literal @1:6"##),
+        (r##"const a, b;"##, r##"/: syntax: Missing initializer in const declaration @1:7
+/: syntax: Missing initializer in const declaration @1:10"##),
+        (r##"import.foo;"##, r##"/: syntax: The only valid property accesses on import are `import.meta`, `import.source()`, and `import.defer()` @1:1"##),
+        (r##"new a?.b();"##, r##"/: syntax: Invalid optional chain from new expression. @1:6"##),
+        (r##"new.target;"##, r##"/: syntax: Unexpected new.target expression @1:1"##),
+        (r##"[...a,] = c;"##, r##"/: syntax: A rest parameter or binding pattern may not have a trailing comma. @1:6"##),
+        (r##"[a, b] += c;"##, r##"/: syntax: Invalid left-hand side in assignment @1:1"##),
+        (r##"a = {b = 1};"##, r##"/: syntax: Invalid assignment in object literal @1:6"##),
+        (r##"a ?? b || c;"##, r##"/: syntax: Logical expressions and coalesce expressions cannot be mixed @1:1"##),
+        (r##"import.meta;"##, r##"/: syntax: Unexpected import.meta expression @1:1"##),
+        (r##"x = "a\u12";"##, r##"/: syntax: Invalid escape sequence @1:7"##),
+        (r##"[...a+b] = c;"##, r##"/: syntax: Invalid rest element target in destructuring assignment @1:5
+/: syntax: Cannot assign to this expression @1:5"##),
+        (r##"\u0061wait x;"##, r##"/: syntax: `await` is only allowed within async functions and at the top levels of modules @1:1
+/: syntax: Keywords cannot contain escape characters @1:1"##),
+        (r##"[...a, b] = c;"##, r##"/: syntax: Spread must be last element @1:2"##),
+        (r##"new import(a);"##, r##"/: syntax: Cannot use new with dynamic import @1:5"##),
+        (r##"(...a, b) => 1;"##, r##"/: syntax: A rest parameter must be last in a parameter list @1:2"##),
+        (r##"export {a, if};"##, r##"/: syntax: Cannot use export statement outside a module @1:1
+/: syntax: A reserved word cannot be used as an exported binding without `from` @1:12"##),
+        (r##"function (a) {}"##, r##"/: syntax: Expected function name @1:10"##),
+        (r##"switch (a) { b }"##, r##"/: syntax: Expected switch clause @1:14"##),
+        (r##"/* @flow */ a = ;"##, r##"/: syntax: Flow is not supported @1:1"##),
+        (r##"for await (;;) {}"##, r##"/: syntax: `for await` loops are only allowed within async functions and at the top levels of modules @1:5
+/: syntax: await can only be used in conjunction with `for...of` statements @1:1"##),
+        (r##"if (a) class B {}"##, r##"/: syntax: Invalid class declaration @1:8"##),
+        (r##"x satisfies y; z;"##, r##"/: syntax: Type satisfaction expressions can only be used in TypeScript files. @1:1"##),
+        (r##"({set a(b, c) {}})"##, r##"/: syntax: A 'set' accessor must have exactly one parameter. @1:8"##),
+        (r##"for (async of b) {}"##, r##"/: syntax: The left-hand side of a `for...of` statement may not be `async` @1:6"##),
+        (r##"function f(@x a) {}"##, r##"/: syntax: Decorators are not valid here. @1:12"##),
+        (r##"if (a) const b = 1;"##, r##"/: syntax: Lexical declaration cannot appear in a single-statement context @1:8"##),
+        (r##"async function* f() {}"##, r##"/: the Flow is an `async function` @1:1"##),
+        (r##"({public private a: 1})"##, r##"/: syntax: Accessibility modifier already seen. @1:10
+/: syntax: 'public' modifier cannot be used here. @1:3
+/: syntax: 'private' modifier cannot be used here. @1:10"##),
+        (r##"for (let a = 1 in b) {}"##, r##"/: syntax: for-in loop variable declaration may not have an initializer @1:6"##),
+        (r##"function f(...a = 1) {}"##, r##"/: syntax: A rest parameter cannot have an initializer. @1:15"##),
+        (r##"async function t() { a }"##, r##"/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @1:22"##),
+        (r##"const [a, ...b = 1] = c;"##, r##"/: syntax: A rest element cannot have an initializer. @1:14"##),
+        (r##"for (const a, b of c) {}"##, r##"/: syntax: Only a single declaration is allowed in a `for...of` statement @1:6"##),
+        (r##"function f(readonly a) {}"##, r##"/: syntax: Parameter modifiers can only be used in TypeScript files. @1:12"##),
+        (r##"async function f(...[a]) {}"##, r##"/inputs: no rest parameters @1:18"##),
+        (r##"async function t() { a:b:c }"##, r##"/: a label names a branch: route: if (…) { … } else { … } @1:22"##),
+        (r##"async function t() { f(a,) }"##, r##"/: a call takes one record of named arguments: f({ name: value }) @1:24"##),
+        (r##"if (a) async function f() {}"##, r##"/: syntax: Async functions can only be declared at the top level or inside a block @1:8"##),
+        (r##"async function f({a}, {b}) {}"##, r##"/inputs: the inputs are one destructured record: async function name({ a, b = 1 }) @1:17"##),
+        (r##"async function f({a, a: b}) {}"##, r##"/inputs/1: an input is a plain name: { service, limit = 50 } (no renaming) @1:22"##),
+        (r##"async function t() { [x] = y; }"##, r##"/: only a `let` name can be assigned @1:22"##),
+        (r##"async function t() { let = 1; }"##, r##"/: 'let' is not a `let`; declare it first: let let; @1:22"##),
+        (r##"async function t() { return a }"##, r##"/outputs: return a record of outputs: return { name: value } @1:22"##),
+        (r##"async function t() { throw a; }"##, r##"/: this statement is not supported in jsflow @1:22"##),
+        (r##"async function t() { if (a) let }"##, r##"/: unknown name 'a': not an input, a step or a builtin (jsflow has no globals, modules or system access) @1:26"##),
+        (r##"async function t() { for (;;) {} }"##, r##"/: loops: for (const item of xs) { await body({ … }); } (one at a time), Promise.all(xs.map(item => body({ … }))) (in parallel), or the do … while loop form @1:22"##),
+        (r##"import(a); import(); import(...a);"##, r##"/: syntax: import() requires a specifier. @1:12"##),
+        (r##"async function t() { using a = b; }"##, r##"/: use const (or let for a value set later) @1:22"##),
+        (r##"({a: b = 1} = h); ({a: b += 1} = h);"##, r##"/: syntax: Only '=' operator can be used for specifying default value. @1:24"##),
+        (r##"function* g() { x = (yield) => 1; } "##, r##"/: syntax: Cannot use `yield` as an identifier in a generator context @1:22"##),
+        (r##"async function t() { for (a of b) c; }"##, r##"/: for each item, one at a time: for (const item of xs) { await body({ … }); }, or const rs = []; for (const item of xs) { rs.push(await body({ … })); } — the body is another Flow @1:22"##),
+        (r##"async function t() { function f() {} }"##, r##"/: a function inside the Flow: helpers are top-level `function`s (a sub-Flow may hold its own at the top of its body), other Flows are called by name: await other({ … }) @1:22"##),
+        (r##"/a/y.b; /a/ig; /a/ii; /a/$; /a/1; /a/_;"##, r##"/: syntax: Flag i is mentioned twice in regular expression literal @1:20
+/: syntax: Unexpected token @1:16"##),
+        (r##"async function t() { let {if: c} = b; }"##, r##"/: destructuring is only `const [a, b] = await Promise.all([…])` @1:22"##),
+        (r##"async function t() { return 1; return }"##, r##"/outputs: return { … } is the last statement of the function @1:22"##),
+        (r##"async function t() { do {} while (a) b }"##, r##"/: a do … while loop updates names set before it (its state): let s = await start(…); do { s = await poll({ id: s.id }); } while (s.status === 'running'); @1:22
+/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @1:38"##),
+        (r##"async function t() { await a; await (b); }"##, r##"/: await needs a call or a promise @1:22
+/: await needs a call or a promise @1:31"##),
+        (r##"({get f(a) {}, set f() {}, set g(...a) {}})"##, r##"/: syntax: A 'get' accessor must not have any formal parameters. @1:8
+/: syntax: A 'set' accessor must have exactly one parameter. @1:21
+/: syntax: A 'set' accessor cannot have rest parameter. @1:34"##),
+        (r##"async function t() { const f = () => ({}); }"##, r##"/steps/0/expr: functions are values only as filter/map/some/every/reduce/sortBy arguments @1:32"##),
+        (r##"async function t() { try { a } catch { b } }"##, r##"/: a try block holds exactly one step (found 0) @1:26
+/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @1:28"##),
+        (r##"async function t() { var a, b = 1, {c} = d }"##, r##"/: one name per declaration @1:22"##),
+        (r##"async function t() { const f = function () {}; }"##, r##"/steps/0/expr: this expression is not supported in jsflow @1:32"##),
+        (r##"switch (a) { case 1: b; default: c; default: d; }"##, r##"/: syntax: A 'default' clause cannot appear more than once in a 'switch' statement. @1:25"##),
+        (r##"async function f(...[a]) {}
+async function* f() {}"##, r##"/inputs: no rest parameters @1:18
+/subflows/0/name: 'f' is defined twice in this document (the Flow and its sub-Flows have different names) @2:1
+/subflows/0: the Flow is an `async function` @2:1"##),
+        (r##"#a in b in c; #a in #b in c; (#a); #a; 1 + #a in b;"##, r##"/: syntax: Unexpected private identifier @1:21"##),
+        (r##"function* g(a = yield) {}
+async function f(a = await b) {}"##, r##"/functions/0: a helper is a plain function, not a generator @1:1
+/functions/0: a helper parameter is a plain name (no defaults, no destructuring) @1:13
+/functions/0: a helper ends with `return <expr>;` @1:24
+/inputs: the inputs are one destructured record: async function name({ a, b = 1 }) @2:18"##),
+        (r##"async function t() { try { a } catch ({c}) { b } finally { d } }"##, r##"/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @1:28
+/: the fail path is catch (e) { …cleanup…; throw e; } @1:32
+/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @1:60"##),
+        (r##"class A extends B {} class C extends A, B {} class D implements E {}"##, r##"/: syntax: Classes can only extend a single class. @1:41
+/: syntax: 'implements' clauses can only be used in TypeScript files. @1:54"##),
+        (r##"let {...a,} = b; let {...a, b} = c; let {...a = 1} = b; let {...[a]} = b;"##, r##"/: syntax: A rest parameter or binding pattern may not have a trailing comma. @1:10
+/: syntax: A rest element must be last in a destructuring pattern @1:23"##),
+        (r##"async function t() { a &&= b; a ||= b; a ??= b; a **= b; a <<= 1; a ^= 1; }"##, r##"/: only `=`: jsflow values are set once @1:22
+/: only `=`: jsflow values are set once @1:31
+/: only `=`: jsflow values are set once @1:40
+/: only `=`: jsflow values are set once @1:49
+/: only `=`: jsflow values are set once @1:58
+/: only `=`: jsflow values are set once @1:67"##),
+        (r##"import {a} from "b" with {a: "b", "c": "d"}; import a from "b" with {a: 1};"##, r##"/: syntax: Cannot use import statement outside a module @1:1
+/: syntax: Cannot use import statement outside a module @1:46
+/: syntax: Only string literals are allowed as module attribute values. @1:73"##),
+        (r##"x = super; x = super.a; x = super[a]; x = super(a); x = new super(); x = super.#a;"##, r##"/: syntax: 'super' can only be used with function calls or in property accesses @1:5
+/: syntax: 'new super()' is not allowed @1:61
+/: syntax: Private fields cannot be accessed on super @1:74"##),
+        (r##"class A { public x; private y() {} readonly z = 1; static static() {} static static x; }"##, r##"/: syntax: The 'public' modifier can only be used in TypeScript files. @1:11
+/: syntax: The 'private' modifier can only be used in TypeScript files. @1:21
+/: syntax: The 'readonly' modifier can only be used in TypeScript files. @1:36
+/: syntax: Expected `;` but found `Identifier` @1:85"##),
+        (r##"class A { constructor() {} get constructor() {} *constructor() {} async constructor() {} }"##, r##"/: syntax: Constructor can't have get/set modifier @1:32
+/: syntax: Constructor can't be a generator @1:50
+/: syntax: Constructor can't be an async method @1:73"##),
+        (r##"async function remote({ hero_proc }) {
+  /** @node gw_amsterdam */
+  const disk = hero_proc.item - system_stats();
+}
+"##, r##"/steps/0/expr: 'system_stats(…)' inside an expression: a Flow call is a step of its own (const x = await system_stats({…})); builtins: String Number parseInt Math.* Object.keys/values/fromEntries Array.from lists.* sets.* math.* cel.bind, CEL functions (size timestamp duration count …) and this document's helper functions @3:33"##),
+        (r##"async function remote({ hero_proc, system }) {
+  /** @node gw_amsterdam */
+  const disk = hero_proc > system.system_stats();
+}
+"##, r##"/steps/0/expr: '.system_stats()' is not supported; jsflow methods: filter map flatMap some every existsOne sortBy reduce includes startsWith endsWith trim split join toLowerCase toUpperCase slice substring charAt indexOf lastIndexOf replace replaceAll at flat toReversed toSorted toFixed, plus CEL's own (size count format distinct first last merge orValue hasValue getHours …) @3:28"##),
+        (r##"x = import("a", b); x = import("a", b, c); x = import.source("a"); x = import.defer("b"); x = import.meta.url; x = import("a",);"##, r##"/: syntax: Dynamic imports can only accept a module specifier and an optional set of attributes as arguments @1:25"##),
+        (r##"async function t() { export { a as b, c }; export {}; export {a} from "b"; export { "a" }; export { default }; export { if as x }; }"##, r##"/: syntax: Cannot use export statement outside a module @1:22
+/: syntax: Cannot use export statement outside a module @1:44
+/: syntax: Cannot use export statement outside a module @1:55
+/: syntax: Cannot use export statement outside a module @1:76
+/: syntax: A string literal cannot be used as an exported binding without `from` @1:85
+/: syntax: Cannot use export statement outside a module @1:92
+/: syntax: A reserved word cannot be used as an exported binding without `from` @1:101
+/: syntax: Cannot use export statement outside a module @1:112
+/: syntax: A reserved word cannot be used as an exported binding without `from` @1:121"##),
+        (r##"async function remote() {
+  const disk = hero_proc.system??system_stats();
+
+  /** @node gw_amsterdam */
+  const disk = hero_proc.system??system_stats();
+}
+"##, r##"/steps/0/expr: unknown name 'hero_proc': not an input, a step or a builtin (jsflow has no globals, modules or system access) @2:16
+/: 'disk' is already defined @5:9"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+  } catch (e) {
+     x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: a try block holds exactly one step (found 0) @3:7
+/outputs/0/expr: 'ip' has no value yet here @8:16"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    ip = await x.y!==backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: set 'ip' in the catch too: ip = … @5:5
+/: await belongs on its own statement: const x = await … @6:10
+/outputs/0/expr: 'ip' has no value yet here @8:16"##),
+        (r##"async function remote() {
+  const [disk, disk] = await Promise.all([
+    /** @node gw_amsterdam */
+    hero_proc.system.system_stats(),
+    hero_proc.system.system_stats(),
+  ]);
+}
+"##, r##"/: 'disk' is already a step @2:16"##),
+        (r##"/** @param {string} job_sid */
+async function linear({ job_sid }) {
+  const job = hero_proc.jobs?.job_get(sid=job_sid);
+
+  const stop = await hero_proc.flow.job_stop({ sid: job.sid });
+}
+"##, r##"/steps/0/expr: a method on an optional value: give a default first ((a?.b ?? '').trim()) @3:15"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.t({ e });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.ip };
+}
+"##, r##"/: an outcome join's try holds exactly one step, the one that sets 'ip': try { ip = await …; } @3:7
+/: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @4:24
+/outputs/0/expr: 'ip' has no value yet here @9:16"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip =  x.y.primary({ name });
+  } catch (e) {
+    await x.y.try({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: an outcome join's try holds exactly one step, the one that sets 'ip': try { ip = await …; } @3:7
+/: a service call is a step of its own: const x = await service.domain.method({…}) @4:11
+/outputs/0/expr: 'ip' has no value yet here @9:16"##),
+        (r##"async function t({ t, big }) {
+  route: if (big) {
+    let vm;
+    try {
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    await x.y.small({ name });
+  }
+}
+"##, r##"/: a try block with a fail path holds at least one step @4:5
+/subflows/0: unknown name 'name': not an input, a step or a builtin (jsflow has no globals, modules or system access) @6:26
+/: 'vm' has no value yet here @8:25
+/: unknown name 'name': not an input, a step or a builtin (jsflow has no globals, modules or system access) @10:23"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+  let out = [];
+function evens(xs) {
+  for (const x of xs) {
+    const h = x / 2;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/: a jsflow document is one `async function name({ inputs }) { … }`, plus helper `function`s, and nothing else (no imports, no globals) @3:3
+/functions/0: a helper body is const bindings, `if (c) return a;`, `let acc = init; for (const x of xs) { acc = … }`, ending in `return <expr>;` @5:3"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: the loop body updates `out`: out = …, out += …, out.push(…), if (…) …; const bindings may come first @6:5"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+  return { ip: ip.address };
+  }
+    ip = await x.y.backup({ name });
+}
+"##, r##"/outputs: return { … } is the last statement of the function @7:3
+/: 'ip' is assigned twice; jsflow values are set once @9:5"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.Math.max({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: an outcome join's try holds exactly one step, the one that sets 'ip': try { ip = await …; } @3:7
+/: await needs a call: a service method, another Flow, or Promise.all @4:16
+/outputs/0/expr: 'ip' has no value yet here @9:16"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @title Start hero_foundry
+ */
+async function hero_foundry_test_files_start() {
+  const ready = 2.5();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/steps/0/expr: only builtin methods can be called here @6:17"##),
+        (r##"async function t({ name, big }) {
+  route: if (big) {
+    let vm;
+    try {
+      vm = await x.y.make({ name });
+    } finally {
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    await x.y.small({ name });
+  }
+}
+"##, r##"/: a try with a fail path in the middle of the code is an inline block: it needs cleanup steps (in the catch before `throw e;`, or in finally) @4:5
+/: 'vm' has no value yet here @8:25"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.await.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.function({ name });
+  }
+  return { Promise: ip.address };
+}
+"##, r##"/outputs/0/name: output 'Promise' must match [a-z][a-z0-9_]* @9:12"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+    ip = await x.y.backup({ name });
+  } catch (e) {
+    await x.y.note({ why: name.message });
+    ip = await x.y.backup({ name });
+  }
+}
+"##, r##"/: 'ip' is assigned twice in arm 'ok' @5:5"##),
+        (r##"/** @timeout x */
+async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: unknown tag @timeout on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    /** @bogus */
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/steps/0: unknown tag @bogus; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @4:9"##),
+        (r##"/**
+ * Start hero_foundry and wait until return routes it.
+ * @title Start hero_foundry
+ */
+async function hero_foundry_test_access_start() {
+  const ready =  hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/outputs/0/expr: 'ready' is a promise: await it first (const v = await ready) @9:14"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    /** @timeout x */
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/steps/1/timeout_ms: @timeout <duration>, e.g. 10s @6:9"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @a Start hero_foundry
+ */
+async function hero_foundry_test_access_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: push.version,
+  };
+}
+"##, r##"/: unknown tag @a on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/outputs/0/expr: unknown name 'push': not an input, a step or a builtin (jsflow has no globals, modules or system access) @9:14"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router rs it.
+ * @until Start hero_foundry
+ */
+async function hero_foundry_test_access_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @until on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/** @retry 3 every ips */
+async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/: unknown tag @retry on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    /** @inflight abandon */
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    new x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"##, r##"/steps/0: unknown tag @inflight; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @4:9
+/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @7:5"##),
+        (r##"async function t({ name, big }) {
+  /** @returns {int} */
+  route: if (big) {
+    let vm;
+    try {
+      vm = await x.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+  } else {
+    await x.y.small({ name });
+  }
+}
+"##, r##"/steps/0: unknown tag @returns; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @const Start hero_foundry
+ */
+async function hero_foundry_test_fleet_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @const on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @function Start hero_foundry
+ */
+async function hero_foundry_test_signing_start() {
+   ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @function on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/: 'ready' is not a `let`; declare it first: let ready; @6:4
+/outputs/0/expr: unknown name 'ready': not an input, a step or a builtin (jsflow has no globals, modules or system access) @9:14"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @ready Start hero_foundry
+ */
+async function hero_foundry_test_access_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @ready on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+  }
+}
+"##, r##"/steps/1: 'gone_block' is in catch but does not use 'e': a handler runs only on failure, so it must read the error @6:5
+/steps/2: 'report' is in catch but does not use 'e': a handler runs only on failure, so it must read the error @11:5"##),
+        (r##"async function t({ name, big }) {
+  route: if (big) {
+    let vm;
+    try {
+      vm =  x.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    await x.y.small({ name });
+  }
+}
+"##, r##"/subflows/0: await the call: vm = await … @5:7
+/: 'vm' has no value yet here @9:25"##),
+        (r##"async function t({ vm, big }) {
+  route: if (big) {
+    let vm;
+    try {
+      vm = await x.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    await x.y.small({ name });
+  }
+}
+"##, r##"/: NAME_CLASH: 'vm' is both a step and an input @3:9
+/: a try block with a fail path holds at least one step @4:5
+/subflows/0: 'vm' is not a `let`; declare it first: let vm; @5:7
+/subflows/0: unknown name 'name': not an input, a step or a builtin (jsflow has no globals, modules or system access) @7:26
+/: unknown name 'name': not an input, a step or a builtin (jsflow has no globals, modules or system access) @11:23"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return e;
+}
+async function filter({ xs }) {
+  const e = evens(xs);
+}
+"##, r##"/functions/0: 'e': a helper sees only its parameters and its own consts (no inputs, no steps) @9:10"##),
+        (r##"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+    ip = await x.y.backup({ name });
+  return { ip: ip.address };
+}
+"##, r##"/: 'ip' joins branch '#outcome': assign it directly in each arm @9:5"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @let {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines =  hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: unknown tag @let on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/outputs/0/expr: 'lines' is a promise: await it first (const v = await lines) @10:12"##),
+        (r##"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      gone =  x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/subflows/0: await the call: gone = await … @7:7
+/: 'gone' has no value yet here @11:28"##),
+        (r##"
+/** @param {int[]} xs @false {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+   e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @false on a helper; known: @param {T} name, @returns {T} @2:23
+/: 'e' is not a `let`; declare it first: let e; @12:4
+/outputs/0/expr: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @13:12"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @var {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/steps/0: unknown tag @var; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @6:7"##),
+        (r##"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      e = await x>y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/subflows/0: 'e' cannot be used inside a try block with a fail path (it runs as a sub-Flow): give it a value first @7:7
+/: 'gone' has no value yet here @11:28"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router route$s it.
+ * @tix as y;tle Start hero_foundry
+ */
+async function hero_foundry_test_files_start() {
+  const ready = await hero_foundrya<b>(c);_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @tix on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/steps/0/expr: await belongs on its own statement: const x = await … @6:17"##),
+        (r##"/** @tags a, b */
+/**
+ * Start hero_foundry and wait until hero_router 'x' it.
+ * @title Start hero_foundry
+ */
+async function hero_foundry_test_access_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/tags: @tags a, b: each tag matches [a-z][a-z0-9_]* @1:5"##),
+        (r##"
+/** @b {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @b on a helper; known: @param {T} name, @returns {T} @2:5"##),
+        (r##"
+/** @param {int[]} xs @out {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @out on a helper; known: @param {T} name, @returns {T} @2:23"##),
+        (r##"/**
+ * Start hero_foundry and wait until hero_router routes it.
+ * @tia ? (b, c) : d;tle Start hero_foundry
+ */
+async function hero_foundry_test_history_start() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @tia on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"async function t({ name, big }) {
+  route: if (big) {
+    let vm;
+    /** @limits x */
+    try {
+      vm = await x.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+    await x.y.small({ vm });
+  }
+}
+"##, r##"/steps/1: unknown tag @limits; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @4:9"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ 20: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: a key is a name or a string @8:49
+/outputs/0/expr: unknown name 'lines': not an input, a step or a builtin (jsflow has no globals, modules or system access) @10:12"##),
+        (r##"
+/** @param {int[]} xs @catch {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @catch on a helper; known: @param {T} name, @returns {T} @2:23"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+  const sid = job.sid;
+  /** @validate {string} */
+async function job_tail({ job }) {
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: a jsflow document is one `async function name({ inputs }) { … }`, plus helper `function`s, and nothing else (no imports, no globals) @5:3
+/: unknown tag @validate on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @6:7
+/: unknown name 'sid': not an input, a step or a builtin (jsflow has no globals, modules or system access) @8:56
+/outputs/0/expr: unknown name 'lines': not an input, a step or a builtin (jsflow has no globals, modules or system access) @10:12"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  return out;
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  let out = [];
+}
+async function t({ x }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: nothing may follow `return` @5:3
+/steps/0/expr: unknown name 'xs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @12:19"##),
+        (r##"
+/** @xs {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const out = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @xs on a helper; known: @param {T} name, @returns {T} @2:5
+/outputs/0/expr: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @13:12"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: this } });
+  return { lines };
+}
+"##, r##"/: `this` does not exist in jsflow @8:68
+/outputs/0/expr: unknown name 'lines': not an input, a step or a builtin (jsflow has no globals, modules or system access) @9:12"##),
+        (r##"
+/** @async {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @async on a helper; known: @param {T} name, @returns {T} @2:5"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  return out;
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  for (const x of xs) {
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: a `let` in a helper is a loop accumulator: let acc = init; for (const x of xs) { acc = … } @4:3
+/: a jsflow document is one `async function name({ inputs }) { … }`, plus helper `function`s, and nothing else (no imports, no globals) @9:3"##),
+        (r##"
+/** @push {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+  const let = evens(xs);
+  }
+  return out;
+}
+async function t({ xs }) {
+    if (h * 2 === x) out.push(h); else out = out;
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @push on a helper; known: @param {T} name, @returns {T} @2:5
+/functions/0: the loop body updates `out`: out = …, out += …, out.push(…), if (…) …; const bindings may come first @7:3
+/steps/0/arms/0/expr: unknown name 'h': not an input, a step or a builtin (jsflow has no globals, modules or system access) @12:9
+/: a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return @12:22
+/: 'out' is not a `let`; declare it first: let out; @12:40
+/outputs/0/expr: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @13:12"##),
+        (r##"
+/** @finally {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @finally on a helper; known: @param {T} name, @returns {T} @2:5"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ index }) {
+  const e = evens(xs);
+  return {  };
+}
+"##, r##"/inputs/0/name: input 'index' must match [a-z][a-z0-9_]* and not be in/err/item/index @11:20
+/steps/0/expr: unknown name 'xs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @12:19"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let String = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: 'String' must match [a-z][a-z0-9_]* @4:7"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function index(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / param;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: 'index' is a builtin function, a namespace or a reserved word: pick another helper name @3:10
+/functions/0: 'param': a helper sees only its parameters and its own consts (no inputs, no steps) @6:19
+/: a call takes one record of named arguments: f({ name: value }) @12:19
+/outputs/0/expr: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @13:12"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @lists.range {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: unknown tag @lists on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"
+/** @expect x.ok */
+/** @param {int[]} t @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @expect on a helper; known: @param {T} name, @returns {T} @2:5
+/functions/0: a helper ends with `return <expr>;` @4:20"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+}
+/** @expect x.ok */
+async function t({ xs }) {
+  const {} = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: a helper ends with `return <expr>;` @3:20
+/: unknown tag @expect on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @10:5
+/: destructuring is only `const [a, b] = await Promise.all([…])` @12:3
+/outputs/0/expr: unknown name 'e': not an input, a step or a builtin (jsflow has no globals, modules or system access) @13:12"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { undefined };
+}
+"##, r##"/outputs/0/expr: `undefined` is only a presence test here: write `a.b !== undefined` @13:12"##),
+        (r##"/**
+ * Start hero_foundfry and wait until hero_router routes it.
+ * @tke_start() {
+  const ready = aitle Start hero_foundry
+ */
+async function hero_foundry_test_smoke_star() {
+  const ready = await hero_foundry_test_start();
+
+  return {
+    version: ready.version,
+  };
+}
+"##, r##"/: unknown tag @tke_start on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"async function t({ name, big }) {
+  route: if (big) {
+    let vm;
+    try {
+      vm = await 2.5.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    /** @tags a, b */
+    await x.y.small({ name });
+  }
+}
+"##, r##"/subflows/0: await needs a call: a service method, another Flow, or Promise.all @5:18
+/: 'vm' has no value yet here @9:25
+/steps/2: unknown tag @tags; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @11:9"##),
+        (r##"/**
+ * Take the box and its network away. The image stays.
+ * @title Take the box away
+ * @param {string} network
+ */
+async function Take({ box, network }) {
+  const gone = await blood_e2edemo_e2e_down({ boxes: [box], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/name: Flow name 'Take' must match [a-z][a-z0-9_]* @6:16"##),
+        (r##"async function t({ name }) {
+  try {
+    /** @b {int} */
+    await x.y.y({ name });
+  } catch (e) {
+    let gone;
+    try {
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/steps/0: unknown tag @b; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @3:9"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @new {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+/** @timeout x */
+}
+"##, r##"/: unknown tag @new on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/** @guard a */
+/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: unknown tag @guard on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+/** @parallel 3 */
+async function job_tail({ e }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/: unknown tag @parallel on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @5:5
+/steps/0/expr: unknown name 'job': not an input, a step or a builtin (jsflow has no globals, modules or system access) @8:15"##),
+        (r##"async function t({ name }) {
+  try {
+    /** @retry x */
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/steps/0/retry: @retry N [every|backoff <duration>] [max <duration>] (@retry 1 = no retry) @3:9"##),
+        (r##"async function lookup({ name }) {
+  let ip;
+  try {
+    ip = await dns_primary.lookup.resolve({ name });
+  } catch (e) {
+    ip = await dns_backup.lookup.resolve({ name });
+  }
+  const String = await dns.records.record_set({ name, ip: ip.address });
+  return { url: record.url };
+}
+"##, r##"/: 'String': a step name matches [a-z][a-z0-9_]* and is not in/err/item/index @8:9
+/outputs/0/expr: unknown name 'record': not an input, a step or a builtin (jsflow has no globals, modules or system access) @9:17"##),
+        (r##"
+/** @int {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  // words @label "x"
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @int on a helper; known: @param {T} name, @returns {T} @2:5"##),
+        (r##"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      /** @version 2 */
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/subflows/0/steps/0: unknown tag @version; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:11"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @async {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @async on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"
+/** @timeout 10s */
+/** @param {int[]} xs @returns {int[]} */
+function evens(test) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @timeout on a helper; known: @param {T} name, @returns {T} @2:5
+/functions/0: 'xs': a helper sees only its parameters and its own consts (no inputs, no steps) @6:19"##),
+        (r##"/** @param {string} svc */
+async function fanout({ svc }) {
+  const [logs, stats] = await Promise.all([
+    hero_proc.logs.log_tail({ filter: {'service': svc. limit=100} }),
+    hero_proc.system.system_stats(),
+  ]);
+
+  const report = { lines: logs.length, cpu: stats.cpu_percent };
+}
+"##, r##"/: assignments are statements, not expressions @4:51
+/steps/1/expr: unknown name 'logs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @8:27"##),
+        (r##"async function lookup({ name }) {
+  let ip;
+  try {
+    ip = await dns_primary.lookup.resolve({ name });
+  } catch (e) {
+    dns = await dns_backup.lookup.resolve({ name });
+  }
+  const record = await dns.records.record_set({ name, name: ip.address });
+  return { url: record.url };
+}
+"##, r##"/: 'dns' is not a `let`; declare it first: let dns; @6:5
+/: 'name' is given twice @8:55
+/outputs/0/expr: unknown name 'record': not an input, a step or a builtin (jsflow has no globals, modules or system access) @9:17"##),
+        (r##"
+/** @param {int[]} xs @returns {int[]} */
+/** @validate {Job} */
+function evens(xs) {
+  let out = [];
+
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @validate on a helper; known: @param {T} name, @returns {T} @3:5"##),
+        (r##"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+    await x.y.make({ name });
+  } catch (e) {
+    }
+    try {
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    let gone;
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"##, r##"/: end the handler with `throw e;`: the fail path cleans up, the run still fails (a try whose catch handles the error holds exactly one step; found 2) @2:7
+/subflows/0: 'gone' is not a `let`; declare it first: let gone; @8:7
+/subflows/0: 'gone' has no value yet here @12:28
+/subflows/0: this statement is not supported in jsflow @13:5"##),
+        (r##"/**
+ * Last 20 log lines of one job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @on_failure continue */
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/steps/0: unknown tag @on_failure; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @6:7"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @fetch {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @fetch on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/: unknown name 'sid': not an input, a step or a builtin (jsflow has no globals, modules or system access) @8:48
+/outputs/0/expr: unknown name 'fresh': not an input, a step or a builtin (jsflow has no globals, modules or system access) @10:17"##),
+        (r##"/** @1 x */
+async function lookup({ name }) {
+  let ip;
+  try {
+    ip = await dns_primary.lookup.resolve({ name });
+  } catch (e) {
+    ip = await dns_backup.lookup.resolve({ name });
+  }
+  const record = await dns.records in record_set({ name, ip: ip.address });
+  return { url: record.url };
+}
+"##, r##"/: unknown tag @1 on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5
+/steps/3/expr: await belongs on its own statement: const x = await … @9:18"##),
+        (r##"
+/** @param {int[]} xs @true {int[]} */
+/** @parallel 3 */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+/** @parallel 1 */
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"##, r##"/functions/0: unknown tag @true on a helper; known: @param {T} name, @returns {T} @2:23
+/functions/0: unknown tag @parallel on a helper; known: @param {T} name, @returns {T} @3:5"##),
+        (r##"/**
+ * Logs of every failed job.
+   * @mode collect
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.x();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+
+  return { logs, count: failed.length };
+}
+"##, r##"/: unknown tag @mode on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:6
+/outputs/0/expr: unknown name 'logs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @15:12"##),
+        (r##"/**
+ * Last 20 log lines of state job.
+ * @param {hero_proc.jobs.Job} job
+ */
+async function job_tail({ job }) {
+  /** @expect x.ok */
+  // words @parallel 1
+  /** @validate {string} */
+  const sid = job.sid;
+  const lines = await hero_proc.jobs.job_logs({ req: { sid, lines: 20 } });
+
+  return { lines };
+}
+"##, r##"/steps/0/expect: not a JavaScript expression: x.ok words @parallel 1 @6:15"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @1 {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @1; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @int {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @int; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @job {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @job; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @async {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @async; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * Take the box and its network away. The image stays.
+ * @ti>>>>>>> xtle Take the boxinga;} box
+ * @param {string} network
+ */
+async function blood_e2edemo_e2e_one_teardown({ box, network }) {
+  const gone = await blood_e2edemo_e2e_down({ boxes: [box], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @ti on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @job {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @job on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"async function lookup({ name }) {
+  let ip;
+  try {
+    ip = await dns_primary.lookup.resolve({ name });
+  } catch (e) {
+    ip = await dns_backup.lookup.resolve({ name });
+  }
+  /** @param {int} [n=1] - text */
+  const record = await dns.records.record_set({ name, ip: ip.address });
+  return { url: record.url };
+}
+"##, r##"/steps/3: unknown tag @param; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @8:7"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @jobs {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @jobs on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * One polling round: fetch the job again, count param round.
+ * @for {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @for on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @hero_proc {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @hero_proc; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @var Delete the test repository
+ * @const {string} repo
+ */
+async function hero_foundry_test_signing_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @var on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/: unknown tag @const on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * One polling round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @parf(aam {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @parf on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @tite Delete the test repository
+ * @param {string} repo
+ */
+async function hero_foundry_test_signing_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @tite on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @title @Delete the test repository
+ * @param {string} repo
+ */
+async function hero_foundry_test_fleet_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @Delete on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:11"##),
+        (r##"/**
+ * Take the box and its network away. The image stays.
+ * @title Take the box away
+ * @'x' {string} box
+ * @param {string} network
+ */
+async function blood_e2edemo_e2e_one_teardown({ box, network }) {
+  const gone = await blood_e2edemo_e2e_down({ boxes: [box], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @ on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * Take the box and its network away. The image stays.
+ * @title Take the box away
+ * @the {string} box
+ * @param {string} network
+ */
+async function blood_e2edemo_e2e_one_teardown({ box, network }) {
+  const gone = await blood_e2edemo_e2e_down({ boxes: [box], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @the on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * One polling round: fetch the job again, coun the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validalet.a;te {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/steps/0: unknown tag @validalet; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:7"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too&& The server keeps running.
+ * @title Delete the test repository
+ * @running {string} repo
+ */
+async function hero_foundry_test_fleet_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @running on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @title Delete the test repository
+ * @p“a”aram {string} repo
+ */
+async function hero_foundry_test_fleet_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropoped.absent,
+  };
+}
+"##, r##"/: unknown tag @p on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4
+/outputs/0/expr: unknown name 'dropoped': not an input, a step or a builtin (jsflow has no globals, modules or system access) @10:13"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @tiundefinedtle Delete the test repository
+ * @param {string} repo
+ */
+async function hero_foundry_test_smoke_teardown({ repo }) {
+  const dropped = awaro_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @tiundefinedtle on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/outputs/0/expr: 'dropped' is a promise: await it first (const v = await dropped) @10:13"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @titruns le Delete the test repository
+ * @param {string} repo
+ */
+async function hero_foundry_test_files_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @titruns on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Take the box and its network away. The image stays.
+ * @title Take the box away
+ * @param {string} box
+ * @network {string} network
+ */
+async function blood_e2edemo_e2e_one_teardown({ box, network }) {
+  const gone = await blood_e2edemo_e2e_down({ boxes: [box], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @network on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @5:4"##),
+        (r##"/* in 
+ * One fresh round: fetch the job again, count the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+/** @after a */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/: unknown tag @after on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @6:5"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @title Delete the test repository
+ * @param {string} repo
+ */
+async function hero_foundry_test_files_teardown({ repo }) {
+  /** @max x */
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.server,
+  };
+}
+"##, r##"/steps/0/max_items: @max <number> @7:7"##),
+        (r##"/**
+ * Delete the test repository; runs after a failure too. The server keeps running.
+ * @title Delete the test repository
+ * @param {string} repo
+ */
+/** @delay 5s */
+async function hero_foundry_test_fleet_teardown({ repo }) {
+  const dropped = await hero_foundry_test_drop_repo({ repo });
+
+  return {
+    absent: dropped.absent,
+  };
+}
+"##, r##"/: unknown tag @delay on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @6:5"##),
+        (r##"/** @limits parallel 2 */
+/**
+ * One polling round: fetch the job again, const the round.
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} round
+ */
+async function poll_job({ job, round }) {
+  /** @validate {string} */
+  const sid = job.sid;
+  const fresh = await hero_proc.jobs.job_get({ sid });
+
+  return { job: fresh, round: round + 1 };
+}
+"##, r##"/limits: @limits parallel N, timeout 10m, items N, payload 1mb, cost N @1:5"##),
+        (r##"/**
+ * Create the scenario's test repository (a leftover of the same name is deleted first).
+ * @title Create the test repository
+ * @test {string} repo - The repository this scenario works in.
+ */
+async function hero_foundry_test_history_setup({ repo }) {
+  const fresh = await hero_foundry_test_fresh_repo({ repo });
+
+  return {
+    name: fresh.name,
+  };
+}
+"##, r##"/: unknown tag @test on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * Take both boxes and their network away. The image stays.
+ * @title Take the boxes away
+ * @param {string} rust
+ * @paraam {s tring} blood
+ * @param {string} network
+ */
+async function blood_router_perf_teardown({ rust, blood, network }) {
+  const gone = await blood_router_e2e_down({ boxes: [rust, blood], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @paraam on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @5:4"##),
+        (r##"/**
+ * Create the s's test repository (a leftover of the same name is deleted first).
+ * @title Create the test repository
+ * @param {string} repo - The repository this scenario works in.
+ */
+/** @leftover x */
+async function hero_foundry_test_access_setup({ repo }) {
+  const fresh = await hero_foundry_test_fresh_repo({ repo });
+
+  return {
+    name: fresh.name,
+  };
+}
+"##, r##"/: unknown tag @leftover on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @6:5"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   *  collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/2/concurrency: @parallel <number> @10:6"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode coll  */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/2/mode: @mode fail_fast | collect @11:6"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @j Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/: unknown tag @j on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @filter 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/2: unknown tag @filter; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @10:6"##),
+        (r##"async function t({ name }) {
+  let vm;
+  try {
+    const lock = new x.y.lock({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ name });
+    } catch (e) {
+      await x.y.wipe({ name });
+      throw e;
+    }
+    vm = await x.y.make({ disk: disk.id, lock: lock.id });
+  } catch (e) {
+    await x.y.drop({ id: vm.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/steps/0/expr: `new` is not supported in jsflow (only [...new Set(xs)] for distinct) @4:18"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => Math.abs({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/2/mode: @mode collect does not go with a collected list: drop the list and read the step's outcomes, or drop @mode collect @13:3"##),
+        (r##"async function deploy_site({ name }) {
+  await hero_db.await.lock_take({ name });
+  let vm;
+  try {
+    vm = await tf.vm.vm_create({ name });
+    await tf.vm.vm_start({ id: vm.id });
+  } catch (e) {
+    /** @folder f */
+    await tf.vm.vm_delete({ id: vm.id });
+    throw e;
+  }
+  const record = await dns.records.record_set({ vm, ip: vm.ip });
+  return { url: record.url };
+}
+"##, r##"/subflows/0/steps/2: unknown tag @folder; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @8:9"##),
+        (r##"/**
+ * Creawith (a) b;te the scenario's test repository (a leftover of the same namnew a?.b();e is deleted first).
+ * @title Create the test repository
+ * @paraming} repo - The repository this scenario works in.
+ */
+async function hero_foundry_test_history_setup({ repo }) {
+  const fresh = await hero_foundry_test_fresh_repo({ repo });
+
+  return {
+    name: fresh.name,
+  };
+}
+"##, r##"/: unknown tag @paraming on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @4:4"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @tit,le Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/: unknown tag @tit on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @Promise collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/2: unknown tag @Promise; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @11:6"##),
+        (r##"/**
+ * Take both boxes and theiconst a = 1 +;r network away. The image stays.
+ * @ttle Take the boxes away
+ * @param {string} rust
+ * @param {string} blood
+ * @param {stng} network
+ */
+async function blood_router_perf_teardown({ rust, blood, network }) {
+  const gone = await blood_router_e2e_down({ boxes: [rust, blood], network });
+
+  return {
+    removed: gone.removed,
+  };
+}
+"##, r##"/: unknown tag @ttle on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/** @type {string[]} */
+/**
+ * Create the scenario's test repository (a leftover of the same name is deleted first).
+ * @title Create the test repository
+ * @param {string} repo - The repository this scenario works in.
+ */
+async function hero_foundry_test_files_setup({ repo }) {
+  const fresh = await hero_foundry_test_fresh_repo({ repo });
+
+  return {
+    name: fresh.name,
+  };
+}
+"##, r##"/: unknown tag @type on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5"##),
+        (r##"async function t({ name }) {
+  let vm;
+    throw e;
+  try {
+    const lock = await x.y.lock({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ name });
+    } catch (e) {
+      await x.y.wipe({ e });
+      throw e;
+    }
+    vm = await x.y.make({ disk: disk.id, lock: lock.id });
+  } catch (e) {
+    await x.y.drop({ id: vm.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/: this statement is not supported in jsflow @3:5
+/: a try with a fail path in the middle of the code is an inline block: it needs cleanup steps (in the catch before `throw e;`, or in finally) @4:3
+/subflows/0: a try with a fail path in the middle of the code is an inline block: it needs cleanup steps (in the catch before `throw e;`, or in finally) @7:5
+/subflows/1: in the fail path 'e' is only rethrown (throw e;): a run can fail in several places, so a cleanup step reads the values of the steps that succeeded @10:24
+/subflows/0: 'disk' has no value yet here @13:33
+/subflows/0: 'vm' has no value yet here @15:26
+/outputs/0/expr: 'vm' has no value yet here @18:16"##),
+        (r##"async function t({ name }) {
+  const a = await x.y.first({ name });
+  let vm, tmp;
+  try {
+    tmp =  x.y.scratch({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ id: tmp.id });
+    } finally {
+      await x.y.unlock({ id: a.id });
+    }
+    vm = await x.y.make({ disk: disk.id });
+  } catch (e) {
+    await x.y.drop({ id: tmp.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/: a try with a fail path in the middle of the code is an inline block: it needs cleanup steps (in the catch before `throw e;`, or in finally) @4:3
+/subflows/0: await the call: tmp = await … @5:5
+/subflows/1: 'tmp' has no value yet here @8:35
+/subflows/0: 'disk' has no value yet here @12:33
+/subflows/0: 'tmp' has no value yet here @14:26
+/outputs/0/expr: 'vm' has no value yet here @17:16"##),
+        (r##"/** @version 2 */
+/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/dsl_version: @version takes a number @1:5"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @tido { a } while (b); ctle Failed job logs
+ */
+async function failed_logs() {
+  const jobs = await hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/: unknown tag @tido on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @item 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/steps/0: unknown tag @item; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @8:6"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2x
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/steps/0/delay_ms: @delay <duration>, e.g. 5s @8:6"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @length {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2s
+   */
+  do {
+  let s = { round: 0, job: start };
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/: unknown tag @length on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4
+/: a do … while loop updates names set before it (its state): let s = await start(…); do { s = await poll({ id: s.id }); } while (s.status === 'running'); @10:3
+/outputs/0/expr: unknown name 's': not an input, a step or a builtin (jsflow has no globals, modules or system access) @15:20
+/outputs/1/expr: unknown name 's': not an input, a step or a builtin (jsflow has no globals, modules or system access) @15:42"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = typeof poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/subflows/0/steps/0/expr: operator 'typeof' is not supported @12:9"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @null 50
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/steps/0: unknown tag @null; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:6"##),
+        (r##"/**
+ * Logs of every failed job.
+ * @title Failed job logs
+ */
+async function failed_logs() {
+  const jobs =  hero_proc.jobs.job_list_full();
+  const failed = jobs.filter(job_list_full => j.status === 'failed');
+
+  /**
+   * @parallel 4
+   * @parallel 4
+   * @mode collect
+   */
+  const logs = await Promise.all(failed.map(item => job_tail({ job: item })));
+
+  return { logs, count: failed.length };
+}
+"##, r##"/steps/1/expr: 'jobs' is a promise: await it first (const v = await jobs) @7:18
+/steps/1: @parallel is given twice @11:6"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @Promise {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/: unknown tag @Promise on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @3:4"##),
+        (r##"async function t({ name }) {
+  let vm;
+  try {
+    const lock = await x.y.lock({ name });
+    let disk;
+    try {
+      /** @title "t" */
+      disk = await x.y.disk({ name });
+    } catch (e) {
+      await x.y.wipe({ name });
+      throw e;
+    }
+    vm = await x.y.make({ disk: disk.id, lock: lock.id });
+  } catch (e) {
+    await x.y.drop({ id: vm.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/subflows/0/steps/0: unknown tag @title; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:11"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @return 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: job.round };
+}
+"##, r##"/steps/0: unknown tag @return; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @8:6
+/outputs/1/expr: unknown name 'job': not an input, a step or a builtin (jsflow has no globals, modules or system access) @15:42"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @finished 50
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/steps/0: unknown tag @finished; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @7:6"##),
+        (r##"/** @param {string} email */
+async function handled({ email }) {
+  const notify_p = hero_provider_mail.main.send({ body: err.cid??message, to: email });
+  const lookup = await crm.main.customer_find({ email });
+
+  /** @validate {crm.main.CustomerId} */
+  const cid = lookup.customer_id;
+
+  const [notify, bill] = await Promise.all([
+    notify_p,
+    billing.main.invoice_create({ customer: cid }),
+  ]);
+}
+"##, r##"/: unknown name 'err': not an input, a step or a builtin (jsflow has no globals, modules or system access) @3:57
+/: Promise.all takes calls or promises @10:5"##),
+        (r##"async function t({ name }) {
+  let vm;
+  try {
+    const lock = await x.y.lock({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ xs });
+    } catch (e) {
+      await x.y.wipe({ name });
+      throw e;
+      disk = await x.y.disk({ xs });
+    }
+    vm = await x.y.make({ disk: disk.id, lock: lock.id });
+  } catch (e) {
+    await x.y.drop({ id: vm.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/: an outcome join's try holds exactly one step, the one that sets 'disk': try { disk = await …; } @6:9
+/: unknown name 'xs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @7:31
+/: 'disk' has no value yet here @13:33
+/: 'vm' has no value yet here @15:26
+/outputs/0/expr: 'vm' has no value yet here @18:16"##),
+        (r##"/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2s
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'poll_job' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/steps/0: @delay is given twice @9:6"##),
+        (r##"/** @key 1 */
+/**
+ * Poll a job until it finished, failed, or ten rounds passed.
+ * @param {hero_proc.jobs.Job} start
+ */
+async function settle_job({ start }) {
+  /**
+   * @max 50
+   * @delay 2s
+   */
+  let s = { round: 0, job: start };
+  do {
+    s = await poll_job(s);
+  } while (s.round < 10 && s.job.status !== 'succeeded' && s.job.status !== 'failed');
+
+  return { status: s.job.status, rounds: s.round };
+}
+"##, r##"/: unknown tag @key on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5"##),
+        (r##"/** @timeout 10s */
+async function t({ name }) {
+  const a = await x.y.first({ name });
+  let vm, tmp;
+  try {
+    tmp = await x.y.scratch({ name });
+    let disk;
+    try {
+      disk =  x.y.disk({ id: tmp.id });
+    } finally {
+      await x.y.unlock({ id: a.id });
+    }
+    vm = await x.y.make({ disk: disk.id });
+  } catch (e) {
+    await x.y.drop({ id: tmp.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"##, r##"/: unknown tag @timeout on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5
+/subflows/1: await the call: disk = await … @9:7
+/subflows/0: 'disk' has no value yet here @13:33
+/outputs/0/expr: 'vm' has no value yet here @18:16"##),
+        (r##"/** @when a.b */
+async function t({ name }) {
+  const a = await x.y.first({ name });
+  let vm, tmp;
+  try {
+    tmp = await x.y.scratch({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ id: tmp.id });
+    } finally {
+      await x.y.unlock({ id: a.id });
+    }
+    vm = await x.y.make({ disk: disk.id });
+  } catch (e) {
+    await x.y.drop({ id: tmp.id });
+    throw e;
+  }
+  return { vm: xs.id };
+}
+"##, r##"/: unknown tag @when on the Flow; known: @title @folder @tags @version @node @on_failure @inflight @limits @param @1:5
+/outputs/0/expr: unknown name 'xs': not an input, a step or a builtin (jsflow has no globals, modules or system access) @18:16"##),
+    ]
+}

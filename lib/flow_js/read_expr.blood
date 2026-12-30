@@ -1,0 +1,216 @@
+/// Expressions, from the loosest operator down to the values.
+namespace flow_js
+
+/// One expression, or several with commas between them.
+priv fn read_expr(mut p: Reader) -> Node {
+    let was = p.around.decorator
+    p.around.decorator = false
+    let s = p.tok.start
+    let e = read_value(mut p, true)
+    if at(p, ",") {
+        let items: Vec<Node> = [e]
+        while eat(mut p, ",") { items.push(read_value(mut p, true)) }
+        e = node(.Sequence { items }, since(p, s))
+    }
+    p.around.decorator = was
+    e
+}
+
+/// An expression where `in` is an operator.
+priv fn read_inner(mut p: Reader) -> Node {
+    let was = p.around.in_
+    p.around.in_ = true
+    let e = read_expr(mut p)
+    p.around.in_ = was
+    e
+}
+
+priv fn read_inner_value(mut p: Reader) -> Node {
+    let was = p.around.in_
+    p.around.in_ = true
+    let e = read_value(mut p, true)
+    p.around.in_ = was
+    e
+}
+
+priv fn is_yield(mut p: Reader) -> bool {
+    if !at(p, "yield") { return false }
+    if p.around.yield_ { return true }
+    let t = peek(mut p)
+    !t.nl && is_after_await(t)
+}
+
+/// One expression without a comma: an arrow function, an assignment, `a ? b : c` or less.
+priv fn read_value(mut p: Reader, types: bool) -> Node {
+    if is_yield(mut p) { return read_yield(mut p) }
+    if read_arrow(mut p) is .Some(f) { return f }
+    if is_async_name_arrow(mut p) { return async_name_arrow(mut p) }
+    let s = p.tok.start
+    let l = read_binary(mut p, COMMA)
+    if at(p, "=>") && l.e is .Name { .. } { return name_arrow(mut p, s, l, false) }
+    if is_assign_op(p.tok.kind) {
+        let op = p.tok.kind.clone()
+        if op != "=" && (l.e is .Object { .. } || l.e is .Array { .. }) { report(mut p, "Invalid left-hand side in assignment", l.at) }
+        let left = cover(mut p, l)
+        advance(mut p, true)
+        let right = read_value(mut p, types)
+        return node(.Assign { op, left: Box.new(left), right: Box.new(right) }, since(p, s))
+    }
+    if !eat(mut p, "?") { return l }
+    let was = p.around.in_
+    p.around.in_ = true
+    let yes = read_value(mut p, false)
+    p.around.in_ = was
+    if !at(p, ":") {
+        let here = tok_span(p)
+        let found = shown(p.tok.kind)
+        stop(mut p, "Expected `:` but found `$found`", here)
+    }
+    advance(mut p, true)
+    let no = read_value(mut p, types)
+    node(.Cond { c: Box.new(l), yes: Box.new(yes), no: Box.new(no) }, since(p, s))
+}
+
+priv fn read_yield(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    if !p.around.yield_ { report(mut p, "A 'yield' expression is only allowed in a generator body.", span(s, s + 5)) }
+    let e: Option<Box<Node>> = .None
+    if !p.tok.nl {
+        let all = eat(mut p, "*")
+        let ends = match p.tok.kind { ";" | "EOF" | "}" | ")" | "]" | ":" | "," => true, _ => false }
+        if all || !ends {
+            let was = p.around.yield_
+            p.around.yield_ = true
+            e = .Some(Box.new(read_value(mut p, true)))
+            p.around.yield_ = was
+        }
+    }
+    node(.Yield { e }, since(p, s))
+}
+
+/// Values with operators between them that bind stronger than `least`.
+priv fn read_binary(mut p: Reader, least: u8) -> Node {
+    let s = p.tok.start
+    let l = if at(p, "#identifier") && p.around.in_ { hidden_in(mut p, least) } else { read_unary(mut p) }
+    binary_rest(mut p, s, l, least)
+}
+
+/// `#x in y`
+priv fn hidden_in(mut p: Reader, least: u8) -> Node {
+    let s = p.tok.start
+    advance(mut p, false)
+    let l = since(p, s)
+    if least >= COMPARE {
+        stop(mut p, "Unexpected private identifier", l)
+        return Node {}
+    }
+    expect(mut p, "in")
+    let r = read_binary(mut p, COMPARE)
+    if r.e is .HiddenIn { report(mut p, "Unexpected right-hand side of private-in expression", r.at) }
+    node(.HiddenIn, since(p, s))
+}
+
+priv fn is_and_or(n: Node) -> bool { if n.e is .Logical { op, .. } { op != "??" } else { false } }
+
+priv fn is_coalesce(n: Node) -> bool { if n.e is .Logical { op, .. } { op == "??" } else { false } }
+
+priv fn binary_rest(mut p: Reader, s: u64, move first: Node, least: u8) -> Node {
+    let l = first
+    // The operator that bound the last type: only as strong a one may follow.
+    let after_type: u8 = 0
+    while p.fatal is .None {
+        join_greater(mut p)
+        let op = p.tok.kind.clone()
+        let k = strength(op)
+        if k == 0 || (if k == POWER { k < least } else { k <= least }) { break }
+        if op == "in" && !p.around.in_ { break }
+        if (op == "in" || op == "instanceof") && p.tok.esc && p.tok.nl { break }
+        if op == "as" || op == "satisfies" {
+            if p.tok.nl { break }
+            advance(mut p, true)
+            read_type(mut p)
+            let here = since(p, s)
+            report(mut p, if op == "as" { "Type assertion expressions can only be used in TypeScript files." } else { "Type satisfaction expressions can only be used in TypeScript files." }, here)
+            l = node(.Cast { e: Box.new(l) }, here)
+            after_type = k
+            continue
+        }
+        if after_type != 0 && k > after_type { break }
+        advance(mut p, true)
+        let r = read_binary(mut p, k)
+        let here = since(p, s)
+        if op == "&&" || op == "||" || op == "??" {
+            if (op == "??" && (is_and_or(l) || is_and_or(r))) || (op != "??" && (is_coalesce(l) || is_coalesce(r))) {
+                report(mut p, "Logical expressions and coalesce expressions cannot be mixed", here)
+            }
+            l = node(.Logical { op, l: Box.new(l), r: Box.new(r) }, here)
+            continue
+        }
+        if op == "**" {
+            let sign_: str = match l.e { .Unary { op: o, .. } => o.clone(), .Await { .. } => "await", _ => "" }
+            if !sign_.is_empty() { report(mut p, "A unary expression with the '$sign_' operator cannot be used as the left operand of an exponentiation expression", l.at) }
+        }
+        l = node(.Binary { op, l: Box.new(l), r: Box.new(r) }, here)
+    }
+    l
+}
+
+/// The next token makes this `await` an operator, also where it should not be one.
+priv fn is_sure_await(mut p: Reader) -> bool {
+    let t = peek(mut p)
+    if t.nl || t.kind == "of" || !is_after_await(t) { return false }
+    !(t.kind == "using" && is_await_using(mut p))
+}
+
+priv fn read_unary(mut p: Reader) -> Node {
+    let s = p.tok.start
+    let k = p.tok.kind.clone()
+    match k {
+        "-" | "+" | "!" | "~" | "typeof" | "void" | "delete" => {
+            advance(mut p, true)
+            let e = read_unary(mut p)
+            return node(.Unary { op: k, e: Box.new(e) }, since(p, s))
+        },
+        "<" => {
+            let here = tok_span(p)
+            stop(mut p, "Unexpected JSX expression", here)
+            return Node {}
+        },
+        "await" => {
+            if p.around.await_ {
+                advance(mut p, true)
+                let e = read_unary(mut p)
+                return node(.Await { e: Box.new(e) }, since(p, s))
+            }
+            if is_sure_await(mut p) {
+                report(mut p, "`await` is only allowed within async functions and at the top levels of modules", span(s, s + 5))
+                advance(mut p, true)
+                p.around.await_ = true
+                let e = read_unary(mut p)
+                p.around.await_ = false
+                return node(.Await { e: Box.new(e) }, since(p, s))
+            }
+        },
+        _ => {},
+    }
+    read_update(mut p)
+}
+
+/// `++a`, `a--`
+priv fn read_update(mut p: Reader) -> Node {
+    let s = p.tok.start
+    if at(p, "++") || at(p, "--") {
+        advance(mut p, true)
+        let e = read_unary(mut p)
+        let target = cover_simple(mut p, e)
+        return node(.Update { e: Box.new(target) }, since(p, s))
+    }
+    let e = read_member(mut p)
+    if (at(p, "++") || at(p, "--")) && !p.tok.nl {
+        let target = cover_simple(mut p, e)
+        advance(mut p, true)
+        return node(.Update { e: Box.new(target) }, since(p, s))
+    }
+    e
+}

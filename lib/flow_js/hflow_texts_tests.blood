@@ -1,0 +1,1335 @@
+/// Flows as hflow, and the JavaScript that the Rust service prints for each. From `tests/corpus` and `tests/golden` of the Rust crate `hero_reflex_lang`.
+namespace flow_js
+
+priv fn hflow_texts() -> Vec<(str, str, str)> {
+    [
+        ("01_otoml_f6287e98", r##"flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart
+"##, r##"/**
+ * @title Restart the failed jobs of a service
+ * @folder ops/processes
+ * @param {string} service
+ */
+async function restart_failed_jobs({ service }) {
+  const list = await hero_proc.jobs.job_list({ filter: { service } });
+
+  const failed = list.filter(j => j.status === 'failed');
+
+  /**
+   * @max 50
+   * @parallel 4
+   * @mode collect
+   */
+  const restart = await Promise.all(failed.map(item => restart_one({ job: item })));
+
+  return {
+    results: restart,
+  };
+}
+"##),
+        ("compile_014f2a17", r##"flow poll_job
+
+input job: hero_proc/jobs/Job
+input tries: int = 0
+
+now = hero_proc.jobs.job_get(sid=job.sid)
+
+output job = now
+output tries = tries + 1
+"##, r##"/**
+ * @param {hero_proc.jobs.Job} job
+ * @param {int} [tries]
+ */
+async function poll_job({ job, tries = 0 }) {
+  const now = await hero_proc.jobs.job_get({ sid: job.sid });
+
+  return {
+    job: now,
+    tries: tries + 1,
+  };
+}
+"##),
+        ("compile_0bd11faf", r##"flow
+
+input name: string
+
+lookup = hero_proc.jobs.process_find(name=name)
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'no pid: ' + err.pid.message
+"##, r##"/** @param {string} name */
+async function unnamed({ name }) {
+  const lookup = await hero_proc.jobs.process_find({ name });
+
+  let pid;
+  try {
+    /** @validate {ProcessId} */
+    pid = lookup.pid;
+  } catch (e) {
+    const notify = 'no pid: ' + e.message;
+  }
+
+  /** @after */
+  const stop = await hero_proc.jobs.process_stop({ pid });
+}
+"##),
+        ("compile_16fdab68", r##"flow
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##, r##"/** @param {string} name */
+async function unnamed({ name }) {
+  const find_process = await hero_proc.jobs.process_find({ name });
+
+  const stop_process = await hero_proc.jobs.process_stop({ pid: find_process.pid });
+}
+"##),
+        ("compile_3a8a69b6", r##"flow
+
+input job_sid: string
+
+a = hero_proc.jobs.job_stop(id=job_sid)
+"##, r##"/** @param {string} job_sid */
+async function unnamed({ job_sid }) {
+  const a = await hero_proc.jobs.job_stop({ id: job_sid });
+}
+"##),
+        ("compile_52248cfd", r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+"##, r##"/** @param {string[]} items */
+async function unnamed({ items }) {
+  size: if (items.length > 1000) large: {
+    const bulk = await x.import.bulk_import({ items });
+  } else small: {
+    const one = await x.import.import({ items });
+  }
+}
+"##),
+        ("compile_79bb2ee4", r##"flow
+
+input sid
+input n = 5
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+twice = n * 2
+"##, r##"/** @param [n] */
+async function unnamed({ sid, n = 5 }) {
+  const twice = n * 2;
+
+  const job = await hero_proc.jobs.job_get({ sid });
+}
+"##),
+        ("compile_95f8ef64", r##"flow
+
+input p: string
+
+prio = hero_proc.jobs.job_set_priority(priority=1, sid='j1')
+"##, r##"/** @param {string} p */
+async function unnamed({ p }) {
+  const prio = await hero_proc.jobs.job_set_priority({ priority: 1, sid: 'j1' });
+}
+"##),
+        ("compile_bb5f89a7", r##"flow
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"/** @param {string} svc */
+async function unnamed({ svc }) {
+  const [logs, stats] = await Promise.all([
+    hero_proc.logs.log_tail({ filter: { service: svc, limit: 100 } }),
+    hero_proc.system.system_stats(),
+  ]);
+
+  const report = { lines: logs.length, cpu: stats.cpu_percent };
+}
+"##),
+        ("compile_bd7100bd", r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##, r##"/** @param {string} job_sid */
+async function unnamed({ job_sid }) {
+  const job = await hero_proc.jobs.job_get({ sid: job_sid });
+
+  const stop = await hero_proc.jobs.job_stop({ sid: job.sid });
+}
+"##),
+        ("compile_c20008e2", r##"flow
+
+input service: string
+
+logs = hero_proc.logs.log_tail(filter={service=service, limit=size(servce)})
+"##, r##"/** @param {string} service */
+async function unnamed({ service, servce }) {
+  const logs = await hero_proc.logs.log_tail({ filter: { service, limit: servce.length } });
+}
+"##),
+        ("compile_f391fed6", r##"flow
+
+input spare?: string
+
+n = 1
+"##, r##"/** @param {string} [spare] */
+async function unnamed({ spare }) {
+  const n = 1;
+}
+"##),
+        ("exec_0a08ce72", r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 2
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+
+output count = done
+"##, r##"/** @param {string[]} items */
+async function unnamed({ items }) {
+  let done;
+  size: if (items.length > 2) large: {
+    const bulk = await x.import.bulk_import({ items });
+    done = bulk;
+  } else small: {
+    const one = await x.import.import({ items });
+    done = one;
+  }
+
+  return {
+    count: done,
+  };
+}
+"##),
+        ("exec_1e1c44af", r##"flow
+
+start = hero_proc.jobs.job_get(sid='j1')
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 5
+    delay 5ms
+
+output tries = settle.tries
+"##, r##"async function unnamed() {
+  const start = await hero_proc.jobs.job_get({ sid: 'j1' });
+
+  /**
+   * @max 5
+   * @delay 5ms
+   */
+  let settle = { job: start };
+  do {
+    settle = await poll_job(settle);
+  } while (settle.job.status !== 'succeeded');
+
+  return {
+    tries: settle.tries,
+  };
+}
+"##),
+        ("exec_656859f6", r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+
+output status = stop.status
+"##, r##"/** @param {string} job_sid */
+async function unnamed({ job_sid }) {
+  const job = await hero_proc.jobs.job_get({ sid: job_sid });
+
+  const stop = await hero_proc.jobs.job_stop({ sid: job.sid });
+
+  return {
+    status: stop.status,
+  };
+}
+"##),
+        ("exec_90bf7f29", r##"flow
+
+input sid: string
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+again = restart_one(job=job)
+
+output status = again.job.status
+"##, r##"/** @param {string} sid */
+async function unnamed({ sid }) {
+  const job = await hero_proc.jobs.job_get({ sid });
+
+  const again = await restart_one({ job });
+
+  return {
+    status: again.job.status,
+  };
+}
+"##),
+        ("exec_a09fee3f", r##"flow
+
+lookup = hero_proc.jobs.process_find(name='nginx')
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'not stopped: ' + err.pid.message
+
+output note = notify
+"##, r##"async function unnamed() {
+  const lookup = await hero_proc.jobs.process_find({ name: 'nginx' });
+
+  let pid;
+  let notify;
+  try {
+    /** @validate {ProcessId} */
+    pid = lookup.pid;
+  } catch (e) {
+    notify = 'not stopped: ' + e.message;
+  }
+
+  /** @after */
+  const stop = await hero_proc.jobs.process_stop({ pid });
+
+  return {
+    note: notify,
+  };
+}
+"##),
+        ("exec_ba2136c9", r##"flow
+
+logs = hero_proc.logs.log_tail(filter={service='x'})
+
+stats = hero_proc.system.system_stats()
+
+output report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"async function unnamed() {
+  const [logs, stats] = await Promise.all([
+    hero_proc.logs.log_tail({ filter: { service: 'x' } }),
+    hero_proc.system.system_stats(),
+  ]);
+
+  return {
+    report: { lines: logs.length, cpu: stats.cpu_percent },
+  };
+}
+"##),
+        ("helpers_functions", r##"flow helpers_functions "Flow helpers"
+
+input jobs: [hero_proc/jobs/Job]
+
+# How many jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn twice(jobs: [hero_proc/jobs/Job]) -> int = failed_count(jobs) * 2
+
+n = twice(jobs) + math.sum([1, 2])
+
+output n
+"##, r##"/**
+ * How many jobs failed.
+ * @param {hero_proc.jobs.Job[]} jobs
+ * @returns {int}
+ */
+function failed_count(jobs) {
+  return jobs.filter(j => j.status === 'failed').size();
+}
+
+/**
+ * @param {hero_proc.jobs.Job[]} jobs
+ * @returns {int}
+ */
+function twice(jobs) {
+  return failed_count(jobs) * 2;
+}
+
+/**
+ * @title Flow helpers
+ * @param {hero_proc.jobs.Job[]} jobs
+ */
+async function helpers_functions({ jobs }) {
+  const n = twice(jobs) + math.sum([1, 2]);
+
+  return {
+    n,
+  };
+}
+"##),
+        ("live_flows_06e5c1a0", r##"# Write a key in hero_db, read it back, prove the value, delete it.
+flow live_db_round_trip
+
+input key: string
+input value: string
+
+put = hero_db.kvs.redis_set(req={key=key, value=value, db=0})
+
+got = hero_db.kvs.redis_get(req={key=key, db=0})
+    expect got.value == value
+    after put
+
+gone = hero_db.kvs.redis_del(req={key=key, db=0})
+    after got
+
+output value = got.value
+output deleted = gone
+"##, r##"/**
+ * Write a key in hero_db, read it back, prove the value, delete it.
+ * @param {string} key
+ * @param {string} value
+ */
+async function live_db_round_trip({ key, value }) {
+  const put = await hero_db.kvs.redis_set({ req: { key, value, db: 0 } });
+
+  /** @expect got.value === value */
+  const got = await hero_db.kvs.redis_get({ req: { key, db: 0 } });
+
+  const gone = await hero_db.kvs.redis_del({ req: { key, db: 0 } });
+
+  return {
+    value: got.value,
+    deleted: gone,
+  };
+}
+"##),
+        ("live_flows_0b751d50", r##"# Start a hero_proc job, poll it until it finished, read its output, clean up.
+flow live_job_poll
+
+input name: string
+
+created = hero_proc.jobs.job_create(req={})
+
+job = hero_proc.jobs.job_get(sid=created)
+    expect job.status == 'succeeded' or job.status == 'failed'
+    retry 40 every 250ms
+
+logs = hero_proc.jobs.job_logs(req={sid=created, lines=50})
+    after job
+
+said = logs.exists(l, l.line.contains('hello from hero_reflex'))
+
+cleanup = hero_proc.jobs.job_delete(sid=created)
+    guard said and job.status == 'succeeded'
+    after logs
+
+output status = job.status
+output said
+"##, r##"/**
+ * Start a hero_proc job, poll it until it finished, read its output, clean up.
+ * @param {string} name
+ */
+async function live_job_poll({ name }) {
+  const created = await hero_proc.jobs.job_create({ req: {} });
+
+  /**
+   * @expect job.status === 'succeeded' || job.status === 'failed'
+   * @retry 40 every 250ms
+   */
+  const job = await hero_proc.jobs.job_get({ sid: created });
+
+  const logs = await hero_proc.jobs.job_logs({ req: { sid: created, lines: 50 } });
+
+  const said = logs.some(l => l.line.includes('hello from hero_reflex'));
+
+  /**
+   * @guard said && job.status === 'succeeded'
+   * @after logs
+   */
+  const cleanup = await hero_proc.jobs.job_delete({ sid: created });
+
+  return {
+    status: job.status,
+    said,
+  };
+}
+"##),
+        ("live_flows_5f923c66", r##"# A hero_proc job id travels through hero_db and back into hero_proc.
+flow live_cross_service
+
+input name: string
+input key: string
+
+created = hero_proc.jobs.job_create(req={})
+
+stored = hero_db.kvs.redis_set(req={key=key, value=created, db=0})
+
+fetched = hero_db.kvs.redis_get(req={key=key, db=0})
+    after stored
+
+job = hero_proc.jobs.job_get(sid=fetched.value)
+    expect job.status == 'succeeded'
+    retry 40 every 250ms
+
+unstore = hero_db.kvs.redis_del(req={key=key, db=0})
+    after job
+
+unjob = hero_proc.jobs.job_delete(sid=created)
+    after job
+
+output same_job = has(job.sid) and job.sid == fetched.value
+"##, r##"/**
+ * A hero_proc job id travels through hero_db and back into hero_proc.
+ * @param {string} name
+ * @param {string} key
+ */
+async function live_cross_service({ name, key }) {
+  const created = await hero_proc.jobs.job_create({ req: {} });
+
+  const stored = await hero_db.kvs.redis_set({ req: { key, value: created, db: 0 } });
+
+  const fetched = await hero_db.kvs.redis_get({ req: { key, db: 0 } });
+
+  /**
+   * @expect job.status === 'succeeded'
+   * @retry 40 every 250ms
+   */
+  const job = await hero_proc.jobs.job_get({ sid: fetched.value });
+
+  const [unstore, unjob] = await Promise.all([
+    hero_db.kvs.redis_del({ req: { key, db: 0 } }),
+    hero_proc.jobs.job_delete({ sid: created }),
+  ]);
+
+  return {
+    same_job: job.sid !== undefined && job.sid === fetched.value,
+  };
+}
+"##),
+        ("live_flows_b0bb1201", r##"# A failing call whose failure another step handles: the run still succeeds.
+flow live_error_handled
+
+missing = hero_proc.jobs.job_get(sid='hero_reflex_live_no_such_job')
+
+explain = 'job_get failed: ' + err.missing.message
+
+output why = explain
+"##, r##"// A failing call whose failure another step handles: the run still succeeds.
+async function live_error_handled() {
+  let explain;
+  try {
+    const missing = await hero_proc.jobs.job_get({ sid: 'hero_reflex_live_no_such_job' });
+  } catch (e) {
+    explain = 'job_get failed: ' + e.message;
+  }
+
+  return {
+    why: explain,
+  };
+}
+"##),
+        ("live_flows_cb6b1d91", r##"# Ask hero_router what hero_db serves; only use the kvs API if it is there.
+flow live_router_surfaces
+
+input key: string
+
+surf = hero_router.router.surfaces(name='hero_db')
+
+exists = hero_db.kvs.redis_exists(req={key=key, db=0})
+    guard surf.api and surf.domains.exists(d, d == 'kvs')
+
+admin_only = hero_router.router.status()
+    guard surf.admin0
+
+output domains = size(surf.domains)
+output exists
+"##, r##"/**
+ * Ask hero_router what hero_db serves; only use the kvs API if it is there.
+ * @param {string} key
+ */
+async function live_router_surfaces({ key }) {
+  const surf = await hero_router.router.surfaces({ name: 'hero_db' });
+
+  const [exists, admin_only] = await Promise.all([
+    /** @guard surf.api && surf.domains.some(d => d === 'kvs') */
+    hero_db.kvs.redis_exists({ req: { key, db: 0 } }),
+    /** @guard surf.admin0 */
+    hero_router.router.status(),
+  ]);
+
+  return {
+    domains: surf.domains.length,
+    exists,
+  };
+}
+"##),
+        ("loop_af7abacc", r##"flow x
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##, r##"/** @param {string} name */
+async function x({ name }) {
+  const find_process = await hero_proc.jobs.process_find({ name });
+
+  const stop_process = await hero_proc.jobs.process_stop({ pid: find_process.pid });
+}
+"##),
+        ("restart_failed_jobs", r##"# Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted, e.g. hero_proc
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart  # Per-job restart outcome, in list order
+"##, r##"/**
+ * Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.
+ * @title Restart the failed jobs of a service
+ * @folder ops/processes
+ * @param {string} service - Service whose jobs are restarted, e.g. hero_proc
+ */
+async function restart_failed_jobs({ service }) {
+  const list = await hero_proc.jobs.job_list({ filter: { service } });
+
+  const failed = list.filter(j => j.status === 'failed');
+
+  /**
+   * @max 50
+   * @parallel 4
+   * @mode collect
+   */
+  const restart = await Promise.all(failed.map(item => restart_one({ job: item })));
+
+  return {
+    // Per-job restart outcome, in list order
+    results: restart,
+  };
+}
+"##),
+        ("restart_one", r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##, r##"/**
+ * Body of restart_failed_jobs: retries a single job.
+ * @title Retry one failed job
+ * @folder ops/processes
+ * @param {hero_proc.jobs.Job} job
+ */
+async function restart_one({ job }) {
+  const retry = await hero_proc.jobs.job_retry({ sid: job.sid });
+
+  return {
+    job: retry,
+  };
+}
+"##),
+        ("golden_branch_join", r##"flow branch_join
+input count: int
+input items: [string]
+
+size = branch
+    large: count > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+"##, r##"/**
+ * @param {int} count
+ * @param {string[]} items
+ */
+async function branch_join({ count, items }) {
+  let done;
+  size: if (count > 1000) large: {
+    const bulk = await x.import.bulk_import({ items });
+    done = bulk;
+  } else small: {
+    const one = await x.import.import({ items });
+    done = one;
+  }
+}
+"##),
+        ("golden_fanout", r##"flow fanout
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"/** @param {string} svc */
+async function fanout({ svc }) {
+  const [logs, stats] = await Promise.all([
+    hero_proc.logs.log_tail({ filter: { service: svc, limit: 100 } }),
+    hero_proc.system.system_stats(),
+  ]);
+
+  const report = { lines: logs.length, cpu: stats.cpu_percent };
+}
+"##),
+        ("golden_flagship", r##"# Lists a service's jobs, keeps the failed ones and restarts each,
+# collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string   # Service whose jobs are restarted, e.g. hero_proc
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    max 50
+    mode collect
+
+output results = restarted   # Per-job restart outcome, in list order
+"##, r##"/**
+ * Lists a service's jobs, keeps the failed ones and restarts each,
+ * collecting per-job outcomes.
+ * @title Restart the failed jobs of a service
+ * @folder ops/processes
+ * @param {string} service - Service whose jobs are restarted, e.g. hero_proc
+ */
+async function restart_failed_jobs({ service }) {
+  // every job of the service
+  const list = await hero_proc.jobs.job_list({ filter: { service } });
+
+  /** @type {Job[]} */
+  const failed = list.filter(j => j.status === 'failed');
+
+  let restarted;
+  route: if (failed.length === 0) none: {
+  } else some: {
+    /**
+     * @max 50
+     * @parallel 4
+     * @mode collect
+     */
+    restarted = await Promise.all(failed.map(item => restart_one({ job: item })));
+  }
+
+  return {
+    // Per-job restart outcome, in list order
+    results: restarted,
+  };
+}
+"##),
+        ("golden_flow_call", r##"# One Flow calls another: the outcome is the callee's outputs as a record.
+flow restart_service "Restart one job of a service"
+
+input job: hero_proc/jobs/Job
+
+restarted = restart_one(job=job)
+    timeout 2m
+    no retry
+
+ping = health_check()
+
+msg = restarted.job.status + ' / ' + string(ping.ok)
+
+output msg
+"##, r##"/**
+ * One Flow calls another: the outcome is the callee's outputs as a record.
+ * @title Restart one job of a service
+ * @param {hero_proc.jobs.Job} job
+ */
+async function restart_service({ job }) {
+  const [restarted, ping] = await Promise.all([
+    /**
+     * @timeout 2m
+     * @retry 1
+     */
+    restart_one({ job }),
+    health_check(),
+  ]);
+
+  const msg = restarted.job.status + ' / ' + String(ping.ok);
+
+  return {
+    msg,
+  };
+}
+"##),
+        ("golden_handled", r##"flow handled
+input email: string
+
+lookup = crm.main.customer_find(email=email)
+cid = validate lookup.customer_id as crm/main/CustomerId
+bill = billing.main.invoice_create(customer=cid)
+notify = hero_provider_mail.main.send(to=email, body=err.cid.message)
+"##, r##"/** @param {string} email */
+async function handled({ email }) {
+  const lookup = await crm.main.customer_find({ email });
+
+  let cid;
+  try {
+    /** @validate {crm.main.CustomerId} */
+    cid = lookup.customer_id;
+  } catch (e) {
+    const notify = await hero_provider_mail.main.send({ body: e.message, to: email });
+  }
+
+  /** @after */
+  const bill = await billing.main.invoice_create({ customer: cid });
+}
+"##),
+        ("golden_header", r##"flow nightly_sync "Nightly sync"
+folder ops/sync
+tags ops, sync
+on_failure continue
+inflight abandon
+limits parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+"##, r##"/**
+ * @title Nightly sync
+ * @folder ops/sync
+ * @tags ops, sync
+ * @on_failure continue
+ * @inflight abandon
+ * @limits parallel 8, timeout 10m, items 500, payload 1mb, cost 100000
+ */
+async function nightly_sync() {
+}
+"##),
+        ("golden_helpers", r##"# Report on failed jobs with the CEL library and Flow helpers.
+flow job_report "Job report"
+
+input service: string
+input since: timestamp
+input weights: {string: double}
+
+# How many of the jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn double_it(v: int) -> int = v * 2
+fn weight(m: {string: double}, k: string) -> double = m[?k].orValue(1.0)
+# The start of the reporting window.
+fn epoch() -> timestamp = timestamp('2026-01-01T00:00:00Z')
+fn score(a: int, b: int) -> double = cel.bind(t, a + b,
+    t == 0 ? 0.0 : double(a) / double(t))
+
+jobs = hero_proc.jobs.job_list_full(filter={service=service})
+failed = failed_count(jobs)
+twice = double_it(failed)
+start = epoch()
+window = since - start
+recent = jobs.filter(j, has(j.created) and timestamp(j.created) > since)
+ids = jobs.transformList(i, j, j.sid)
+by_id = jobs.transformMapEntry(i, j, {j.sid: i})
+total = jobs.reduce(acc, j, 0, acc + j.attempts)
+top = math.greatest(lists.range(3))
+same = sets.contains(ids, ['a'])
+w = weight(weights, service)
+label = '%s: %d failed (%.2f)'.format([service, failed, score(failed, size(jobs))])
+first = ids.first().orValue('')
+late = recent.exists(i, j, i > 0 and not j.ok)
+
+output failed
+output label
+output window
+"##, r##"/**
+ * How many of the jobs failed.
+ * @param {hero_proc.jobs.Job[]} jobs
+ * @returns {int}
+ */
+function failed_count(jobs) {
+  return jobs.filter(j => j.status === 'failed').size();
+}
+
+/**
+ * @param {int} v
+ * @returns {int}
+ */
+function double_it(v) {
+  return v * 2;
+}
+
+/**
+ * @param {Record<string, double>} m
+ * @param {string} k
+ * @returns {double}
+ */
+function weight(m, k) {
+  return m[k] ?? 1.0;
+}
+
+/**
+ * The start of the reporting window.
+ * @returns {timestamp}
+ */
+function epoch() {
+  return timestamp('2026-01-01T00:00:00Z');
+}
+
+/**
+ * @param {int} a
+ * @param {int} b
+ * @returns {double}
+ */
+function score(a, b) {
+  return cel.bind(t, a + b, t === 0 ? 0.0 : Number(a) / Number(t));
+}
+
+/**
+ * Report on failed jobs with the CEL library and Flow helpers.
+ * @title Job report
+ * @param {string} service
+ * @param {timestamp} since
+ * @param {Record<string, double>} weights
+ */
+async function job_report({ service, since, weights }) {
+  const start = epoch();
+
+  const window = since - start;
+
+  const top = Math.max(...lists.range(3));
+
+  const w = weight(weights, service);
+
+  const jobs = await hero_proc.jobs.job_list_full({ filter: { service } });
+
+  const failed = failed_count(jobs);
+
+  const twice = double_it(failed);
+
+  const recent = jobs.filter(j => j.created !== undefined && timestamp(j.created) > since);
+
+  const ids = jobs.map((j, i) => j.sid);
+
+  const by_id = Object.fromEntries(jobs.map((j, i) => [j.sid, i]));
+
+  const total = jobs.reduce((acc, j) => acc + j.attempts, 0);
+
+  const same = sets.contains(ids, ['a']);
+
+  const label = '%s: %d failed (%.2f)'.format([service, failed, score(failed, jobs.length)]);
+
+  const first = ids.at(0) ?? '';
+
+  const late = recent.some((j, i) => i > 0 && !j.ok);
+
+  return {
+    failed,
+    label,
+    window,
+  };
+}
+"##),
+        ("golden_inline_loops", r##"# Restart the failed jobs of a service, then wait for a new run.
+flow restart_failed
+
+input service: string
+input reason: string
+
+jobs = hero_proc.jobs.job_list(filter={service=service})
+
+failed = jobs.filter(j, j.status == 'failed')
+
+# One job at a time: restart it when it logged anything.
+statuses = each failed as job
+logs = hero_proc.jobs.job_logs(sid=job.sid)
+
+job_restart = hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+    guard logs.size() > 0
+
+value job.status
+end
+
+# Four at a time, with the position.
+each failed as i, job
+    parallel 4
+notified = hero_proc.jobs.job_notify(position=i, sid=job.sid)
+end
+
+run = hero_proc.jobs.job_start(name=service)
+
+loop
+    max 20
+    delay 5s
+run = hero_proc.jobs.job_get(sid=run.sid)
+until run.status != 'running'
+
+output statuses
+output final = run.status
+"##, r##"/**
+ * Restart the failed jobs of a service, then wait for a new run.
+ * @param {string} service
+ * @param {string} reason
+ */
+async function restart_failed({ service, reason }) {
+  const run_p = hero_proc.jobs.job_start({ name: service });
+  const jobs = await hero_proc.jobs.job_list({ filter: { service } });
+
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  // One job at a time: restart it when it logged anything.
+  const statuses = [];
+  for (const job of failed) {
+    const logs = await hero_proc.jobs.job_logs({ sid: job.sid });
+
+    /** @guard logs.size() > 0 */
+    const job_restart = await hero_proc.jobs.job_restart({ reason, sid: job.sid });
+    statuses.push(job.status);
+  }
+
+  /**
+   * Four at a time, with the position.
+   * @parallel 4
+   * @after
+   */
+  await Promise.all(failed.map(async (job, i) => {
+    const notified = await hero_proc.jobs.job_notify({ position: i, sid: job.sid });
+  }));
+
+  let run = await run_p;
+
+  /**
+   * @max 20
+   * @delay 5s
+   * @after
+   */
+  do {
+    run = await hero_proc.jobs.job_get({ sid: run.sid });
+  } while (run.status === 'running');
+
+  return {
+    statuses,
+    final: run.status,
+  };
+}
+"##),
+        ("golden_inputs", r##"flow input_forms
+input service: string              # required, explicit type
+input dry_run?                     # optional (required = false), type inferred
+input limit = 50                   # optional with default, type inferred
+input count: int = 50              # explicit type and default
+input token: string required       # required (the keyword is redundant without a default)
+input page: int = 1 required       # required with a default (rare)
+"##, r##"/**
+ * @param {string} service - required, explicit type
+ * @param [dry_run] - optional (required = false), type inferred
+ * @param [limit] - optional with default, type inferred
+ * @param {int} [count] - explicit type and default
+ * @param {string} token - required (the keyword is redundant without a default)
+ * @param {int} page - (required) required with a default (rare)
+ */
+async function input_forms({ service, dry_run, limit = 50, count = 50, token, page = 1 }) {
+}
+"##),
+        ("golden_intro", r##"# Restart the failed jobs of a service.
+flow restart_failed_jobs "Restart failed jobs"
+folder ops/processes
+
+input service: string        # which service to inspect
+input limit: int = 50         # at most this many jobs
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+
+failed: [Job] = list.filter(j, j.status == 'failed' and j.attempts < 5)
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    parallel 4
+    mode collect
+
+summary = join route
+    none: 'nothing to do'
+    some: string(size(restarted)) + ' restarted'
+
+report = hero_ai.chat.complete(
+    prompt="""
+        # Failed jobs on {{service}}
+
+        **{{size(failed)}}** failed, {{size(restarted)}} restarted.
+        """,
+    max_tokens="2000",        # string given, int expected: converted
+)
+
+output summary = summary
+"##, r##"/**
+ * Restart the failed jobs of a service.
+ * @title Restart failed jobs
+ * @folder ops/processes
+ * @param {string} service - which service to inspect
+ * @param {int} [limit] - at most this many jobs
+ */
+async function restart_failed_jobs({ service, limit = 50 }) {
+  // every job of the service
+  const list = await hero_proc.jobs.job_list({ filter: { service }, limit });
+
+  /** @type {Job[]} */
+  const failed = list.filter(j => j.status === 'failed' && j.attempts < 5);
+
+  let restarted;
+  let summary;
+  route: if (failed.length === 0) none: {
+    summary = 'nothing to do';
+  } else some: {
+    /**
+     * @parallel 4
+     * @mode collect
+     */
+    restarted = await Promise.all(failed.map(item => restart_one({ job: item })));
+    summary = `${restarted.length} restarted`;
+  }
+
+  // string given, int expected: converted
+  const report = await hero_ai.chat.complete({
+    max_tokens: '2000',
+    prompt: `# Failed jobs on ${service}
+
+**${failed.length}** failed, ${restarted.length} restarted.`,
+  });
+
+  return {
+    summary,
+  };
+}
+"##),
+        ("golden_linear", r##"flow linear
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##, r##"/** @param {string} job_sid */
+async function linear({ job_sid }) {
+  const job = await hero_proc.jobs.job_get({ sid: job_sid });
+
+  const stop = await hero_proc.jobs.job_stop({ sid: job.sid });
+}
+"##),
+        ("golden_long_text", r##"flow failed_report
+input service: string
+input limit: int = 50
+
+list = hero_proc.jobs.job_list(filter={service=service}, limit=limit)
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+report = hero_ai.chat.complete(
+    prompt="""
+        # Failed jobs on {{service}}
+
+        There are **{{size(failed)}}** failed jobs. For each one:
+
+        - say *why* it failed
+        - propose a fix, as a `hero_proc` command
+        """,
+    max_tokens="2000",   # string given, int expected: converted, reported as COERCED
+)
+
+payload = """json
+    {"service": "{{service}}", "limit": {{limit}}}
+    """
+
+output report = report
+output payload = payload
+"##, r##"/**
+ * @param {string} service
+ * @param {int} [limit]
+ */
+async function failed_report({ service, limit = 50 }) {
+  const payload = json`{"service": "${service}", "limit": ${limit}}`;
+
+  const list = await hero_proc.jobs.job_list({ filter: { service }, limit });
+
+  /** @type {Job[]} */
+  const failed = list.filter(j => j.status === 'failed');
+
+  // string given, int expected: converted, reported as COERCED
+  const report = await hero_ai.chat.complete({
+    max_tokens: '2000',
+    prompt: `# Failed jobs on ${service}
+
+There are **${failed.length}** failed jobs. For each one:
+
+- say *why* it failed
+- propose a fix, as a \`hero_proc\` command`,
+  });
+
+  return {
+    report,
+    payload,
+  };
+}
+"##),
+        ("golden_loop", r##"flow settle_job
+input start: hero_proc/jobs/Job
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 20
+    delay 5s
+"##, r##"/** @param {hero_proc.jobs.Job} start */
+async function settle_job({ start }) {
+  /**
+   * @max 20
+   * @delay 5s
+   */
+  let settle = { job: start };
+  do {
+    settle = await poll_job(settle);
+  } while (settle.job.status !== 'succeeded');
+}
+"##),
+        ("golden_modifiers", r##"flow modifiers
+version 1
+
+# fetch with every modifier
+fetch = svc.dom.get(id=key_in, opts={a=1, b=True, c=None})
+    label "Fetch \"it\""
+    node gw_1
+    key 'k-' + key_in
+    expect fetch.ok and not fetch.empty
+    guard key_in != '' or force
+    after warm
+    when gate.yes
+    timeout 1500ms
+    retry 3 backoff 1s max 30s
+
+warm = svc.dom.warm()
+
+gate = branch
+    yes: force
+    no: else
+
+checked: int = int(fetch.count) + 1
+"##, r##"/** @version 1 */
+async function modifiers({ force, key_in }) {
+  const warm = await svc.dom.warm();
+
+  let fetch;
+  gate: if (force) yes: {
+    /**
+     * fetch with every modifier
+     * @label "Fetch \"it\""
+     * @node gw_1
+     * @key 'k-' + key_in
+     * @expect fetch.ok && !fetch.empty
+     * @guard key_in !== '' || force
+     * @timeout 1500ms
+     * @retry 3 backoff 1s max 30s
+     */
+    fetch = await svc.dom.get({ id: key_in, opts: { a: 1, b: true, c: null } });
+  } else no: {
+  }
+
+  /** @type {int} */
+  const checked = parseInt(fetch.count) + 1;
+}
+"##),
+        ("golden_poll", r##"flow poll
+created = hero_proc.jobs.job_create(spec=in.spec)
+
+job = hero_proc.jobs.job_get(sid=created.sid)
+    expect job.status == 'succeeded'
+    retry 20 every 250ms
+"##, r##"async function poll({ spec }) {
+  const created = await hero_proc.jobs.job_create({ spec });
+
+  /**
+   * @expect job.status === 'succeeded'
+   * @retry 20 every 250ms
+   */
+  const job = await hero_proc.jobs.job_get({ sid: created.sid });
+}
+"##),
+        ("golden_remote", r##"flow remote
+disk = hero_proc.system.system_stats()
+    node gw_amsterdam
+"##, r##"async function remote() {
+  /** @node gw_amsterdam */
+  const disk = await hero_proc.system.system_stats();
+}
+"##),
+        ("golden_restart_one", r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##, r##"/**
+ * Body of restart_failed_jobs: retries a single job.
+ * @title Retry one failed job
+ * @folder ops/processes
+ * @param {hero_proc.jobs.Job} job
+ */
+async function restart_one({ job }) {
+  const retry = await hero_proc.jobs.job_retry({ sid: job.sid });
+
+  return {
+    job: retry,
+  };
+}
+"##),
+    ]
+}

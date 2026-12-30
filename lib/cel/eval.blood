@@ -18,6 +18,51 @@ pub fn Values.of(v: std.json.Value) -> Values { Values { v: flow_types.canonical
 
 pub fn Values.empty() -> Values { Values { v: std.json.object().finish() } }
 
+/// Puts a value under a name, in place of the one that was there. Nothing else is copied or looked at.
+pub fn Values.set(mut vs: Values, name: str, v: std.json.Value) {
+    let old = std.json.Value.Null
+    std.mem.swap(mut vs.v, mut old)
+    match move old {
+        .Object { keys, values } => {
+            let at = keys.len()
+            for i in 0..keys.len() { if keys.get(i) == name { at = i } }
+            if at < keys.len() { values.set(at, flow_types.canonical(v)) } else {
+                keys.push(name.clone())
+                values.push(flow_types.canonical(v))
+                // Names are looked up in their order.
+                while at > 0 && keys.get(at - 1) > name { keys.swap(at - 1, at); values.swap(at - 1, at); at -= 1 }
+            }
+            vs.v = .Object { keys, values }
+        },
+        _ => (),
+    }
+}
+
+/// Takes a name away again.
+pub fn Values.remove(mut vs: Values, name: str) {
+    let old = std.json.Value.Null
+    std.mem.swap(mut vs.v, mut old)
+    match move old {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) != name { continue }
+                let last = keys.len() - 1
+                for n in i..last { keys.swap(n, n + 1); values.swap(n, n + 1) }
+                let _ = keys.pop()
+                let _ = values.pop()
+                break
+            }
+            vs.v = .Object { keys, values }
+        },
+        _ => (),
+    }
+}
+
+/// All of them as one object.
+pub fn Values.value(vs: Values) -> std.json.Value { flow_types.canonical(vs.v) }
+
+pub fn Values.look(vs: Values, name: str) -> Option<view std.json.Value> { vs.v.get_view(name) }
+
 /// A name in a loop, a helper or `cel.bind`. The value was made here, or it stands among the values of
 /// the caller and `place` is the way to it: then nothing is copied.
 priv struct Binding { priv name: str, priv made: std.json.Value, priv place: Option<Vec<u64>> }

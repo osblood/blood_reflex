@@ -1,0 +1,188 @@
+/// What stands behind a value: `.name`, `[key]`, `(arguments)` and templates.
+namespace flow_js
+
+/// A value with all that stands behind it.
+priv fn read_member(mut p: Reader) -> Node {
+    let s = p.tok.start
+    let first = read_primary(mut p)
+    let chain = false
+    let e = members(mut p, s, first, mut chain, true)
+    if at(p, "(") || at(p, "?.") { e = calls(mut p, s, e, mut chain) }
+    if !chain { return e }
+    if p.around.decorator { report(mut p, "Expression must be enclosed in parentheses to be used as a decorator.", e.at) }
+    match e.e {
+        .Field { .. } | .Hidden { .. } | .Index { .. } | .Call { .. } => node(.Chain { e: Box.new(e) }, since(p, s)),
+        _ => e,
+    }
+}
+
+priv fn is_template(k: str) -> bool { k == "$${}" || k == "$${" }
+
+priv fn members(mut p: Reader, s: u64, move first: Node, mut chain: bool, may_chain: bool) -> Node {
+    let e = first
+    while p.fatal is .None {
+        let k = p.tok.kind.clone()
+        if k == "." {
+            advance(mut p, true)
+            e = read_field(mut p, s, e, false)
+        } else if k == "?." && may_chain {
+            let t = peek(mut p)
+            let named = is_prop_name(t) || t.kind == "#identifier"
+            if t.kind != "[" && !named && !is_template(t.kind) { break }
+            advance(mut p, true)
+            chain = true
+            if named { e = read_field(mut p, s, e, true) }
+            else if at(p, "[") { e = read_index(mut p, s, e, true) }
+            else { e = read_tagged(mut p, s, e, true) }
+        } else if k == "[" && !p.around.decorator { e = read_index(mut p, s, e, false) }
+        else if is_template(k) { e = read_tagged(mut p, s, e, chain) }
+        else { break }
+    }
+    e
+}
+
+/// The name behind a dot.
+priv fn read_field(mut p: Reader, s: u64, move e: Node, optional: bool) -> Node {
+    if at(p, "#identifier") {
+        advance(mut p, false)
+        let here = since(p, s)
+        if e.e is .Super { report(mut p, "Private fields cannot be accessed on super", here) }
+        return node(.Hidden { of_: Box.new(e) }, here)
+    }
+    let n = read_word(mut p)
+    node(.Field { of_: Box.new(e), name: n.text, name_at: n.at, optional }, since(p, s))
+}
+
+/// Any word as a name.
+priv fn read_word(mut p: Reader) -> Name {
+    let here = tok_span(p)
+    if !is_word(p.tok) {
+        unexpected(mut p)
+        return Name { text: "", at: here }
+    }
+    let text = word_text(p, p.tok)
+    advance(mut p, false)
+    Name { text, at: here }
+}
+
+priv fn read_index(mut p: Reader, s: u64, move e: Node, optional: bool) -> Node {
+    advance(mut p, true)
+    let index = read_inner(mut p)
+    expect(mut p, "]")
+    node(.Index { of_: Box.new(e), index: Box.new(index), optional }, since(p, s))
+}
+
+priv fn read_tagged(mut p: Reader, s: u64, move e: Node, chain: bool) -> Node {
+    let quasi = read_template(mut p, true)
+    if chain { report(mut p, "Tagged template expressions are not permitted in an optional chain", quasi.at) }
+    node(.Tagged { tag: Box.new(e), quasi: Box.new(quasi) }, since(p, s))
+}
+
+priv fn calls(mut p: Reader, s: u64, move first: Node, mut chain: bool) -> Node {
+    let e = first
+    while p.fatal is .None {
+        e = members(mut p, s, e, mut chain, true)
+        let dots = tok_span(p)
+        let optional = eat(mut p, "?.")
+        if optional {
+            chain = true
+            if is_template(p.tok.kind) {
+                e = read_tagged(mut p, s, e, true)
+                continue
+            }
+        }
+        if at(p, "(") {
+            advance(mut p, true)
+            let args = read_arguments(mut p)
+            e = node(.Call { callee: Box.new(e), args, optional }, since(p, s))
+            continue
+        }
+        if optional { stop(mut p, "Identifier expected after '?.'", dots) }
+        break
+    }
+    e
+}
+
+/// The arguments and the `)`. The `(` is behind us.
+priv fn read_arguments(mut p: Reader) -> Vec<Node> {
+    let was = p.around
+    p.around.in_ = true
+    p.around.decorator = false
+    let out: Vec<Node> = []
+    let _ = read_list(mut p, ")") { r => out.push(read_item(mut r)) }
+    p.around = was
+    expect(mut p, ")")
+    out
+}
+
+/// `x` or `...x`
+priv fn read_item(mut p: Reader) -> Node {
+    if !at(p, "...") { return read_value(mut p, true) }
+    read_spread(mut p)
+}
+
+priv fn read_spread(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    let e = read_inner_value(mut p)
+    node(.Spread { e: Box.new(e) }, since(p, s))
+}
+
+/// Items with commas between them, up to `close`. Gives the comma behind the last one.
+priv fn read_list(mut p: Reader, close: str, item: (mut Reader) -> ()) -> Option<u64> {
+    if at(p, close) || over(p) { return .None }
+    item(mut p)
+    while !at(p, close) && !over(p) {
+        if !at(p, ",") {
+            let here = tok_span(p)
+            let found = shown(p.tok.kind)
+            stop(mut p, "Expected `,` or `$close` but found `$found`", here)
+            return .None
+        }
+        advance(mut p, true)
+        if at(p, close) { return .Some(p.prev_end - 1) }
+        if at(p, "EOF") || at(p, "Unknown") { break }
+        item(mut p)
+    }
+    .None
+}
+
+/// `new X(…)`
+priv fn read_new(mut p: Reader) -> Node {
+    let s = p.tok.start
+    advance(mut p, true)
+    if eat(mut p, ".") {
+        let target = at(p, "target")
+        advance(mut p, true)
+        let here = since(p, s)
+        if !target {
+            stop(mut p, "The only valid meta property for new is new.target", here)
+            return Node {}
+        }
+        if !p.around.target { report(mut p, "Unexpected new.target expression", here) }
+        return node(.Target, here)
+    }
+    let a = p.tok.start
+    let is_import = at(p, "import")
+    let chain = false
+    let first = read_primary(mut p)
+    let callee = members(mut p, a, first, mut chain, false)
+    if at(p, "?.") {
+        let here = tok_span(p)
+        stop(mut p, "Invalid optional chain from new expression.", here)
+        return Node {}
+    }
+    let args: Vec<Node> = if eat(mut p, "(") { read_arguments(mut p) } else { [] }
+    let here = since(p, a)
+    if is_import && is_import_call(callee) { report(mut p, "Cannot use new with dynamic import", here) }
+    if callee.e is .Super { report(mut p, "'new super()' is not allowed", here) }
+    node(.New { callee: Box.new(callee), args }, since(p, s))
+}
+
+priv fn is_import_call(n: Node) -> bool {
+    match n.e {
+        .Import => true,
+        .Field { of_, .. } | .Hidden { of_ } | .Index { of_, .. } => is_import_call(of_.view()),
+        _ => false,
+    }
+}

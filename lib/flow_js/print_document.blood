@@ -1,0 +1,114 @@
+/// The head of a function, its helpers, and what it returns.
+namespace flow_js
+
+priv const IND: str = "  "
+
+priv fn indent(depth: u64) -> str { std.text.repeat(IND, depth) }
+
+priv fn tag(name: str, text: str) -> NewTag { NewTag { name: name.clone(), text: text.clone() } }
+
+/// The lines of a text, without an empty one at the end.
+priv fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.split("\n") { out.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }
+    if out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+/// The names at the top of a flow: its blocks in place have none of their own.
+priv fn top_scope(p: Printer) -> Scope {
+    let sc = Scope { alias: p.alias.clone() }
+    for s in p.d.steps { if (s.kind == .Flow || s.kind == .Loop) && p.inline.contains(s.body) { let _ = sc.blocks.insert(s.id.clone()) } }
+    sc
+}
+
+/// The tags of the flow itself.
+priv fn head_tags(d: flow_lang.Flow) -> Vec<NewTag> {
+    let tags: Vec<NewTag> = []
+    if !d.title.is_empty() { tags.push(tag("title", d.title)) }
+    if !d.folder.is_empty() { tags.push(tag("folder", d.folder)) }
+    if d.tags.len() > 0 { tags.push(tag("tags", std.text.join(d.tags, ", "))) }
+    if d.node is .Some(n) && !n.is_empty() { tags.push(tag("node", n)) }
+    if d.dsl_version != 0 { tags.push(tag("version", "${d.dsl_version}")) }
+    if d.on_failure is .Some(m) { tags.push(tag("on_failure", match m { .FailFast => "fail_fast", .Continue => "continue" })) }
+    if d.inflight is .Some(m) { tags.push(tag("inflight", match m { .LetFinish => "let_finish", .Abandon => "abandon" })) }
+    if d.limits is .Some(l) { tags.push(tag("limits", flow_lang.trimmed(without(flow_lang.fmt_limits(l), "limits") ?? ""))) }
+    tags
+}
+
+/// `{type} [name] - text`. None: there is nothing to say.
+priv fn input_tag(i: flow_lang.InputDef) -> Option<NewTag> {
+    let text = i.description.clone()
+    if i.required && !i.r#default.is_empty() { text = flow_lang.trimmed("(required) $text") }
+    if i.r#type.is_empty() && text.is_empty() && i.required { return .None }
+    let ty = if i.r#type.is_empty() { "" } else { "{${to_jsdoc(i.r#type)}} " }
+    let name = if i.required { i.name.clone() } else { "[${i.name}]" }
+    .Some(tag("param", "$ty$name${if text.is_empty() { "" } else { " - ${text.replace("\n", " ")}" }}"))
+}
+
+/// `{ a, b = 1 }`: on one line, or a line for each.
+priv fn input_list(inputs: Vec<str>, name: str) -> str {
+    if inputs.is_empty() { return "" }
+    let one = "{ ${std.text.join(inputs, ", ")} }"
+    if one.len() + name.len() < 80 { return one }
+    let out = "{\n"
+    for x in inputs { out.push("$IND$x,\n") }
+    "$out}"
+}
+
+/// `main`: the flow of the document, and no sub-flow.
+priv fn write_document(mut p: Printer, main: bool) {
+    let d = p.d.clone()
+    let sc = top_scope(p)
+    let tags = head_tags(d)
+    let inputs: Vec<str> = []
+    for i in d.inputs {
+        inputs.push(if i.r#default.is_empty() { i.name.clone() } else { "${i.name} = ${js(i.r#default, sc)}" })
+        if input_tag(i) is .Some(t) { tags.push(t) }
+    }
+    // What is read and not declared is an input too.
+    for x in flow_lang.sorted(all_fields(d, "in")) {
+        if !has_input(d, x) {
+            let _ = p.names.insert(x.clone())
+            inputs.push(x.clone())
+        }
+    }
+    if main { write_helpers(mut p) }
+    p.out.push(render_doc(d.description, tags, ""))
+    let name = if d.name.is_empty() { "unnamed" } else { d.name.clone() }
+    p.out.push("async function $name(${input_list(inputs, name)}) {\n")
+    if !main && d.functions.len() > 0 {
+        let outer = std.mem.take(mut p.out)
+        write_helpers(mut p)
+        let own = std.mem.replace(mut p.out, outer)
+        for l in lines_of(own) { p.out.push(if l.is_empty() { "\n" } else { "$IND$l\n" }) }
+    }
+    write_block(mut p, .Top, 1, sc)
+    write_outputs(mut p, d, sc)
+    p.out.push("}\n")
+}
+
+priv fn write_outputs(mut p: Printer, d: flow_lang.Flow, sc: Scope) {
+    if d.outputs.is_empty() { return }
+    if d.steps.len() > 0 { p.out.push("\n") }
+    p.out.push("${IND}return {\n")
+    for o in d.outputs {
+        for l in lines_of(o.description) { p.out.push("$IND$IND// $l\n") }
+        let v = js(o.expr, sc)
+        p.out.push(if v == o.name { "$IND$IND${o.name},\n" } else { "$IND$IND${o.name}: $v,\n" })
+    }
+    p.out.push("$IND};\n")
+}
+
+/// `function name(p) { return …; }`
+priv fn write_helpers(mut p: Printer) {
+    for f in p.d.functions {
+        let tags: Vec<NewTag> = []
+        for x in f.params { tags.push(tag("param", if x.r#type.is_empty() { x.name.clone() } else { "{${to_jsdoc(x.r#type)}} ${x.name}" })) }
+        if !f.result.is_empty() { tags.push(tag("returns", "{${to_jsdoc(f.result)}}")) }
+        let names: Vec<str> = [x.name.clone() for x in f.params]
+        let body = js_in(f.body, Scope {}, names).s
+        p.out.push(render_doc(f.description, tags, ""))
+        p.out.push("function ${f.name}(${std.text.join(names, ", ")}) {\n${IND}return $body;\n}\n\n")
+    }
+}

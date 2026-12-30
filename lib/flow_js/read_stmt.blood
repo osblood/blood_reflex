@@ -1,0 +1,306 @@
+/// Statements, and the whole document.
+namespace flow_js
+
+/// Statements up to the end, or (`inner`) up to a `}`. Texts alone at the start are left out: `"use strict"`.
+priv fn read_stmts(mut p: Reader, inner: bool) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    let start = true
+    while !over(p) && !(inner && at(p, "}")) {
+        let s = read_stmt(mut p, false)
+        if start && s.s is .Expr { e } && e.e is .Text { .. } { continue }
+        start = false
+        out.push(s)
+    }
+    out
+}
+
+priv fn read_block(mut p: Reader) -> Body {
+    let s = p.tok.start
+    expect(mut p, "{")
+    let stmts: Vec<Stmt> = []
+    while !at(p, "}") && !over(p) { stmts.push(read_stmt(mut p, false)) }
+    expect(mut p, "}")
+    Body { stmts, at: since(p, s) }
+}
+
+priv fn stmt(move s: StmtKind, at_: flow_lang.Span) -> Stmt { Stmt { s, at: at_ } }
+
+/// One statement. `single`: the body of an `if`, a loop or a label.
+priv fn read_stmt(mut p: Reader, single: bool) -> Stmt {
+    let s = p.tok.start
+    match p.tok.kind.clone() {
+        "{" => {
+            let body = read_block(mut p)
+            let here = body.at
+            return stmt(.Block { body }, here)
+        },
+        ";" => {
+            bump(mut p)
+            return stmt(.Empty, since(p, s))
+        },
+        "if" => return read_if(mut p),
+        "do" => return read_do(mut p),
+        "while" | "with" => {
+            let is_loop = at(p, "while")
+            bump(mut p)
+            let _ = read_condition(mut p)
+            let _ = read_stmt(mut p, true)
+            return stmt(if is_loop { .Loop } else { .Other }, since(p, s))
+        },
+        "for" => return read_for(mut p),
+        "continue" | "break" => {
+            bump(mut p)
+            if !can_end(p) { let _ = read_label(mut p) }
+            statement_end(mut p)
+            return stmt(.Other, since(p, s))
+        },
+        "return" => return read_return(mut p),
+        "switch" => return read_switch(mut p),
+        "throw" => return read_throw(mut p),
+        "try" => return read_try(mut p),
+        "debugger" => {
+            bump(mut p)
+            statement_end(mut p)
+            return stmt(.Other, since(p, s))
+        },
+        "class" => {
+            read_class(mut p)
+            let here = since(p, s)
+            if single { report(mut p, "Invalid class declaration", here) }
+            return stmt(.Other, here)
+        },
+        "@" => {
+            read_decorators(mut p)
+            if at(p, "export") { return read_export(mut p) }
+            let _ = read_modifiers(mut p, false)
+            if at(p, "class") { read_class(mut p) } else { unexpected(mut p) }
+            return stmt(.Other, since(p, s))
+        },
+        "export" => return read_export(mut p),
+        "import" => {
+            let t = peek(mut p)
+            if t.kind != "." && t.kind != "(" { return read_import(mut p) }
+        },
+        "function" => return read_function_stmt(mut p, s, false, single),
+        "async" => {
+            let t = peek(mut p)
+            if t.kind == "function" && !t.nl {
+                bump(mut p)
+                return read_function_stmt(mut p, s, true, single)
+            }
+        },
+        "var" | "const" => return read_vars(mut p, single),
+        "let" => if !p.tok.esc { return read_let(mut p, single) },
+        "using" => if is_using(mut p) { return read_vars(mut p, single) },
+        "await" => if is_await_using(mut p) { return read_vars(mut p, single) },
+        _ => {},
+    }
+    read_expr_stmt(mut p)
+}
+
+/// The rest of a statement that starts with an expression.
+priv fn ended(mut p: Reader, move e: Node) -> Stmt {
+    let s = e.at.start
+    statement_end(mut p)
+    stmt(.Expr { e }, since(p, s))
+}
+
+priv fn read_expr_stmt(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    let e = read_expr(mut p)
+    if e.e is .Name { name } && at(p, ":") {
+        let label = Name { text: name.clone(), at: e.at }
+        bump(mut p)
+        let body = read_stmt(mut p, true)
+        return stmt(.Label { label, body: Box.new(body) }, since(p, s))
+    }
+    ended(mut p, e)
+}
+
+priv fn read_label(mut p: Reader) -> Name {
+    let here = tok_span(p)
+    if !is_reference(p.tok, p.around.yield_, p.around.await_) {
+        unexpected(mut p)
+        return Name { text: "", at: here }
+    }
+    let text = word_text(p, p.tok)
+    advance(mut p, false)
+    Name { text, at: here }
+}
+
+/// `let` can be a name too.
+priv fn read_let(mut p: Reader, single: bool) -> Stmt {
+    let t = peek(mut p)
+    if !single && is_after_let(t) { return read_vars(mut p, single) }
+    let e = if is_assign_op(t.kind) || strength(t.kind) != 0 { read_value(mut p, true) } else {
+        match t.kind {
+            "." | "?." | "(" | "++" | "--" => read_expr(mut p),
+            k => {
+                if !((single && k != "[") || k == ";") { return read_vars(mut p, single) }
+                let n = read_reference(mut p)
+                node(.Name { name: n.text }, n.at)
+            },
+        }
+    }
+    ended(mut p, e)
+}
+
+priv fn is_using(mut p: Reader) -> bool {
+    let t = peek(mut p)
+    !t.nl && (is_binding(t) || t.kind == "{")
+}
+
+/// `await using x`
+priv fn is_await_using(mut p: Reader) -> bool {
+    let m = mark(p)
+    bump(mut p)
+    let yes = at(p, "using") && !p.tok.nl && is_using(mut p)
+    back(mut p, m)
+    yes
+}
+
+priv fn read_vars(mut p: Reader, single: bool) -> Stmt {
+    let d = read_decl(mut p, true)
+    statement_end(mut p)
+    d.at = since(p, d.at.start)
+    let here = d.at
+    if single && d.kind != "var" { report(mut p, "Lexical declaration cannot appear in a single-statement context", here) }
+    stmt(.Vars { decl: d }, here)
+}
+
+/// `const a = 1, b`. `check`: a value must be there.
+priv fn read_decl(mut p: Reader, check: bool) -> Decl {
+    let s = p.tok.start
+    let kind = p.tok.kind.clone()
+    bump(mut p)
+    if kind == "await" {
+        kind = "await using"
+        bump(mut p)
+        if !p.around.await_ { report(mut p, "`await` is only allowed within async functions and at the top levels of modules", span(s, s + 5)) }
+    }
+    let items: Vec<Declarator> = []
+    while true {
+        let a = p.tok.start
+        let pattern = read_pattern(mut p)
+        let init: Option<Node> = if eat(mut p, "=") { .Some(read_value(mut p, true)) } else { .None }
+        let d = Declarator { pattern, init, at: since(p, a) }
+        if kind.ends_with("using") && !(d.pattern.p is .Name { .. }) { report(mut p, "Using declarations may not have binding patterns.", d.pattern.at) }
+        if check { check_init(mut p, kind, d) }
+        items.push(d)
+        if p.fatal is .Some(_) || !eat(mut p, ",") { break }
+    }
+    Decl { kind, items, at: since(p, s) }
+}
+
+priv fn check_init(mut p: Reader, kind: str, d: Declarator) {
+    if d.init is .Some(_) { return }
+    if !(d.pattern.p is .Name { .. }) { report(mut p, "Missing initializer in destructuring declaration", d.pattern.at) }
+    else if kind == "const" { report(mut p, "Missing initializer in const declaration", d.pattern.at) }
+    else if kind.ends_with("using") { report(mut p, "Using declarations must have an initializer.", d.pattern.at) }
+}
+
+/// `(…)` behind `if`, `while` and such.
+priv fn read_condition(mut p: Reader) -> Node {
+    expect(mut p, "(")
+    let e = read_inner(mut p)
+    expect(mut p, ")")
+    e
+}
+
+priv fn read_if(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let c = read_condition(mut p)
+    let yes = read_stmt(mut p, true)
+    let no: Option<Stmt> = if eat(mut p, "else") { .Some(read_stmt(mut p, true)) } else { .None }
+    let here = since(p, s)
+    stmt(.If { i: Box.new(IfStmt { c, yes, no, at: here }) }, here)
+}
+
+priv fn read_do(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let body = read_stmt(mut p, true)
+    expect(mut p, "while")
+    let c = read_condition(mut p)
+    let _ = eat(mut p, ";")
+    let here = since(p, s)
+    stmt(.DoWhile { d: Box.new(DoWhile { body, c, at: here }) }, here)
+}
+
+priv fn read_return(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let e: Option<Node> = .None
+    if !eat(mut p, ";") && !can_end(p) {
+        e = .Some(read_inner(mut p))
+        statement_end(mut p)
+    }
+    if !p.around.return_ {
+        report(mut p, if p.around.target { "A 'return' statement cannot be used inside a class static block." } else { "A 'return' statement can only be used within a function body." }, span(s, s + 6))
+    }
+    stmt(.Return { e }, since(p, s))
+}
+
+priv fn read_throw(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    if p.tok.nl {
+        let here = since(p, s)
+        report(mut p, "Illegal newline after throw", here)
+    }
+    let e = read_inner(mut p)
+    statement_end(mut p)
+    stmt(.Throw { e }, since(p, s))
+}
+
+priv fn read_try(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let block = read_block(mut p)
+    let handler: Option<Handler> = .None
+    if at(p, "catch") {
+        let a = p.tok.start
+        bump(mut p)
+        let param: Option<Pattern> = .None
+        if eat(mut p, "(") {
+            param = .Some(read_pattern(mut p))
+            expect(mut p, ")")
+        }
+        let body = read_block(mut p)
+        handler = .Some(Handler { param, body, at: since(p, a) })
+    }
+    let finalizer: Option<Body> = if eat(mut p, "finally") { .Some(read_block(mut p)) } else { .None }
+    let e = block.at.end
+    if handler is .None && finalizer is .None { report(mut p, "Missing catch or finally clause", span(e, e)) }
+    let here = since(p, s)
+    stmt(.Try { t: Box.new(TryStmt { block, handler, finalizer, at: here }) }, here)
+}
+
+priv fn read_switch(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let _ = read_condition(mut p)
+    expect(mut p, "{")
+    let first: Option<flow_lang.Span> = .None
+    let twice = false
+    while !at(p, "}") && !over(p) {
+        let a = p.tok.start
+        let is_default = at(p, "default")
+        if eat(mut p, "default") {} else if eat(mut p, "case") { let _ = read_inner(mut p) } else {
+            let here = tok_span(p)
+            stop(mut p, "Expected switch clause", here)
+            break
+        }
+        expect(mut p, ":")
+        while !at(p, "case") && !at(p, "default") && !at(p, "}") && !over(p) { let _ = read_stmt(mut p, false) }
+        if is_default {
+            if first is .Some(f) {
+                if !twice { report(mut p, "A 'default' clause cannot appear more than once in a 'switch' statement.", f) }
+                twice = true
+            } else { first = .Some(since(p, a)) }
+        }
+    }
+    expect(mut p, "}")
+    stmt(.Other, since(p, s))
+}

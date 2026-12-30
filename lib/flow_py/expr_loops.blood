@@ -1,0 +1,150 @@
+/// The comprehensions and lambdas of an expression: `[f(x) for x in xs if p]`.
+namespace flow_py
+
+/// What a loop makes.
+@derive(Copy, Eq)
+priv enum Makes { List, Any, All }
+
+/// A name that a loop, a lambda or a macro gives a value.
+priv fn variable(x: Node) -> str fails { Fault } {
+    let .Name { id } = x.e else { fail fault(x, "a variable here is a plain name") }
+    if is_dunder(id) { fail fault(x, "dunder names do not exist in pyflow") }
+    id.clone()
+}
+
+/// The conditions of a loop as one.
+priv fn cel_conditions(n: Names, locals: Vec<str>, ifs: Vec<Node>) -> Option<Shown> fails { Fault } {
+    let out: Vec<Shown> = []
+    for c in ifs { out.push(to_cel(n, locals, c)?) }
+    if out.len() == 0 { return .None }
+    if out.len() == 1 { return .Some(out[0].clone()) }
+    .Some(Shown { s: std.text.join([wrap(c, flow_lang.P_AND + 1) for c in out], " && "), p: flow_lang.P_AND })
+}
+
+/// The one loop of a comprehension.
+priv fn only_loop(e: Node, loops: Vec<Loop>) -> Loop fails { Fault } {
+    if loops.len() != 1 { fail fault(e, "one `for` per comprehension") }
+    if loops[0].is_async { fail fault(e, "async comprehensions are not supported") }
+    loops[0].clone()
+}
+
+priv fn cel_loop(n: Names, locals: Vec<str>, e: Node, item: Node, loops: Vec<Loop>, makes: Makes) -> Shown fails { Fault } {
+    let g = only_loop(e, loops)?
+    if g.target.e is .Tuple { items } { return cel_pair_loop(n, locals, g, items, item, makes)? }
+    if !(g.target.e is .Name { .. }) { fail fault(g.target, "the comprehension variable is a plain name (or `i, x in enumerate(xs)` / `k, v in d.items()`)") }
+    let v = variable(g.target)?
+    let list = wrap(to_cel(n, locals, g.iter)?, flow_lang.P_POST)
+    let inner = locals.clone()
+    inner.push(v.clone())
+    let filtered = false
+    if cel_conditions(n, inner, g.ifs)? is .Some(c) {
+        list = "$list.filter($v, ${c.s})"
+        filtered = true
+    }
+    if makes == .List && filtered && name_in(item) == v { return post(list) }
+    let what = match makes {
+        .List => "map",
+        .Any => "exists",
+        .All => "all",
+    }
+    post("$list.$what($v, ${cel_of(n, inner, item)?})")
+}
+
+/// What `enumerate(xs)` and `d.items()` go through.
+priv fn cel_pairs(n: Names, locals: Vec<str>, it: Node) -> str fails { Fault } {
+    if it.e is .Call { of, args, keywords } && keywords.len() == 0 {
+        if name_in(of.view()) == "enumerate" && args.len() == 1 { return wrap(to_cel(n, locals, args[0])?, flow_lang.P_POST) }
+        if of.view().e is .Attribute { of: d, name } && name == "items" && args.len() == 0 { return wrap(to_cel(n, locals, d.view())?, flow_lang.P_POST) }
+    }
+    fail fault(it, "two variables iterate enumerate(xs) (index, item) or d.items() (key, value)")
+}
+
+priv fn pair_variables(target: Node, items: Vec<Node>) -> (str, str) fails { Fault } {
+    if items.len() != 2 { fail fault(target, "two variables: `for i, x in enumerate(xs)`") }
+    let a = variable(items[0])?
+    let b = variable(items[1])?
+    if a == b { fail fault(target, "two different variable names") }
+    (a, b)
+}
+
+/// `for i, x in enumerate(xs)` and `for k, v in d.items()`
+priv fn cel_pair_loop(n: Names, locals: Vec<str>, g: Loop, items: Vec<Node>, item: Node, makes: Makes) -> Shown fails { Fault } {
+    let v = pair_variables(g.target, items)?
+    let list = cel_pairs(n, locals, g.iter)?
+    let inner = locals.clone()
+    inner.push(v.0.clone())
+    inner.push(v.1.clone())
+    let cond = cel_conditions(n, inner, g.ifs)?
+    let body = to_cel(n, inner, item)?
+    let what = match makes {
+        .List => "transformList",
+        .Any => "exists",
+        .All => "all",
+    }
+    let head = "$list.$what(${v.0}, ${v.1}, "
+    let .Some(c) = cond else { return post("$head${body.s})") }
+    post(match makes {
+        .List => "$head${c.s}, ${body.s})",
+        .Any => "$head${wrap(c, flow_lang.P_AND)} && ${wrap(body, flow_lang.P_AND + 1)})",
+        .All => "$head!${wrap(c, flow_lang.P_UNARY)} || ${wrap(body, flow_lang.P_OR + 1)})",
+    })
+}
+
+/// `{k: v for x in xs}` and `{k: f(v) for k, v in d.items()}`
+priv fn cel_dict_loop(n: Names, locals: Vec<str>, e: Node, key: Node, value: Node, loops: Vec<Loop>) -> Shown fails { Fault } {
+    let g = only_loop(e, loops)?
+    let a = "_"
+    let b = ""
+    let list = ""
+    let keeps_keys = false
+    if g.target.e is .Tuple { items } {
+        let v = pair_variables(g.target, items)?
+        list = cel_pairs(n, locals, g.iter)?
+        keeps_keys = name_in(key) == v.0
+        a = v.0.clone()
+        b = v.1.clone()
+    } else {
+        b = variable(g.target)?
+        if b == "_" { fail fault(g.target, "'_' is the hidden index of a dict comprehension; name the item") }
+        list = wrap(to_cel(n, locals, g.iter)?, flow_lang.P_POST)
+    }
+    let inner = locals.clone()
+    inner.push(a.clone())
+    inner.push(b.clone())
+    let cond = if cel_conditions(n, inner, g.ifs)? is .Some(c) { "${c.s}, " } else { "" }
+    let v = cel_of(n, inner, value)?
+    if keeps_keys { return post("$list.transformMap($a, $b, $cond$v)") }
+    let k = cel_of(n, inner, key)?
+    post("$list.transformMapEntry($a, $b, $cond{$k: $v})")
+}
+
+/// An argument that is a list. A generator is one here.
+priv fn cel_list(n: Names, locals: Vec<str>, a: Node) -> Shown fails { Fault } {
+    match a.e {
+        .Generator { item, loops } => cel_loop(n, locals, a, item.view(), loops, .List)?,
+        .Starred { of } => fail fault(of.view(), "unpacking (*x) is not supported"),
+        _ => to_cel(n, locals, a)?,
+    }
+}
+
+/// The names of a lambda, which has to have `count` of them, and its body.
+priv fn lambda_parts(x: Node, count: u64) -> (Vec<str>, Node) fails { Fault } {
+    let .Lambda { params, body } = x.e else { fail fault(x, "expected a lambda with $count parameter(s)") }
+    let p = params.get()
+    if p.rest.len() > 0 || p.keywords.len() > 0 || p.positional.len() > 0 || p.named.len() > 0 || p.args.len() != count || p.args.any({ a => a.or_else is .Some(_) }) {
+        fail fault(x, "expected a lambda with $count plain parameter(s)")
+    }
+    let out: Vec<str> = []
+    for a in p.args {
+        if is_dunder(a.name) || out.contains(a.name) { fail Fault { at: At { start: a.start, end: a.end }, message: "a lambda parameter is a plain, distinct name" } }
+        out.push(a.name.clone())
+    }
+    (out, body.get())
+}
+
+/// The CEL of `body`, in which `names` have a value.
+priv fn cel_with(n: Names, locals: Vec<str>, names: Vec<str>, body: Node) -> str fails { Fault } {
+    let inner = locals.clone()
+    for x in names { inner.push(x.clone()) }
+    cel_of(n, inner, body)?
+}

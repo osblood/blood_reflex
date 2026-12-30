@@ -1,0 +1,311 @@
+/// The larger texts of the tests.
+namespace flow_js
+
+priv const JS_HELPERS: str = r####"/**
+ * How many jobs failed.
+ * @param {hero_proc.jobs.Job[]} jobs
+ * @returns {int}
+ */
+function failed_count(jobs) {
+  let n = 0;
+  for (const j of jobs) {
+    if (j.status === 'failed') n += 1;
+  }
+  return n;
+}
+
+/** @param {int} a @param {int} b @returns {number} */
+function ratio(a, b) {
+  const t = a + b;
+  if (t === 0) return 0.0;
+  return Number(a) / Number(t);
+}
+
+/**
+ * @param {string[]} xs
+ * @returns {string[]}
+ */
+function tagged(xs) {
+  const out = [];
+  return out;
+}
+
+/**
+ * Report.
+ * @param {hero_proc.jobs.Job[]} jobs
+ */
+async function report({ jobs }) {
+  const failed = failed_count(jobs);
+  const r = ratio(failed, jobs.length);
+  return { failed, r };
+}
+"####
+
+priv const TWO_FLOWS: str = r####"async function deploy_site({ name }) {
+  let vm, record;
+  try {
+    await hero_db.locks.lock_take({ name });
+    vm = await provision_vm({ name });
+    record = await dns.records.record_set({ name, ip: vm.id });
+  } finally {
+    await hero_db.locks.lock_release({ name });
+  }
+  return { url: record.url };
+}
+
+/**
+ * Create and start a VM; delete it again when that fails.
+ * @node gw_amsterdam
+ * @param {string} name
+ */
+async function provision_vm({ name }) {
+  let created;
+  try {
+    created = await tf.vm.vm_create({ name });
+    await tf.vm.vm_start({ id: created.id });
+  } catch (e) {
+    await tf.vm.vm_delete({ id: created.id });
+    throw e;
+  }
+  return { id: created.id };
+}
+"####
+
+priv const TRY_BLOCK: str = r####"async function deploy_site({ name }) {
+  await hero_db.locks.lock_take({ name });
+  let vm;
+  try {
+    vm = await tf.vm.vm_create({ name });
+    await tf.vm.vm_start({ id: vm.id });
+  } catch (e) {
+    await tf.vm.vm_delete({ id: vm.id });
+    throw e;
+  }
+  const record = await dns.records.record_set({ name, ip: vm.ip });
+  return { url: record.url };
+}
+"####
+
+priv const TRY_VALUE: str = r####"async function lookup({ name }) {
+  let ip;
+  try {
+    ip = await dns_primary.lookup.resolve({ name });
+  } catch (e) {
+    ip = await dns_backup.lookup.resolve({ name });
+  }
+  const record = await dns.records.record_set({ name, ip: ip.address });
+  return { url: record.url };
+}
+"####
+
+priv const SUB_HELPERS: str = r####"/** @param s */
+function label(s) {
+  return 'job ' + s;
+}
+
+async function report({ sid }) {
+  const j = await hero_proc.jobs.job_get({ sid });
+
+  const one = await describe({ sid: j.sid });
+
+  return {
+    text: label(one.text),
+  };
+}
+
+async function describe({ sid }) {
+  /**
+   * @param {string} s
+   * @returns {string}
+   */
+  function label(s) {
+    return '[' + s + ']';
+  }
+
+  /** @param s */
+  function shout(s) {
+    return label(s).toUpperCase();
+  }
+
+  const j = await hero_proc.jobs.job_get({ sid });
+
+  return {
+    text: shout(j.status),
+  };
+}
+"####
+
+priv const EVENS: str = r####"
+/** @param {int[]} xs @returns {int[]} */
+function evens(xs) {
+  let out = [];
+  for (const x of xs) {
+    const h = x / 2;
+    if (h * 2 === x) out.push(h); else out = out;
+  }
+  return out;
+}
+async function t({ xs }) {
+  const e = evens(xs);
+  return { e };
+}
+"####
+
+priv const NESTED_BLOCKS: str = r####"async function t({ name }) {
+  const a = await x.y.first({ name });
+  let vm, tmp;
+  try {
+    tmp = await x.y.scratch({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ id: tmp.id });
+    } finally {
+      await x.y.unlock({ id: a.id });
+    }
+    vm = await x.y.make({ disk: disk.id });
+  } catch (e) {
+    await x.y.drop({ id: tmp.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"####
+
+priv const COMPILED_BLOCKS: str = r####"async function t_compile({ sid }) {
+  const job = await hero_proc.jobs.job_get({ sid });
+  let stopped;
+  try {
+    stopped = await hero_proc.jobs.job_stop({ sid });
+  } catch (e) {
+    await hero_proc.jobs.job_retry({ sid });
+    throw e;
+  }
+  let st;
+  try {
+    st = await hero_proc.jobs.job_get({ sid: stopped.sid });
+  } catch (e) {
+    st = await hero_proc.jobs.job_get({ sid: job.sid });
+  }
+  const more = await again({ sid });
+  return { status: st.status, again: more.status };
+}
+
+/**
+ * The job again.
+ * @param {string} sid
+ */
+async function again({ sid }) {
+  const j = await hero_proc.jobs.job_get({ sid });
+  return { status: j.status };
+}
+"####
+
+priv const COMPILED_LOOPS: str = r####"async function t_loops({ service, sid }) {
+  const jobs = await hero_proc.jobs.job_list({ filter: { service } });
+  const failed = jobs.filter(j => j.status === 'failed');
+  const statuses = [];
+  for (const job of failed) {
+    const again = await hero_proc.jobs.job_get({ sid: job.sid });
+    statuses.push(again.status);
+  }
+  await Promise.all(failed.map(async (job) => {
+    await hero_proc.jobs.job_retry({ sid: job.sid });
+  }));
+  let cur = await hero_proc.jobs.job_get({ sid });
+  /** @max 5 */
+  do {
+    cur = await hero_proc.jobs.job_get({ sid: cur.sid });
+  } while (cur.status === 'running');
+  return { statuses, final: cur.status };
+}
+"####
+
+priv const SPEC_EXAMPLE: str = r####"async function restart_failed({ service, reason }) {
+  const jobs = await hero_proc.jobs.job_list({ filter: { service } });
+  const failed = jobs.filter(j => j.status === 'failed');
+
+  const statuses = [];
+  for (const job of failed) {
+    const logs = await hero_proc.jobs.job_logs({ sid: job.sid });
+    if (logs.length > 0) {
+      await hero_proc.jobs.job_restart({ sid: job.sid, reason });
+    }
+    statuses.push(job.status);
+  }
+
+  let run = await hero_proc.jobs.job_start({ name: service });
+  /**
+   * @max 20
+   * @delay 5s
+   */
+  do {
+    run = await hero_proc.jobs.job_get({ sid: run.sid });
+  } while (run.status === 'running');
+  return { statuses, final: run.status };
+}
+"####
+
+/// Blocks in places where they are hard to put back.
+priv fn hard_shapes() -> Vec<(str, str)> {
+    [
+        ("block output read by the document's cleanup", r####"async function t({ name }) {
+  let vm;
+  try {
+    const lock = await x.y.lock({ name });
+    let disk;
+    try {
+      disk = await x.y.disk({ name });
+    } catch (e) {
+      await x.y.wipe({ name });
+      throw e;
+    }
+    vm = await x.y.make({ disk: disk.id, lock: lock.id });
+  } catch (e) {
+    await x.y.drop({ id: vm.id });
+    throw e;
+  }
+  return { vm: vm.id };
+}
+"####),
+        ("block inside an arm", r####"async function t({ name, big }) {
+  route: if (big) {
+    let vm;
+    try {
+      vm = await x.y.make({ name });
+    } finally {
+      await x.y.unlock({ name });
+    }
+    await x.y.tag({ id: vm.id });
+  } else {
+    await x.y.small({ name });
+  }
+}
+"####),
+        ("outcome join whose catch reads the error", r####"async function t({ name }) {
+  let ip;
+  try {
+    ip = await x.y.primary({ name });
+  } catch (e) {
+    await x.y.note({ why: e.message });
+    ip = await x.y.backup({ name });
+  }
+  return { ip: ip.address };
+}
+"####),
+        ("block inside the fail path", r####"async function t({ name }) {
+  try {
+    await x.y.make({ name });
+  } catch (e) {
+    let gone;
+    try {
+      gone = await x.y.drop({ name });
+    } finally {
+      await x.y.audit({ name });
+    }
+    await x.y.report({ ok: gone.ok });
+    throw e;
+  }
+}
+"####),
+    ]
+}

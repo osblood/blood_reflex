@@ -1,0 +1,122 @@
+/// What a flow in JavaScript may not do.
+namespace flow_js
+
+/// Everything outside the language is refused.
+priv fn escapes() -> Vec<(str, str)> {
+    [
+        ("const fs = require('fs');", "jsflow has no 'require'"),
+        ("const r = await fetch({ url: x });", "jsflow has no 'fetch'"),
+        ("const e = eval('1');", "jsflow has no 'eval'"),
+        ("setTimeout({});", "jsflow has no 'setTimeout'"),
+        ("console.log({ x });", "jsflow has no 'console'"),
+        ("const g = globalThis.process;", "unknown name"),
+        ("const p = process.env.HOME;", "unknown name"),
+        ("const d = new Date();", "`new` is not supported"),
+        ("for (const a of x) {}", "at least one step"),
+        ("for (let i = 0; i < 3; i++) {}", "loops"),
+        ("while (true) {}", "loops"),
+        ("const t = this.x;", "`this`"),
+        ("const a = x?.();", "optional calls"),
+        ("const a = { ...x };", "spread"),
+        ("const f = hero_proc.jobs.job_list;", "unknown name"),
+        ("const f = await hero_proc['jobs'].job_list({});", "await needs a call"),
+        ("const c = x.constructor;", "not a field"),
+        ("const c = { __proto__: x };", "not a field name"),
+        ("var a = 1;", "use const"),
+        ("const a = 1; a = 2;", "not a `let`"),
+        ("const f = () => 1;", "functions are values only"),
+        ("class A {}", "not supported"),
+        ("const a = x << 1;", "operator"),
+        ("const a = typeof x;", "operator"),
+        ("const a = /x/g.test(x);", "regex flags"),
+        ("const p = hero_proc.jobs.job_get({ sid: x }); const s = p.status;", "is a promise"),
+        ("const p = hero_proc.jobs.job_get({ sid: x }); const a = await p; const b = await p;", "await needs a call or a promise"),
+        ("let r; try { r = await svc.d.m({}); } catch (e) { const n = 1; }", "does not use"),
+        ("await svc.d.a({}); let r; try { r = await svc.d.m({}); } finally {}", "needs cleanup steps"),
+        ("const a = await svc.d.m(x);", "one record"),
+        ("const item = 1;", "in/err/item/index"),
+    ]
+}
+
+/// Loops that call a flow.
+priv fn bad_loops() -> Vec<(str, str)> {
+    [
+        ("/** @parallel 2 */\nfor (const j of x) { await one({ j }); }", "one item at a time"),
+        ("for await (const j of x) { await one({ j }); }", "one at a time"),
+        ("const rs = [];\nfor (const j of x) { await one({ j }); }", "rs.push(value) as the last statement"),
+    ]
+}
+
+/// Loops with their body in place.
+priv fn bad_bodies() -> Vec<(str, str)> {
+    [
+        ("/** @mode collect */\nconst rs = [];\nfor (const j of x) { rs.push(j.a); }", "@mode collect does not go with a collected list"),
+        ("/** @parallel 2 */\nfor (const j of x) { await svc.d.m({ j }); }", "one item at a time"),
+        ("do { await svc.d.m({}); } while (x);", "updates names set before it"),
+        ("let s = await svc.d.a({});\n/** @max 3 */\ndo { s = await svc.d.b({}); if (x) { s = await svc.d.c({}); } } while (s.ok);", "at the top level of the loop body"),
+        ("let r;\nfor (const j of x) { r = await svc.d.m({ j }); }", "cannot be used in a loop body"),
+        ("const rs = [];\nfor (const j of x) { rs.push(j.a); rs.push(j.b); }", "collects the loop's values"),
+        ("await Promise.all(x.map(async j => { return j.a; }));", "the returned values are collected"),
+        ("const rs = await Promise.all(x.map(async j => { await svc.d.m({ j }); }));", "collect a value per item"),
+        ("await Promise.all(x.map(async j => {}));", "at least one step"),
+        ("const p = Promise.all(x.map(async j => { await svc.d.m({ j }); }));", "await it"),
+    ]
+}
+
+/// Whole texts with a helper that is none.
+priv fn bad_helpers() -> Vec<(str, str)> {
+    [
+        ("function f(a) { return a + in_x; }\nasync function t({ in_x }) { const v = f(in_x); }", "a helper sees only its parameters"),
+        ("function size(a) { return a; }\nasync function t() {}", "builtin function"),
+        ("function f(a) { const b = await g({}); return b; }\nasync function t() {}", "syntax"),
+        ("function f(a) { a = 1; return a; }\nasync function t() {}", "a helper body is"),
+        ("function f(a) { let s = 0; return s; }\nasync function t() {}", "loop accumulator"),
+        ("function f(xs) { let s = 0; for (const x of xs) { s = s + x; s = s * 2; } return s; }\nasync function t() {}", "the loop body updates"),
+        ("function f(a = 1) { return a; }\nasync function t() {}", "plain name"),
+        ("function f(a) { return a; }\nfunction f(b) { return b; }\nasync function t() {}", "defined twice"),
+        ("function f(a) { if (a) return 1; }\nasync function t() {}", "ends with `return"),
+        ("/** @foo */ function f(a) { return a; }\nasync function t() {}", "unknown tag @foo"),
+    ]
+}
+
+/// Texts that are not one flow.
+priv fn bad_documents() -> Vec<str> {
+    [
+        "import x from 'y';\nasync function t() {}",
+        "async function t() {}\nasync function t() {}",
+        "const a = 1;\nasync function t() {}",
+        "function t() {}",
+    ]
+}
+
+test "no modules, no system, no way out" {
+    let wrong: Vec<str> = []
+    for (body, why) in escapes() {
+        let m = refused(body)
+        if !(m.contains(why) && !m.starts_with("accepted")) { wrong.push("$body: $m") }
+    }
+    for t in bad_documents() { if !(!errors_of(t).starts_with("accepted")) { wrong.push(t.clone()) } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the forms of a loop" {
+    let wrong: Vec<str> = []
+    for (body, why) in bad_loops() {
+        let m = refused(body)
+        if !(m.contains(why) && !m.starts_with("accepted")) { wrong.push("$body: $m") }
+    }
+    for (body, why) in bad_bodies() {
+        let m = refused(body)
+        if !(m.contains(why) && !m.starts_with("accepted")) { wrong.push("$body: $m") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "helpers with a fault" {
+    let wrong: Vec<str> = []
+    for (t, why) in bad_helpers() {
+        let m = errors_of(t)
+        if !(m.contains(why) && !m.starts_with("accepted")) { wrong.push("$t: $m") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}

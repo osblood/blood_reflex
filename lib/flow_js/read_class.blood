@@ -1,0 +1,119 @@
+/// Classes. A flow has none: they are read for their errors only.
+namespace flow_js
+
+priv fn read_decorators(mut p: Reader) { while at(p, "@") { read_decorator(mut p) } }
+
+priv fn read_decorator(mut p: Reader) {
+    bump(mut p)
+    let was = p.around.decorator
+    p.around.decorator = true
+    let _ = read_member(mut p)
+    p.around.decorator = was
+}
+
+priv fn read_class(mut p: Reader) {
+    bump(mut p)
+    if is_binding(p.tok) && !(at(p, "implements") && is_word_or_private(peek(mut p))) { let _ = read_binding(mut p) }
+    while at(p, "extends") || at(p, "implements") {
+        let here = tok_span(p)
+        let types = at(p, "implements")
+        bump(mut p)
+        if types {
+            report(mut p, "'implements' clauses can only be used in TypeScript files.", here)
+            read_type(mut p)
+            while eat(mut p, ",") { read_type(mut p) }
+            continue
+        }
+        let n: u64 = 0
+        while p.fatal is .None {
+            let e = read_member(mut p)
+            if n > 0 { report(mut p, "Classes can only extend a single class.", e.at) }
+            n += 1
+            if !eat(mut p, ",") { break }
+        }
+    }
+    expect(mut p, "{")
+    while !at(p, "}") && !over(p) { if !eat(mut p, ";") { read_class_member(mut p) } }
+    expect(mut p, "}")
+}
+
+priv fn has(words: Vec<Name>, w: str) -> bool { words.any { m => m.text == w } }
+
+priv fn only_types(mut p: Reader, words: Vec<Name>) {
+    for m in words {
+        match m.text {
+            "default" | "static" | "async" | "accessor" => {},
+            "export" => report(mut p, "'export' modifier cannot appear on class elements of this kind.", m.at),
+            _ => report(mut p, "The '${m.text}' modifier can only be used in TypeScript files.", m.at),
+        }
+    }
+}
+
+priv fn read_class_member(mut p: Reader) {
+    read_decorators(mut p)
+    let words = read_modifiers(mut p, true)
+    if at(p, "static") && peek(mut p).kind == "{" {
+        bump(mut p)
+        let was = p.around
+        p.around = Around { await_: true, target: true }
+        let _ = read_block(mut p)
+        p.around = was
+        return
+    }
+    if is_accessor(mut p) {
+        let getter = at(p, "get")
+        only_types(mut p, words)
+        bump(mut p)
+        let here = tok_span(p)
+        if at(p, "constructor") && !has(words, "static") { report(mut p, "Constructor can't have get/set modifier", here) }
+        member_name(mut p)
+        let f = read_method(mut p, false, false)
+        check_accessor(mut p, getter, f)
+        return
+    }
+    let named = at(p, "constructor") || (at(p, "'str") && p.tok.text == "constructor" && peek(mut p).kind == "(")
+    only_types(mut p, words)
+    if named && !has(words, "static") {
+        let here = tok_span(p)
+        bump(mut p)
+        let _ = read_method(mut p, has(words, "async"), false)
+        if has(words, "async") { report(mut p, "Constructor can't be an async method", here) }
+        return
+    }
+    if !is_word_or_private(p.tok) && !at(p, "*") && !at(p, "[") && !at(p, "'str") && !is_number(p.tok.kind) {
+        unexpected(mut p)
+        return
+    }
+    let star = eat(mut p, "*")
+    let here = tok_span(p)
+    named = at(p, "constructor")
+    member_name(mut p)
+    if star || at(p, "(") || at(p, "<") {
+        if named && star && !has(words, "static") { report(mut p, "Constructor can't be a generator", here) }
+        let _ = read_method(mut p, has(words, "async"), star)
+        return
+    }
+    if named { report(mut p, "Classes can't have a field named 'constructor'", here) }
+    if eat(mut p, "=") {
+        let was = p.around
+        p.around = Around { target: true }
+        let _ = read_value(mut p, true)
+        p.around = was
+    }
+    if !eat(mut p, ";") && !can_end(p) {
+        let bad = tok_span(p)
+        let found = shown(p.tok.kind)
+        stop(mut p, "Expected `;` but found `$found`", bad)
+    }
+}
+
+priv fn member_name(mut p: Reader) {
+    if !at(p, "#identifier") {
+        let _ = read_prop_name(mut p)
+        return
+    }
+    let here = tok_span(p)
+    let name = p.src[here.start + 1..here.end].clone()
+    bump(mut p)
+    if name == "constructor" { report(mut p, "Classes can't have an element named '#constructor'", here) }
+}

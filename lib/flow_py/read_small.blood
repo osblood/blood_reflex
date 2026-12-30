@@ -1,0 +1,158 @@
+/// Reads the statements that have no block.
+namespace flow_py
+
+priv fn read_small(mut r: Reader) -> Work fails { NotPython } {
+    let word = sign(r)
+    match word {
+        "pass" | "break" | "continue" => {
+            take(mut r)?
+            if word == "pass" { .Pass } else if word == "break" { .Break } else { .Continue }
+        },
+        "return" => {
+            take(mut r)?
+            .Return { value: if value_starts(r) { .Some(read_values(mut r)?) } else { .None } }
+        },
+        "yield" => .Expr { value: read_yield(mut r)? },
+        "raise" => {
+            take(mut r)?
+            let value: Option<Node> = .None
+            let cause: Option<Node> = .None
+            if value_starts(r) {
+                value = .Some(read_value(mut r)?)
+                if eat(mut r, "from")? { cause = .Some(read_value(mut r)?) }
+            }
+            .Raise { value, cause }
+        },
+        "import" => read_import(mut r)?,
+        "from" => read_from(mut r)?,
+        "del" => {
+            take(mut r)?
+            let _ = read_targets(mut r)?
+            .Other { word }
+        },
+        "global" | "nonlocal" => {
+            take(mut r)?
+            let _ = need_name(mut r)?
+            while eat(mut r, ",")? { let _ = need_name(mut r)? }
+            .Other { word }
+        },
+        "assert" => {
+            take(mut r)?
+            let _ = read_value(mut r)?
+            if eat(mut r, ",")? { let _ = read_value(mut r)? }
+            .Other { word }
+        },
+        "type" => {
+            take(mut r)?
+            let _ = need_name(mut r)?
+            read_type_params(mut r)?
+            need(mut r, "=")?
+            let _ = read_value(mut r)?
+            .Other { word }
+        },
+        _ => read_assignment(mut r)?,
+    }
+}
+
+priv fn read_import(mut r: Reader) -> Work fails { NotPython } {
+    take(mut r)?
+    let names: Vec<Import> = []
+    while true {
+        let at = start(r)
+        let name = read_dotted(mut r)?
+        let other = read_other_name(mut r)?
+        names.push(Import { name, other, start: at, end: end(r) })
+        if !eat(mut r, ",")? { break }
+    }
+    .Import { names }
+}
+
+priv fn read_dotted(mut r: Reader) -> str fails { NotPython } {
+    let name = need_name(mut r)?
+    while eat(mut r, ".")? {
+        name.push(".")
+        name.push(need_name(mut r)?)
+    }
+    name
+}
+
+priv fn read_other_name(mut r: Reader) -> Option<str> fails { NotPython } { if eat(mut r, "as")? { .Some(need_name(mut r)?) } else { .None } }
+
+priv fn read_from(mut r: Reader) -> Work fails { NotPython } {
+    take(mut r)?
+    let from_ = ""
+    while on(r, ".") || on(r, "...") {
+        from_.push(sign(r))
+        take(mut r)?
+    }
+    if from_.is_empty() || kind(r) == .Name { from_.push(read_dotted(mut r)?) }
+    need(mut r, "import")?
+    if eat(mut r, "*")? { return .ImportFrom { module: from_, names: [Import { name: "*", other: .None, start: 0, end: 0 }] } }
+    let names: Vec<Import> = []
+    let round = eat(mut r, "(")?
+    while true {
+        let at = start(r)
+        let name = need_name(mut r)?
+        let other = read_other_name(mut r)?
+        names.push(Import { name, other, start: at, end: end(r) })
+        if !eat(mut r, ",")? || (round && on(r, ")")) { break }
+    }
+    if round { need(mut r, ")")? }
+    .ImportFrom { module: from_, names }
+}
+
+/// The operator of `+=` and the like, taken. "" when there is none.
+priv fn take_change(mut r: Reader) -> str fails { NotPython } {
+    let s = sign(r)
+    match s {
+        "+=" | "-=" | "*=" | "@=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "**=" | "//=" => {
+            take(mut r)?
+            s[..s.len() - 1].clone()
+        },
+        _ => "",
+    }
+}
+
+priv fn read_values_or_yield(mut r: Reader) -> Node fails { NotPython } { if on(r, "yield") { read_yield(mut r)? } else { read_values(mut r)? } }
+
+/// `x`, `x = y = 1`, `x += 1` or `x: int = 1`.
+priv fn read_assignment(mut r: Reader) -> Work fails { NotPython } {
+    let starred = on(r, "*")
+    let first_i = r.i
+    let first = read_values(mut r)?
+    let op = take_change(mut r)?
+    if !op.is_empty() {
+        let value = read_values_or_yield(mut r)?
+        return .Change { target: first, op, value }
+    }
+    if on(r, ":") {
+        // Only one value can have a type: not `a, b` and not `*a`.
+        if starred || is_open_tuple(r, first, first_i) { fail unexpected(r) }
+        take(mut r)?
+        let annotation = read_value(mut r)?
+        let value: Option<Node> = if eat(mut r, "=")? { .Some(read_values_or_yield(mut r)?) } else { .None }
+        return .Annotated { target: first, annotation, value }
+    }
+    if !on(r, "=") { return .Expr { value: first } }
+    let all: Vec<Node> = []
+    all.push(first)
+    while eat(mut r, "=")? { all.push(read_values_or_yield(mut r)?) }
+    let value = all[all.len() - 1].clone()
+    all.truncate(all.len() - 1)
+    .Assign { targets: all, value }
+}
+
+/// A tuple without brackets: a comma stands outside all brackets, from lexeme `from_` to here.
+priv fn is_open_tuple(r: Reader, n: Node, from_: u64) -> bool {
+    if !(n.e is .Tuple { .. }) { return false }
+    let depth: u64 = 0
+    for i in from_..r.i {
+        match if r.t[i].kind == .Sign { r.t[i].text.clone() } else { "" } {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => return true,
+            _ => {},
+        }
+    }
+    false
+}

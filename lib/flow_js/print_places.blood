@@ -1,0 +1,255 @@
+/// Where each step is written, and in which order.
+namespace flow_js
+
+/// The block at the top for a step of this phase.
+priv fn phase_place(p: Printer, i: u64) -> Place {
+    let s = p.d.steps[i].phase
+    if s == .Some(.Fail) { return .FailCatch }
+    if s == .Some(.Finally) { return .FailFinally }
+    if p.fail_path { .FailMain } else { .Top }
+}
+
+/// A step that a `try` with a value can hold: a call that is awaited in one line.
+priv fn plain_await(s: flow_lang.Step) -> bool { awaitable(s) && !(s.kind == .Foreach && s.concurrency == 1) }
+
+priv fn set_places(mut p: Printer) {
+    let n = p.d.steps.len()
+    for i in 0..n { p.place[i] = phase_place(p, i) }
+    for i in 0..n {
+        let s = p.d.steps[i].clone()
+        if s.kind == .Join {
+            if p.idx.get_cloned(s.branch) is .Some(b) && p.d.steps[b].kind == .Branch && phase_place(p, i) == phase_place(p, b) { p.place[i] = .Join { b } }
+            continue
+        }
+        if s.when.len() != 1 || !s.when[0].contains(".") { continue }
+        let name = gate_of(s.when[0])
+        let arm = s.when[0][name.len() + 1..].clone()
+        if p.idx.get_cloned(name) is .Some(b) && p.d.steps[b].kind == .Branch && phase_place(p, i) == phase_place(p, b) {
+            for k in 0..p.d.steps[b].arms.len() {
+                if p.d.steps[b].arms[k].name == arm {
+                    p.place[i] = .Arm { b, k }
+                    break
+                }
+            }
+        }
+    }
+    for j in 0..n { if p.d.steps[j].kind == .Join { place_value(mut p, j) } }
+    place_handlers(mut p)
+    dissolve(mut p)
+}
+
+/// `let j; try { j = await x } catch (e) { …; j = … }`: the join `j` of the step `<j>_ok`.
+priv fn place_value(mut p: Printer, j: u64) {
+    let s = p.d.steps[j].clone()
+    let .Some(x) = p.idx.get_cloned(s.branch) else { return }
+    let xs = p.d.steps[x].clone()
+    if !plain_await(xs) || xs.id != "${s.id}_ok" || p.values.contains(x) || s.arms.len() != 2 || p.place[x] != p.place[j] { return }
+    if s.arms[0].name != "ok" || s.arms[0].expr != xs.id || s.arms[1].name != "failed" { return }
+    let gate: Vec<str> = ["${xs.id}.failed"]
+    let inside: Vec<u64> = []
+    for k in 0..p.d.steps.len() { if p.d.steps[k].when == gate && p.place[k] == p.place[x] { inside.push(k) } }
+    let other = p.idx.get_cloned(s.arms[1].expr)
+    if other is .Some(f) {
+        let fs = p.d.steps[f].clone()
+        if !inside.contains(f) || fs.id != "${s.id}_failed" || !plain_await(fs) { return }
+        for r in p.readers[f].items_view() { if r != j && reads_value(p, r, f) { return } }
+    }
+    for r in p.readers[x].items_view() { if r != j && !inside.contains(r) && reads_value(p, r, x) { return } }
+    p.values.insert(x, j)
+    p.outer.insert(x, p.place[x])
+    p.place[x] = .TryBody { x }
+    for c in inside { p.place[c] = .Catch { x } }
+    p.place[j] = .TryValue { x }
+    p.set_as.insert(x, s.id.clone())
+    if other is .Some(f) { p.set_as.insert(f, s.id.clone()) }
+}
+
+/// A step that reads the error of one other step, in the same block, is in the `catch` for it.
+priv fn place_handlers(mut p: Printer) {
+    let of_: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..p.d.steps.len() {
+        let s = p.d.steps[i].clone()
+        if s.kind == .Join || s.kind == .Branch || s.kind == .Loop || p.place[i] is .Catch { .. } { continue }
+        let errs = fields_read([s.clone()], "err")
+        if errs.len() != 1 { continue }
+        let .Some(x) = p.idx.get_cloned(errs.items()[0]) else { continue }
+        let k = p.d.steps[x].kind
+        if p.values.contains(x) || k == .Branch || k == .Join || k == .Loop || p.place[x] != p.place[i] { continue }
+        let list = of_.get_cloned(x) ?? []
+        list.push(i)
+        of_.insert(x, list)
+    }
+    let xs = of_.keys()
+    xs.sort()
+    for x in xs {
+        p.outer.insert(x, p.place[x])
+        p.place[x] = .TryBody { x }
+        for h in of_.get_cloned(x) ?? [] { p.place[h] = .Catch { x } }
+    }
+}
+
+/// Places in the order in which Rust looks at them.
+priv fn rank(l: Place) -> u64 {
+    match l {
+        .Top => 0,
+        .Arm { b, k } => 1_000_000_000_000 + b * 1_000_000 + k,
+        .Join { b } => 2_000_000_000_000 + b,
+        .TryBody { x } => 3_000_000_000_000 + x,
+        .Catch { x } => 4_000_000_000_000 + x,
+        .FailMain => 5_000_000_000_000,
+        .FailCatch => 6_000_000_000_000,
+        .FailFinally => 7_000_000_000_000,
+        .TryValue { x } => 8_000_000_000_000 + x,
+    }
+}
+
+/// A branch or `try` that needs the code around it, while that code needs it, cannot be one statement: its steps go one level up, with `@when`.
+priv fn dissolve(mut p: Printer) {
+    let done: Vec<Item> = []
+    while true {
+        let levels: Vec<Place> = [.Top]
+        for l in p.place { if !levels.contains(l) { levels.push(l) } }
+        levels.sort_by { a, b => rank(a).cmp(rank(b)) }
+        let bad: Option<Item> = .None
+        for l in levels {
+            if order_of(p, l) is .Err(u) && !done.contains(u) {
+                bad = .Some(u)
+                break
+            }
+        }
+        let .Some(u) = bad else { return }
+        done.push(u)
+        match u {
+            .Branch { b } => {
+                let to = p.place[b]
+                for i in 0..p.place.len() { if p.place[i] is .Arm { b: x, .. } && x == b { p.place[i] = to } }
+            },
+            .Try { x } => {
+                let to = p.outer.remove(x) ?? phase_place(p, x)
+                for i in 0..p.place.len() { if (p.place[i] == .Catch { x } || p.place[i] == .TryBody { x }) { p.place[i] = to } }
+            },
+            _ => return,
+        }
+    }
+}
+
+/// An item, and the block that it is in.
+@derive(Copy)
+priv struct Spot {
+    item: Item
+    place: Place
+}
+
+/// The place of the `try` for `x`.
+priv fn try_place(p: Printer, x: u64) -> Place { p.outer.get_cloned(x) ?? .Top }
+
+priv fn spot(p: Printer, i: u64) -> Spot {
+    let here = p.place[i]
+    if (here == .TryBody { x: i }) { return Spot { item: .Try { x: i }, place: try_place(p, i) } }
+    Spot { item: if p.d.steps[i].kind == .Branch { .Branch { b: i } } else { .Step { i } }, place: here }
+}
+
+/// The item that a block belongs to.
+priv fn parent(p: Printer, l: Place) -> Option<Spot> {
+    match l {
+        .Top => .None,
+        .Arm { b, .. } | .Join { b } => .Some(Spot { item: .Branch { b }, place: p.place[b] }),
+        .TryBody { x } | .Catch { x } | .TryValue { x } => .Some(Spot { item: .Try { x }, place: try_place(p, x) }),
+        .FailMain | .FailCatch | .FailFinally => .Some(Spot { item: .Fail, place: .Top }),
+    }
+}
+
+/// The item in block `level` that has step `i` in it.
+priv fn item_at(p: Printer, i: u64, level: Place) -> Option<Item> {
+    let s = spot(p, i)
+    for _ in 0..p.d.steps.len() + 1 {
+        if s.place == level { return .Some(s.item) }
+        let .Some(up) = parent(p, s.place) else { return .None }
+        s = up
+    }
+    .None
+}
+
+priv fn items_of(p: Printer, level: Place) -> Vec<Item> {
+    if level is .TryBody { x } { return [.Step { i: x }] }
+    if level == .Top && p.fail_path { return [.Fail] }
+    let out: Vec<Item> = []
+    for i in 0..p.d.steps.len() {
+        let s = spot(p, i)
+        let joined = match p.place[i] { .Join { .. } | .TryValue { .. } => true, _ => false }
+        if s.place == level && !joined && !out.contains(s.item) { out.push(s.item) }
+    }
+    out
+}
+
+/// All steps in an item, however deep.
+priv fn steps_in(p: Printer, it: Item) -> Vec<u64> {
+    if it is .Step { i } { return [i] }
+    let out: Vec<u64> = []
+    for i in 0..p.d.steps.len() {
+        let s = spot(p, i)
+        for _ in 0..p.d.steps.len() + 1 {
+            if s.item == it {
+                out.push(i)
+                break
+            }
+            let .Some(up) = parent(p, s.place) else { break }
+            s = up
+        }
+    }
+    out
+}
+
+/// What the steps in an item need from outside it.
+priv fn needs_of(p: Printer, it: Item) -> Set<u64> {
+    let m = steps_in(p, it)
+    let out: Set<u64> = Set.new()
+    for i in m { for k in p.deps[i].items_view() { if !m.contains(k) { let _ = out.insert(k) } } }
+    out
+}
+
+/// The items of a block, each behind what it needs. Or one that is part of a circle.
+priv fn order_of(p: Printer, level: Place) -> Result<Vec<Item>, Item> {
+    let left = items_of(p, level)
+    let before: Vec<Vec<Item>> = []
+    for it in left {
+        let v: Vec<Item> = []
+        for k in needs_of(p, it).items_view() { if item_at(p, k, level) is .Some(x) && x != it && !v.contains(x) { v.push(x) } }
+        before.push(v)
+    }
+    let done: Vec<Item> = []
+    while !left.is_empty() {
+        let next = left.len()
+        for k in 0..left.len() {
+            if (before[k].all { x => done.contains(x) }) {
+                next = k
+                break
+            }
+        }
+        if next == left.len() {
+            for x in left { if !(x is .Step { .. }) { return .Err(x) } }
+            return .Err(left[0])
+        }
+        done.push(left[next])
+        left = without_at(left, next)
+        before = without_at(before, next)
+    }
+    .Ok(done)
+}
+
+priv fn without_at<T: std.Clone>(v: Vec<T>, k: u64) -> Vec<T> {
+    let out = v.slice(0, k)
+    for i in k + 1..v.len() { out.push(v[i].clone()) }
+    out
+}
+
+/// The `when` that a step has from the block where it is written.
+priv fn block_when(p: Printer, l: Place) -> Vec<str> {
+    match l {
+        .Arm { b, k } => ["${p.d.steps[b].id}.${p.d.steps[b].arms[k].name}"],
+        .Join { b } => block_when(p, p.place[b]),
+        .Catch { x } => if p.values.contains(x) { ["${p.d.steps[x].id}.failed"] } else { block_when(p, try_place(p, x)) },
+        .TryBody { x } | .TryValue { x } => block_when(p, try_place(p, x)),
+        _ => [],
+    }
+}

@@ -1,0 +1,93 @@
+/// The parts of a step: its comment with tags, its arguments, and its call.
+namespace flow_py
+
+/// The comment of a step. `annotated`: the type stands behind the name, and needs no tag.
+priv fn show_step_doc(w: Writer, i: u64, after: Option<str>, ind: str, sc: Scope, annotated: bool) -> str {
+    let s = w.d.steps[i].clone()
+    let tags: Vec<(str, str)> = []
+    if s.kind == .Validate { tags.push(("validate", to_py(s.r#type))) }
+    else if !s.r#type.is_empty() && s.kind != .Join && !annotated { tags.push(("type", to_py(s.r#type))) }
+    step_tags_of(w, s, mut tags, sc)
+    if after is .Some(a) { tags.push(("after", a.clone())) }
+    if s.when != implied_when(w, w.place[i]) { tags.push(("when", listed(s.when))) }
+    show_doc(s.description, tags, ind)
+}
+
+/// The tags that every kind of step can have.
+priv fn step_tags_of(w: Writer, s: flow_lang.Step, mut tags: Vec<(str, str)>, sc: Scope) {
+    let own = sc.clone()
+    if s.kind == .Loop { own.item = .Some(s.id.clone()) }
+    if !s.label.is_empty() { tags.push(("label", "\"${s.label.replace("\"", "\\\"")}\"")) }
+    if !s.node.is_empty() { tags.push(("node", s.node.clone())) }
+    for t in [("key", s.key.clone()), ("expect", s.expect.clone()), ("guard", s.guard.clone())] { if !t.1.is_empty() { tags.push((t.0.clone(), python(t.1, own).replace("\n", "\\n"))) } }
+    if s.timeout_ms != 0 { tags.push(("timeout", flow_lang.fmt_duration(s.timeout_ms.to_i64()))) }
+    if s.retry is .Some(r) {
+        let t = flow_lang.fmt_retry(r)
+        tags.push(("retry", if t == "no retry" { "1" } else { behind(t, "retry") }))
+    }
+    if s.max_items != 0 { tags.push(("max", "${s.max_items}")) }
+    let in_place = s.kind == .Foreach && w.inline.contains(s.body)
+    if (in_place && s.concurrency != 1) || (!in_place && s.concurrency != 0 && !is_sequential(s)) { tags.push(("parallel", "${s.concurrency}")) }
+    if s.mode is .Some(m) { tags.push(("mode", if m == .FailFast { "fail_fast" } else { "collect" })) }
+    if s.delay_ms != 0 { tags.push(("delay", flow_lang.fmt_duration(s.delay_ms.to_i64()))) }
+}
+
+/// The arguments of a call: `a=1, b=x`. A name that Python cannot have goes in `**{"from": x}`.
+priv fn show_args(s: flow_lang.Step, sc: Scope, ind: str) -> str {
+    let parts: Vec<str> = []
+    let odd: Vec<str> = []
+    for k in flow_lang.sorted_keys(s.args) {
+        let v = python(s.args.get_cloned_str(k) ?? "", sc)
+        if is_py_name(k) { parts.push("$k=$v") } else { odd.push("${py_text(k, '"')}: $v") }
+    }
+    if odd.len() > 0 { parts.push("**{${listed(odd)}}") }
+    let one = listed(parts)
+    if one.len() <= 70 && !one.contains("\n") { return one }
+    // One on each line. The other lines of a value stay as they are: they are part of a text.
+    let out = "\n"
+    for p in parts { out.push("$ind$IND$p,\n") }
+    out.push(ind)
+    out
+}
+
+/// `for item in xs`, or `for index, item in enumerate(xs)` when an argument reads the index.
+priv fn show_items(s: flow_lang.Step, sc: Scope) -> str {
+    let list = python_shown(s.expr, sc)
+    for k in s.args.keys() { if refs_of(s.args.get_cloned_str(k) ?? "").any({ r => r.root == "index" }) { return "for index, item in enumerate(${list.s})" } }
+    "for item in ${wrap(list, Y_OR + 1)}"
+}
+
+/// The call of a step.
+priv fn show_launch(w: Writer, i: u64, sc: Scope, ind: str) -> str {
+    let s = w.d.steps[i].clone()
+    match s.kind {
+        .Call => "${std.text.join([if among(p, KEYWORDS) { "${p}_" } else { p.clone() } for p in s.call.split("/")], ".")}(${show_args(s, sc, ind)})",
+        .Flow => "${s.body}(${show_args(s, sc, ind)})",
+        .Foreach => "asyncio.gather(*(${s.body}(${show_args(s, sc, ind)}) ${show_items(s, sc)}))",
+        _ => "",
+    }
+}
+
+/// `s = {…}`, and `while True:` that calls a flow with it.
+priv fn write_loop(mut w: Writer, i: u64, ind: str, sc: Scope) {
+    let s = w.d.steps[i].clone()
+    let own = sc.clone()
+    own.item = .Some(s.id.clone())
+    let start: Vec<str> = ["${py_text(k, '"')}: ${python(s.args.get_cloned_str(k) ?? "", sc)}" for k in flow_lang.sorted_keys(s.args)]
+    let head = show_step_doc(w, i, after_tag(w, i), ind, sc, true)
+    w.out.push("$head$ind${target_of(w, i)} = {${listed(start)}}\n${ind}while True:\n$ind$IND${s.id} = await ${s.body}(**${s.id})\n$ind${IND}if ${python(s.until, own)}:\n$ind$IND${IND}break\n")
+    let _ = w.done.insert(i)
+    waited(mut w, [i])
+}
+
+/// One item at a time: a `for` when nobody reads what it gives, else `x = [await body(…) for item in xs]`.
+priv fn write_sequential(mut w: Writer, i: u64, ind: str, sc: Scope) {
+    let s = w.d.steps[i].clone()
+    let nameless = is_nameless(w, i)
+    let head = show_step_doc(w, i, after_tag(w, i), ind, sc, !nameless)
+    let call = "await ${s.body}(${show_args(s, sc, ind)})"
+    let items = show_items(s, sc)
+    w.out.push(if nameless { "$head$ind$items:\n$ind$IND$call\n" } else { "$head$ind${target_of(w, i)} = [$call $items]\n" })
+    let _ = w.done.insert(i)
+    waited(mut w, [i])
+}

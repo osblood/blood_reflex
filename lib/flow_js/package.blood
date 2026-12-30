@@ -1,0 +1,8 @@
+/// A flow as JavaScript text, jsflow: read, written and coloured. Pure.
+Package {
+    name: "flow_js"
+    deps: [
+        Dep { name: "cel", source: .Path { path: "../cel" } }
+        Dep { name: "flow_lang", source: .Path { path: "../flow_lang" } }
+    ]
+}

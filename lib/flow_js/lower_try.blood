@@ -1,0 +1,180 @@
+/// `try`: a handler for one step, a value from either side, the fail path of a flow, and a block in place.
+namespace flow_js
+
+/// The name in `catch (e)`.
+priv fn catch_name(h: Handler) -> Option<str> { if h.param is .Some(p) { plain_name(p) } else { .None } }
+
+priv fn ids_from(l: Lower, n: u64) -> Vec<str> { [s.id.clone() for s in l.make.flow.steps.slice(n, l.make.flow.steps.len())] }
+
+/// The frontier after a `try`: behind its handlers, or behind `x` when it has none. Never behind `x` itself when there are some: all after a step that failed would be skipped.
+priv fn after_try(mut l: Lower, before: Vec<str>, x: str, handlers: Vec<str>) {
+    let f = before.clone()
+    if handlers.is_empty() { f.push(x.clone()) } else { for h in handlers { f.push(h.clone()) } }
+    set_frontier(mut l, f)
+}
+
+/// The names that one side sets, also in a block `{ }` of its own.
+priv fn set_on_side(stmts: Vec<Stmt>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for s in stmts { for n in set_names(stmts_of(s)).items() { let _ = out.insert(n.clone()) } }
+    out
+}
+
+/// `try { one step } catch (e) { … }`
+priv fn lower_try(mut l: Lower, t: TryStmt) {
+    let .Some(h) = t.handler else { return err(mut l, t.at, "", "try needs a catch (e) { … }") }
+    let sets = set_on_side(h.body.stmts)
+    let tried = set_on_side(t.block.stmts)
+    let common: Vec<u64> = []
+    for n in flow_lang.sorted(tried) { if sets.contains(n) && open_let(l, n) is .Some(i) { common.push(i) } }
+    if common.len() > 0 { return try_value(mut l, t, h, common) }
+    let first = l.make.flow.steps.len()
+    let before = l.make.frontier.clone()
+    inside_scope(mut l, [], t.block.stmts)
+    let made = ids_from(l, first)
+    if made.len() > 1 { return err(mut l, t.block.at, "", "end the handler with `throw e;`: the fail path cleans up, the run still fails (a try whose catch handles the error holds exactly one step; found ${made.len()})") }
+    if made.is_empty() { return err(mut l, t.block.at, "", "a try block holds exactly one step (found 0)") }
+    let x = made[0].clone()
+    let .Some(e) = catch_name(h) else { return err(mut l, h.at, "", "catch (e) { … }: name the error") }
+    let n = l.make.flow.steps.len()
+    inside_scope(mut l, [(e.clone(), Bind.Local { cel: "err.$x" })], h.body.stmts)
+    let handlers = ids_from(l, n)
+    for k in 0..handlers.len() {
+        let path = "/steps/${n + k}"
+        let reads = flow_lang.step_exprs(l.make.flow.steps[n + k]).any { s => flow_lang.uses_err(s, x) }
+        let here = l.map.spans.get_cloned(path) ?? flow_lang.Span {}
+        if !reads { err(mut l, here, path, "'${handlers[k]}' is in catch but does not use '$e': a handler runs only on failure, so it must read the error") }
+    }
+    after_try(mut l, before, x, handlers)
+}
+
+priv const OUTCOME: str = "#outcome"
+
+/// The statements of one side of a `try` that gives a value.
+priv fn lower_side(mut l: Lower, arm: str, names: Vec<(str, Bind)>, stmts: Vec<Stmt>) {
+    let depth = l.depth + 1
+    l.arms.push(ArmPlace { branch: OUTCOME, arm: arm.clone(), depth })
+    inside_scope(mut l, names, stmts)
+    l.arms.truncate(l.arms.len() - 1)
+}
+
+/// `try { v = await a(); } catch (e) { v = await b(); }`: the steps `v_ok` and `v_failed`, and `v` that joins them. All in the catch runs when `v_ok` failed.
+priv fn try_value(mut l: Lower, t: TryStmt, h: Handler, lets: Vec<u64>) {
+    if lets.len() > 1 { return err(mut l, t.at, "", "one value is set in both the try and its catch (an outcome join); found several") }
+    let i = lets[0]
+    let name = l.names.lets[i].name.clone()
+    l.names.lets[i].join = .Some(OUTCOME)
+    let first = l.make.flow.steps.len()
+    let before = l.make.frontier.clone()
+    lower_side(mut l, "ok", [], t.block.stmts)
+    let made = ids_from(l, first)
+    let arms = l.names.lets[i].arms.clone()
+    if made.len() != 1 || arms.is_empty() || arms[0].name != "ok" || arms[0].expr != made[0] {
+        l.names.lets[i].join = .None
+        return err(mut l, t.block.at, "", "an outcome join's try holds exactly one step, the one that sets '$name': try { $name = await …; }")
+    }
+    let x = made[0].clone()
+    let n = l.make.flow.steps.len()
+    let when = l.when.clone()
+    let guard = l.guard.clone()
+    l.when = ["$x.failed"]
+    l.guard = ""
+    let names: Vec<(str, Bind)> = []
+    if catch_name(h) is .Some(e) { names.push((e, Bind.Local { cel: "err.$x" })) }
+    lower_side(mut l, "failed", names, h.body.stmts)
+    l.when = when
+    l.guard = guard
+    let v = l.names.lets[i].clone()
+    let failed: Option<str> = .None
+    for a in v.arms { if a.name == "failed" && failed is .None { failed = .Some(a.expr.clone()) } }
+    let .Some(other) = failed else { return err(mut l, h.at, "", "set '$name' in the catch too: $name = …") }
+    let handlers = ids_from(l, n)
+    let j = flow_lang.Step { id: name.clone(), kind: .Join, branch: x.clone(), arms: [flow_lang.Arm { name: "ok", expr: x.clone() }, flow_lang.Arm { name: "failed", expr: other }] }
+    let _ = add_step(mut l, j, join_doc(v.doc), v.span, false)
+    l.names.lets[i].value = .Some(name)
+    after_try(mut l, before, x, handlers)
+}
+
+/// The steps from number `n` on are cleanup.
+priv fn set_phase(mut l: Lower, n: u64, phase: flow_lang.StepPhase) { for k in n..l.make.flow.steps.len() { l.make.flow.steps[k].phase = .Some(phase) } }
+
+/// `try { main } catch (e) { cleanup; throw e; } finally { cleanup }`. Cleanup comes after all of the main steps, so its order starts anew.
+priv fn fail_try(mut l: Lower, t: TryStmt) {
+    inside_scope(mut l, [], t.block.stmts)
+    if t.handler is .Some(h) {
+        let k = h.body.stmts.len()
+        let e = catch_name(h) ?? ""
+        let again = !e.is_empty() && k > 0 && (if h.body.stmts[k - 1].s is .Throw { e: x } { is_name(x, e) } else { false })
+        if again {
+            let n = l.make.flow.steps.len()
+            l.make.frontier = []
+            let why = "in the fail path '$e' is only rethrown (throw $e;): a run can fail in several places, so a cleanup step reads the values of the steps that succeeded"
+            inside_scope(mut l, [(e, Bind.Refused { why })], h.body.stmts.slice(0, k - 1))
+            set_phase(mut l, n, .Fail)
+        } else { err(mut l, h.at, "", "the fail path is catch (e) { …cleanup…; throw e; }") }
+    }
+    if t.finalizer is .Some(f) {
+        let n = l.make.flow.steps.len()
+        l.make.frontier = []
+        inside_scope(mut l, [], f.stmts)
+        set_phase(mut l, n, .Finally)
+    }
+}
+
+/// Inputs that must be there.
+priv fn needed(names: Vec<str>) -> Vec<flow_lang.InputDef> { [flow_lang.InputDef { name: n.clone(), required: true } for n in names] }
+
+/// How a name is written here.
+priv fn spelled(l: Lower, name: str) -> str { match meaning(l.names, name) { .Cel { cel: c } => c.clone(), _ => "in.$name" } }
+
+/// What a block in place sees of a name outside.
+priv fn seen_inside(l: Lower, name: str, b: Bind) -> Bind {
+    match b {
+        .Input | .Step { .. } => .Input,
+        .Let { i } => if l.names.lets[i].value is .Some(_) { .Input } else { .Refused { why: "'$name' is a join outside this block: assign it there" } },
+        _ => .Refused { why: "'$name' cannot be used inside a try block with a fail path (it runs as a sub-Flow): give it a value first" },
+    }
+}
+
+/// All names that can be seen, sorted.
+priv fn seen_names(n: Names) -> Vec<str> {
+    let all: Set<str> = Set.new()
+    for s in n.scopes { for k in s.keys() { let _ = all.insert(k.clone()) } }
+    flow_lang.sorted(all)
+}
+
+/// A `try` with a fail path in the middle of the code: a sub-flow in place, with one step `<first step>_block` that runs it. Its inputs are the names from outside that it reads, its outputs the `let`s from outside that it sets.
+priv fn try_block(mut l: Lower, t: TryStmt, doc: Doc) {
+    let n = l.subs.len()
+    l.subs.push(flow_lang.SubFlow {})
+    let c = child(mut l)
+    // Numbers of the `let`s that it can set, outside.
+    let outer: Vec<u64> = []
+    for name in seen_names(l.names) {
+        if open_let(l, name) is .Some(i) {
+            c.names.lets.push(LetVar { name: name.clone(), span: l.names.lets[i].span })
+            outer.push(i)
+            bind(mut c, name, .Let { i: outer.len() - 1 })
+        } else if bind_of(l.names, name) is .Some(b) { bind(mut c, name, seen_inside(l, name, b)) }
+    }
+    fail_try(mut c, t)
+    c.make.flow.inputs = needed(flow_lang.sorted(fields_read(c.make.flow.steps, "in")))
+    let outs: Vec<Placed> = []
+    for k in 0..outer.len() {
+        if c.names.lets[k].value is .Some(v) {
+            let name = c.names.lets[k].name.clone()
+            c.make.flow.outputs.push(flow_lang.OutputDef { name: name.clone(), expr: v.clone() })
+            outs.push(Placed { sub: outer[k], id: name })
+        }
+    }
+    let d = adopt(mut l, c, n)
+    if d.steps.is_empty() { return err(mut l, t.at, "", "a try block with a fail path holds at least one step") }
+    if (d.steps.all { s => s.phase is .None }) { return err(mut l, t.at, "", "a try with a fail path in the middle of the code is an inline block: it needs cleanup steps (in the catch before `throw e;`, or in finally)") }
+    let id = fresh_id(l, "${d.steps[0].id}_block", false)
+    let args: Vec<flow_lang.LaunchArg> = [flow_lang.LaunchArg { name: x.name.clone(), expr: spelled(l, x.name), span: t.at } for x in d.inputs]
+    l.subs[n] = flow_lang.SubFlow { name: id.clone(), inline: true, inputs: d.inputs.clone(), outputs: d.outputs.clone(), steps: d.steps.clone() }
+    let _ = launch(mut l, id, flow_lang.Launch { kind: .Flow { body: id.clone() }, args, span: t.at }, doc, t.at)
+    awaited(mut l, [id.clone()])
+    l.blocks.push(Placed { sub: n, id: id.clone() })
+    for o in outs { l.names.lets[o.sub].value = .Some("$id.${o.id}") }
+}

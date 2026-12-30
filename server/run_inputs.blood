@@ -1,0 +1,87 @@
+/// What a run is given: an OTOML document (`service = "hero_proc"`) or a JSON object, looked at before the run starts.
+namespace reflex.run
+
+priv fn json_of(v: toml.Value) -> std.json.Value {
+    match v {
+        .Str { v } => text_value(v),
+        .Int { v } => std.json.Value.from_i64(v),
+        .Float { v } => std.json.Value.from_f64(v),
+        .Bool { v } => std.json.Value.Bool { value: v },
+        .DateTime { raw, .. } => text_value(raw),
+        .Array { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in items { out.push(json_of(i)) }
+            .List { items: out }
+        }
+        .Table { entries } => { let o = std.json.object(); for e in entries { o.push(e.key, json_of(e.value)) }; o.finish() },
+    }
+}
+
+/// Everything that is wrong with the inputs, a line for each.
+pub struct BadInputs { pub lines: Vec<str> }
+
+priv fn read_inputs(text: str) -> std.json.Value fails { BadInputs } {
+    let t = std.text.trim(text)
+    if t.is_empty() { return empty_object() }
+    if t.starts_with("{") {
+        let v = std.json.Value.parse(t) catch { std.json.Bad { .. } => fail BadInputs { lines: ["inputs: invalid JSON"] } }
+        if !v.is_object() { fail BadInputs { lines: ["inputs must be an object"] } }
+        return v
+    }
+    let body = if t.starts_with("O:") { t[2..].clone() } else { t.clone() }
+    let v = toml.parse(body) catch { e => fail BadInputs { lines: ["inputs: invalid OTOML: ${e.msg}"] } }
+    json_of(v)
+}
+
+/// Reads the inputs and puts the usual values where nothing is given.
+pub fn parse_inputs(p: reflex.compiler.CompiledPlan, text: str) -> std.json.Value fails { BadInputs } {
+    let given = flow_types.canonical(read_inputs(text)?)
+    let lines: Vec<str> = []
+    let out = std.json.object()
+    if given is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let known = false
+            for x in p.inputs { if x.name == keys.get(i) { known = true } }
+            if !known { lines.push("/${keys.get(i)}: no such input") }
+        }
+    }
+    for x in p.inputs {
+        if given.get_view(x.name) is .Some(v) {
+            for w in flow_types.validate_value(p.types, v, x.ty) { lines.push("/${x.name}${w.path}: ${w.message}") }
+            out.push(x.name, v.to_owned())
+        } else if !x.r#default.is_empty() {
+            let v: Option<std.json.Value> = try std.json.Value.parse(x.r#default)
+            if v is .Some(d) { out.push(x.name, d.clone()) }
+        } else if x.required { lines.push("/${x.name}: required input missing") }
+    }
+    if lines.len() > 0 { fail BadInputs { lines } }
+    out.finish()
+}
+
+priv fn is_secret_name(name: str) -> bool {
+    let n = std.text.lower(name)
+    for w in ["token", "secret", "password", "passwd", "api_key", "private_key"] { if n == w { return true } }
+    n.ends_with("_token") || n.ends_with("_secret") || n.ends_with("_password")
+}
+
+/// The inputs that nobody may see in a preview. The run itself, and one that does it again, still has them.
+pub fn secret_inputs(p: reflex.compiler.CompiledPlan) -> Vec<str> { [i.name.clone() for i in p.inputs if is_secret_name(i.name)] }
+
+/// `run_sid` and `run_dir`, for a flow that reads them: each run has a folder of its own for the files it writes.
+pub fn bind_folder(p: reflex.compiler.CompiledPlan, inputs: std.json.Value, run: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio, reflex.Folders } {
+    let sid = false
+    let dir = false
+    for i in p.inputs { if i.name == "run_sid" { sid = true }; if i.name == "run_dir" { dir = true } }
+    if !sid && !dir { return inputs.clone() }
+    let out = std.json.object()
+    if inputs is .Object { keys, values } {
+        for i in 0..keys.len() { let k = keys.get(i).clone(); if !(sid && k == "run_sid") && !(dir && k == "run_dir") { out.push(k, values.get(i).clone()) } }
+    }
+    if sid { out.push("run_sid", text_value(run)) }
+    if dir {
+        out.push("run_dir", text_value("runs/$run"))
+        let folder = "${reflex.Folders.shared()}/scratch/runs/$run"
+        std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("reflex: scratch dir $folder not created: $kind") }
+    }
+    out.finish()
+}

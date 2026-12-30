@@ -1,0 +1,100 @@
+/// The words of JavaScript, and what each may be used for.
+namespace flow_js
+
+/// What a word is. `0`: no word at all.
+priv const PLAIN: u8 = 1
+priv const RESERVED_WORD: u8 = 2
+priv const SOFT_WORD: u8 = 3
+priv const STRICT_WORD: u8 = 4
+
+priv fn word_class(w: str) -> u8 {
+    match w {
+        "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" => RESERVED_WORD,
+        "enum" | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" => RESERVED_WORD,
+        "null" | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" | "yield" => RESERVED_WORD,
+        "let" | "static" | "implements" | "interface" | "package" | "private" | "protected" | "public" => STRICT_WORD,
+        "async" | "from" | "get" | "meta" | "of" | "set" | "target" | "accessor" | "abstract" | "as" | "asserts" | "assert" | "any" => SOFT_WORD,
+        "boolean" | "constructor" | "declare" | "infer" | "intrinsic" | "is" | "keyof" | "module" | "namespace" | "never" | "out" => SOFT_WORD,
+        "readonly" | "require" | "number" | "object" | "satisfies" | "string" | "symbol" | "type" | "undefined" | "unique" | "unknown" => SOFT_WORD,
+        "using" | "global" | "bigint" | "override" | "source" | "defer" => SOFT_WORD,
+        _ => PLAIN,
+    }
+}
+
+/// Any name, also a reserved word: `a.if`.
+priv fn is_word(t: Token) -> bool { t.class != 0 }
+
+priv fn is_keyword(t: Token) -> bool { t.class > PLAIN }
+
+/// A name that can be declared or read.
+priv fn is_free(t: Token) -> bool { t.class != 0 && t.class != RESERVED_WORD }
+
+priv fn is_binding(t: Token) -> bool { is_free(t) || t.kind == "yield" || t.kind == "await" }
+
+priv fn is_reference(t: Token, in_yield: bool, in_await: bool) -> bool {
+    is_free(t) || (!in_yield && t.kind == "yield") || (!in_await && t.kind == "await")
+}
+
+priv fn is_number(k: str) -> bool {
+    match k {
+        "decimal" | "float" | "binary" | "octal" | "hex" | "decimal bigint" | "binary bigint" | "octal bigint" | "hex bigint" => true,
+        _ => false,
+    }
+}
+
+priv fn is_literal(t: Token) -> bool {
+    match t.kind { "null" | "true" | "false" | "'str" | "/regexp/" => true, k => is_number(k) }
+}
+
+/// What can name a property: a word, a text or a number.
+priv fn is_prop_name(t: Token) -> bool { is_word(t) || t.kind == "'str" || is_number(t.kind) }
+
+priv fn is_word_or_private(t: Token) -> bool { is_word(t) || t.kind == "#identifier" }
+
+/// What makes the `let` before it a declaration.
+priv fn is_after_let(t: Token) -> bool {
+    t.kind != "in" && t.kind != "instanceof" && (t.kind == "{" || t.kind == "[" || is_word(t))
+}
+
+priv fn is_after_await(t: Token) -> bool { t.kind != "in" && t.kind != "instanceof" && (is_literal(t) || is_word(t)) }
+
+/// Words that can stand before a member or a declaration.
+priv fn is_modifier(k: str) -> bool {
+    match k {
+        "abstract" | "accessor" | "async" | "const" | "declare" | "in" | "out" | "public" | "private" | "protected" | "readonly" | "static" | "override" | "default" | "export" => true,
+        _ => false,
+    }
+}
+
+priv fn is_assign_op(k: str) -> bool {
+    match k {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | ">>>=" | "||=" | "&&=" | "|=" | "^=" | "&=" | "??=" | "**=" => true,
+        _ => false,
+    }
+}
+
+/// How strongly an operator binds: a higher number first. 0: no operator between two values.
+priv fn strength(k: str) -> u8 {
+    match k {
+        "??" => 2,
+        "||" => 3,
+        "&&" => 4,
+        "|" => 5,
+        "^" => 6,
+        "&" => 7,
+        "==" | "!=" | "===" | "!==" => 8,
+        "<" | ">" | "<=" | ">=" | "instanceof" | "in" | "as" | "satisfies" => COMPARE,
+        "<<" | ">>" | ">>>" => 10,
+        "+" | "-" => 11,
+        "*" | "/" | "%" => 12,
+        "**" => POWER,
+        _ => 0,
+    }
+}
+
+priv const COMMA: u8 = 1
+priv const COMPARE: u8 = 9
+priv const POWER: u8 = 13
+
+/// How a message names a kind.
+priv fn shown(k: str) -> str { match k { "'str" => "string", "'tail" => "}", _ => k.clone() } }

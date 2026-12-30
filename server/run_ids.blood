@@ -1,0 +1,38 @@
+/// The ids of runs. All flows of a Hero have ids from the same row of numbers: hero_router, this service and hero_proc each
+/// take every third one, so the id of a run is also the one by which its calls are found in every log.
+namespace reflex.run
+
+/// Which of the three we are, as the Rust service.
+priv const WHO: u64 = 2
+priv const BLOCK: u64 = 64
+
+/// The numbers that were taken from the file and not given yet.
+pub struct Numbers { priv next: u64 = 0, priv end: u64 = 0 }
+
+pub fn Numbers.new() -> Numbers { Numbers {} }
+
+pub shareable service RunIds { fn next() -> str }
+
+/// A number is never given twice, also not after a restart: the file already says the end of the block.
+priv fn take_block(mut n: Numbers, folder: str) needs { std.sys.Fs } {
+    let file = "$folder/contributor_$WHO.seq"
+    let text: str = reflex.read_file(file) ?? "0"
+    let start: u64 = std.text.parse_u64(std.text.trim(text)) ?? 0
+    n.next = std.num.max(n.next, start)
+    n.end = n.next + BLOCK
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let part = "$folder/.contributor_$WHO.blood.tmp"
+    let _ = try reflex.write_file(part, "${n.end}\n")
+    let _ = try std.sys.Fs.rename(part, file)
+}
+
+pub layer RunIds.At(numbers: std.sync.Mutex<Numbers>): RunIds needs { std.sys.Fs, reflex.Folders } {
+    fn next() -> str {
+        let folder = "${reflex.Folders.shared()}/flows"
+        numbers.with { mut n =>
+            if n.next >= n.end { take_block(mut n, folder) }
+            n.next += 1
+            rpcbin.sid_of((n.next - 1) * 3 + WHO)
+        }
+    }
+}

@@ -1,0 +1,113 @@
+/// The comments that belong to a statement, and all names of a document.
+namespace flow_js
+
+/// The comments right above `start`, without an empty line between.
+priv fn leading(mut l: Lower, start: u64) -> Doc {
+    let picked: Vec<Comment> = []
+    let until = start
+    for back_ in 0..l.comments.len() {
+        let k = l.comments.len() - 1 - back_
+        let c = l.comments[k]
+        if c.end > until { continue }
+        if l.claimed[k] || !flow_lang.is_blank(l.src, c.end, until) || line_ends(l.src, c.end, until) > 1 { break }
+        // A comment behind code on its line belongs to that code.
+        let line = c.start
+        while line > 0 && l.src.byte(line - 1) != '\n' { line -= 1 }
+        if !flow_lang.is_blank(l.src, line, c.start) { break }
+        l.claimed[k] = true
+        picked.push(c)
+        until = c.start
+    }
+    let n = picked.len()
+    let cs: Vec<Comment> = []
+    for k in 0..n { cs.push(picked[n - 1 - k]) }
+    doc_of_comments(l.src, cs)
+}
+
+priv fn line_ends(s: str, from_: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from_..to { if s.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// A `// …` behind `end` on the same line.
+priv fn trailing(mut l: Lower, end: u64) -> str {
+    for k in 0..l.comments.len() {
+        let c = l.comments[k]
+        if c.start < end || l.claimed[k] { continue }
+        if c.block || line_ends(l.src, end, c.start) > 0 || !flow_lang.is_blank(l.src, end, c.start) { return "" }
+        l.claimed[k] = true
+        return doc_of_comments(l.src, [c]).description
+    }
+    ""
+}
+
+/// Both of them.
+priv fn doc_of(mut l: Lower, at_: flow_lang.Span) -> Doc {
+    let d = leading(mut l, at_.start)
+    merge_doc(d, Doc { description: trailing(mut l, at_.end) })
+}
+
+priv fn declared_all(v: Vec<Stmt>, mut out: Set<str>) { for s in v { declared(s, mut out) } }
+
+/// The names that a statement gives, however deep.
+priv fn declared(s: Stmt, mut out: Set<str>) {
+    match s.s {
+        .Function { f } => declared_func(f, mut out),
+        .Vars { decl } => for d in decl.items {
+            declared_pattern(d.pattern, mut out)
+            if d.init is .Some(e) { declared_expr(e, mut out) }
+        },
+        .Expr { e } => declared_expr(e, mut out),
+        .Block { body } => declared_all(body.stmts, mut out),
+        .If { i } => {
+            declared(i.view().yes, mut out)
+            if i.view().no is .Some(x) { declared(x, mut out) }
+        },
+        .Label { body, .. } => declared(body.view(), mut out),
+        .Try { t } => {
+            declared_all(t.view().block.stmts, mut out)
+            if t.view().handler is .Some(h) {
+                if h.param is .Some(p) { declared_pattern(p, mut out) }
+                declared_all(h.body.stmts, mut out)
+            }
+            if t.view().finalizer is .Some(f) { declared_all(f.stmts, mut out) }
+        },
+        .ForOf { f } => {
+            if f.view().decl is .Some(d) { for x in d.items { declared_pattern(x.pattern, mut out) } }
+            declared(f.view().body, mut out)
+        },
+        .DoWhile { d } => declared(d.view().body, mut out),
+        _ => {},
+    }
+}
+
+priv fn declared_func(f: Func, mut out: Set<str>) {
+    if f.name is .Some(n) { let _ = out.insert(n.text.clone()) }
+    for p in f.params.items { declared_pattern(p.pattern, mut out) }
+    if f.body is .Some(b) { declared_all(b.stmts, mut out) }
+    if f.value is .Some(v) { declared_expr(v, mut out) }
+}
+
+priv fn declared_pattern(p: Pattern, mut out: Set<str>) {
+    match p.p {
+        .Name { name } => { let _ = out.insert(name.clone()) },
+        .List { items, .. } => for x in items { if x is .Some(y) { declared_pattern(y, mut out) } },
+        .Record { props, .. } => for x in props { declared_pattern(x.value, mut out) },
+        .Default { left, .. } => declared_pattern(left.view(), mut out),
+        .Bad => {},
+    }
+}
+
+priv fn declared_expr(e: Node, mut out: Set<str>) {
+    match e.e {
+        .Await { e: x } => declared_expr(x.view(), mut out),
+        .Assign { left, right, .. } => {
+            if name_of(strip(left.view())) is .Some(n) { let _ = out.insert(n) }
+            declared_expr(right.view(), mut out)
+        },
+        .Call { args, .. } => for a in args { declared_expr(a, mut out) },
+        .Arrow { f } => declared_func(f.view(), mut out),
+        _ => {},
+    }
+}

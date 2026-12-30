@@ -1,0 +1,9 @@
+/// Runs `flow_py` on texts of the standard input, for `flow_py.py` beside this folder. Not part of the service.
+Package {
+    name: "flow_py_program"
+    entry: "flow_py_program.main"
+    deps: [
+        Dep { name: "flow_lang", source: .Path { path: "../../lib/flow_lang" } }
+        Dep { name: "flow_py", source: .Path { path: "../../lib/flow_py" } }
+    ]
+}

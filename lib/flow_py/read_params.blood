@@ -1,0 +1,74 @@
+/// Reads the parameters of a `def` and of a `lambda`.
+namespace flow_py
+
+priv fn read_lambda(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "lambda")?
+    let params = read_params(mut r, ":", false)?
+    need(mut r, ":")?
+    let body = read_value(mut r)?
+    value_ends(r)?
+    all_different(params)?
+    node(.Lambda { params: Box.new(params), body: Box.new(body) }, at, r)
+}
+
+/// Up to the sign `close`. `typed`: a parameter may have a type.
+priv fn read_params(mut r: Reader, close: str, typed: bool) -> Params fails { NotPython } {
+    let out = Params { positional: [], args: [], rest: [], named: [], keywords: [] }
+    let star_at: Option<u64> = .None
+    let slash = false
+    let last = false
+    let any_keywords = false
+    if on(r, close) { return out }
+    while true {
+        let at = start(r)
+        if star_at is .None && on(r, "*") {
+            take(mut r)?
+            star_at = .Some(at)
+            if kind(r) == .Name { out.rest.push(read_param(mut r, typed, true)?) }
+        } else if on(r, "**") {
+            take(mut r)?
+            any_keywords = true
+            last = true
+            if kind(r) == .Name { out.keywords.push(read_param(mut r, typed, false)?) }
+        } else if !slash && star_at is .None && out.args.len() > 0 && on(r, "/") {
+            take(mut r)?
+            slash = true
+            out.positional = std.mem.take(mut out.args)
+        } else {
+            let q = read_param(mut r, typed, false)?
+            if eat(mut r, "=")? { q.or_else = .Some(read_value(mut r)?) }
+            if star_at is .None { out.args.push(q) } else { out.named.push(q) }
+        }
+        if !eat(mut r, ",")? || on(r, close) || last { break }
+    }
+    if !on(r, close) { fail unexpected(r) }
+    if star_at is .Some(at) && out.rest.len() == 0 && out.named.len() == 0 && !any_keywords { fail wrong(at, "named arguments must follow bare *") }
+    defaults_last(out)?
+    out
+}
+
+/// `name` or `name: type`. `starred`: the type may be `*T`.
+priv fn read_param(mut r: Reader, typed: bool, starred: bool) -> Param fails { NotPython } {
+    let at = start(r)
+    let name = need_name(mut r)?
+    let annotation: Option<Node> = .None
+    if typed && eat(mut r, ":")? { annotation = .Some(if starred { read_starred_or_value(mut r)? } else { read_value(mut r)? }) }
+    Param { name, annotation, or_else: .None, start: at, end: end(r) }
+}
+
+priv fn defaults_last(p: Params) fails { NotPython } {
+    let seen = false
+    for list in [p.positional.clone(), p.args.clone()] {
+        for x in list {
+            if x.or_else is .Some(_) { seen = true } else if seen { fail wrong(x.start, "non-default argument follows default argument") }
+        }
+    }
+}
+
+priv fn all_different(p: Params) fails { NotPython } {
+    let seen: Set<str> = Set.new()
+    for list in [p.positional.clone(), p.args.clone(), p.named.clone(), p.rest.clone(), p.keywords.clone()] {
+        for x in list { if !seen.insert(x.name.clone()) { fail wrong(x.start, "duplicate argument '${x.name}' in function definition") } }
+    }
+}

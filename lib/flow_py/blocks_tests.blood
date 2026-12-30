@@ -1,0 +1,140 @@
+/// `try` with cleaning up, more flows in one document, blocks in place, and a value that is made in `try` or in `except`.
+namespace flow_py
+
+test "cleaning up is a phase" {
+    let texts: Vec<str> = [t.clone() for (n, t) in corpus_texts() if n == "deploy_site"]
+    let d = read(texts[0])
+    assert d.node == .Some("gw_amsterdam")
+    for id in ["lock_take", "vm", "record", "probe_site", "note"] { assert is_main(step(d, id), id) }
+    assert is_phase(step(d, "vm_stop"), "vm_stop", .Fail) && is_phase(step(d, "vm_delete"), "vm_delete", .Fail) && is_phase(step(d, "lock_release"), "lock_release", .Finally)
+    assert step(d, "record").node == "gw_brussels" && step(d, "probe_site").node == "local"
+    assert step(d, "probe_site").kind == .Flow && step(d, "note").expr == "err.probe_site.message" && step(d, "vm_stop").guard == "vm.state == 'running'"
+    // Each block has an order of its own.
+    assert after(d, "vm_stop") == "" && after(d, "vm_delete") == "vm_stop" && after(d, "lock_release") == ""
+}
+
+test "the error can be read while cleaning up" {
+    let d = flow("try:\n    a = await svc.d.m1(x=x)\nexcept Exception:\n    why = err.a.message\n    raise\n")
+    assert step(d, "why").expr == "err.a.message" && is_phase(step(d, "why"), "why", .Fail) && is_same_again(d)
+    assert body_errors("why = err.a.message").contains("unknown name 'err'")
+}
+
+test "forms of cleaning up" {
+    let d = flow("try:\n    a = await svc.d.m1(x=x)\n    b = await svc.d.m2(x=a)\nfinally:\n    await svc.d.unlock(x=x)\n")
+    assert is_phase(step(d, "unlock"), "unlock", .Finally) && is_same_again(d)
+    d = flow("try:\n    a = await svc.d.m1(x=x)\nexcept Exception:\n    await svc.d.undo(x=a)\n    await svc.d.undo2(x=a)\n    raise\n")
+    assert is_phase(step(d, "undo"), "undo", .Fail) && after(d, "undo2") == "undo" && is_same_again(d)
+    d = flow("try:\n    try:\n        a = await svc.d.m1(x=x)\n    except Exception as e:\n        why = e.message\n    b = await svc.d.m2(x=x)\nexcept Exception:\n    try:\n        u = await svc.d.undo(x=x)\n    except Exception as e:\n        note = e.message\n    raise\n")
+    assert step(d, "why").expr == "err.a.message" && is_main(step(d, "why"), "why")
+    assert step(d, "note").expr == "err.u.message" && is_phase(step(d, "note"), "note", .Fail) && is_same_again(d)
+    d = flow("try:\n    a = await svc.d.m1(x=x)\nexcept Exception:\n    if a.state == \"running\":\n        await svc.d.stop(x=a.id)\n    raise\n")
+    assert is_phase(step(d, "stop"), "stop", .Fail) && step(d, "stop").guard == "a.state == 'running'" && is_same_again(d)
+}
+
+priv const SUBFLOWS: str = r####"async def deploy_site(name: str):
+    try:
+        await hero_db.locks.lock_take(name=name)
+
+        vm = await provision_vm(name=name)
+
+        record = await dns.records.record_set(ip=vm.id, name=name)
+    finally:
+        await hero_db.locks.lock_release(name=name)
+
+    return {
+        "url": record.url,
+    }
+
+
+async def provision_vm(name: str):
+    """Create and start a VM; delete it when that fails.
+
+    @node gw_a
+    """
+    try:
+        created = await tf.vm.vm_create(name=name)
+
+        await tf.vm.vm_start(id=created.id)
+    except Exception:
+        await tf.vm.vm_delete(id=created.id)
+        raise
+
+    return {
+        "id": created.id,
+    }
+"####
+
+test "every other async def is a flow of the document" {
+    let d = read("import asyncio\n\n\n$SUBFLOWS")
+    let s = sub_flow(d, "provision_vm")
+    assert d.name == "deploy_site" && !s.inline && s.node == .Some("gw_a") && inputs_of(s) == "name" && outputs_of(s) == "id = created.id"
+    assert is_main(step_in(s.steps, "created"), "created") && is_phase(step_in(s.steps, "vm_delete"), "vm_delete", .Fail)
+    assert step(d, "vm").kind == .Flow && step(d, "vm").body == "provision_vm"
+    assert round_trip(d) == SUBFLOWS
+}
+
+priv const INLINE: str = r####"async def deploy_site(name: str):
+    await hero_db.locks.lock_take(name=name)
+
+    try:
+        vm = await tf.vm.vm_create(name=name)
+
+        await tf.vm.vm_start(id=vm.id)
+    except Exception:
+        await tf.vm.vm_delete(id=vm.id)
+        raise
+
+    record = await dns.records.record_set(ip=vm.ip, name=name)
+
+    return {
+        "url": record.url,
+    }
+"####
+
+test "a try in the middle is a flow in place" {
+    let d = read(INLINE)
+    let s = sub_flow(d, "vm_block")
+    assert s.inline && inputs_of(s) == "name" && outputs_of(s) == "vm = vm"
+    let b = step(d, "vm_block")
+    assert b.kind == .Flow && b.body == "vm_block" && arg(b, "name") == "in.name" && after(d, "vm_block") == "lock_take"
+    assert arg(step(d, "record"), "ip") == "vm_block.vm.ip" && after(d, "record") == ""
+    assert arg(step_in(s.steps, "vm"), "name") == "in.name" && is_phase(step_in(s.steps, "vm_delete"), "vm_delete", .Fail)
+    assert round_trip(d) == INLINE
+}
+
+test "blocks in blocks, and in an arm" {
+    let d = read("async def t(x: str, big: bool):\n    if big:\n        # @timeout 1m\n        try:\n            a = await svc.d.make(x=x)\n\n            try:\n                b = await svc.d.grow(id=a.id)\n            finally:\n                await svc.d.log(id=a.id)\n        except Exception:\n            await svc.d.drop(id=a.id)\n            raise\n\n        c = await svc.d.use(id=b.id)\n")
+    let outer = sub_flow(d, "a_block")
+    let inner = sub_flow(d, "b_block")
+    assert outer.inline && inner.inline && inputs_of(inner) == "a" && outputs_of(outer) == "b = b_block.b"
+    assert step(d, "a_block").guard == "in.big" && step(d, "a_block").timeout_ms == 60000
+    assert arg(step(d, "c"), "id") == "a_block.b.id"
+    assert is_same_again(d) && !print(d).contains("async def a_block")
+}
+
+priv const RECOVER: str = r####"async def resolve(name: str):
+    try:
+        ip = await dns_primary.lookup.resolve(name=name)
+    except Exception:
+        ip = await dns_backup.lookup.resolve(name=name)
+
+    record = await dns.records.record_set(ip=ip.address, name=name)
+
+    return {
+        "url": record.url,
+    }
+"####
+
+test "a name that try and except both give a value" {
+    let d = read(RECOVER)
+    assert step(d, "ip_ok").call == "dns_primary/lookup/resolve"
+    assert step(d, "ip_failed").when == ["ip_ok.failed"] && after(d, "ip_failed") == ""
+    let j = step(d, "ip")
+    assert j.kind == .Join && j.branch == "ip_ok" && arms_of(j) == "ok: ip_ok, failed: ip_failed"
+    assert arg(step(d, "record"), "ip") == "ip.address"
+    assert round_trip(d) == RECOVER
+    d = read("async def t(x: str):\n    try:\n        v = await svc.d.get(x=x)\n    except Exception as e:\n        why = e.message\n        v = \"none\"\n\n    out = await svc.d.put(v=v)\n")
+    assert step(d, "v").arms[1].expr == "'none'" && step(d, "why").expr == "err.v_ok.message" && step(d, "why").when == ["v_ok.failed"]
+    assert is_same_again(d) && print(d).contains("except Exception as e:")
+    assert errors_of("async def t(x):\n    try:\n        a = await s.d.m(x=x)\n        b = await s.d.n(x=x)\n    except Exception:\n        a = 1\n").contains("holds exactly `a = …`")
+}

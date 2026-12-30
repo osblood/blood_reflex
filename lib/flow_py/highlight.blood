@@ -1,0 +1,266 @@
+/// The colours of a text for an editor, with the classes of hflow. It is no reader: a text that is half written is fine, and no sign of it gets lost.
+namespace flow_py
+
+priv const PAINT_WORDS: [str; 20] = ["async", "def", "await", "return", "if", "elif", "else", "try", "except", "while", "break", "pass", "import", "for", "in", "not", "and", "or", "is", "as"]
+
+priv const PAINT_KNOWN: [str; 22] = [
+    "asyncio", "gather", "create_task", "len", "str", "int", "float", "bool", "list", "dict", "hasattr",
+    "any", "all", "text", "enumerate", "re", "Exception", "Any", "Literal", "Optional", "item", "index",
+]
+
+/// An f-string that is not closed yet. `depth`: how many `{` are open in its value. 0: here is its text.
+@derive(Copy)
+priv struct OpenText { priv quote: u8, priv triple: bool, priv depth: u64 }
+
+priv struct Brush {
+    priv text: str,
+    priv steps: Set<str>,
+    priv inputs: Set<str>,
+    /// The place behind the last `(` in the text.
+    priv last_round: u64,
+    priv i: u64 = 0,
+    priv word: str = "",
+    /// What stands before: a line end, a sign, or `a`, `0`, `"` for a name, a number, a text.
+    priv before: u8 = '\n',
+    priv open: Vec<OpenText> = [],
+    priv out: Vec<flow_lang.Token> = [],
+}
+
+priv fn paint(mut c: Brush, start: u64, end: u64, class: str) { if end > start { c.out.push(flow_lang.Token { start, end, class: class.clone() }) } }
+
+priv fn word_end(b: [u8], from_: u64) -> u64 {
+    let i = from_
+    while i < b.len() && flow_lang.is_id(b[i]) { i += 1 }
+    i
+}
+
+/// The part of `s` before the first `=` or `:`.
+priv fn before_value(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) == '=' || s.byte(i) == ':' { return s[..i].clone() } }
+    s.clone()
+}
+
+/// The names that a line gives a value: `x =`, `x: T`, `a, b =`.
+priv fn names_given(t: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for l in t.split("\n") {
+        let line = flow_lang.trimmed(l)
+        if line.starts_with("#") { continue }
+        let head = before_value(line)
+        let n = head.len()
+        let gives = (flow_lang.stands(line, n, "=") && !flow_lang.stands(line, n, "==")) || (flow_lang.stands(line, n, ":") && !flow_lang.trimmed(head).contains(" "))
+        if !gives { continue }
+        for part in head.split(",") {
+            let x = flow_lang.trimmed(part)
+            if !x.is_empty() && word_end(x, 0) == x.len() && !among(x, PAINT_WORDS) { let _ = out.insert(x) }
+        }
+    }
+    out
+}
+
+/// The inputs in `def name(…)`.
+priv fn names_taken(t: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let at: Option<u64> = try t.find("def ")
+    let .Some(d) = at else { return out }
+    let open: Option<u64> = try t.find_from("(", d)
+    let .Some(o) = open else { return out }
+    let close: Option<u64> = try t.find_from("):", o + 1)
+    let inputs = t[o + 1..close ?? t.len()].clone()
+    for part in inputs.split(",") {
+        let x = flow_lang.trimmed(before_value(part))
+        while x.starts_with("*") { x = x[1..].clone() }
+        if !x.is_empty() { let _ = out.insert(x) }
+    }
+    out
+}
+
+/// A comment. `@tags` in it have a colour of their own.
+priv fn paint_comment(mut c: Brush, start: u64, end: u64) {
+    let from_ = start
+    let j = start
+    while j < end {
+        let b = c.text.byte(j)
+        let free = j == start || flow_lang.is_ascii_ws(c.text.byte(j - 1)) || c.text.byte(j - 1) == '#'
+        if b == '@' && free && j + 1 < end && flow_lang.is_letter(c.text.byte(j + 1)) {
+            let x = std.num.min(word_end(c.text, j + 1), end)
+            paint(mut c, from_, j, "tk-comment")
+            paint(mut c, j, x, "tk-kw")
+            from_ = x
+            j = x
+        } else { j = flow_lang.next_char(c.text, j) }
+    }
+    paint(mut c, from_, end, "tk-comment")
+}
+
+/// Does the text with this quote end at `i`?
+priv fn closes(b: [u8], i: u64, quote: u8, triple: bool) -> bool { b[i] == quote && (!triple || (flow_lang.byte_at(b, i + 1) == quote && flow_lang.byte_at(b, i + 2) == quote)) }
+
+/// The text of an f-string, up to a `{` or its end.
+priv fn paint_text(mut c: Brush, f: OpenText) {
+    let n = c.text.len()
+    let i = c.i
+    while i < n {
+        let b = c.text.byte(i)
+        if b == '\\' {
+            i = std.num.min(i + 2, n)
+            continue
+        }
+        if b == '{' && flow_lang.byte_at(c.text, i + 1) == '{' {
+            i += 2
+            continue
+        }
+        if b == '{' || (b == '\n' && !f.triple) || closes(c.text, i, f.quote, f.triple) { break }
+        i = flow_lang.next_char(c.text, i)
+    }
+    let start = c.i
+    paint(mut c, start, i, "tk-text")
+    c.i = i
+    if i >= n { return }
+    let last = c.open.len() - 1
+    if c.text.byte(i) == '{' {
+        paint(mut c, i, i + 1, "tk-interp")
+        c.open[last].depth = 1
+        c.i = i + 1
+        return
+    }
+    c.open.truncate(last)
+    if c.text.byte(i) == '\n' { return }
+    let k: u64 = if f.triple { 3 } else { 1 }
+    paint(mut c, i, i + k, "tk-str")
+    c.i = i + k
+}
+
+/// Where the text that starts at `from_` ends. A line end closes one that is not triple.
+priv fn text_end(t: str, from_: u64, quote: u8, triple: bool) -> u64 {
+    let k = from_
+    while k < t.len() {
+        let b = t.byte(k)
+        if b == '\\' {
+            k = std.num.min(k + 2, t.len())
+            continue
+        }
+        if closes(t, k, quote, triple) { return k + (if triple { 3 } else { 1 }) }
+        if b == '\n' && !triple { return k }
+        k = flow_lang.next_char(t, k)
+    }
+    std.num.min(k, t.len())
+}
+
+/// A text with its prefix. false: here is none.
+priv fn paint_string(mut c: Brush) -> bool {
+    let s = c.i
+    let j = s
+    let is_format = false
+    while j < c.text.len() && j - s < 2 {
+        match c.text.byte(j) {
+            'f' | 'F' => is_format = true,
+            'r' | 'R' | 'b' | 'B' => {},
+            _ => break,
+        }
+        j += 1
+    }
+    let quote = flow_lang.byte_at(c.text, j)
+    if quote != '"' && quote != '\'' { return false }
+    let triple = closes(c.text, j, quote, true)
+    let from_ = j + (if triple { 3 } else { 1 })
+    if is_format {
+        paint(mut c, s, from_, "tk-str")
+        c.open.push(OpenText { quote, triple, depth: 0 })
+        c.i = from_
+        return true
+    }
+    let end = text_end(c.text, from_, quote, triple)
+    // The text at the top of a function tells about it: it looks like a comment.
+    if triple && c.before == ':' { paint_comment(mut c, s, end) } else { paint(mut c, s, end, "tk-str") }
+    c.i = end
+    c.before = '"'
+    true
+}
+
+priv fn paint_word(mut c: Brush) {
+    let s = c.i
+    let end = word_end(c.text, s)
+    let w = c.text[s..end].clone()
+    let k = end
+    while flow_lang.byte_at(c.text, k) == ' ' || flow_lang.byte_at(c.text, k) == '\t' { k += 1 }
+    let next = flow_lang.byte_at(c.text, k)
+    let gives = next == '=' && flow_lang.byte_at(c.text, k + 1) != '='
+    let starts = c.before == '\n'
+    let is_def = c.word == "def" || (starts && (gives || next == ':' || next == ',') && c.steps.contains(w))
+    let class = if among(w, PAINT_WORDS) { "tk-kw" } else if w == "True" || w == "False" || w == "None" { "tk-bool" } else if is_def { "tk-def" } else if c.inputs.contains(w) { "tk-input" }
+        else if c.steps.contains(w) { "tk-ref" } else if among(w, PAINT_KNOWN) { "tk-scope" } else if next == '(' || (next == '.' && c.last_round > s) { "tk-method" } else if gives { "tk-key" } else { "" }
+    if !class.is_empty() { paint(mut c, s, end, class) }
+    c.i = end
+    c.word = w
+    // In `a, b = …` the next name gets a value too.
+    if !(starts && next == ',') { c.before = 'a' }
+}
+
+/// What stands at `c.i`, outside the text of an f-string.
+priv fn paint_next(mut c: Brush) {
+    let s = c.i
+    let b = c.text.byte(s)
+    if flow_lang.is_ascii_ws(b) {
+        if b == '\n' { c.before = '\n' }
+        c.i = s + 1
+        return
+    }
+    if b == '#' {
+        let end = s
+        while end < c.text.len() && c.text.byte(end) != '\n' { end += 1 }
+        c.i = end
+        paint_comment(mut c, s, end)
+        return
+    }
+    if paint_string(mut c) { return }
+    if c.open.len() > 0 {
+        let last = c.open.len() - 1
+        if b == '{' { c.open[last].depth += 1 }
+        if b == '}' {
+            c.open[last].depth -= 1
+            if c.open[last].depth == 0 {
+                paint(mut c, s, s + 1, "tk-interp")
+                c.i = s + 1
+                return
+            }
+        }
+    }
+    if flow_lang.is_digit(b) {
+        let end = s
+        while end < c.text.len() && (flow_lang.is_id(c.text.byte(end)) || c.text.byte(end) == '.') { end += 1 }
+        paint(mut c, s, end, "tk-num")
+        c.i = end
+        c.before = '0'
+        return
+    }
+    if flow_lang.is_id_start(b) {
+        paint_word(mut c)
+        return
+    }
+    if b >= 128 {
+        c.i = flow_lang.next_char(c.text, s)
+        c.before = 'a'
+        return
+    }
+    paint(mut c, s, s + 1, "tk-punct")
+    c.before = b
+    c.i = s + 1
+}
+
+/// The pieces with a class, in order. None covers another.
+pub fn tokens(text: str) -> Vec<flow_lang.Token> {
+    let round: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '(' { round = i + 1 } }
+    let c = Brush { text: text.clone(), steps: names_given(text), inputs: names_taken(text), last_round: round }
+    while c.i < text.len() {
+        if c.open.len() > 0 && c.open[c.open.len() - 1].depth == 0 {
+            let f = c.open[c.open.len() - 1]
+            paint_text(mut c, f)
+        } else { paint_next(mut c) }
+    }
+    c.out.clone()
+}
+
+/// The text as HTML with its colours.
+pub fn highlight(text: str) -> str { flow_lang.render(text, tokens(text)) }

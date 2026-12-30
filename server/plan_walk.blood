@@ -1,0 +1,56 @@
+/// Questions about a plan with all the plans it runs.
+namespace reflex.compiler
+
+/// The key of the plan that a step runs.
+pub fn PStep.runs(s: PStep) -> Option<str> {
+    if s.foreach is .Some(f) { return .Some(f.body.clone()) }
+    if s.sub is .Some(b) { return .Some(b.body.clone()) }
+    .None
+}
+
+/// Whether it may be sent again when nobody knows how it ended.
+pub fn PCall.resend_safe(c: PCall) -> bool { !c.mutating || c.idempotency == "idempotent" }
+
+priv fn add_calls(p: CompiledPlan, mut out: Vec<(str, bool, bool)>) {
+    for s in p.steps { if s.call is .Some(c) { out.push((c.method_id.clone(), c.mutating, c.resend_safe())) } }
+    for key in reflex.catalog.sorted(p.bodies) { if p.bodies.get_view_str(key) is .Some(b) { add_calls(b, mut out) } }
+}
+
+/// Every call in it: `(method id, whether it changes something, whether it may be sent again)`.
+pub fn CompiledPlan.calls(p: CompiledPlan) -> Vec<(str, bool, bool)> { let out: Vec<(str, bool, bool)> = []; add_calls(p, mut out); out }
+
+pub fn CompiledPlan.has_unsafe(p: CompiledPlan) -> bool { for c in p.calls() { if !c.2 { return true } }; false }
+
+/// Whether step `step` in iteration `iter`, such as `each[2]/sub`, may be sent again. One that is not in the plan may not.
+pub fn CompiledPlan.step_is_safe(p: CompiledPlan, iter: str, step: str) -> bool {
+    if iter.is_empty() {
+        for s in p.steps { if s.id == step { return match s.call { .Some(c) => c.resend_safe(), .None => true } } }
+        return false
+    }
+    let parts = iter.split("/")
+    let first = parts[0].split("[")[0].clone()
+    let rest = std.text.join([x.clone() for x in parts[1..]], "/")
+    for s in p.steps {
+        if s.id != first { continue }
+        let .Some(key) = s.runs() else { return false }
+        return match p.bodies.get_view_str(key) { .Some(b) => b.step_is_safe(rest, step), .None => false }
+    }
+    false
+}
+
+/// Why it is out of date: a flow that it runs is gone, or is another one by now. A plan always runs what it was made with.
+pub fn CompiledPlan.stale(p: CompiledPlan, flows: Vec<reflex.define.Flow>) -> Option<str> {
+    for key in reflex.catalog.sorted(p.bodies) {
+        let .Some(b) = p.bodies.get_view_str(key) else { continue }
+        if !b.source_hash.is_empty() {
+            let at: Option<u64> = .None
+            for i in 0..flows.len() { if flows[i].name == b.flow_name { at = .Some(i); break } }
+            match at {
+                .None => return .Some("'${b.flow_name}', run by ${p.flow_name}, no longer exists; check ${p.flow_name} again"),
+                .Some(i) => if source_hash(flows[i]) != b.source_hash { return .Some("'${b.flow_name}', run by ${p.flow_name}, changed since the plan was compiled (stale plan); check ${p.flow_name} again") },
+            }
+        }
+        if b.stale(flows) is .Some(why) { return .Some(why) }
+    }
+    .None
+}

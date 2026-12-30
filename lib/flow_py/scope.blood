@@ -1,0 +1,74 @@
+/// What the names of a text mean where an expression stands.
+namespace flow_py
+
+priv enum Bind {
+    Input,
+    /// A step whose value can be used.
+    Step { id: str },
+    /// A task of `asyncio.create_task` that nobody waited for yet.
+    Pending { id: str },
+    /// A task that `await t` waited for, without a name for its value.
+    Awaited,
+    /// A name with a type only, or one that the arms of an `if` give a value: its place in `lets`.
+    Let { at: u64 },
+    /// Written as this CEL: `err.x`, `item`, `index`.
+    Local { cel: str },
+}
+
+/// A name that gets its value later.
+priv struct LetVar {
+    priv name: str,
+    priv doc: Doc,
+    priv at: At,
+    /// The step that gives the value.
+    priv value: Option<str> = .None,
+    /// The branch that it joins, and the value of each arm.
+    priv join: Option<str> = .None,
+    priv arms: Vec<(str, str)> = [],
+}
+
+priv struct Names {
+    /// The first is the function, and the others are blocks in it.
+    priv scopes: Vec<Map<str, Bind>> = [Map.new()],
+    priv lets: Vec<LetVar> = [],
+    /// The functions of the document that an expression may call.
+    priv helpers: Vec<str> = [],
+    /// A helper sees no inputs and no steps.
+    priv in_helper: bool = false,
+}
+
+priv fn bind_of(n: Names, name: str) -> Option<Bind> {
+    let i = n.scopes.len()
+    while i > 0 {
+        i -= 1
+        if n.scopes[i].get_cloned_str(name) is .Some(b) { return .Some(b) }
+    }
+    .None
+}
+
+priv enum Meaning {
+    Cel { text: str },
+    /// It cannot be used here. The message says why.
+    Bad { why: str },
+    Unknown,
+}
+
+priv fn meaning(n: Names, name: str) -> Meaning {
+    let .Some(b) = bind_of(n, name) else { return .Unknown }
+    match b {
+        .Input => .Cel { text: "in.$name" },
+        .Step { id } => .Cel { text: id },
+        .Local { cel } => .Cel { text: cel },
+        .Pending { .. } => .Bad { why: "'$name' is a task: await it first (v = await $name)" },
+        .Awaited => .Bad { why: "'$name' is a task; name its value: v = await $name" },
+        .Let { at } => if n.lets[at].value is .Some(id) { .Cel { text: id.clone() } } else { .Bad { why: "'$name' has no value yet here" } },
+    }
+}
+
+/// Is it a value here? `locals`: the variables of the loops and lambdas around it.
+priv fn is_bound(n: Names, locals: Vec<str>, name: str) -> bool { locals.contains(name) || !(meaning(n, name) is .Unknown) }
+
+priv fn why_unknown(n: Names) -> str {
+    if n.in_helper { "a helper sees only its parameters, the names it assigns and the helpers defined above it (no inputs, no steps)" }
+    else { "not an input, a step or a builtin (pyflow has no globals, modules or system access)" }
+}

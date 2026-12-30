@@ -66,6 +66,9 @@ Thumbs.db
 !/lib/cel/
 !/lib/flow_lang/
 !/lib/event_log/
+!/lib/json_wire/
+!/lib/flow_js/
+!/lib/flow_py/
 
 # `make` writes the commit in it
 /server/stamp.blood

@@ -1,0 +1,53 @@
+/// All flows of the Rust tests: read, written and read again, with the texts that Rust gives.
+namespace flow_js
+
+test "the flows of the corpus are read as Rust reads them" {
+    let wrong: Vec<str> = []
+    for (name, text, hflow, printed) in corpus_texts() {
+        let d = read(text)
+        if !(flow_lang.print(d) == hflow) { wrong.push(name.clone()) }
+        if !(print(d) == printed) { wrong.push(name.clone()) }
+        if !(round_trip(d) == printed) { wrong.push(name.clone()) }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "every flow of the hflow tests is written as Rust writes it, and read back" {
+    let wrong: Vec<str> = []
+    for (name, hflow, printed) in hflow_texts() {
+        let p = try flow_lang.parse(hflow)
+        if !(p is .Ok(_)) { wrong.push(name.clone()) }
+        if p is .Ok(x) {
+            if !(print(x.flow) == printed) { wrong.push(name.clone()) }
+            if !(round_trip(x.flow) == printed) { wrong.push(name.clone()) }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "broken texts get the errors that Rust gives" {
+    let wrong: Vec<str> = []
+    for (text, errors) in broken_texts() { if !(errors_of(text) == errors) { wrong.push(text.clone()) } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a text that is half written never stops the program" {
+    for (_, text, _, _) in corpus_texts() {
+        let i: u64 = 0
+        while i < text.len() {
+            if text.is_char_boundary(i) && (try parse(text[0..i].clone())) is .Err(e) {
+                assert !e.errors.is_empty() && e.errors.all { x => x.span.start <= x.span.end && x.span.end <= i }
+            }
+            i += 7
+        }
+    }
+    let open: Vec<str> = ["async function t({ x }) {\n  /*", "/**", ""]
+    for t in open { assert !errors_of(t).starts_with("accepted") }
+}
+
+test "empty and short comments" {
+    let wrong: Vec<str> = []
+    let list: Vec<str> = ["/**/", "/***/", "/* */", "/** */", "/**\n*/"]
+    for c in list { if !(read("$c\nasync function t({ x }) {\n  $c\n  const a = await s.d.m({ x });\n  return { a };\n}\n").name == "t") { wrong.push(c.clone()) } }
+    assert std.text.join(wrong, "\n") == ""
+}

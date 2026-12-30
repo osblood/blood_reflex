@@ -1,0 +1,162 @@
+/// What can be seen of runs, while they go on and after. Looking never does anything again.
+namespace reflex.run
+
+priv fn place_of_run(r: Run, waiting_first: bool) -> i64 { if waiting_first && r.started_at.secs == 0 { 9223372036854775807 } else { r.started_at.secs } }
+
+/// Newest first.
+priv fn by_start(mut runs: Vec<Run>, waiting_first: bool) {
+    runs.sort_by() { a, b => let c = place_of_run(b, waiting_first).cmp(place_of_run(a, waiting_first)); if c == .Equal { (b.sid.clone() ?? "").cmp(a.sid.clone() ?? "") } else { c } }
+}
+
+pub fn query(q: RunQuery) -> Vec<Run> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let limit = if q.limit == 0 { 50u64 } else { q.limit.to_u64() }
+    let runs: Vec<Run> = [r.clone() for r in store.all<Run>()? if (q.flow_name.is_empty() || r.flow_name == q.flow_name) && (q.status.is_empty() || q.status.contains(r.status)) && (q.since.secs == 0 || r.started_at.secs >= q.since.secs)]
+    by_start(mut runs, false)
+    let first = std.num.min(q.offset.to_u64(), runs.len())
+    [r.clone() for r in runs[first..std.num.min(first + limit, runs.len())]]
+}
+
+priv struct FlowNames { title: str, folder: str }
+
+pub fn overview(q: RunOverviewArgs) -> Vec<RunOverview> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let flows: Map<str, FlowNames> = Map.new()
+    for f in store.all<reflex.define.Flow>()? { if f.sid is .Some(id) { flows.insert(id.clone(), FlowNames { title: f.title.clone(), folder: f.folder.clone() }) } }
+    let runs: Vec<Run> = []
+    for r in store.all<Run>()? {
+        let t = r.started_at.secs
+        if (!q.flow_name.is_empty() && r.flow_name != q.flow_name) || (!q.status.is_empty() && !q.status.contains(r.status)) { continue }
+        if (q.since.secs != 0 && t < q.since.secs) || (q.until.secs != 0 && (t == 0 || t >= q.until.secs)) || (q.top_level && !r.parent_run.is_empty()) { continue }
+        if !q.folder.is_empty() { let is_in = match flows.get_view_str(r.flow_sid) { .Some(s) => reflex.define.in_folder(s.folder, q.folder), .None => false }; if !is_in { continue } }
+        runs.push(r.clone())
+    }
+    by_start(mut runs, true)
+    let limit = if q.limit == 0 { 30u64 } else { q.limit.to_u64() }
+    // For each line the runs it stands for: with `per_flow` all of its flow, the newest one first.
+    let lines: Vec<Vec<u64>> = []
+    if q.per_flow {
+        let at: Map<str, u64> = Map.new()
+        for i in 0..runs.len() {
+            let key = if runs[i].flow_sid.is_empty() { runs[i].flow_name.clone() } else { runs[i].flow_sid.clone() }
+            match at.lookup(key) { .Some(n) => lines[n].push(i), .None => { at.insert(key, lines.len()); lines.push([i]) } }
+        }
+    } else { for i in 0..std.num.min(runs.len(), limit) { lines.push([i]) } }
+    let out: Vec<RunOverview> = []
+    for n in 0..std.num.min(lines.len(), limit) {
+        let r = runs[lines[n][0]].clone()
+        let sid: str = r.sid.clone() ?? ""
+        let outline: Vec<reflex.define.OutlineStep> = if q.outline { reflex.define.outline_of(r.plan_sid) } else { [] }
+        if outline.len() > 0 {
+            let steps = steps_of(sid)?
+            for i in 0..outline.len() {
+                outline[i].state = "pending"
+                for s in steps { if s.iteration.is_empty() && s.step_id == outline[i].id { outline[i].state = store.word(s.state) } }
+            }
+        }
+        let seen = flows.get_view_str(r.flow_sid)
+        let failed: u32 = 0
+        for i in lines[n] { if runs[i].status == RunStatus.Failed { failed += 1 } }
+        let recent: Vec<RunMark> = []
+        if q.per_flow { for i in lines[n] { if recent.len() < 24 { recent.push(RunMark { run_sid: runs[i].sid.clone() ?? "", status: runs[i].status, started_at: runs[i].started_at }) } } }
+        out.push(RunOverview {
+            run_sid: sid, flow_sid: r.flow_sid.clone(), flow_name: r.flow_name.clone(),
+            title: match seen { .Some(s) => s.title.clone(), .None => "" }, folder: match seen { .Some(s) => s.folder.clone(), .None => "" },
+            status: r.status, started_at: r.started_at, finished_at: r.finished_at, duration_s: r.duration_s,
+            asked: match r.origin { .Some(o) => std.text.trim(o.request), .None => "" }, label: std.text.trim(r.label), acts_for: r.acts_for.clone(), parent_run: r.parent_run.clone(),
+            counts: r.counts.clone(), failed_step: r.failed_step.clone(), error: match r.error { .Some(e) => e.message.clone(), .None => "" },
+            outline, runs: if q.per_flow { lines[n].len().to_u32() } else { 1 }, failed, recent,
+        })
+    }
+    out
+}
+
+/// How long a step ran. Its row has whole seconds; the event of its end has milliseconds.
+pub fn step_ms(s: StepRun, events: Vec<RunEvent>, now: i64) -> u64 {
+    if s.finished_at.secs <= 0 { return if s.started_at.secs > 0 { (std.num.max(now - s.started_at.secs, 0) * 1000).to_u64() } else { 0 } }
+    for i in 0..events.len() {
+        let e: view RunEvent = events[events.len() - 1 - i]
+        if e.step_id == s.step_id && e.iteration.is_empty() && e.kind == EventKind.StepState && e.duration_ms > 0 { return e.duration_ms }
+    }
+    // One that never began, such as a skipped one, took no time.
+    if s.started_at.secs <= 0 { 0 } else { (std.num.max(s.finished_at.secs - s.started_at.secs, 0) * 1000).to_u64() }
+}
+
+priv fn kind_of(word: str) -> reflex.define.StepKind { let k: Option<reflex.define.StepKind> = try std.json.decode<reflex.define.StepKind>("\"$word\""); k ?? .Call }
+priv fn edge_of(word: str) -> reflex.check.EdgeKind { let k: Option<reflex.check.EdgeKind> = try std.json.decode<reflex.check.EdgeKind>("\"$word\""); k ?? .Data }
+
+pub fn inspect(sid: str) -> RunInspect needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders, reflex.Memory } fails { rpcbin.Fault } {
+    let run = load_run(sid)?
+    let (_, plan) = reflex.check.load_plan(run.plan_sid)?
+    let events = read_events(sid, 0)
+    let top: Map<str, StepRun> = Map.new()
+    for s in steps_of(sid)? { if s.iteration.is_empty() { top.insert(s.step_id.clone(), s.clone()) } }
+    let nodes: Vec<NodeView> = []
+    let edges: Vec<EdgeView> = []
+    for s in plan.steps {
+        let n = NodeView { step_id: s.id.clone(), kind: kind_of(s.kind), label: if s.label.is_empty() { s.id.clone() } else { s.label.clone() }, method_id: match s.call { .Some(c) => c.method_id.clone(), .None => "" }, state: .Pending }
+        if top.get_view_str(s.id) is .Some(r) {
+            n.state = r.state
+            n.waiting_on = r.waiting_on.clone()
+            n.reason = r.reason.clone()
+            n.attempts = r.attempts.len().to_u32()
+            n.duration_ms = step_ms(r, events, reflex.now())
+        } else {
+            for d in s.deps {
+                let over = match top.get_view_str(d.step) { .Some(r) => is_over(r.state), .None => false }
+                if !over && !n.waiting_on.contains(d.step) { n.waiting_on.push(d.step.clone()) }
+            }
+            n.waiting_on.sort()
+            if n.waiting_on.len() > 0 { n.reason = "waiting on ${std.text.join(n.waiting_on, ", ")}" }
+        }
+        if s.kind == "foreach" || s.kind == "loop" || s.kind == "flow" {
+            let begun: Map<str, bool> = Map.new()
+            for e in events { if e.step_id == s.id { match e.kind { .IterationStarted => begun.insert(e.iteration.clone(), true), .IterationFinished => n.done_iterations += 1, _ => () } } }
+            n.iterations = begun.len().to_u32()
+        }
+        nodes.push(n)
+        for d in s.deps { edges.push(EdgeView { r#from: d.step.clone(), to: s.id.clone(), kind: edge_of(d.kind) }) }
+    }
+    RunInspect { run, nodes, edges }
+}
+
+pub fn events_page(q: EventsQuery) -> EventPage needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, reflex.Memory } fails { rpcbin.Fault } {
+    let run = load_run(q.run_sid)?
+    let goes = reflex.Memory.is_active(q.run_sid)
+    let limit = if q.limit == 0 { 200u64 } else { std.num.min(q.limit.to_u64(), 2000) }
+    let all = read_events(q.run_sid, q.after_seq)
+    let out = EventPage { next_seq: q.after_seq }
+    for e in all {
+        if out.events.len() >= limit { break }
+        out.next_seq = e.seq
+        if (!q.step_id.is_empty() && e.step_id != q.step_id) || (!q.kinds.is_empty() && !q.kinds.contains(e.kind)) { continue }
+        out.events.push(e.clone())
+    }
+    if out.events.len() < limit {
+        if all.len() > 0 { out.next_seq = all[all.len() - 1].seq }
+        out.done = is_ended(run.status) && !goes
+    }
+    out
+}
+
+/// The place at or before `at` where a sign begins.
+priv fn whole(text: str, at: u64) -> u64 {
+    let n = std.num.min(at, text.len())
+    while n > 0 && n < text.len() && text.byte(n) >= 128 && text.byte(n) < 192 { n -= 1 }
+    n
+}
+
+pub fn payload_part(q: PayloadArgs) -> PayloadChunk needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    let _ = load_run(q.run_sid)?
+    let .Some(found) = payload_text(q.run_sid, q.ref) else { fail reflex.missing("no payload '${q.ref}' in run ${q.run_sid}") }
+    let (text, redacted) = found
+    let limit = if q.limit == 0 { 65536u64 } else { std.num.min(q.limit, 1048576) }
+    let first = whole(text, q.offset)
+    let last = whole(text, first + limit)
+    PayloadChunk { ref: q.ref.clone(), total_bytes: text.len(), offset: first, data: text[first..last].clone(), redacted, eof: last == text.len() }
+}
+
+pub fn log_part(q: RunLogArgs) -> Vec<RunLogLine> needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    let _ = load_run(q.run_sid)?
+    let lines: Vec<RunLogLine> = [l.clone() for l in read_log(q.run_sid) if q.step_id.is_empty() || l.step_id == q.step_id]
+    let most = if q.limit == 0 { 500u64 } else { q.limit.to_u64() }
+    [l.clone() for l in lines[(if lines.len() > most { lines.len() - most } else { 0 })..]]
+}

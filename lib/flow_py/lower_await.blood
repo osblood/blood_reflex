@@ -1,0 +1,116 @@
+/// What `await` and `asyncio` start: `asyncio.gather`, tasks, and calls without a name.
+namespace flow_py
+
+/// `a, b = await asyncio.gather(…)`
+priv fn lower_unpack(mut lw: Lower, targets: Vec<Node>, value: Node, d: Doc, at: At) {
+    let calls: Option<Vec<Node>> = if value.e is .Await { of } { gather_list(of.view()) } else { .None }
+    let .Some(items) = calls else {
+        err(mut lw, at, "", "unpacking is only `a, b = await asyncio.gather(…)`")
+        return
+    }
+    if targets.len() != items.len() {
+        err(mut lw, at, "", "name every result: as many names as calls")
+        return
+    }
+    let ids: Vec<str> = []
+    for i in 0..targets.len() {
+        let name = name_in(targets[i])
+        let place = at_node(targets[i])
+        if name.is_empty() { err(mut lw, place, "", "a plain name") }
+        else if name == "_" { if gather_item(mut lw, items[i], .None, d) is .Some(id) { ids.push(id) } }
+        else if lw.f.state.contains(name) {
+            if next_state(mut lw, name, place) is .Some(next) && gather_item(mut lw, items[i], .Some(next), d) is .Some(id) {
+                state_is(mut lw, name, id)
+                ids.push(id)
+            }
+        } else if check_new_name(mut lw, name, place) {
+            if gather_item(mut lw, items[i], .Some(name.clone()), d) is .Some(id) {
+                bind(mut lw, name, .Step { id: name.clone() })
+                ids.push(id)
+            }
+        }
+    }
+    awaited(mut lw, ids)
+}
+
+/// One value of `asyncio.gather(…)`: a call, or a task. Gives the id of its step.
+priv fn gather_item(mut lw: Lower, e: Node, name: Option<str>, outer: Doc) -> Option<str> {
+    let d = merge_doc(outer, leading(mut lw, e.start))
+    let task = name_in(e)
+    if !task.is_empty() && bind_of(lw.f.names, task) is .Some(b) && b is .Pending { id } {
+        bind(mut lw, task, .Awaited)
+        let .Some(n) = name else { return .Some(id.clone()) }
+        lw.f.m.rename_step(id, n)
+        return .Some(n.clone())
+    }
+    let l = call_or_told(mut lw, e)
+    if !l.0 { return .None }
+    let .Some(c) = l.1 else {
+        err(mut lw, at_node(e), "", "asyncio.gather takes calls or tasks")
+        return .None
+    }
+    let id = name.clone() ?? auto_id(lw, launch_base(c))
+    let _ = launch(mut lw, id, c, d, at_node(e))
+    .Some(id)
+}
+
+/// A statement that is only an expression.
+priv fn lower_expr_stmt(mut lw: Lower, e: Node, d: Doc, at: At) {
+    if e.e is .Await { of } {
+        lower_await_stmt(mut lw, of.view(), d, at)
+        return
+    }
+    // A task that nobody waits for: it runs all the same.
+    if create_task_arg(e) is .Some(inner) {
+        let l = call_or_told(mut lw, inner)
+        if !l.0 { return }
+        if l.1 is .Some(c) { let _ = launch(mut lw, auto_id(lw, launch_base(c)), c, d, at) }
+        else { err(mut lw, at_node(inner), "", "asyncio.create_task takes a call") }
+        return
+    }
+    let l = call_or_told(mut lw, e)
+    if !l.0 { return }
+    if l.1 is .Some(_) {
+        err(mut lw, at, "", "a call runs only when awaited: await it, or start it with asyncio.create_task(…)")
+        return
+    }
+    // First what is wrong inside it, else that it does nothing.
+    if cel_or_told(mut lw, e, "") is .Some(_) { err(mut lw, at, "", "a statement is a call (await svc.domain.method(…)), an assignment, if, try or return") }
+}
+
+/// `await …` as a statement of its own.
+priv fn lower_await_stmt(mut lw: Lower, of: Node, d: Doc, at: At) {
+    let task = name_in(of)
+    if !task.is_empty() && bind_of(lw.f.names, task) is .Some(b) && b is .Pending { id } {
+        bind(mut lw, task, .Awaited)
+        awaited(mut lw, [id.clone()])
+        return
+    }
+    if gather_list(of) is .Some(items) {
+        let ids: Vec<str> = []
+        for x in items { if gather_item(mut lw, x, .None, d) is .Some(id) { ids.push(id) } }
+        awaited(mut lw, ids)
+        return
+    }
+    let l = call_or_told(mut lw, of)
+    if !l.0 { return }
+    let .Some(c) = l.1 else {
+        err(mut lw, at, "", "await needs a call or a task")
+        return
+    }
+    let id = auto_id(lw, launch_base(c))
+    let _ = launch(mut lw, id, c, d, at)
+    awaited(mut lw, [id])
+}
+
+/// The name of a step that has none: of the method or of the flow that it calls.
+priv fn launch_base(l: flow_lang.Launch) -> str {
+    match l.kind {
+        .Call { call } => {
+            let p = call.split("/")
+            p[p.len() - 1].clone()
+        },
+        .Flow { body } => body.clone(),
+        .Foreach { body, .. } => "${body}_each",
+    }
+}

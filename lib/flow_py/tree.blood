@@ -1,0 +1,158 @@
+/// A Python text as a tree. What a flow can never have (`class`, `with`, `match`, …) has no parts here: it is only read.
+namespace flow_py
+
+/// An expression, and where it stands. Brackets around one expression do not count.
+priv struct Node {
+    priv e: Expr,
+    priv start: u64,
+    priv end: u64,
+    /// It stands directly behind a `(` that is not in the tree.
+    priv round: bool = false,
+}
+
+/// One `for … in … if …` of a comprehension.
+priv struct Loop {
+    priv target: Node,
+    priv iter: Node,
+    priv ifs: Vec<Node>,
+    priv is_async: bool,
+}
+
+/// `name=value` in a call. None: `**value`.
+priv struct Keyword {
+    priv name: Option<str>,
+    priv value: Node,
+    priv start: u64,
+    priv end: u64,
+}
+
+priv struct Param {
+    priv name: str,
+    priv annotation: Option<Node>,
+    priv or_else: Option<Node>,
+    priv start: u64,
+    priv end: u64,
+}
+
+priv struct Params {
+    /// Before a `/`.
+    priv positional: Vec<Param>,
+    priv args: Vec<Param>,
+    /// `*args`: none or one.
+    priv rest: Vec<Param>,
+    /// Behind a `*`.
+    priv named: Vec<Param>,
+    /// `**kwargs`: none or one.
+    priv keywords: Vec<Param>,
+}
+
+priv enum Expr {
+    None,
+    Ellipsis,
+    Bytes,
+    Complex,
+    Bool { value: bool },
+    /// The number in tens.
+    Int { value: str },
+    /// `raw`: as written.
+    Float { value: f64, raw: str },
+    /// `triple`: the first quotes are three.
+    Str { value: str, triple: bool },
+    /// The parts of an f-string: `Str` and `Formatted`.
+    Joined { parts: Vec<Node>, triple: bool },
+    /// `conversion`: "", s, r or a.
+    Formatted { value: Box<Node>, conversion: str, spec: Option<Box<Node>> },
+    Name { id: str },
+    List { items: Vec<Node> },
+    Tuple { items: Vec<Node> },
+    Set { items: Vec<Node> },
+    /// A key that is none: `**value`.
+    Dict { keys: Vec<Option<Node>>, values: Vec<Node> },
+    Attribute { of: Box<Node>, name: str },
+    Subscript { of: Box<Node>, index: Box<Node> },
+    Slice { low: Option<Box<Node>>, high: Option<Box<Node>>, step: Option<Box<Node>> },
+    /// `op`: not, -, + or ~.
+    Unary { op: str, of: Box<Node> },
+    Binary { op: str, left: Box<Node>, right: Box<Node> },
+    /// `op`: and, or.
+    Logic { op: str, items: Vec<Node> },
+    /// `ops`: also `not in` and `is not`.
+    Compare { left: Box<Node>, ops: Vec<str>, others: Vec<Node> },
+    IfElse { when: Box<Node>, yes: Box<Node>, no: Box<Node> },
+    Call { of: Box<Node>, args: Vec<Node>, keywords: Vec<Keyword> },
+    ListLoop { item: Box<Node>, loops: Vec<Loop> },
+    SetLoop,
+    DictLoop { key: Box<Node>, value: Box<Node>, loops: Vec<Loop> },
+    Generator { item: Box<Node>, loops: Vec<Loop> },
+    Await { of: Box<Node> },
+    Lambda { params: Box<Params>, body: Box<Node> },
+    /// `name := value`
+    Named,
+    Starred { of: Box<Node> },
+    Yield,
+}
+
+/// A statement, and where it stands: up to the end of its last line.
+priv struct Stmt {
+    priv s: Work,
+    priv start: u64,
+    priv end: u64,
+}
+
+priv struct Def {
+    priv is_async: bool,
+    priv name: str,
+    priv params: Params,
+    priv returns: Option<Node>,
+    priv body: Vec<Stmt>,
+    priv decorators: Vec<Node>,
+}
+
+/// An `except` of a `try`.
+priv struct Handler {
+    priv kind: Option<Node>,
+    priv name: Option<str>,
+    priv body: Vec<Stmt>,
+    priv start: u64,
+    priv end: u64,
+}
+
+/// `name as other`
+priv struct Import {
+    priv name: str,
+    priv other: Option<str>,
+    priv start: u64,
+    priv end: u64,
+}
+
+priv enum Work {
+    Def { def: Def },
+    Class,
+    Return { value: Option<Node> },
+    Assign { targets: Vec<Node>, value: Node },
+    /// `op` without its `=`.
+    Change { target: Node, op: str, value: Node },
+    Annotated { target: Node, annotation: Node, value: Option<Node> },
+    For { is_async: bool, target: Node, iter: Node, body: Vec<Stmt>, no: Vec<Stmt> },
+    While { when: Node, body: Vec<Stmt>, no: Vec<Stmt> },
+    If { when: Node, body: Vec<Stmt>, no: Vec<Stmt> },
+    Try { body: Vec<Stmt>, handlers: Vec<Handler>, no: Vec<Stmt>, finally: Vec<Stmt>, star: bool },
+    Raise { value: Option<Node>, cause: Option<Node> },
+    Import { names: Vec<Import> },
+    /// `from module import names`
+    ImportFrom { module: str, names: Vec<Import> },
+    Expr { value: Node },
+    Pass,
+    Break,
+    Continue,
+    /// `word`: how a message calls it.
+    Other { word: str },
+}
+
+/// One part of a text that messages point at.
+@derive(Copy)
+priv struct At { priv start: u64, priv end: u64 }
+
+priv fn at_node(n: Node) -> At { At { start: n.start, end: n.end } }
+priv fn at_stmt(s: Stmt) -> At { At { start: s.start, end: s.end } }
+priv fn at_span(s: flow_lang.Span) -> At { At { start: s.start, end: s.end } }

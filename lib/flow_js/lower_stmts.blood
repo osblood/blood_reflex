@@ -1,0 +1,175 @@
+/// Statements, and branches: `if`.
+namespace flow_js
+
+priv fn lower_stmts(mut l: Lower, stmts: Vec<Stmt>) {
+    let k: u64 = 0
+    while k < stmts.len() {
+        let next = stmts.get_cloned(k + 1)
+        k += if lower_stmt(mut l, stmts[k], next) { 2 } else { 1 }
+    }
+}
+
+/// Statements with names of their own.
+priv fn inside_scope(mut l: Lower, names: Vec<(str, Bind)>, stmts: Vec<Stmt>) {
+    push_scope(mut l, names)
+    l.depth += 1
+    lower_stmts(mut l, stmts)
+    l.depth -= 1
+    pop_scope(mut l)
+}
+
+/// One statement. True: it took the next one too.
+priv fn lower_stmt(mut l: Lower, s: Stmt, next: Option<Stmt>) -> bool {
+    let start = span(s.at.start, s.at.start)
+    match s.s {
+        .Empty => {},
+        .Block { body } => inside_scope(mut l, [], body.stmts),
+        .Vars { decl } => return lower_vars(mut l, decl, next),
+        .Expr { e } => {
+            let doc = doc_of(mut l, s.at)
+            lower_expr(mut l, e, doc, s.at)
+        },
+        .If { i } => {
+            let doc = doc_of(mut l, start)
+            lower_if(mut l, i.view(), .None, doc)
+        },
+        .Label { label, body } => {
+            let doc = doc_of(mut l, start)
+            if body.view().s is .If { i } { lower_if(mut l, i.view(), .Some(label.clone()), doc) } else { err(mut l, s.at, "", "a label names a branch: route: if (…) { … } else { … }") }
+        },
+        .Try { t } => if is_fail_try(t.view()) {
+            let doc = leading(mut l, s.at.start)
+            try_block(mut l, t.view(), doc)
+        } else { lower_try(mut l, t.view()) },
+        .Return { .. } => err(mut l, s.at, "/outputs", "return { … } is the last statement of the function"),
+        .DoWhile { d } => loop_in_place(mut l, d.view()),
+        .ForOf { f } => {
+            let doc = doc_of(mut l, start)
+            lower_for(mut l, f.view(), .None, doc, s.at)
+        },
+        .Loop => err(mut l, s.at, "", "loops: for (const item of xs) { await body({ … }); } (one at a time), Promise.all(xs.map(item => body({ … }))) (in parallel), or the do … while loop form"),
+        .Function { .. } => err(mut l, s.at, "", "a function inside the Flow: helpers are top-level `function`s (a sub-Flow may hold its own at the top of its body), other Flows are called by name: await other({ … })"),
+        _ => err(mut l, s.at, "", "this statement is not supported in jsflow"),
+    }
+    false
+}
+
+/// A way out of a branch: its name, its condition (none: `else`) and what it does.
+priv struct WayOut {
+    name: str
+    c: Option<Node>
+    body: Stmt
+}
+
+/// `yes: { … }` has a name of its own.
+priv fn way_out(s: Stmt, name: str, c: Option<Node>) -> WayOut {
+    if s.s is .Label { label, body } && body.view().s is .Block { .. } { return WayOut { name: label.text.clone(), c: c.clone(), body: body.get() } }
+    WayOut { name: name.clone(), c: c.clone(), body: s.clone() }
+}
+
+/// All ways out of `if … else if … else …`.
+priv fn ways_out(first: IfStmt) -> Vec<WayOut> {
+    let out: Vec<WayOut> = []
+    let i = first.clone()
+    while true {
+        let k = out.len()
+        out.push(way_out(i.yes, if k == 0 { "then" } else { "elif$k" }, .Some(i.c.clone())))
+        let .Some(no) = i.no.clone() else { break }
+        if no.s is .If { i: more } { i = more.get() } else {
+            out.push(way_out(no, "else", .None))
+            break
+        }
+    }
+    out
+}
+
+/// The names that these statements set themselves, not deeper.
+priv fn set_names(stmts: Vec<Stmt>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for s in stmts { if s.s is .Expr { e } && e.e is .Assign { left, .. } && name_of(strip(left.view())) is .Some(n) { let _ = out.insert(n) } }
+    out
+}
+
+/// The number of a `let` that has no value yet.
+priv fn open_let(l: Lower, name: str) -> Option<u64> {
+    if bind_of(l.names, name) is .Some(b) && b is .Let { i } && l.names.lets[i].value is .None && l.names.lets[i].join is .None { return .Some(i) }
+    .None
+}
+
+priv fn lower_if(mut l: Lower, i: IfStmt, label: Option<Name>, doc: Doc) {
+    if label is .None && i.no is .None {
+        // Only a condition on what is in it.
+        let .Some(c) = cel_or_err(mut l, i.c, "") else { return }
+        let before = l.guard.clone()
+        l.guard = both(before, c)
+        inside_scope(mut l, [], stmts_of(i.yes))
+        l.guard = before
+        return
+    }
+    let ways = ways_out(i)
+    let id = ""
+    if label is .Some(n) {
+        if !check_new_name(mut l, n.text, n.at) { return }
+        id = n.text.clone()
+    } else { id = auto_id(l, "branch") }
+    // A `let` that is set in two ways out, or that says @join, is joined after the branch.
+    let counts: Map<u64, u64> = Map.new()
+    for w in ways { for n in flow_lang.sorted(set_names(stmts_of(w.body))) { if open_let(l, n) is .Some(k) { counts.insert(k, (counts.get_cloned(k) ?? 0) + 1) } } }
+    let joins: Vec<u64> = []
+    for k in counts.keys() { if (counts.get_cloned(k) ?? 0) >= 2 || tag_of(l.names.lets[k].doc, "join") is .Some(_) { joins.push(k) } }
+    joins.sort()
+    for k in joins { l.names.lets[k].join = .Some(id.clone()) }
+    let number = l.make.flow.steps.len()
+    let b = flow_lang.Step { id: id.clone(), kind: .Branch }
+    for k in 0..ways.len() {
+        let e = ""
+        if ways[k].c is .Some(c) {
+            e = cel_or_err(mut l, c, "/steps/$number/arms/$k/expr") ?? ""
+            l.map.spans.insert("/steps/$number/arms/$k", c.at)
+        }
+        b.arms.push(flow_lang.Arm { name: ways[k].name.clone(), expr: e })
+    }
+    let head = i.c.at.end + 1
+    let _ = add_step(mut l, b, doc, span(i.at.start, if head < i.at.end { head } else { i.at.end }), false)
+    lower_ways(mut l, id, ways)
+    for k in joins { add_join(mut l, k, id) }
+}
+
+/// The steps in each way out. All start from the same frontier.
+priv fn lower_ways(mut l: Lower, id: str, ways: Vec<WayOut>) {
+    let when = l.when.clone()
+    let guard = l.guard.clone()
+    let start = l.make.frontier.clone()
+    let all = start.clone()
+    for w in ways {
+        l.when = ["$id.${w.name}"]
+        l.guard = ""
+        l.make.frontier = start.clone()
+        let depth = l.depth + 1
+        l.arms.push(ArmPlace { branch: id.clone(), arm: w.name.clone(), depth })
+        inside_scope(mut l, [], stmts_of(w.body))
+        l.arms.truncate(l.arms.len() - 1)
+        for f in l.make.frontier { if !all.contains(f) { all.push(f.clone()) } }
+    }
+    l.when = when
+    l.guard = guard
+    set_frontier(mut l, all)
+}
+
+/// The comment of a `let` for the step that joins it.
+priv fn join_doc(d: Doc) -> Doc { Doc { description: d.description.clone(), tags: d.tags.filter { t => t.name != "join" } } }
+
+/// The step that joins the `let` with number `k` after branch `id`.
+priv fn add_join(mut l: Lower, k: u64, id: str) {
+    let v = l.names.lets[k].clone()
+    let j = flow_lang.Step { id: v.name.clone(), kind: .Join, branch: id.clone() }
+    for s in l.make.flow.steps {
+        if s.id != id { continue }
+        for w in s.arms { for a in v.arms { if a.name == w.name {
+            j.arms.push(a.clone())
+            break
+        } } }
+    }
+    let _ = add_step(mut l, j, join_doc(v.doc), v.span, false)
+    l.names.lets[k].value = .Some(v.name.clone())
+}

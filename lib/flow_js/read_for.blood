@@ -1,0 +1,106 @@
+/// The four kinds of `for`.
+namespace flow_js
+
+priv const FOR_AWAIT: str = "await can only be used in conjunction with `for...of` statements"
+
+priv fn read_for(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    bump(mut p)
+    let is_await = at(p, "await")
+    if is_await {
+        let here = tok_span(p)
+        if !p.around.await_ { report(mut p, "`for await` loops are only allowed within async functions and at the top levels of modules", here) }
+        bump(mut p)
+    }
+    expect(mut p, "(")
+    if at(p, ";") { return for_rest(mut p, s, .None, is_await) }
+    let k = p.tok.kind.clone()
+    let declares = k == "const" || k == "var" || (k == "let" && is_after_let(peek(mut p))) || (k == "using" && is_for_using(mut p)) || (k == "await" && is_await_using(mut p))
+    if declares {
+        let was = p.around.in_
+        p.around.in_ = false
+        let d = read_decl(mut p, false)
+        p.around.in_ = was
+        return for_declared(mut p, s, d, is_await)
+    }
+    if at(p, ")") { return for_rest(mut p, s, .None, is_await) }
+    let is_let = at(p, "let")
+    let is_async = at(p, "async") && !p.tok.esc
+    let was = p.around.in_
+    p.around.in_ = false
+    let a = p.tok.start
+    let e = read_expr(mut p)
+    p.around.in_ = was
+    if at(p, "in") {
+        let _ = cover(mut p, e)
+        return for_in(mut p, s, is_await)
+    }
+    if at(p, "of") {
+        let here = since(p, a)
+        if !is_await && is_async && e.e is .Name { .. } { report(mut p, "The left-hand side of a `for...of` statement may not be `async`", here) }
+        if is_let { report(mut p, "The left-hand side of a `for...of` statement may not start with `let`", here) }
+        let _ = cover(mut p, e)
+        return for_of(mut p, s, .None, is_await)
+    }
+    for_rest(mut p, s, .None, is_await)
+}
+
+/// `using of` is a name and a word: `for (using of xs)`.
+priv fn is_for_using(mut p: Reader) -> bool {
+    let m = mark(p)
+    bump(mut p)
+    let yes = !p.tok.nl && is_binding(p.tok)
+    if yes && at(p, "of") {
+        bump(mut p)
+        yes = at(p, "=") || at(p, ";") || at(p, ":")
+    }
+    back(mut p, m)
+    yes
+}
+
+priv fn for_declared(mut p: Reader, s: u64, d: Decl, is_await: bool) -> Stmt {
+    if !at(p, "in") && !at(p, "of") { return for_rest(mut p, s, .Some(d.clone()), is_await) }
+    let word = p.tok.kind.clone()
+    if d.items.len() > 1 { report(mut p, "Only a single declaration is allowed in a `for...$word` statement", d.at) }
+    if word == "of" { return for_of(mut p, s, .Some(d.clone()), is_await) }
+    if (d.kind == "let" || d.kind == "const") && (d.items.any { x => x.init is .Some(_) }) { report(mut p, "for-in loop variable declaration may not have an initializer", d.at) }
+    if d.kind == "using" { report(mut p, "The left-hand side of a for...in statement cannot be an using declaration.", d.at) }
+    if d.kind == "await using" { report(mut p, "The left-hand side of a for...in statement cannot be an await using declaration.", d.at) }
+    for_in(mut p, s, is_await)
+}
+
+priv fn await_fault(mut p: Reader, s: u64, is_await: bool) {
+    let here = since(p, s)
+    if is_await { report(mut p, FOR_AWAIT, here) }
+}
+
+/// `; test; step) body`
+priv fn for_rest(mut p: Reader, s: u64, d: Option<Decl>, is_await: bool) -> Stmt {
+    expect(mut p, ";")
+    if d is .Some(x) { for i in x.items { check_init(mut p, x.kind, i) } }
+    if !at(p, ";") && !at(p, ")") { let _ = read_inner(mut p) }
+    expect(mut p, ";")
+    if !at(p, ")") { let _ = read_inner(mut p) }
+    expect(mut p, ")")
+    await_fault(mut p, s, is_await)
+    let _ = read_stmt(mut p, true)
+    stmt(.Loop, since(p, s))
+}
+
+priv fn for_in(mut p: Reader, s: u64, is_await: bool) -> Stmt {
+    bump(mut p)
+    let _ = read_inner(mut p)
+    expect(mut p, ")")
+    await_fault(mut p, s, is_await)
+    let _ = read_stmt(mut p, true)
+    stmt(.Loop, since(p, s))
+}
+
+priv fn for_of(mut p: Reader, s: u64, decl: Option<Decl>, is_await: bool) -> Stmt {
+    bump(mut p)
+    let list = read_inner_value(mut p)
+    expect(mut p, ")")
+    let body = read_stmt(mut p, true)
+    let here = since(p, s)
+    stmt(.ForOf { f: Box.new(ForOf { is_await, decl: decl.clone(), list, body, at: here }) }, here)
+}

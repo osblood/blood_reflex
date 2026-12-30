@@ -1,0 +1,88 @@
+/// Loops with their body in place.
+namespace flow_js
+
+test "the body of a loop is a sub-flow in place" {
+    let d = read(corpus("inline_loops"))
+    let none: Vec<flow_lang.SubFlow> = []
+    assert (d.subflows.clone() ?? none).all { s => s.inline }
+
+    // `for … of` with a list
+    let e = step(d, "statuses_each")
+    assert e.kind == .Foreach && e.expr == "failed" && e.body == "statuses_body" && e.concurrency == 1
+    assert arg(e, "job") == "item" && arg(e, "reason") == "in.reason"
+    assert inputs_of(sub_flow(d, "statuses_body")) == "job reason"
+    assert outputs_of(sub_flow(d, "statuses_body")) == "value = in.job.status"
+    assert step(d, "statuses").kind == .Transform && step(d, "statuses").expr == "statuses_each.map(x, x.value)"
+
+    // `Promise.all` without a list, and with the index: it has the name of its first step.
+    let n = step(d, "job_note_each")
+    assert n.body == "job_note_body" && n.concurrency == 4
+    assert arg(n, "job") == "item" && arg(n, "i") == "index"
+    assert inputs_of(sub_flow(d, "job_note_body")) == "job i" && outputs_of(sub_flow(d, "job_note_body")) == ""
+
+    // `Promise.all` with `return`
+    assert step(d, "sizes_each").body == "sizes_body" && step(d, "sizes_each").concurrency == 0
+    assert outputs_of(sub_flow(d, "sizes_body")) == "value = info.size"
+    assert step(d, "sizes").expr == "sizes_each.map(x, x.value)"
+
+    // `do … while`: the state is `run`.
+    let l = step(d, "run_loop")
+    assert l.kind == .Loop && l.body == "run_body" && l.max_items == 20 && l.delay_ms == 5000
+    assert arg(l, "run") == "run" && l.until == "item.run.status != 'running'" && l.after.is_empty()
+    assert inputs_of(sub_flow(d, "run_body")) == "run" && outputs_of(sub_flow(d, "run_body")) == "run = run_next"
+    assert arg(sub_flow(d, "run_body").steps[0], "sid") == "in.run.sid"
+    assert d.outputs.any { o => o.name == "final" && o.expr == "run_loop.run.status" }
+
+    let t = round_trip(d)
+    let parts: Vec<str> = [
+        "  const statuses = [];\n  for (const job of failed) {\n",
+        "    statuses.push(job.status);\n  }\n",
+        "  /** @parallel 4 */\n  await Promise.all(failed.map(async (job, i) => {\n",
+        "  const sizes = await Promise.all(failed.map(async (job) => {\n",
+        "    return info.size;\n  }));\n",
+        "  let run = await hero_proc.jobs.job_start(",
+        "  do {\n    run = await hero_proc.jobs.job_get({ sid: run.sid });\n  } while (run.status === 'running');\n",
+        "final: run.status",
+    ]
+    for p in parts { assert t.contains(p) }
+    assert !t.contains("async function statuses_body")
+}
+
+test "a loop in a loop, and what they read from outside" {
+    let d = read(corpus("nested_loops"))
+    let outer = sub_flow(d, "counts_body")
+    assert inputs_of(outer) == "g i"
+    let each = step(flow_lang.sub_as_flow(outer), "names_each")
+    assert arg(each, "g") == "in.g" && arg(each, "i") == "in.i" && each.expr == "in.g.members"
+    let inner = sub_flow(d, "names_body")
+    assert inputs_of(inner) == "m g i"
+    assert inner.outputs[0].expr == "get" && outer.outputs[0].expr == "size(names)"
+    // A `try` around all of a body is the fail path of that body.
+    assert sub_flow(d, "lock_body").steps.any { s => s.phase is .Some(_) }
+    assert arg(step(d, "lock_each"), "name") == "in.name"
+    // What the condition reads is an input too.
+    assert arg(step(d, "n_loop"), "limit") == "in.limit" && step(d, "n_loop").until == "!(item.n < item.limit)"
+    assert inputs_of(sub_flow(d, "n_body")) == "n limit"
+    assert is_same_again(d)
+}
+
+test "the example of the specification" {
+    let d = read(SPEC_EXAMPLE)
+    assert std.text.join([s.id.clone() for s in d.steps], " ") == "jobs failed statuses_each statuses run run_loop"
+    let e = step(d, "statuses_each")
+    assert e.kind == .Foreach && e.expr == "failed" && e.body == "statuses_body" && e.concurrency == 1
+    assert e.args.len() == 2 && arg(e, "job") == "item" && arg(e, "reason") == "in.reason"
+    assert step(d, "statuses").expr == "statuses_each.map(x, x.value)"
+    let l = step(d, "run_loop")
+    assert l.kind == .Loop && l.body == "run_body" && l.until == "item.run.status != 'running'" && l.max_items == 20 && l.delay_ms == 5000
+    assert l.args.len() == 1 && arg(l, "run") == "run"
+    assert d.outputs.any { o => o.name == "final" && o.expr == "run_loop.run.status" }
+    let s = sub_flow(d, "statuses_body")
+    assert s.inline && inputs_of(s) == "job reason" && outputs_of(s) == "value = in.job.status"
+    assert std.text.join([x.id.clone() for x in s.steps], " ") == "logs job_restart"
+    assert arg(s.steps[0], "sid") == "in.job.sid" && !s.steps[1].guard.is_empty()
+    let r = sub_flow(d, "run_body")
+    assert r.inline && inputs_of(r) == "run" && outputs_of(r) == "run = run_next"
+    assert r.steps.len() == 1 && r.steps[0].id == "run_next" && arg(r.steps[0], "sid") == "in.run.sid"
+    assert is_same_again(d)
+}

@@ -72,12 +72,18 @@ pub fn flows_for(of: str) -> Vec<reflex.define.Flow> needs { sql.Db, store.Place
 pub fn check_one(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckResult
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
     fails { rpcbin.Fault }
+{ check_as(f, keep_it, sealed, reflex.catalog.caller())? }
+
+/// The same for a caller with limits.
+pub fn check_as(f: reflex.define.Flow, keep_it: bool, sealed: bool, asks: reflex.catalog.Caller) -> CheckResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
+    fails { rpcbin.Fault }
 {
     let began = std.sys.Clock.wall().ns
     let flows = flows_for(f.sid.clone() ?? "")?
     let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)
     for e in c.errors { std.sys.Stdio.eprintln("reflex: contracts: $e") }
-    let who = reflex.catalog.caller()
+    let who = asks.clone()
     if f.sealed || sealed { who.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
     let by_name: Map<str, reflex.define.Flow> = Map.new()
     for x in flows { by_name.insert(x.name.clone(), reflex.define.document_of(x)) }

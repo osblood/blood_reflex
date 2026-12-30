@@ -1,0 +1,20 @@
+/// The front of the library: a text becomes a flow, or a list of errors.
+namespace flow_py
+
+/// Reads a flow that is written as Python. Fails with every error that was found, in the order of the text.
+pub fn parse(text: str) -> flow_lang.Parsed fails { flow_lang.Refused } {
+    if text.len() > MAX_SOURCE { fail refused(0, 0, "document is larger than $MAX_SOURCE bytes") }
+    let tree = read_program(text) catch { NotPython { at, message } => {
+        if message == TOO_DEEP { fail refused(0, 0, NESTED) }
+        let a = std.num.min(at, text.len())
+        fail refused(a, std.num.min(a + 1, text.len()), "syntax: $message")
+    } }
+    if depth_stmts(tree, 0) > MAX_DEPTH { fail refused(0, 0, NESTED) }
+    lower(text, tree)?
+}
+
+priv const NESTED: str = "nested deeper than 64 levels"
+
+priv fn refused(start: u64, end: u64, message: str) -> flow_lang.Refused {
+    flow_lang.Refused { errors: [flow_lang.LangError { span: flow_lang.Span { start, end }, path: "", message: message.clone() }] }
+}

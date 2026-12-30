@@ -1,0 +1,91 @@
+/// The dicts and f-strings of an expression.
+namespace flow_py
+
+priv const NO_UNPACKED: str = "unpacking (**x) is not supported in pyflow"
+
+priv fn cel_record(n: Names, locals: Vec<str>, keys: Vec<Option<Node>>, values: Vec<Node>) -> str fails { Fault } {
+    let out: Vec<str> = []
+    for e in cel_entries(n, locals, keys, values)? { out.push("${e.0}: ${e.1}") }
+    "{${std.text.join(out, ", ")}}"
+}
+
+/// The keys and values of a dict, in CEL.
+priv fn cel_entries(n: Names, locals: Vec<str>, keys: Vec<Option<Node>>, values: Vec<Node>) -> Vec<(str, str)> fails { Fault } {
+    let out: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let .Some(k) = keys[i] else { fail fault(values[i], NO_UNPACKED) }
+        if k.e is .Str { value, .. } {
+            if is_dunder(value) { fail fault(k, "'$value' is not a field name") }
+            if !seen.insert(value.clone()) { fail fault(k, "'$value' is given twice") }
+        }
+        let key = cel_of(n, locals, k)?
+        out.push((key, cel_of(n, locals, values[i])?))
+    }
+    out
+}
+
+/// A named argument: its name, its CEL, and its place.
+priv struct Given { priv name: str, priv cel: str, priv at: At }
+
+/// A dict whose keys are names: the arguments of a call, or the state of a loop.
+priv fn named_values(n: Names, locals: Vec<str>, keys: Vec<Option<Node>>, values: Vec<Node>) -> Vec<Given> fails { Fault } {
+    let out: Vec<Given> = []
+    for i in 0..keys.len() {
+        let .Some(k) = keys[i] else { fail fault(values[i], NO_UNPACKED) }
+        let .Str { value, .. } = k.e else { fail fault(k, "a name here is a string: {\"name\": value}") }
+        if is_dunder(value) { fail fault(k, "'$value' is not a field name") }
+        if out.any({ g => g.name == value }) { fail fault(k, "'$value' is given twice") }
+        let c = cel_of(n, locals, values[i])?
+        out.push(Given { name: value.clone(), cel: c, at: At { start: k.start, end: values[i].end } })
+    }
+    out
+}
+
+/// How CEL calls a format of Python: `.2f` is `%.2f`. None: CEL has none.
+priv fn format_verb(spec: str) -> Option<str> {
+    match spec {
+        "d" | "s" | "f" | "e" | "x" | "X" | "o" | "b" => .Some("%$spec"),
+        _ => {
+            if spec.len() < 3 || spec.len() > 4 || !spec.starts_with(".") || !spec.ends_with("f") { return .None }
+            for i in 1..spec.len() - 1 { if !flow_lang.is_digit(spec.byte(i)) { return .None } }
+            .Some("%$spec")
+        },
+    }
+}
+
+/// The text of a format. It has no values inside.
+priv fn format_text(s: Node) -> str fails { Fault } {
+    let .Joined { parts, .. } = s.e else { fail fault(s, "invalid format spec") }
+    let out = ""
+    for x in parts {
+        let .Str { value, .. } = x.e else { fail fault(x, "a format spec is fixed text (no {…} inside)") }
+        out.push(value)
+    }
+    out
+}
+
+/// The parts of an f-string, added up.
+priv fn cel_fstring(n: Names, locals: Vec<str>, parts: Vec<Node>, triple: bool) -> Shown fails { Fault } {
+    let out: Vec<Shown> = []
+    for x in parts {
+        match x.e {
+            .Str { value, .. } => if !value.is_empty() { out.push(whole(cel_text(value, triple))) },
+            .Formatted { value, conversion, spec } => {
+                if !conversion.is_empty() { fail fault(x, "f-string conversions (!r, !s, !a) are not supported") }
+                let how = if spec is .Some(s) { format_text(s.view())? } else { "" }
+                let v = cel_of(n, locals, value.view())?
+                if how.is_empty() {
+                    out.push(whole("string($v)"))
+                    continue
+                }
+                let .Some(verb) = format_verb(how) else { fail fault(x, "format spec ':$how' is not supported; pyflow has :d :s :f :.Nf :e :x :X :o :b") }
+                out.push(post("${cel_text(verb, false)}.format([$v])"))
+            },
+            _ => fail fault(x, "invalid f-string part"),
+        }
+    }
+    if out.len() == 0 { return whole("''") }
+    if out.len() == 1 { return out[0].clone() }
+    Shown { s: std.text.join([c.s.clone() for c in out], " + "), p: flow_lang.P_ADD }
+}

@@ -182,6 +182,17 @@ pub struct ServiceRef {
     pub r#service: str = "",
 }
 
+/// Wait until a service is live
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceWaitArgs {
+    /// "local" or remote name (rescanned each round)
+    pub location: str = "",
+    /// service name = socket dir
+    pub r#service: str = "",
+    /// ms; 0=60000; max 600000
+    pub timeout_ms: u32 = 0,
+}
+
 /// One ranked match with the sentence that matched
 @derive(rpcbin.Wire, std.Json)
 pub struct IntentHit {
@@ -404,7 +415,9 @@ pub shareable service CatalogCalls {
     fn location_check(req: LocationCheckArgs) -> std.Vec<CatalogCheck> fails { rpcbin.Fault }
     fn location_rescan(loc: LocationRef) -> CatalogLocation fails { rpcbin.Fault }
     fn catalog_service_list(loc: LocationRef) -> std.Vec<CatalogService> fails { rpcbin.Fault }
+    fn catalog_service_list_all(loc: LocationRef) -> std.Vec<CatalogService> fails { rpcbin.Fault }
     fn catalog_service_get(svc: ServiceRef) -> CatalogService fails { rpcbin.Fault }
+    fn catalog_service_wait(req: ServiceWaitArgs) -> CatalogService fails { rpcbin.Fault }
     fn catalog_domain_list(svc: ServiceRef) -> std.Vec<CatalogDomain> fails { rpcbin.Fault }
     fn catalog_method_list(dom: DomainRef) -> std.Vec<CatalogMethodBrief> fails { rpcbin.Fault }
     fn catalog_domain_openrpc(dom: DomainRef) -> str fails { rpcbin.Fault }
@@ -423,4 +436,4 @@ pub shareable service IntentCalls {
 }
 
 /// What each call is known by at a service named `hero_router`: a test holds ours against it.
-pub const IDS: [(str, str, str); 11] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_get", "49d51f0e35bd7c8e"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]
+pub const IDS: [(str, str, str); 13] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_get", "49d51f0e35bd7c8e"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_list_all", "ea5eddc3eb10d25c"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_service_wait", "706621ae375d75ef"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]

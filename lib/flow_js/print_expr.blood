@@ -1,0 +1,328 @@
+/// An expression as JavaScript: the one spelling that is read back as the same expression.
+namespace flow_js
+
+/// How the names of an expression are written here.
+priv struct Scope {
+    /// `err.<step>` is the variable of a `catch`.
+    err: Map<str, str> = Map.new()
+    /// `item` has this name: the state of a loop.
+    item: Option<str> = .None
+    /// Blocks in place: `<block>.<x>` is only `x`.
+    blocks: Set<str> = Set.new()
+    /// Steps with another name: each value of the state of a loop.
+    alias: Map<str, str> = Map.new()
+    /// `item.<x>` is only `x`: in the condition of a loop.
+    item_fields: bool = false
+}
+
+/// The expression that is written, and `bound`: the variables inside it, which keep their names.
+priv struct Js {
+    src: str
+    scope: Scope
+    bound: Vec<str> = []
+}
+
+/// JavaScript has another use for it.
+priv fn is_js_reserved(w: str) -> bool {
+    let c = word_class(w)
+    c == RESERVED_WORD || c == STRICT_WORD || w == "async" || w == "undefined"
+}
+
+priv fn is_js_name(s: str) -> bool {
+    if s.is_empty() || flow_lang.is_digit(s.byte(0)) || is_js_reserved(s) { return false }
+    name_end(s, 0) == s.len()
+}
+
+/// A text in quotes.
+priv fn js_text(s: str) -> str { cel_text(s, false) }
+
+/// A text in a template. A bare `\r` would be read as a line end.
+priv fn raw_text(s: str) -> str { s.replace("\\", "\\\\").replace("`", "\\`").replace("$${", "\\$${").replace("\r", "\\r") }
+
+/// Does the text at `off` have a real line end in it, and not `\n`?
+priv fn has_line_end(src: str, off: u64) -> bool {
+    let q = flow_lang.byte_at(src, off)
+    if q != '\'' && q != '"' { return false }
+    let i = off + 1
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == '\n' { return true }
+        if c == q { return false }
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    false
+}
+
+/// Can `p` stand between `/ /` and still be `p`?
+priv fn regex_ok(p: str) -> bool {
+    if p.is_empty() || p.starts_with("*") { return false }
+    for c in p.chars() { if c == 10 || c == 13 || c == 0x2028 || c == 0x2029 { return false } }
+    let .Some(n) = read_one("/$p/") else { return false }
+    if n.e is .Regex { pattern, flags } { pattern == p && flags.is_empty() } else { false }
+}
+
+/// `2` of `'%.2f'`.
+priv fn fixed_digits(f: str) -> Option<str> {
+    if f.len() < 4 || !f.starts_with("%.") || !f.ends_with("f") { return .None }
+    let d = f[2..f.len() - 1].clone()
+    if d.len() > 1 && d.starts_with("0") { return .None }
+    for c in std.bytes.of_str(d) { if !flow_lang.is_digit(c) { return .None } }
+    .Some(d)
+}
+
+/// Is this written as `a.b`? `?? d` and `!== undefined` would read that as a field that may be absent.
+priv fn is_member(n: cel.Node) -> bool {
+    match n.e {
+        .Select { .. } | .Index { .. } => true,
+        .Call { target, func, args } => target is .None && func == "size" && args.len() == 1,
+        _ => false,
+    }
+}
+
+priv fn text_of(n: cel.Node) -> Option<str> { if n.e is .Lit { lit } && lit is .Str { value } { .Some(value.clone()) } else { .None } }
+
+/// `n` in front of `.f`, `.m()` or `[i]`.
+priv fn on(mut j: Js, n: cel.Node) -> str {
+    if n.e is .Lit { lit } && (match lit { .Int { .. } | .Double { .. } => true, _ => false }) { return "(${say(mut j, n).s})" }
+    wrap(say(mut j, n), flow_lang.P_POST)
+}
+
+priv fn say_text(mut j: Js, n: cel.Node) -> str { say(mut j, n).s }
+
+priv fn say_part(mut j: Js, n: cel.Node, need: u8) -> str { wrap(say(mut j, n), need) }
+
+priv fn say_all(mut j: Js, v: Vec<cel.Node>) -> str {
+    let out: Vec<str> = []
+    for n in v { out.push(say_text(mut j, n)) }
+    std.text.join(out, ", ")
+}
+
+/// The body of an arrow function: a record needs `( )`.
+priv fn say_body(mut j: Js, n: cel.Node) -> str {
+    let b = say_text(mut j, n)
+    if b.starts_with("{") { "($b)" } else { b }
+}
+
+priv fn unbind(mut j: Js, n: u64) { j.bound.truncate(j.bound.len() - n) }
+
+priv fn say_name(j: Js, name: str) -> str {
+    if j.bound.contains(name) { return name.clone() }
+    if j.scope.alias.get_cloned(name) is .Some(a) { return a }
+    if name == "item" { j.scope.item.clone() ?? name.clone() } else { name.clone() }
+}
+
+/// `a.b`. Inputs, the fields of a block and errors have names of their own.
+priv fn say_field(mut j: Js, operand: cel.Node, field: str) -> Cel {
+    if operand.e is .Ident { name } && !j.bound.contains(name) {
+        if name == "in" || j.scope.blocks.contains(name) || (name == "item" && j.scope.item_fields) { return cel_of(field, 9) }
+        if name == "err" && j.scope.err.get_cloned(field) is .Some(v) { return cel_of(v, 9) }
+    }
+    cel_of("${on(mut j, operand)}.$field", flow_lang.P_POST)
+}
+
+priv fn say(mut j: Js, n: cel.Node) -> Cel {
+    match n.e {
+        .Lit { lit } => say_lit(j, lit, n.off),
+        .Ident { name } => cel_of(say_name(j, name), 9),
+        .Select { operand, field } => say_field(mut j, operand.view(), field),
+        .OptSelect { operand, field } => cel_of("${on(mut j, operand.view())}?.$field", flow_lang.P_POST),
+        .Has { operand, field } => cel_of("${on(mut j, operand.view())}.$field !== undefined", flow_lang.P_REL),
+        .Index { operand, index } => {
+            let o = on(mut j, operand.view())
+            cel_of("$o[${say_text(mut j, index.view())}]", flow_lang.P_POST)
+        },
+        .OptIndex { operand, index } => {
+            let o = on(mut j, operand.view())
+            cel_of("$o?.[${say_text(mut j, index.view())}]", flow_lang.P_POST)
+        },
+        .List { items } => cel_of("[${say_all(mut j, items)}]", 9),
+        .Map { entries } => cel_of(say_record(mut j, entries), 9),
+        .Unary { op, e } => {
+            let x = say_part(mut j, e.view(), flow_lang.P_UNARY)
+            if op == .Not { return cel_of("!$x", flow_lang.P_UNARY) }
+            // `--x` would be something else.
+            cel_of(if x.starts_with("-") { "-($x)" } else { "-$x" }, flow_lang.P_UNARY)
+        },
+        .Binary { op, l, r } => {
+            if op == .Add && say_template(mut j, n) is .Some(t) { return cel_of(t, 9) }
+            let p = binary_strength(op)
+            let a = say_part(mut j, l.view(), p)
+            cel_of("$a ${binary_sign(op)} ${say_part(mut j, r.view(), p + 1)}", p)
+        },
+        .Cond { c, t, f } => {
+            let a = say_part(mut j, c.view(), flow_lang.P_COND + 1)
+            let b = say_part(mut j, t.view(), flow_lang.P_COND)
+            cel_of("$a ? $b : ${say_part(mut j, f.view(), flow_lang.P_COND)}", flow_lang.P_COND)
+        },
+        .Comprehension { kind, range, bound, body } => {
+            let xs = on(mut j, range.view())
+            j.bound.push(bound.clone())
+            let b = say_body(mut j, body.view())
+            unbind(mut j, 1)
+            cel_of("$xs.${loop_name(kind)}($bound => $b)", flow_lang.P_POST)
+        },
+        .Comprehension2 { kind, range, var1, var2, filter, body } => {
+            let f: Option<cel.Node> = if filter is .Some(x) { .Some(x.get()) } else { .None }
+            cel_of(say_loop2(mut j, kind, range.view(), var1, var2, f, body.view()), flow_lang.P_POST)
+        },
+        .Fold { range, acc, bound, init, step } => {
+            let xs = on(mut j, range.view())
+            let i = say_text(mut j, init.view())
+            j.bound.push(acc.clone())
+            j.bound.push(bound.clone())
+            let s = say_body(mut j, step.view())
+            unbind(mut j, 2)
+            cel_of("$xs.reduce(($acc, $bound) => $s, $i)", flow_lang.P_POST)
+        },
+        .Bind { bound, init, body } => {
+            let i = say_text(mut j, init.view())
+            j.bound.push(bound.clone())
+            let b = say_text(mut j, body.view())
+            unbind(mut j, 1)
+            cel_of("cel.bind($bound, $i, $b)", 9)
+        },
+        .Call { target, func, args } => if target is .Some(t) { say_method(mut j, t.view(), func, args) } else { say_call(mut j, func, args) },
+    }
+}
+
+priv fn binary_strength(op: cel.BinOp) -> u8 {
+    match op { .Or => flow_lang.P_OR, .And => flow_lang.P_AND, .Add | .Sub => flow_lang.P_ADD, .Mul | .Div | .Rem => flow_lang.P_MUL, _ => flow_lang.P_REL }
+}
+
+priv fn binary_sign(op: cel.BinOp) -> str {
+    match op {
+        .Or => "||", .And => "&&", .Eq => "===", .Ne => "!==", .Lt => "<", .Le => "<=", .Gt => ">", .Ge => ">=",
+        .In => "in", .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", .Rem => "%",
+    }
+}
+
+priv fn loop_name(k: cel.Macro) -> str {
+    match k {
+        .Filter => "filter", .Map => "map", .All => "every", .Exists => "some", .ExistsOne => "existsOne",
+        .SortBy => "sortBy", .CountBy => "countBy", .TransformList => "transformList",
+        .TransformMap => "transformMap", .TransformMapEntry => "transformMapEntry",
+    }
+}
+
+/// A loop with two variables: the index or key, and the value. JavaScript has them the other way round.
+priv fn say_loop2(mut j: Js, kind: cel.Macro, range: cel.Node, k: str, v: str, filter: Option<cel.Node>, body: cel.Node) -> str {
+    let xs = on(mut j, range)
+    let whole = say_text(mut j, range)
+    j.bound.push(k.clone())
+    j.bound.push(v.clone())
+    let f = if filter is .Some(x) { say_text(mut j, x) } else { "" }
+    let test_ = if filter is .Some(x) { say_part(mut j, x, flow_lang.P_COND + 1) } else { "" }
+    let b = say_text(mut j, body)
+    let arrow = say_body(mut j, body)
+    let entry = ""
+    if body.e is .Map { entries } && entries.len() == 1 {
+        let key = say_text(mut j, entries[0].key)
+        entry = "[$key, ${say_text(mut j, entries[0].value)}]"
+    }
+    unbind(mut j, 2)
+    let all = filter is .None
+    match kind {
+        .All => if all { return "$xs.every(($v, $k) => $arrow)" },
+        .Exists => if all { return "$xs.some(($v, $k) => $arrow)" },
+        .ExistsOne => if all { return "$xs.existsOne(($v, $k) => $arrow)" },
+        .TransformList => return if all { "$xs.map(($v, $k) => $arrow)" } else { "$xs.flatMap(($v, $k) => $test_ ? [$b] : [])" },
+        .TransformMap => return "Object.fromEntries(Object.entries($whole)${if all { "" } else { ".filter(([$k, $v]) => $f)" }}.map(([$k, $v]) => [$k, $b]))",
+        .TransformMapEntry => if !entry.is_empty() { return if all { "Object.fromEntries($xs.map(($v, $k) => $entry))" } else { "Object.fromEntries($xs.flatMap(($v, $k) => $test_ ? [$entry] : []))" } },
+        _ => {},
+    }
+    let name = match kind { .All => "all", .Exists => "exists", .ExistsOne => "existsOne", .TransformList => "transformList", .TransformMap => "transformMap", _ => "transformMapEntry" }
+    "$xs.$name($k, $v, ${if all { "" } else { "$f, " }}$b)"
+}
+
+priv fn say_lit(j: Js, l: cel.Lit, off: u64) -> Cel {
+    match l {
+        .Int { value } => cel_of("$value", if value < 0 { flow_lang.P_UNARY } else { 9 }),
+        .Double { value } => {
+            let s = js_number(value)
+            cel_of(s, if s.starts_with("-") { flow_lang.P_UNARY } else { 9 })
+        },
+        .Str { value } => cel_of(if has_line_end(j.src, off) { "`${raw_text(value)}`" } else { js_text(value) }, 9),
+        .Bool { value } => cel_of("$value", 9),
+        .Null => cel_of("null", 9),
+    }
+}
+
+/// A number that is read back as the same one: `5.0`, `0.25`, `1.5e300`.
+priv fn js_number(x: f64) -> str {
+    let d = digits_of(x)
+    let sign_ = if (x.to_bits() >> 63) == 1 { "-" } else { "" }
+    if d.point > 15 { return "$sign_${with_exponent(d)}" }
+    "$sign_${without_exponent(d)}"
+}
+
+priv fn say_record(mut j: Js, entries: Vec<cel.Entry>) -> str {
+    if entries.is_empty() { return "{}" }
+    let out: Vec<str> = []
+    for e in entries {
+        let v = say_text(mut j, e.value)
+        out.push(if text_of(e.key) is .Some(s) { say_pair(s, v) } else { "[${say_text(mut j, e.key)}]: $v" })
+    }
+    "{ ${std.text.join(out, ", ")} }"
+}
+
+/// `name: value`, or only `name` when both are the same.
+priv fn say_pair(name: str, value: str) -> str {
+    if is_js_name(name) { return if value == name { name.clone() } else { "$name: $value" } }
+    if is_js_reserved(name) { "$name: $value" } else { "${js_text(name)}: $value" }
+}
+
+/// `'a' + string(x) + 'b'` as a template. None: it is something else.
+priv fn say_template(mut j: Js, n: cel.Node) -> Option<str> {
+    let parts: Vec<cel.Node> = []
+    let cur = n.clone()
+    while true {
+        if cur.e is .Binary { op, l, r } && op == .Add {
+            parts.push(r.get())
+            cur = l.get()
+        } else { break }
+    }
+    parts.push(cur)
+    let out = "`"
+    let text_before = false
+    let calls = false
+    for back_ in 0..parts.len() {
+        let p = parts[parts.len() - 1 - back_].clone()
+        if text_of(p) is .Some(s) {
+            if s.is_empty() || text_before || (s.contains("\n") && !has_line_end(j.src, p.off)) { return .None }
+            out.push(raw_text(s))
+            text_before = true
+            continue
+        }
+        let inner: Option<cel.Node> = if p.e is .Call { target, func, args } && target is .None && func == "string" && args.len() == 1 { .Some(args[0].clone()) } else { .None }
+        let .Some(x) = inner else { return .None }
+        out.push("$${${say_text(mut j, x)}}")
+        text_before = false
+        calls = true
+    }
+    out.push("`")
+    if calls { .Some(out) } else { .None }
+}
+
+/// A stored expression as JavaScript. One that cannot be parsed stays as it is, with strength 0.
+priv fn js_in(source: str, sc: Scope, bound: Vec<str>) -> Cel {
+    let n = cel.parse(source, 64) catch { cel.CelError { .. } => return cel_of(source, 0) }
+    let j = Js { src: source.clone(), scope: sc.clone(), bound: bound.clone() }
+    say(mut j, n)
+}
+
+priv fn js(source: str, sc: Scope) -> str { js_in(source, sc, []).s }
+
+/// The same in front of a `.`.
+priv fn js_on(source: str, sc: Scope) -> str { wrap(js_in(source, sc, []), flow_lang.P_POST) }
+
+/// The condition of a `while`: not `until`, written so that reading it gives `until` again.
+priv fn js_not(until: str, sc: Scope) -> str {
+    let n = cel.parse(until, 64) catch { cel.CelError { .. } => return "!($until)" }
+    let j = Js { src: until.clone(), scope: sc.clone() }
+    if n.e is .Unary { op, e } && op == .Not { return say_text(mut j, e.view()) }
+    if n.e is .Binary { op, l, r } && (op == .Eq || op == .Ne) {
+        let a = say_part(mut j, l.view(), flow_lang.P_REL)
+        return "$a ${if op == .Eq { "!==" } else { "===" }} ${say_part(mut j, r.view(), flow_lang.P_REL + 1)}"
+    }
+    "!${say_part(mut j, n, flow_lang.P_UNARY)}"
+}

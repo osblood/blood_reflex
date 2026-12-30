@@ -1,0 +1,247 @@
+/// JavaScript as a flow. This goes through the statements of the function, and each becomes steps. Nothing is run. What it does not know is an error at its place, and it goes on after an error, to report as much as it can in one go.
+///
+/// The order is that of `await`: a call comes `after` those that were awaited before it (the frontier), without those that it already reads.
+namespace flow_js
+
+/// The longest text, in bytes.
+pub const MAX_SOURCE: u64 = 262144
+
+/// The place in a branch where the code is now.
+priv struct ArmPlace {
+    branch: str
+    arm: str
+    depth: u64
+}
+
+/// A block that was written in place: its number in `subs`, and its step.
+priv struct Placed {
+    sub: u64
+    id: str
+}
+
+/// A flow that is being made from text.
+priv struct Lower {
+    src: str
+    comments: Vec<Comment> = []
+    /// Which comments already belong to something.
+    claimed: Vec<bool> = []
+    make: flow_lang.Making = flow_lang.Making {}
+    map: flow_lang.SourceMap = flow_lang.SourceMap {}
+    errs: Vec<flow_lang.LangError> = []
+    names: Names = Names { scopes: [Map.new()] }
+    when: Vec<str> = []
+    guard: str = ""
+    arms: Vec<ArmPlace> = []
+    depth: u64 = 0
+    /// The sub-flows of the document. A child has them while it works.
+    subs: Vec<flow_lang.SubFlow> = []
+    /// Places and errors of sub-flows, already with `/subflows/<n>` before them.
+    sub_map: flow_lang.SourceMap = flow_lang.SourceMap {}
+    sub_errs: Vec<flow_lang.LangError> = []
+    blocks: Vec<Placed> = []
+    is_sub: bool = false
+    /// Where the helpers of a sub-flow start: they are done before its steps.
+    own_helpers: Set<u64> = Set.new()
+    /// All names in the document. A name that is made here is never one of them.
+    taken: Set<str> = Set.new()
+}
+
+priv fn err(mut l: Lower, at_: flow_lang.Span, path: str, text: str) { l.errs.push(flow_lang.LangError { span: at_, path: path.clone(), message: text.clone() }) }
+
+priv fn fault(mut l: Lower, f: Fault, path: str) { err(mut l, f.at, path, f.text) }
+
+priv fn cel_in(l: Lower, e: Node) -> str fails { Fault } {
+    let none: Vec<str> = []
+    to_cel(l.names, mut none, e)?
+}
+
+/// The expression, or "" and an error at `path`.
+priv fn cel_or_err(mut l: Lower, e: Node, path: str) -> Option<str> {
+    match (try cel_in(l, e)) {
+        .Ok(s) => .Some(s),
+        .Err(f) => {
+            fault(mut l, f, path)
+            .None
+        },
+    }
+}
+
+priv fn bind(mut l: Lower, name: str, b: Bind) {
+    let last = l.names.scopes.len() - 1
+    l.names.scopes[last].insert(name.clone(), b.clone())
+}
+
+priv fn push_scope(mut l: Lower, names: Vec<(str, Bind)>) {
+    let m: Map<str, Bind> = Map.new()
+    for n in names { m.insert(n.0.clone(), n.1.clone()) }
+    l.names.scopes.push(m)
+}
+
+priv fn pop_scope(mut l: Lower) { l.names.scopes.truncate(l.names.scopes.len() - 1) }
+
+/// Reads JavaScript text as a flow.
+pub fn parse(text: str) -> flow_lang.Parsed fails { flow_lang.Refused } {
+    if text.len() > MAX_SOURCE { fail flow_lang.Refused { errors: [flow_lang.LangError { span: flow_lang.Span {}, message: "document is larger than $MAX_SOURCE bytes" }] } }
+    let s = read_script(text)
+    if s.faults.len() > 0 { fail flow_lang.Refused { errors: [flow_lang.LangError { span: f.at, message: "syntax: ${f.text}" } for f in s.faults] } }
+    let l = Lower { src: text.clone(), claimed: Vec.filled(s.comments.len(), false), comments: s.comments.clone() }
+    for x in s.stmts { declared(x, mut l.taken) }
+    lower_script(mut l, s.stmts)
+    for k in l.sub_map.spans.keys() { if l.sub_map.spans.get_cloned(k) is .Some(x) { l.map.spans.insert(k.clone(), x) } }
+    for e in l.sub_errs { l.errs.push(e.clone()) }
+    if l.errs.len() > 0 {
+        l.errs.sort_by { a, b => a.span.start.cmp(b.span.start) }
+        fail flow_lang.Refused { errors: l.errs.clone() }
+    }
+    if l.subs.len() > 0 { l.make.flow.subflows = .Some(l.subs.clone()) }
+    flow_lang.Parsed { flow: l.make.flow.clone(), map: l.map.clone() }
+}
+
+priv fn func_name(f: Func) -> str { if f.name is .Some(n) { n.text.clone() } else { "" } }
+
+/// The document: one async function, more of them as sub-flows, and helpers.
+priv fn lower_script(mut l: Lower, stmts: Vec<Stmt>) {
+    let flows: Vec<Func> = []
+    let helpers: Vec<Func> = []
+    for s in stmts {
+        match s.s {
+            .Function { f } => if f.is_async { flows.push(f.clone()) } else { helpers.push(f.clone()) },
+            .Empty => {},
+            _ => err(mut l, s.at, "", "a jsflow document is one `async function name({ inputs }) { … }`, plus helper `function`s, and nothing else (no imports, no globals)"),
+        }
+    }
+    l.names.helpers = [func_name(h) for h in helpers]
+    if flows.is_empty() {
+        if l.errs.is_empty() { err(mut l, flow_lang.Span {}, "", "expected `async function name({ inputs }) { … }`") }
+        return
+    }
+    // A helper can use those before it.
+    for h in helpers { add_helper(mut l, h) }
+    lower_function(mut l, flows[0])
+    finish(mut l)
+    for f in flows.slice(1, flows.len()) { lower_sub(mut l, f) }
+}
+
+/// Starts a sub-flow. It gets the comments that are left, the helpers and the list of sub-flows.
+priv fn child(mut l: Lower) -> Lower {
+    let c = Lower { src: l.src.clone(), comments: l.comments.clone(), claimed: std.mem.take(mut l.claimed), subs: std.mem.take(mut l.subs), is_sub: true, taken: l.taken.clone() }
+    c.names.helpers = l.names.helpers.clone()
+    c
+}
+
+/// Ends the sub-flow with number `n`: takes back what it had, and gives its flow.
+priv fn adopt(mut l: Lower, move done: Lower, n: u64) -> flow_lang.Flow {
+    let c = done
+    finish(mut c)
+    l.claimed = std.mem.take(mut c.claimed)
+    l.subs = std.mem.take(mut c.subs)
+    for k in c.map.spans.keys() { if c.map.spans.get_cloned(k) is .Some(x) { l.sub_map.spans.insert("/subflows/$n$k", x) } }
+    for k in c.sub_map.spans.keys() { if c.sub_map.spans.get_cloned(k) is .Some(x) { l.sub_map.spans.insert(k.clone(), x) } }
+    for e in c.errs { l.sub_errs.push(flow_lang.LangError { span: e.span, path: "/subflows/$n${e.path}", message: e.message.clone() }) }
+    for e in c.sub_errs { l.sub_errs.push(e.clone()) }
+    c.make.flow.clone()
+}
+
+/// The fields of `root` in an expression: `x` of `root.x`.
+priv fn note_fields(mut out: Set<str>, e: str, root: str) {
+    if e.is_empty() { return }
+    let refs = cel.parse_refs(e) catch { cel.CelError { .. } => return }
+    for r in refs { if r.root == root && r.field is .Some(f) { let _ = out.insert(f.clone()) } }
+}
+
+/// What the steps read of `root`.
+priv fn fields_read(steps: Vec<flow_lang.Step>, root: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for s in steps { for e in flow_lang.step_exprs(s) { note_fields(mut out, e, root) } }
+    out
+}
+
+/// The outputs of a block in place are the names that are read after it: the others go.
+priv fn finish(mut l: Lower) {
+    for b in l.blocks {
+        let used = fields_read(l.make.flow.steps, b.id)
+        for o in l.make.flow.outputs { note_fields(mut used, o.expr, b.id) }
+        let keep: Vec<flow_lang.OutputDef> = []
+        for o in l.subs[b.sub].outputs { if used.contains(o.name) { keep.push(o.clone()) } }
+        l.subs[b.sub].outputs = keep
+    }
+}
+
+/// Another async function of the document.
+priv fn lower_sub(mut l: Lower, f: Func) {
+    let n = l.subs.len()
+    l.subs.push(flow_lang.SubFlow {})
+    let c = child(mut l)
+    // Its own helpers: functions in its body. They see those of the document, and go before them.
+    let own: Vec<Func> = []
+    if f.body is .Some(b) { for s in b.stmts { if s.s is .Function { f: g } && !g.is_async { own.push(g.clone()) } } }
+    let mine: Vec<str> = [func_name(g) for g in own]
+    c.names.helpers = c.names.helpers.filter { h => !mine.contains(h) }
+    for m in mine { c.names.helpers.push(m.clone()) }
+    for g in own {
+        let _ = c.own_helpers.insert(g.at.start)
+        add_helper(mut c, g)
+    }
+    lower_function(mut c, f)
+    let d = adopt(mut l, c, n)
+    let twice = d.name == l.make.flow.name
+    for x in l.subs { if x.name == d.name { twice = true } }
+    if twice { err(mut l, f.at, "/subflows/$n/name", "'${d.name}' is defined twice in this document (the Flow and its sub-Flows have different names)") }
+    l.subs[n] = flow_lang.SubFlow { name: d.name.clone(), title: d.title.clone(), description: d.description.clone(), node: d.node.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(), functions: d.functions.clone(), steps: d.steps.clone(), limits: d.limits, on_failure: d.on_failure, inflight: d.inflight }
+}
+
+priv fn add_helper(mut l: Lower, f: Func) {
+    let doc = leading(mut l, f.at.start)
+    let path = "/functions/${l.make.flow.functions.len()}"
+    let h = lower_helper(f, doc, l.names.helpers)
+    let twice = l.make.flow.functions.any { d => d.name == h.def.name }
+    if twice { err(mut l, f.at, path, "helper '${h.def.name}' is defined twice") }
+    for e in h.errs { fault(mut l, e, path) }
+    l.map.spans.insert(path, f.at)
+    l.make.flow.functions.push(h.def.clone())
+}
+
+priv fn lower_function(mut l: Lower, f: Func) {
+    let doc = leading(mut l, f.at.start)
+    if !f.is_async || f.generator { err(mut l, f.at, "", "the Flow is an `async function`") }
+    if f.name is .Some(n) {
+        l.map.spans.insert("/name", n.at)
+        if !flow_lang.is_ident(n.text) { err(mut l, n.at, "/name", "Flow name '${n.text}' must match [a-z][a-z0-9_]*") }
+    }
+    l.make.flow.name = func_name(f)
+    l.make.flow.description = doc.description.clone()
+    lower_header(mut l, doc)
+    lower_inputs(mut l, f, doc)
+    let .Some(body) = f.body else { return }
+    let stmts: Vec<Stmt> = []
+    for s in body.stmts { if s.s is .Function { f: g } && l.own_helpers.contains(g.at.start) {} else { stmts.push(s.clone()) } }
+    let n = stmts.len()
+    let gives = n > 0 && stmts[n - 1].s is .Return { .. }
+    lower_body(mut l, if gives { stmts.slice(0, n - 1) } else { stmts.clone() })
+    if gives { lower_outputs(mut l, stmts[n - 1]) }
+}
+
+/// The statements of a flow. A `try` around all of them (only `let x;` may stand before it) is the fail path of the flow.
+priv fn lower_body(mut l: Lower, stmts: Vec<Stmt>) {
+    let n = stmts.len()
+    if n > 0 && stmts[n - 1].s is .Try { t } && is_fail_try(t.view()) {
+        let before = stmts.slice(0, n - 1)
+        if (before.all { s => is_bare_let(s) }) {
+            lower_stmts(mut l, before)
+            fail_try(mut l, t.view())
+            return
+        }
+    }
+    lower_stmts(mut l, stmts)
+}
+
+/// `let a;` or `let a, b;`
+priv fn is_bare_let(s: Stmt) -> bool { if s.s is .Vars { decl } { decl.kind == "let" && decl.items.all { d => d.init is .None } } else { false } }
+
+/// Is this `try` a fail path: its catch ends with a `throw`, or it has a `finally`?
+priv fn is_fail_try(t: TryStmt) -> bool {
+    if t.finalizer is .Some(_) { return true }
+    let .Some(h) = t.handler else { return false }
+    let n = h.body.stmts.len()
+    n > 0 && h.body.stmts[n - 1].s is .Throw { .. }
+}

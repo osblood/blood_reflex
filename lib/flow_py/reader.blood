@@ -1,0 +1,110 @@
+/// Walks over the lexemes of a Python text.
+///
+/// The words and the places of the messages are those of the parser that the Rust service has. That one stops at the first
+/// lexeme with which no text can go on, and so do these functions: each reads only as far as what stands there fits.
+namespace flow_py
+
+priv struct Reader {
+    priv t: Vec<Lexeme>,
+    priv i: u64 = 0,
+    /// How deep the brackets and operators are now.
+    priv depth: u64 = 0,
+}
+
+/// The message of a text that is given up: it is nested deeper than `MAX_BRACKETS`.
+priv const TOO_DEEP: str = "too deep"
+
+/// How deep brackets and operators may be nested before the tree is made. A flow may have 64 levels, but brackets around one value do not count for those.
+priv const MAX_BRACKETS: u64 = 400
+
+priv fn reader(src: str, base: u64, is_program: bool) -> Reader fails { NotPython } {
+    let all = lexemes(src, base, is_program)
+    let r = Reader { t: all.filter { x => x.kind != .Comment && x.kind != .BlankEnd } }
+    not_bad(r)?
+    r
+}
+
+/// Does the text go on with something that can be read? Looked at as soon as the lexeme before it is taken.
+priv fn not_bad(r: Reader) fails { NotPython } {
+    if r.t[r.i].kind == .Bad { fail wrong(r.t[r.i].start, r.t[r.i].text) }
+}
+
+priv fn kind(r: Reader) -> LexKind { r.t[r.i].kind }
+
+priv fn on(r: Reader, sign: str) -> bool { is_sign(r.t[r.i], sign) }
+
+priv fn next_on(r: Reader, sign: str) -> bool { r.i + 1 < r.t.len() && is_sign(r.t[r.i + 1], sign) }
+
+/// The sign here, "" for anything else.
+priv fn sign(r: Reader) -> str { if kind(r) == .Sign { r.t[r.i].text.clone() } else { "" } }
+
+priv fn start(r: Reader) -> u64 { r.t[r.i].start }
+
+/// The end of what was taken last.
+priv fn end(r: Reader) -> u64 { if r.i == 0 { 0 } else { r.t[r.i - 1].end } }
+
+priv fn take(mut r: Reader) fails { NotPython } {
+    if r.i + 1 < r.t.len() { r.i += 1 }
+    not_bad(r)?
+}
+
+priv fn eat(mut r: Reader, sign: str) -> bool fails { NotPython } {
+    if !on(r, sign) { return false }
+    take(mut r)?
+    true
+}
+
+priv fn need(mut r: Reader, sign: str) fails { NotPython } { if !eat(mut r, sign)? { fail unexpected(r) } }
+
+priv fn need_kind(mut r: Reader, k: LexKind) fails { NotPython } {
+    if kind(r) != k { fail unexpected(r) }
+    take(mut r)?
+}
+
+priv fn need_name(mut r: Reader) -> str fails { NotPython } {
+    let s = r.t[r.i].text.clone()
+    need_kind(mut r, .Name)?
+    s
+}
+
+/// The message for a lexeme that does not fit.
+priv fn unexpected(r: Reader) -> NotPython {
+    match kind(r) {
+        .End => wrong(end(r), "Got unexpected EOF"),
+        .Indent => wrong(start(r), "unexpected indent"),
+        _ => wrong(start(r), "invalid syntax. Got unexpected token ${shown(r.t[r.i])}"),
+    }
+}
+
+/// One level deeper.
+priv fn deeper(mut r: Reader) fails { NotPython } {
+    r.depth += 1
+    if r.depth > MAX_BRACKETS { fail wrong(0, TOO_DEEP) }
+}
+
+/// What can stand behind a value. A fault inside the value is told only when this is there, else the fault is what stands behind it.
+priv const AFTER_VALUE: [str; 54] = [
+    ")", "]", "}", ",", ":", ";", ".", "(", "[", "=", "+", "-", "*", "/", "//", "%", "@", "**", "<<", ">>", "&", "|", "^", "==", "!=", "<", "<=", ">", ">=",
+    "in", "not", "is", "and", "or", "if", "else", "for", "async", "as", "from", "+=", "-=", "*=", "@=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+    "**=", "//=", ":=",
+]
+
+priv fn value_ends(r: Reader) fails { NotPython } {
+    if kind(r) == .LineEnd || kind(r) == .End { return }
+    if kind(r) == .Sign { for s in AFTER_VALUE { if on(r, s) { return } } }
+    fail unexpected(r)
+}
+
+/// Can a value begin here? With `*x` too.
+priv fn value_starts(r: Reader) -> bool {
+    match kind(r) {
+        .Name | .Int | .Float | .Complex | .Str => true,
+        .Sign => match sign(r) {
+            "(" | "[" | "{" | "-" | "+" | "~" | "*" | "not" | "lambda" | "await" | "True" | "False" | "None" | "..." => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn node(move e: Expr, start: u64, r: Reader) -> Node { Node { e, start, end: end(r) } }

@@ -1,0 +1,235 @@
+/// A function beside the flow, `function name(p) { … }`, as a helper of the flow. It is pure: its body becomes one expression of its parameters.
+///
+/// `const v = e; …` is `cel.bind(v, e, …)`, `if (c) return a; …` is `c ? a : …`, and a loop that keeps a value, `let acc = init; for (const x of xs) { acc = step; }`, is `xs.reduce(acc, x, init, step)`. In such a loop `acc = e`, `acc += e`, `acc.push(e)` and `if (c) …` set the value; `const` may come first.
+namespace flow_js
+
+priv const BODY_HELP: str = "a helper body is const bindings, `if (c) return a;`, `let acc = init; for (const x of xs) { acc = … }`, ending in `return <expr>;`"
+
+/// A helper cannot have such a name.
+priv fn is_reserved_name(n: str) -> bool {
+    match n {
+        "in" | "as" | "break" | "const" | "continue" | "else" | "for" | "function" | "if" | "import" | "let" | "loop" | "package" | "namespace" | "return" | "var" | "void" | "while" | "true" | "false" | "null" | "new" | "class" | "this" | "typeof" | "delete" | "await" | "async" | "yield" | "try" | "catch" | "throw" | "switch" | "case" | "default" | "do" | "with" | "export" | "enum" | "super" | "extends" | "static" | "undefined" | "has" | "err" | "item" | "index" => true,
+        _ => cel_builtin(n) || (cel.NAMESPACES.any { x => x == n }),
+    }
+}
+
+/// A helper, as far as it could be made, and what is wrong with it.
+priv struct Helper {
+    def: flow_lang.FunctionDef
+    errs: Vec<Fault> = []
+}
+
+priv fn Helper.wrong(mut h: Helper, at_: flow_lang.Span, text: str) { h.errs.push(Fault { text: text.clone(), at: at_ }) }
+
+/// The name in `[name=1] text` or `name text`.
+priv fn param_name(rest: str) -> str {
+    let s = flow_lang.trimmed(rest)
+    let i: u64 = 0
+    while flow_lang.byte_at(s, i) == '[' { i += 1 }
+    let e = i
+    while e < s.len() && s.byte(e) != ']' && s.byte(e) != '=' && flow_lang.after_space(s, e, s.len()) == e { e = flow_lang.next_char(s, e) }
+    s[i..e].clone()
+}
+
+/// What the tags say. Gives the types of the parameters.
+priv fn helper_tags(mut h: Helper, doc: Doc) -> Vec<flow_lang.ParamDef> {
+    let out: Vec<flow_lang.ParamDef> = []
+    for t in doc.tags {
+        match t.name {
+            "param" => if braced(t.text) is .Some(x) { out.push(flow_lang.ParamDef { name: param_name(x.1), r#type: from_jsdoc(x.0) }) } else { out.push(flow_lang.ParamDef { name: param_name(t.text), r#type: "" }) },
+            "returns" | "return" => if braced(t.text) is .Some(x) { h.def.result = from_jsdoc(x.0) } else { h.wrong(tag_span(t), "@returns {Type}") },
+            "example" | "see" => {},
+            _ => h.wrong(tag_span(t), "unknown tag @${t.name} on a helper; known: @param {T} name, @returns {T}"),
+        }
+    }
+    out
+}
+
+priv fn lower_helper(f: Func, doc: Doc, helpers: Vec<str>) -> Helper {
+    let n = if f.name is .Some(x) { x.text.clone() } else { "" }
+    let name_at = if f.name is .Some(x) { x.at } else { f.at }
+    let h = Helper { def: flow_lang.FunctionDef { name: n.clone(), description: doc.description.clone() } }
+    if !flow_lang.is_ident(n) { h.wrong(name_at, "helper name '$n' must match [a-z][a-z0-9_]*") }
+    else if is_reserved_name(n) { h.wrong(name_at, "'$n' is a builtin function, a namespace or a reserved word: pick another helper name") }
+    if f.generator { h.wrong(f.at, "a helper is a plain function, not a generator") }
+    let types = helper_tags(mut h, doc)
+    if f.params.rest is .Some(r) { h.wrong(r, "no rest parameters") }
+    let vars: Vec<str> = []
+    for p in f.params.items {
+        let .Some(name) = plain_name(p.pattern) else {
+            h.wrong(p.at, "a helper parameter is a plain name (no defaults, no destructuring)")
+            continue
+        }
+        if p.init is .Some(_) {
+            h.wrong(p.at, "a helper parameter is a plain name (no defaults, no destructuring)")
+            continue
+        }
+        if vars.contains(name) { h.wrong(p.pattern.at, "'$name' is given twice") }
+        let ty = ""
+        for x in types {
+            if x.name == name {
+                ty = x.r#type.clone()
+                break
+            }
+        }
+        h.def.params.push(flow_lang.ParamDef { name: name.clone(), r#type: ty })
+        vars.push(name)
+    }
+    let .Some(body) = f.body else { return h }
+    let names = Names { helpers: helpers.clone(), helper: true }
+    match (try helper_block(names, vars, body.stmts, body.at)) {
+        .Ok(s) => h.def.body = s,
+        .Err(e) => h.errs.push(e),
+    }
+    h
+}
+
+/// The statements in a block, or the one statement.
+priv fn stmts_of(s: Stmt) -> Vec<Stmt> { if s.s is .Block { body } { body.stmts.clone() } else { [s.clone()] } }
+
+priv fn bind_text(v: str, init: str, body: str) -> str { if body == v { init.clone() } else { "cel.bind($v, $init, $body)" } }
+
+/// The one name that a `const` or `let` gives.
+priv fn one_name(d: Decl) -> Name fails { Fault } {
+    if d.items.len() != 1 { return wrong(d.at, "one name per declaration")? }
+    let .Some(name) = plain_name(d.items[0].pattern) else { return wrong(d.items[0].at, "a plain name (no destructuring)")? }
+    Name { text: name, at: d.items[0].pattern.at }
+}
+
+priv fn check_new_var(vars: Vec<str>, n: Name) fails { Fault } {
+    if vars.contains(n.text) { return wrong(n.at, "'${n.text}' is already defined")? }
+    if !flow_lang.is_ident(n.text) { return wrong(n.at, "'${n.text}' must match [a-z][a-z0-9_]*")? }
+}
+
+priv fn more_vars(vars: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out = vars.clone()
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+priv fn rest_of(v: Vec<Stmt>, n: u64) -> Vec<Stmt> { v.slice(n, v.len()) }
+
+/// `then` in the middle of a `?:`.
+priv fn choice(c: str, yes: str, no: str) -> str { "$c ? ${wrap(cel_of(yes, flow_lang.cel_prec(yes)), flow_lang.P_COND + 1)} : $no" }
+
+/// `const` in a helper: its name and its value.
+priv struct Bound {
+    name: str
+    init: str
+}
+
+priv fn read_const(n: Names, vars: Vec<str>, d: Decl) -> Bound fails { Fault } {
+    let name = one_name(d)?
+    let .Some(value) = d.items[0].init else { return wrong(d.at, "a binding needs a value")? }
+    let t = vars.clone()
+    let init = to_cel(n, mut t, value)?
+    check_new_var(vars, name)?
+    Bound { name: name.text.clone(), init }
+}
+
+/// A list of statements as one expression.
+priv fn helper_block(n: Names, vars: Vec<str>, stmts: Vec<Stmt>, at_: flow_lang.Span) -> str fails { Fault } {
+    if stmts.is_empty() { return wrong(at_, "a helper ends with `return <expr>;`")? }
+    let t = vars.clone()
+    let rest = rest_of(stmts, 1)
+    match stmts[0].s {
+        .Empty => helper_block(n, vars, rest, at_)?,
+        .Return { e } => {
+            if rest.len() > 0 { return wrong(rest[0].at, "nothing may follow `return`")? }
+            let .Some(x) = e else { return wrong(stmts[0].at, "return a value: return <expr>;")? }
+            to_cel(n, mut t, x)?
+        },
+        .Vars { decl } => {
+            let name = one_name(decl)?
+            if decl.items[0].init is .None { return wrong(decl.at, "a binding needs a value")? }
+            if decl.kind == "const" {
+                let b = read_const(n, vars, decl)?
+                return bind_text(b.name, b.init, helper_block(n, more_vars(vars, [b.name.clone()]), rest, at_)?)
+            }
+            if decl.kind != "let" { return wrong(decl.at, "use const (or let for a loop accumulator)")? }
+            if rest.len() > 0 && rest[0].s is .ForOf { f } {
+                let b = read_const(n, vars, decl)?
+                let value = fold(n, vars, b.name, b.init, f.view())?
+                return bind_text(name.text, value, helper_block(n, more_vars(vars, [b.name.clone()]), rest_of(rest, 1), at_)?)
+            }
+            wrong(decl.at, "a `let` in a helper is a loop accumulator: let acc = init; for (const x of xs) { acc = … }")?
+        },
+        .If { i } => {
+            let f = i.view()
+            let c = part(n, mut t, f.c, flow_lang.P_COND + 1)?
+            let yes = helper_block(n, vars, stmts_of(f.yes), f.yes.at)?
+            if f.no is .Some(other) {
+                if rest.len() > 0 { return wrong(rest[0].at, "both arms of the if/else return: nothing may follow it")? }
+                return choice(c, yes, helper_block(n, vars, stmts_of(other), other.at)?)
+            }
+            choice(c, yes, helper_block(n, vars, rest, at_)?)
+        },
+        .Block { body } => {
+            let all = body.stmts.clone()
+            for s in rest { all.push(s.clone()) }
+            helper_block(n, vars, all, at_)?
+        },
+        _ => wrong(stmts[0].at, BODY_HELP)?,
+    }
+}
+
+/// `for (const x of xs) { … }` that sets `acc`.
+priv fn fold(n: Names, vars: Vec<str>, acc: str, init: str, f: ForOf) -> str fails { Fault } {
+    let shape = "for (const x of xs) { acc = …; } updates the one accumulator"
+    if f.is_await { return wrong(f.at, shape)? }
+    let .Some(d) = f.decl else { return wrong(f.at, shape)? }
+    let x = one_name(d)?
+    if d.items[0].init is .Some(_) { return wrong(d.at, shape)? }
+    check_new_var(vars, x)?
+    if x.text == acc { return wrong(x.at, "the loop variable and the accumulator need different names")? }
+    let t = vars.clone()
+    let range = part(n, mut t, f.list, flow_lang.P_POST)?
+    let step = update(n, more_vars(vars, [acc.clone(), x.text.clone()]), acc, f.body)?
+    "$range.reduce($acc, ${x.text}, $init, $step)"
+}
+
+/// The next value of `acc` after one statement in the loop.
+priv fn update(n: Names, vars: Vec<str>, acc: str, s: Stmt) -> str fails { Fault } {
+    let help = "the loop body updates `$acc`: $acc = …, $acc += …, $acc.push(…), if (…) …; const bindings may come first"
+    let t = vars.clone()
+    match s.s {
+        .Block { body } => update_list(n, vars, acc, body.stmts, body.at, help)?,
+        .Expr { e } => match e.e {
+            .Assign { op, left, right } => {
+                let .Some(name) = name_of(strip(left.view())) else { return wrong(e.at, help)? }
+                if name != acc { return wrong(strip(left.view()).at, help)? }
+                let r = convert(n, mut t, right.view())?
+                match op {
+                    "=" => r.s.clone(),
+                    "+=" | "-=" => "$acc ${op[0..1]} ${wrap(r, flow_lang.P_ADD + 1)}",
+                    "*=" | "/=" | "%=" => "$acc ${op[0..1]} ${wrap(r, flow_lang.P_MUL + 1)}",
+                    _ => wrong(e.at, help)?,
+                }
+            },
+            .Call { callee, args, .. } => {
+                let push = if callee.view().e is .Field { of_, name, .. } { name == "push" && is_name(of_.view(), acc) } else { false }
+                if !push || args.len() != 1 { return wrong(e.at, help)? }
+                if args[0].e is .Spread { .. } { return wrong(args[0].at, "spread is not supported")? }
+                "$acc + [${to_cel(n, mut t, args[0])?}]"
+            },
+            _ => wrong(e.at, help)?,
+        },
+        .If { i } => {
+            let f = i.view()
+            let c = part(n, mut t, f.c, flow_lang.P_COND + 1)?
+            let yes = update(n, vars, acc, f.yes)?
+            choice(c, yes, if f.no is .Some(other) { update(n, vars, acc, other)? } else { acc.clone() })
+        },
+        _ => wrong(s.at, help)?,
+    }
+}
+
+priv fn update_list(n: Names, vars: Vec<str>, acc: str, stmts: Vec<Stmt>, at_: flow_lang.Span, help: str) -> str fails { Fault } {
+    if stmts.is_empty() { return wrong(at_, help)? }
+    if stmts.len() == 1 { return update(n, vars, acc, stmts[0])? }
+    if stmts[0].s is .Vars { decl } && decl.kind == "const" {
+        let b = read_const(n, vars, decl)?
+        return bind_text(b.name, b.init, update_list(n, more_vars(vars, [b.name.clone()]), acc, rest_of(stmts, 1), at_, help)?)
+    }
+    wrong(stmts[0].at, help)?
+}

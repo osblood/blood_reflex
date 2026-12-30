@@ -1,0 +1,219 @@
+/// The statements with blocks in them: `if`, `try`, and what is done after a failure.
+namespace flow_py
+
+priv fn write_or_pass(mut w: Writer, ind: str, was: u64) { if w.out.len() == was { w.out.push("$ind${IND}pass\n") } }
+
+priv fn done_with(mut w: Writer, it: Item) {
+    let m = members(w, it)
+    add_items(mut w.done, m)
+}
+
+/// The steps in a block.
+priv fn steps_in(w: Writer, p: Place) -> Vec<u64> { [i for i in 0..w.place.len() if w.place[i] == p] }
+
+/// `try:` with the main steps, `except Exception:` that ends in `raise`, and `finally:`. Each has an order of its own.
+priv fn write_fail_path(mut w: Writer, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let failed = w.d.steps.any({ s => phase_place(s).kind == .Fail })
+    let last = w.d.steps.any({ s => phase_place(s).kind == .Finally })
+    w.out.push("${ind}try:\n")
+    let was = w.out.len()
+    write_block(mut w, at_top(), depth + 1, sc)
+    write_or_pass(mut w, ind, was)
+    if failed {
+        w.frontier = []
+        w.out.push("${ind}except Exception:\n")
+        write_block(mut w, Place { kind: .Fail }, depth + 1, sc)
+        w.out.push("$ind${IND}raise\n")
+    }
+    if last {
+        w.frontier = []
+        w.out.push("${ind}finally:\n")
+        was = w.out.len()
+        write_block(mut w, Place { kind: .Finally }, depth + 1, sc)
+        write_or_pass(mut w, ind, was)
+    }
+}
+
+/// The tags of a join.
+priv fn join_tags(w: Writer, s: flow_lang.Step, mut tags: Vec<(str, str)>, outer: Place, sc: Scope) {
+    step_tags_of(w, s, mut tags, sc)
+    if s.after.len() > 0 { tags.push(("after", listed(s.after))) }
+    if s.when != implied_when(w, outer) { tags.push(("when", listed(s.when))) }
+}
+
+/// `try: j = …` / `except Exception: j = …`
+priv fn write_outcome(mut w: Writer, j: u64, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let s = w.d.steps[j].clone()
+    let tags: Vec<(str, str)> = []
+    if !s.r#type.is_empty() { tags.push(("type", to_py(s.r#type))) }
+    join_tags(w, s, mut tags, outer_of(w, j), sc)
+    w.out.push("${show_doc(s.description, tags, ind)}${ind}try:\n")
+    let before = w.frontier.clone()
+    write_block(mut w, Place { kind: .OkBody, of: j }, depth + 1, sc)
+    let inner = sc.clone()
+    let handlers = steps_in(w, Place { kind: .OkCatch, of: j })
+    if handlers.any({ h => flow_lang.step_exprs(w.d.steps[h]).any({ e => fields_of(e, "err").contains(s.branch) }) }) {
+        let e = fresh_name(mut w, "e")
+        inner.errors.insert(s.branch.clone(), e.clone())
+        w.out.push("${ind}except Exception as $e:\n")
+    } else { w.out.push("${ind}except Exception:\n") }
+    w.frontier = before.clone()
+    write_block(mut w, Place { kind: .OkCatch, of: j }, depth + 1, inner)
+    let other = s.arms[1].expr.clone()
+    let by_step = w.index.get_cloned_str(other) is .Some(f) && w.rename.get_cloned(f) == .Some(s.id.clone())
+    if !by_step { w.out.push("$ind$IND${s.id} = ${python(other, inner)}\n") }
+    before.push(j)
+    w.frontier = latest(w, before)
+    done_with(mut w, Item { kind: .Outcome, of: j })
+}
+
+/// A step, and in `except` the steps that read its error.
+priv fn write_try(mut w: Writer, x: u64, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let all = w.frontier.clone()
+    w.out.push("${ind}try:\n")
+    write_block(mut w, Place { kind: .TryBody, of: x }, depth + 1, sc)
+    let e = fresh_name(mut w, "e")
+    let inner = sc.clone()
+    inner.errors.insert(w.d.steps[x].id.clone(), e.clone())
+    w.out.push("${ind}except Exception as $e:\n")
+    let was = w.out.len()
+    let catch_ = Place { kind: .Catch, of: x }
+    write_block(mut w, catch_, depth + 1, inner)
+    write_or_pass(mut w, ind, was)
+    let handlers = steps_in(w, catch_)
+    if handlers.len() == 0 { all.push(x) }
+    for h in handlers { all.push(h) }
+    w.frontier = latest(w, all)
+    done_with(mut w, Item { kind: .Try, of: x })
+}
+
+/// `if`, with a comment for each name that is not the usual one.
+priv fn write_branch(mut w: Writer, b: u64, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let s = w.d.steps[b].clone()
+    let joins = steps_in(w, Place { kind: .Join, of: b })
+    for j in joins { write_declared(mut w, j, w.place[b], ind, sc) }
+    let after: Option<str> = if s.after.len() == 0 { .None } else { .Some(listed(s.after)) }
+    w.out.push(show_step_doc(w, b, after, ind, sc, false))
+    if s.id != AUTO_BRANCH || s.arms.len() < 2 { w.out.push("$ind# @branch ${s.id}\n") }
+    let before = w.frontier.clone()
+    let all = before.clone()
+    let n = s.arms.len()
+    for k in 0..n {
+        let a = s.arms[k].clone()
+        let is_else = a.expr.is_empty() && k == n - 1 && k > 0
+        let usual = if is_else { "else" } else if k == 0 { "then" } else { "elif$k" }
+        let note = if a.name == usual { "" } else { "  # @arm ${a.name}" }
+        w.out.push(if is_else { "${ind}else:$note\n" } else { "$ind${if k == 0 { "if" } else { "elif" }} ${python(a.expr, sc)}:$note\n" })
+        w.frontier = before.clone()
+        let was = w.out.len()
+        write_block(mut w, Place { kind: .Arm, of: b, arm: k }, depth + 1, sc)
+        for j in joins {
+            for x in w.d.steps[j].arms.clone() {
+                if x.name == a.name {
+                    w.out.push("$ind$IND${w.d.steps[j].id} = ${python(x.expr, sc)}\n")
+                    break
+                }
+            }
+        }
+        write_or_pass(mut w, ind, was)
+        for f in w.frontier { if !all.contains(f) { all.push(f) } }
+    }
+    w.frontier = latest(w, all)
+    done_with(mut w, Item { kind: .Branch, of: b })
+}
+
+/// A join that has more than its values is declared before the `if`.
+priv fn write_declared(mut w: Writer, j: u64, outer: Place, ind: str, sc: Scope) {
+    let s = w.d.steps[j].clone()
+    let tags: Vec<(str, str)> = []
+    join_tags(w, s, mut tags, outer, sc)
+    if s.arms.len() < 2 { tags.push(("join", "")) }
+    if tags.len() == 0 && s.description.is_empty() && s.r#type.is_empty() { return }
+    w.out.push("${show_doc(s.description, tags, ind)}$ind${s.id}: ${if s.r#type.is_empty() { "Any" } else { to_py(s.r#type) }}\n")
+}
+
+/// The writer for a flow that is written in place.
+priv fn inner_writer(w: Writer, i: u64) -> Writer {
+    let p = new_writer(w.subs.get_cloned_str(w.d.steps[i].body) ?? (flow_lang.Flow {}), w.subs, w.inline)
+    for n in w.names.items_view() { let _ = p.names.insert(n.clone()) }
+    p
+}
+
+/// Puts what `p` wrote here. Step `i` is done.
+priv fn take_inner(mut w: Writer, p: Writer, i: u64) {
+    w.out.push(p.out)
+    for n in p.names.items_view() { let _ = w.names.insert(n.clone()) }
+    let _ = w.done.insert(i)
+    if w.collected.get_cloned(i) is .Some(t) { let _ = w.done.insert(t) }
+    waited(mut w, [i])
+}
+
+/// A `try` with cleaning up in the middle of a flow.
+priv fn write_inline_block(mut w: Writer, i: u64, depth: u64, sc: Scope) {
+    w.out.push(show_step_doc(w, i, after_tag(w, i), indent(depth), sc, true))
+    let p = inner_writer(w, i)
+    write_fail_path(mut p, depth, body_scope(p, sc.taken))
+    take_inner(mut w, p, i)
+}
+
+/// A loop with its body in place.
+priv fn write_loop_block(mut w: Writer, i: u64, depth: u64, sc: Scope) {
+    w.out.push(show_step_doc(w, i, after_tag(w, i), indent(depth), sc, true))
+    let p = inner_writer(w, i)
+    if w.d.steps[i].kind == .Loop { write_while(w.d.steps[i], mut p, depth, sc) } else {
+        let list = if w.collected.get_cloned(i) is .Some(t) { w.d.steps[t].id.clone() } else { "" }
+        write_for(w.d.steps[i], list, mut p, depth, sc)
+    }
+    take_inner(mut w, p, i)
+}
+
+priv fn write_while(s: flow_lang.Step, mut p: Writer, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let inner = body_scope(p, sc.taken)
+    // The steps `<x>_next…` are written as `x`, those of one name behind those of the name before it.
+    let last: Option<u64> = .None
+    for o in p.d.outputs.clone() {
+        let first: Option<u64> = .None
+        for k in 0..p.d.steps.len() {
+            let id = p.d.steps[k].id.clone()
+            if !is_next_of(id, o.name) { continue }
+            p.rename.insert(k, o.name.clone())
+            inner.alias.insert(id, o.name.clone())
+            if first is .None { first = .Some(k) }
+        }
+        let .Some(b) = first else { continue }
+        if last is .Some(a) && !p.before[a].contains(b) {
+            let more = p.extra.get_cloned(b) ?? Set.new()
+            let _ = more.insert(a)
+            p.extra.insert(b, more)
+        }
+        last = first
+    }
+    p.out.push("${ind}while True:\n")
+    write_block(mut p, at_top(), depth + 1, inner)
+    let test_ = Scope { taken: sc.taken.clone(), item_fields: true }
+    p.out.push("$ind${IND}if ${python(s.until, test_)}:\n$ind$IND${IND}break\n")
+}
+
+/// The input that gets `value` from the loop.
+priv fn input_for(s: flow_lang.Step, d: flow_lang.Flow, value: str) -> Option<str> {
+    for x in d.inputs { if s.args.get_cloned_str(x.name) == .Some(value.clone()) { return .Some(x.name.clone()) } }
+    .None
+}
+
+/// `list`: the name of the list that the loop fills, or "".
+priv fn write_for(s: flow_lang.Step, list: str, mut p: Writer, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let inner = body_scope(p, sc.taken)
+    if !list.is_empty() { p.out.push("$ind$list = []\n") }
+    let item = input_for(s, p.d, "item") ?? "item"
+    let xs = python_shown(s.expr, sc)
+    p.out.push(if input_for(s, p.d, "index") is .Some(i) { "${ind}for $i, $item in enumerate(${xs.s}):\n" } else { "${ind}for $item in ${wrap(xs, Y_OR + 1)}:\n" })
+    let was = p.out.len()
+    if p.d.steps.any({ x => x.phase is .Some(_) }) { write_fail_path(mut p, depth + 1, inner) } else { write_block(mut p, at_top(), depth + 1, inner) }
+    if list.is_empty() { write_or_pass(mut p, ind, was) } else { p.out.push("$ind$IND$list.append(${if p.d.outputs.len() > 0 { python(p.d.outputs[0].expr, inner) } else { "" }})\n") }
+}

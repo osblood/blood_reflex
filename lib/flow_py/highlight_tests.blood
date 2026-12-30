@@ -1,0 +1,44 @@
+/// The colours keep the text, also a text that is half written.
+namespace flow_py
+
+/// The text without the tags.
+priv fn stripped(h: str) -> str {
+    let out = ""
+    let from_: u64 = 0
+    let inside = false
+    for i in 0..h.len() {
+        if h.byte(i) == '<' {
+            out.push(h[from_..i])
+            inside = true
+        }
+        if h.byte(i) == '>' && inside {
+            from_ = i + 1
+            inside = false
+        }
+    }
+    if !inside { out.push(h[from_..]) }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+priv const COLOURED: str = "import asyncio\n\n\nasync def t(s: str, n: int = 5):\n    \"\"\"Doc é.\n\n    @title T\n    \"\"\"\n    # @retry 3\n    a = await x.y.z(s=s, n=f\"a {len(s)} \\\" {{b}} {x[\"k\"]}\")\n    if a.ok:  # @arm yes\n        b, c = await asyncio.gather(f(), g())\n    return {\"a\": a, 'b': r'\\d'}\n"
+
+test "the text stays, however much of it is written" {
+    for k in 0..=COLOURED.len() {
+        if !COLOURED.is_char_boundary(k) { continue }
+        let t = COLOURED[..k].clone()
+        let want = if t.is_empty() || t.ends_with("\n") { "$t " } else { t.clone() }
+        assert stripped(highlight(t)) == want
+    }
+}
+
+/// Has the piece `text` this class at its first place?
+priv fn is_coloured(t: str, text: str, class: str) -> bool { highlight(t).contains("<span class=\"$class\">$text</span>") }
+
+test "each kind of word has its class" {
+    let t = "async def t(s):\n    a = await x.y.z(s=s)\n    b = a.n\n"
+    assert is_coloured(t, "async", "tk-kw") && is_coloured(t, "t", "tk-def") && is_coloured(t, "a", "tk-def") && is_coloured(t, "s", "tk-input") && is_coloured(t, "a", "tk-ref")
+    assert is_coloured(COLOURED, "@retry", "tk-kw") && is_coloured(COLOURED, "5", "tk-num") && is_coloured(COLOURED, "len", "tk-scope")
+    assert is_coloured(COLOURED, "{", "tk-interp") && is_coloured(COLOURED, "r'\\d'", "tk-str")
+}
+
+test "each flow of the corpus has colours" { for (_, t) in corpus_texts() { assert highlight(t).contains("tk-") && stripped(highlight(t)) == "$t " } }

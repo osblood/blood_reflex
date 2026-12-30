@@ -1,0 +1,274 @@
+/// JavaScript text cut into words and signs.
+namespace flow_js
+
+priv fn ch(p: Reader, i: u64) -> u8 { if i < p.n { p.b[i] } else { 0 } }
+
+priv fn scalar(p: Reader, i: u64) -> u32 {
+    if p.b[i] < 128 { return p.b[i].to_u32() }
+    std.text.decode_char(p.src, i).c
+}
+
+priv fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+priv fn is_line_end(c: u32) -> bool { c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 }
+
+priv fn is_js_space(c: u32) -> bool {
+    c == ' ' || c == 9 || c == 11 || c == 12 || c == 0x85 || c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200B) || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+priv fn starts_word(c: u32) -> bool {
+    if c < 128 { return c == '$' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+    std.text.is_alphabetic(std.text.Char(c))
+}
+
+priv fn in_word(c: u32) -> bool {
+    if c < 128 { return starts_word(c) || (c >= '0' && c <= '9') }
+    c == 0x200C || c == 0x200D || c == 0xB7 || c == 0x387 || (c >= 0x300 && c <= 0x36F) || c == 0x203F || c == 0x2040 || c == 0x2054 || (c >= 0x20D0 && c <= 0x20DC) || (c >= 0xFE00 && c <= 0xFE0F) || std.text.is_alphanumeric(std.text.Char(c))
+}
+
+priv fn lex_fault(mut p: Reader, text: str, a: u64, b: u64) { p.lex.push(Fault { text: text.clone(), at: span(a, b) }) }
+
+priv fn token(kind: str, start: u64, end: u64, nl: bool) -> Token { Token { kind: kind.clone(), start, end, nl } }
+
+/// Nothing more can be read: the token is the end of the text.
+priv fn give_up(mut p: Reader, start: u64, nl: bool) -> Token {
+    p.pos = p.n
+    token("EOF", start, p.n, nl)
+}
+
+priv fn char_fault(mut p: Reader, c: u32, a: u64, b: u64) { lex_fault(mut p, "Invalid Character `${std.text.from_scalar(c)}`", a, b) }
+
+/// What stands at the cursor cannot be here.
+priv fn wrong_char(mut p: Reader) {
+    let i = p.pos
+    if i >= p.n { lex_fault(mut p, "Unexpected end of file", i, i) } else {
+        let c = scalar(p, i)
+        char_fault(mut p, c, i, i)
+    }
+}
+
+priv fn keep_comment(mut p: Reader, a: u64, b: u64, block: bool) {
+    if p.comments.len() == 0 || p.comments[p.comments.len() - 1].start < a { p.comments.push(Comment { start: a, end: b, block }) }
+}
+
+/// To the end of the line. Does a next line follow?
+priv fn line_comment(mut p: Reader) -> bool {
+    let start = p.pos
+    while p.pos < p.n {
+        let c = scalar(p, p.pos)
+        if is_line_end(c) {
+            let end = p.pos
+            keep_comment(mut p, start, end, false)
+            p.pos += width(c)
+            return true
+        }
+        p.pos += width(c)
+    }
+    let end = p.n
+    keep_comment(mut p, start, end, false)
+    false
+}
+
+/// `/* … */`: has it a line end? None: it does not end.
+priv fn block_comment(mut p: Reader) -> Option<bool> {
+    let start = p.pos
+    let broken = false
+    p.pos += 2
+    while p.pos < p.n {
+        if ch(p, p.pos) == '*' && ch(p, p.pos + 1) == '/' {
+            p.pos += 2
+            let end = p.pos
+            keep_comment(mut p, start, end, true)
+            return .Some(broken)
+        }
+        let c = scalar(p, p.pos)
+        if is_line_end(c) { broken = true }
+        p.pos += width(c)
+    }
+    .None
+}
+
+priv fn next_token(mut p: Reader) -> Token {
+    let nl = p.pos == 0
+    while p.pos < p.n {
+        let s = p.pos
+        let c = scalar(p, s)
+        if is_js_space(c) { p.pos += width(c) }
+        else if is_line_end(c) {
+            nl = true
+            p.pos += width(c)
+        } else if (c == '/' && ch(p, s + 1) == '/') || (c == '<' && flow_lang.stands(p.b, s, "<!--")) || (c == '-' && nl && flow_lang.stands(p.b, s, "-->")) {
+            if line_comment(mut p) { nl = true }
+        } else if c == '/' && ch(p, s + 1) == '*' {
+            match block_comment(mut p) {
+                .Some(broken) => if broken { nl = true },
+                .None => {
+                    let n = p.n
+                    lex_fault(mut p, "Unterminated multiline comment", s, n)
+                    return give_up(mut p, s, nl)
+                },
+            }
+        } else { return token_here(mut p, c, nl) }
+    }
+    token("EOF", p.n, p.n, nl)
+}
+
+priv fn token_here(mut p: Reader, c: u32, nl: bool) -> Token {
+    let s = p.pos
+    if starts_word(c) || c == '\\' { return word_token(mut p, nl) }
+    if (c >= '0' && c <= '9') || (c == '.' && flow_lang.is_digit(ch(p, s + 1))) { return number_token(mut p, nl) }
+    if c == '"' || c == '\'' { return text_token(mut p, nl) }
+    if c == '`' {
+        p.pos += 1
+        return template_part(mut p, s, true, nl)
+    }
+    if c == '#' { return hash_token(mut p, nl) }
+    let k = sign(p, s)
+    if !k.is_empty() {
+        p.pos += k.len()
+        return token(k, s, p.pos, nl)
+    }
+    if c == 0xFFFD {
+        lex_fault(mut p, "File appears to be binary.", 0, 0)
+        return give_up(mut p, s, nl)
+    }
+    p.pos += width(c)
+    let end = p.pos
+    char_fault(mut p, c, s, end)
+    token("Unknown", s, end, nl)
+}
+
+/// The longest sign at `i`. `>` always stands alone: only an operator wants more of it.
+priv fn sign(p: Reader, i: u64) -> str {
+    for k in [">", "...", "===", "!==", "**=", "<<=", "&&=", "||=", "??="] { if flow_lang.stands(p.b, i, k) { return k.clone() } }
+    if flow_lang.stands(p.b, i, "?.") && !flow_lang.is_digit(ch(p, i + 2)) { return "?." }
+    for k in ["=>", "==", "!=", "<=", "<<", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&", "||", "??", "**"] { if flow_lang.stands(p.b, i, k) { return k.clone() } }
+    match ch(p, i) {
+        '{' | '}' | '(' | ')' | '[' | ']' | '.' | ';' | ',' | '<' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '!' | '~' | '?' | ':' | '=' | '@' => p.src[i..i + 1].clone(),
+        _ => "",
+    }
+}
+
+/// An operator may start with several `>`: takes all of them.
+priv fn join_greater(mut p: Reader) {
+    if !at(p, ">") { return }
+    let s = p.tok.start
+    for k in [">>>=", ">>>", ">>=", ">>", ">="] {
+        if flow_lang.stands(p.b, s, k) {
+            p.tok.kind = k.clone()
+            p.tok.end = s + k.len()
+            p.pos = p.tok.end
+            return
+        }
+    }
+}
+
+priv fn hash_token(mut p: Reader, nl: bool) -> Token {
+    let s = p.pos
+    if s == 0 && ch(p, 1) == '!' {
+        while p.pos < p.n && !is_line_end(scalar(p, p.pos)) { p.pos += width(scalar(p, p.pos)) }
+        return token("#!", s, p.pos, nl)
+    }
+    p.pos += 1
+    if p.pos >= p.n {
+        let n = p.n
+        lex_fault(mut p, "Unexpected end of file", n, n)
+        return token("Unknown", s, n, nl)
+    }
+    let c = scalar(p, p.pos)
+    if starts_word(c) || c == '\\' {
+        let t = word_token(mut p, nl)
+        t.kind = "#identifier"
+        t.class = 0
+        t.start = s
+        return t
+    }
+    let a = p.pos
+    char_fault(mut p, c, a, a + width(c))
+    give_up(mut p, s, nl)
+}
+
+/// A name. A `\u0061` in it stands for the letter.
+priv fn word_token(mut p: Reader, nl: bool) -> Token {
+    let s = p.pos
+    let text = ""
+    let esc = false
+    let from_ = s
+    while p.pos < p.n {
+        let c = scalar(p, p.pos)
+        if c == '\\' {
+            text.push(p.src[from_..p.pos])
+            esc = true
+            p.pos += 1
+            if word_escape(mut p, text.is_empty() && p.pos == s + 1) is .Some(x) { std.text.push_scalar(mut text, x) }
+            from_ = p.pos
+        } else if in_word(c) { p.pos += width(c) } else { break }
+    }
+    let t = token("Identifier", s, p.pos, nl)
+    if esc {
+        text.push(p.src[from_..p.pos])
+        t.esc = true
+        t.text = text.clone()
+    } else { text = p.src[s..p.pos].clone() }
+    t.class = word_class(text)
+    if t.class != PLAIN { t.kind = text }
+    t
+}
+
+/// The letter of `u0061` or `u{61}`. The cursor is behind the `\`.
+priv fn word_escape(mut p: Reader, first: bool) -> Option<u32> {
+    let s = p.pos
+    if ch(p, s) != 'u' {
+        if s < p.n { p.pos += width(scalar(p, s)) }
+        let e = p.pos
+        lex_fault(mut p, "Invalid Unicode escape sequence", s, e)
+        return .None
+    }
+    p.pos += 1
+    let v = unicode_escape(mut p)
+    let e = p.pos
+    let .Some(x) = v else {
+        lex_fault(mut p, "Invalid Unicode escape sequence", s, e)
+        return .None
+    }
+    if x >= 0xD800 && x <= 0xDFFF {
+        lex_fault(mut p, "Invalid Unicode escape sequence", s, e)
+        return .None
+    }
+    if !(if first { starts_word(x) } else { in_word(x) }) {
+        char_fault(mut p, x, e, e)
+        return .None
+    }
+    .Some(x)
+}
+
+/// `0061` or `{61}`.
+priv fn unicode_escape(mut p: Reader) -> Option<u32> {
+    if ch(p, p.pos) != '{' { return hex_digits(mut p, 4) }
+    p.pos += 1
+    let v: u32 = 0
+    let any = false
+    while hex_value(ch(p, p.pos)) is .Some(d) {
+        any = true
+        v = v * 16 + d
+        p.pos += 1
+        if v > 0x10FFFF { return .None }
+    }
+    if !any || ch(p, p.pos) != '}' { return .None }
+    p.pos += 1
+    .Some(v)
+}
+
+priv fn hex_value(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a').to_u32() + 10) } else if c >= 'A' && c <= 'F' { .Some((c - 'A').to_u32() + 10) } else { .None }
+}
+
+priv fn hex_digits(mut p: Reader, n: u64) -> Option<u32> {
+    let v: u32 = 0
+    for _ in 0..n {
+        let .Some(d) = hex_value(ch(p, p.pos)) else { return .None }
+        v = v * 16 + d
+        p.pos += 1
+    }
+    .Some(v)
+}

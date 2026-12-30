@@ -1,0 +1,322 @@
+/// Loops: a flow for each item of a list, and `do … while`. The body is a flow with a name, or it is written in place.
+namespace flow_js
+
+/// The list that takes the value of each item. `lets`: the number of its `let`.
+priv struct Collect {
+    name: str
+    lets: Option<u64> = .None
+}
+
+/// A loop over a list whose body is written in place.
+priv struct EachBody {
+    list: Node
+    item: str
+    index: Option<str>
+    stmts: Vec<Stmt> = []
+    /// Or one expression that is not collected.
+    one: Option<Node> = .None
+    value: Option<Node> = .None
+    collect: Option<Collect> = .None
+    /// One item at a time.
+    seq: bool = false
+}
+
+/// A loop body. It sees each name from outside as an input, or is told why it cannot use it.
+priv fn loop_child(mut l: Lower) -> Lower {
+    let c = child(mut l)
+    for name in seen_names(l.names) {
+        match meaning(l.names, name) {
+            .Cel { .. } => bind(mut c, name, .Input),
+            .Bad { why } => bind(mut c, name, .Refused { why: "'$name' cannot be used in a loop body: $why" }),
+            .Unknown => {},
+        }
+    }
+    c
+}
+
+/// The value that a body gives for its item. An awaited call is a step, and its value the name of that step.
+priv fn loop_value(mut l: Lower, e: Node) -> Option<str> {
+    let inner = if e.e is .Await { e: x } { x.get() } else { e.clone() }
+    let started = launch_of(l.names, inner, e.e is .Await { .. }) catch {
+        Fault { text: why, at } => {
+            err(mut l, at, "", why)
+            return .None
+        },
+    }
+    let .Some(x) = started else { return cel_or_err(mut l, e, "") }
+    let id = auto_id(l, launch_base(x))
+    let _ = launch(mut l, id, x, Doc {}, e.at)
+    awaited(mut l, [id.clone()])
+    .Some(id)
+}
+
+priv fn parallel_tag(mut l: Lower, doc: Doc, help: str) -> bool {
+    let .Some(t) = tag_of(doc, "parallel") else { return false }
+    err(mut l, tag_span(t), "", help)
+    true
+}
+
+/// The body becomes the sub-flow `<base>_body`, and the step `<base>_each` runs it for each item. A list `rs` that collects is a step after it.
+priv fn each_in_place(mut l: Lower, b: EachBody, doc: Doc, at_: flow_lang.Span) {
+    let .Some(list) = cel_or_err(mut l, b.list, "") else { return }
+    if b.seq && parallel_tag(mut l, doc, "a for…of runs one item at a time; for @parallel N write await Promise.all(xs.map(async (item) => { … }))") { return }
+    let n = l.subs.len()
+    l.subs.push(flow_lang.SubFlow {})
+    let c = loop_child(mut l)
+    bind(mut c, b.item, .Input)
+    if b.index is .Some(i) { bind(mut c, i, .Input) }
+    if b.collect is .Some(r) { bind(mut c, r.name, .Refused { why: "'${r.name}' collects the loop's values: write ${r.name}.push(value) once, as the last statement of the body" }) }
+    if b.one is .Some(e) { lower_expr(mut c, e, Doc {}, e.at) } else { lower_body(mut c, b.stmts) }
+    let value: Option<str> = if b.value is .Some(e) { loop_value(mut c, e) } else { .None }
+    let used = fields_read(c.make.flow.steps, "in")
+    note_fields(mut used, value ?? "", "in")
+    let inputs: Vec<str> = [b.item.clone()]
+    if b.index is .Some(i) { inputs.push(i.clone()) }
+    for x in flow_lang.sorted(used) { if x != b.item && b.index != .Some(x.clone()) { inputs.push(x.clone()) } }
+    c.make.flow.inputs = needed(inputs)
+    if b.collect is .Some(_) { c.make.flow.outputs = [flow_lang.OutputDef { name: "value", expr: value ?? "" }] }
+    let d = adopt(mut l, c, n)
+    if b.collect is .None && d.steps.is_empty() { return err(mut l, at_, "", "a loop body holds at least one step") }
+    let base = if b.collect is .Some(r) { r.name.clone() } else { d.steps[0].id.clone() }
+    let id = fresh_id(l, "${base}_each", true)
+    let body = fresh_id(l, "${base}_body", true)
+    let args: Vec<flow_lang.LaunchArg> = []
+    for x in inputs { args.push(flow_lang.LaunchArg { name: x.clone(), expr: if x == b.item { "item" } else if b.index == .Some(x.clone()) { "index" } else { spelled(l, x) }, span: at_ }) }
+    l.subs[n] = flow_lang.SubFlow { name: body.clone(), inline: true, inputs: d.inputs.clone(), outputs: d.outputs.clone(), steps: d.steps.clone() }
+    let i = launch(mut l, id, flow_lang.Launch { kind: .Foreach { list, body, seq: b.seq }, args, span: at_ }, doc, at_)
+    if b.collect is .Some(_) && l.make.flow.steps[i].mode == .Some(.Collect) { err(mut l, at_, "/steps/$i/mode", "@mode collect does not go with a collected list: drop the list and read the step's outcomes, or drop @mode collect") }
+    awaited(mut l, [id.clone()])
+    if b.collect is .Some(r) {
+        let _ = add_step(mut l, flow_lang.Step { id: r.name.clone(), kind: .Transform, expr: "$id.map(x, x.value)" }, Doc {}, at_, false)
+        named(mut l, r.name, r.lets)
+    }
+}
+
+/// `v` of `rs.push(v);`
+priv fn push_value(s: Stmt, rs: str) -> Option<Node> {
+    if s.s is .Expr { e } && e.e is .Call { callee, args, .. } && callee.view().e is .Field { of_, name, .. } {
+        if name == "push" && is_name(of_.view(), rs) && args.len() == 1 && !(args[0].e is .Spread { .. }) { return .Some(args[0].clone()) }
+    }
+    .None
+}
+
+/// `await Promise.all(xs.map(async (item, i) => { … }))`. `return v;` is what the list collects.
+priv fn map_body(mut l: Lower, list: Node, f: Func, collect: Option<Collect>, doc: Doc, at_: flow_lang.Span) {
+    let shape = "for each item, in place: await Promise.all(xs.map(async (item, index) => { …; return value; }))"
+    if f.params.rest is .Some(_) || f.params.items.is_empty() || f.params.items.len() > 2 { return err(mut l, f.at, "", shape) }
+    let names: Vec<str> = []
+    for p in f.params.items {
+        let .Some(n) = plain_name(p.pattern) else { return err(mut l, p.at, "", shape) }
+        names.push(n)
+    }
+    let b = EachBody { list: list.clone(), item: names[0].clone(), index: names.get_cloned(1), collect: collect.clone() }
+    let collects = collect is .Some(_)
+    if f.value is .Some(v) { if collects { b.value = .Some(v.clone()) } else { b.one = .Some(v.clone()) } }
+    if f.body is .Some(body) {
+        let n = body.stmts.len()
+        b.stmts = body.stmts.clone()
+        if n > 0 && body.stmts[n - 1].s is .Return { e } {
+            let here = body.stmts[n - 1].at
+            if !collects && e is .Some(_) { return err(mut l, here, "", "the returned values are collected: name them, const rs = await Promise.all(…)") }
+            if collects && e is .None { return err(mut l, here, "", "return the value to collect: return value;") }
+            b.stmts.truncate(n - 1)
+            b.value = e.clone()
+        } else if collects { return err(mut l, f.at, "", "collect a value per item with `return value;` as the last statement") }
+    }
+    each_in_place(mut l, b, doc, at_)
+}
+
+/// The call in `await body({ … });`, or in `rs.push(await body({ … }));`.
+priv fn named_call(s: Stmt, result: Option<str>) -> Option<Node> {
+    let e: Option<Node> = if result is .Some(rs) { push_value(s, rs) } else if s.s is .Expr { e: x } { .Some(x.clone()) } else { .None }
+    if e is .Some(x) && x.e is .Await { e: c } && c.view().e is .Call { callee, .. } && callee.view().e is .Name { .. } { return .Some(c.get()) }
+    .None
+}
+
+/// The names in `const item` or `const [index, item]`.
+priv struct ForNames {
+    item: str
+    index: Option<str> = .None
+}
+
+priv fn for_names(f: ForOf) -> ForNames fails { Fault } {
+    let shape = "for each item, one at a time: for (const item of xs) { await body({ … }); }, or const rs = []; for (const item of xs) { rs.push(await body({ … })); } — the body is another Flow"
+    if f.is_await { return wrong(f.at, shape)? }
+    let .Some(d) = f.decl else { return wrong(f.at, shape)? }
+    if d.items.len() != 1 || (d.kind != "const" && d.kind != "let") { return wrong(f.at, shape)? }
+    match d.items[0].pattern.p {
+        .Name { name } => ForNames { item: name.clone() },
+        .List { items, rest } => {
+            if rest is .Some(_) || items.len() != 2 { return wrong(f.at, shape)? }
+            let index = item_name(items[0])
+            let item = item_name(items[1])
+            if index is .None || item is .None { return wrong(f.at, "for (const [index, item] of xs.entries())")? }
+            ForNames { item: item ?? "", index }
+        },
+        _ => wrong(f.at, shape)?,
+    }
+}
+
+/// `xs` of `xs.entries()`.
+priv fn entries_list(e: Node) -> Option<Node> {
+    if e.e is .Call { callee, args, .. } && args.is_empty() && callee.view().e is .Field { of_, name, optional, .. } && name == "entries" && !optional { return .Some(of_.get()) }
+    .None
+}
+
+/// `for (const item of xs) { … }`, one item at a time. `result`: the list before it that the loop fills.
+priv fn lower_for(mut l: Lower, f: ForOf, result: Option<str>, doc: Doc, at_: flow_lang.Span) {
+    let names = for_names(f) catch { Fault { text: why, at } => return err(mut l, at, "", why) }
+    let from_: Option<Node> = if names.index is .None { .Some(f.list.clone()) } else { entries_list(f.list) }
+    let .Some(list) = from_ else { return err(mut l, f.at, "", "for (const [index, item] of xs.entries())") }
+    let stmts = stmts_of(f.body)
+    if stmts.len() == 1 && named_call(stmts[0], result) is .Some(call) {
+        let body = callee_path(call)[0].clone()
+        if !known(l.names, body) { return for_named(mut l, names, list, call, body, result, doc, at_) }
+    }
+    let b = EachBody { list, item: names.item.clone(), index: names.index.clone(), stmts, seq: true }
+    if result is .Some(rs) {
+        let n = b.stmts.len()
+        if n > 0 { b.value = push_value(b.stmts[n - 1], rs) }
+        if b.value is .None { return err(mut l, f.at, "", "collect the loop's values with $rs.push(value) as the last statement of the body") }
+        b.stmts.truncate(n - 1)
+        b.collect = .Some(Collect { name: rs.clone() })
+    }
+    each_in_place(mut l, b, doc, at_)
+}
+
+/// A loop that only calls the flow `body`.
+priv fn for_named(mut l: Lower, names: ForNames, xs: Node, call: Node, body: str, result: Option<str>, doc: Doc, at_: flow_lang.Span) {
+    let .Some(list) = cel_or_err(mut l, xs, "") else { return }
+    let scope: Vec<(str, Bind)> = [(names.item.clone(), Bind.Local { cel: "item" })]
+    if names.index is .Some(i) { scope.push((i.clone(), Bind.Local { cel: "index" })) }
+    push_scope(mut l, scope)
+    let given = try record_arg(l.names, call)
+    pop_scope(mut l)
+    let args: Vec<flow_lang.LaunchArg> = []
+    match given {
+        .Ok(a) => args = a,
+        .Err(e) => return fault(mut l, e, ""),
+    }
+    if parallel_tag(mut l, doc, "a for…of runs one item at a time; for @parallel N write Promise.all(xs.map(item => body({ … })))") { return }
+    let id = if result is .Some(rs) { rs.clone() } else { auto_id(l, "${body}_each") }
+    let _ = launch(mut l, id, flow_lang.Launch { kind: .Foreach { list, body: body.clone(), seq: true }, args, span: call.at }, doc, at_)
+    awaited(mut l, [id.clone()])
+    if result is .Some(_) { bind(mut l, id, .Step { id: id.clone() }) }
+}
+
+/// `f` of `do { name = await f(name); } while (…)`.
+priv fn loop_body_name(name: str, w: DoWhile) -> Option<str> {
+    if w.body.s is .Block { body } && body.stmts.len() == 1 && body.stmts[0].s is .Expr { e } && e.e is .Assign { left, right, .. } && is_name(strip(left.view()), name) {
+        if right.view().e is .Await { e: c } && c.view().e is .Call { callee, args, .. } && args.len() == 1 && is_name(args[0], name) { return name_of(callee.view()) }
+    }
+    .None
+}
+
+/// `let s = { … }; do { s = await body(s); } while (c);`
+priv fn named_loop(mut l: Lower, n: Name, init: Node, w: DoWhile, body: str, doc: Doc, at_: flow_lang.Span) {
+    let name = n.text.clone()
+    if !check_new_name(mut l, name, n.at) { return }
+    if init.e is .Object { props } {
+        let none: Vec<str> = []
+        let args: Map<str, str> = Map.new()
+        match (try named_args(l.names, mut none, props)) {
+            .Ok(given) => for a in given { args.insert(a.name.clone(), a.cel.clone()) },
+            .Err(e) => return fault(mut l, e, ""),
+        }
+        push_scope(mut l, [(name.clone(), Bind.Local { cel: "item" })])
+        let until = try negate(l.names, w.c)
+        pop_scope(mut l)
+        let s = flow_lang.Step { id: name.clone(), kind: .Loop, body: body.clone(), args: args.clone() }
+        match until {
+            .Ok(u) => s.until = u,
+            .Err(e) => return fault(mut l, e, ""),
+        }
+        l.map.spans.insert("/steps/${l.make.flow.steps.len()}/until", w.c.at)
+        let _ = add_step(mut l, s, doc, span(at_.start, w.at.end), true)
+        awaited(mut l, [name.clone()])
+        return bind(mut l, name, .Step { id: name.clone() })
+    }
+    err(mut l, init.at, "", "a loop is `let s = { …state }; do { s = await body(s); } while (cond);`")
+}
+
+/// Not `e`, as short as it can be: `a !== b` is `a == b`, `!x` is `x`.
+priv fn negate(n: Names, given: Node) -> str fails { Fault } {
+    let e = strip(given)
+    let none: Vec<str> = []
+    if e.e is .Binary { op, l, r } && !is_name(r.view(), "undefined") {
+        let other: str = match op { "!==" | "!=" => "==", "===" | "==" => "!=", _ => "" }
+        if !other.is_empty() { return "${read_part(n, l.view(), flow_lang.P_REL)?} $other ${read_part(n, r.view(), flow_lang.P_REL + 1)?}" }
+    }
+    if e.e is .Unary { op, e: x } && op == "!" { return to_cel(n, mut none, x.view())? }
+    "!${read_part(n, e, flow_lang.P_UNARY)?}"
+}
+
+/// The same as `part`, but the strength is that of the text as it is read back.
+priv fn read_part(n: Names, e: Node, need: u8) -> str fails { Fault } {
+    let none: Vec<str> = []
+    let s = to_cel(n, mut none, e)?
+    wrap(cel_of(s, flow_lang.cel_prec(s)), need)
+}
+
+/// `do { … } while (c);` with its body in place. Its state is what it sets of the names outside: each time is a step `<name>_next`. After the loop such a name is `<first name>_loop.<name>`.
+priv fn loop_in_place(mut l: Lower, w: DoWhile) {
+    let doc = leading(mut l, w.at.start)
+    let stmts = stmts_of(w.body)
+    let seen: Vec<str> = []
+    for x in seen_names(l.names) { if meaning(l.names, x) is .Cel { .. } { seen.push(x.clone()) } }
+    let state: Vec<str> = []
+    for s in stmts { for x in set_names([s.clone()]).items() { if seen.contains(x) && !state.contains(x) { state.push(x.clone()) } } }
+    if state.is_empty() { return err(mut l, w.at, "", "a do … while loop updates names set before it (its state): let s = await start(…); do { s = await poll({ id: s.id }); } while (s.status === 'running');") }
+    let n = l.subs.len()
+    l.subs.push(flow_lang.SubFlow {})
+    let c = loop_child(mut l)
+    for k in 0..state.len() {
+        c.names.lets.push(LetVar { name: state[k].clone(), value: .Some("in.${state[k]}"), state: true })
+        bind(mut c, state[k], .Let { i: k })
+    }
+    lower_body(mut c, stmts)
+    let used = fields_read(c.make.flow.steps, "in")
+    c.make.flow.outputs = [flow_lang.OutputDef { name: state[k].clone(), expr: c.names.lets[k].value.clone() ?? "" } for k in 0..state.len()]
+    // It ends when the condition is false. There a name from outside is a field of `item`.
+    push_scope(mut l, [(x.clone(), Bind.Local { cel: "item.$x" }) for x in seen])
+    let ends = try negate(l.names, w.c)
+    pop_scope(mut l)
+    let until = ""
+    match ends {
+        .Ok(u) => until = u,
+        .Err(e) => fault(mut l, e, ""),
+    }
+    note_fields(mut used, until, "item")
+    let inputs = state.clone()
+    for x in flow_lang.sorted(used) { if !state.contains(x) { inputs.push(x.clone()) } }
+    c.make.flow.inputs = needed(inputs)
+    let d = adopt(mut l, c, n)
+    let id = fresh_id(l, "${state[0]}_loop", true)
+    let body = fresh_id(l, "${state[0]}_body", true)
+    l.subs[n] = flow_lang.SubFlow { name: body.clone(), inline: true, inputs: d.inputs.clone(), outputs: d.outputs.clone(), steps: d.steps.clone() }
+    let i = l.make.flow.steps.len()
+    l.map.spans.insert("/steps/$i/until", w.c.at)
+    l.map.spans.insert("/steps/$i/body", w.at)
+    let s = flow_lang.Step { id: id.clone(), kind: .Loop, body, until }
+    for x in inputs { s.args.insert(x.clone(), spelled(l, x)) }
+    let _ = add_step(mut l, s, doc, w.at, true)
+    awaited(mut l, [id.clone()])
+    for x in state { set_after_loop(mut l, x, "$id.$x") }
+}
+
+/// After the loop the name has its last value, in the scope that gave it.
+priv fn set_after_loop(mut l: Lower, name: str, value: str) {
+    if bind_of(l.names, name) is .Some(b) && b is .Let { i } {
+        l.names.lets[i].value = .Some(value.clone())
+        return
+    }
+    l.names.lets.push(LetVar { name: name.clone(), value: .Some(value.clone()) })
+    let i = l.names.lets.len() - 1
+    for back_ in 0..l.names.scopes.len() {
+        let k = l.names.scopes.len() - 1 - back_
+        if l.names.scopes[k].contains(name) {
+            l.names.scopes[k].insert(name.clone(), .Let { i })
+            return
+        }
+    }
+}

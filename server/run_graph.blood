@@ -1,0 +1,222 @@
+/// How a graph goes on: which steps begin, which are left out, and how it ends. First all main steps, then those that
+/// clean up: `fail` only when the main steps did not end well, `finally` always.
+namespace reflex.run
+
+/// Opens a graph for a plan. What a run from before a restart had done stays done.
+pub fn Work.open_graph(mut w: Work, plans: Vec<Flat>, plan: u64, iter: str, parent: Option<(u64, u64)>, inputs: std.json.Value) {
+    let f: view Flat = plans[plan]
+    let g = Graph { alive: true, plan, iter: iter.clone(), parent: parent.clone(), states: [], values: cel.Values.empty(), errs: [], running: [] }
+    cel.Values.set(mut g.values, "in", inputs)
+    for s in f.plan.steps {
+        let state = StepState.Pending
+        if w.restored.get_view(key_of(iter, s.id)) is .Some(r) && is_over(r.state) {
+            state = r.state
+            if r.value is .Some(v) { cel.Values.set(mut g.values, s.id, v) }
+            if r.error is .Some(e) {
+                g.errs.push((s.id.clone(), e.clone()))
+                if state == StepState.Failed && !s.handled && g.failure is .None {
+                    let said: str = match e.get_view("message") { .Some(m) => m.as_str() ?? "", .None => "" }
+                    g.failure = .Some(Failure { step: s.id.clone(), error: step_error(.Unknown, said) })
+                }
+            }
+        }
+        g.states.push(state)
+    }
+    show_errors(mut g)
+    if g.failure is .Some(_) && f.plan.on_failure != "continue" { g.stopping = true }
+    w.graphs.push(g)
+    w.look.push(w.graphs.len() - 1)
+}
+
+/// Puts the errors where expressions look for them.
+priv fn show_errors(mut g: Graph) {
+    let o = std.json.object()
+    for (k, e) in g.errs { o.push(k, e) }
+    cel.Values.set(mut g.values, "err", o.finish())
+}
+
+/// Nothing of it is needed any more.
+pub fn Work.close_graph(mut w: Work, g: u64) {
+    w.graphs[g] = Graph { alive: false, plan: 0, iter: "", parent: .None, states: [], values: cel.Values.empty(), errs: [], running: [] }
+}
+
+priv fn Work.is_halted(w: Work, g: u64) -> bool { if w.graphs[g].cleaning { w.cancels > 1 } else { w.is_stopped(w.graphs[g].iter) } }
+
+/// Whether calls that are out are left alone, by the flow or by one that it runs in, or for a kill.
+priv fn Work.abandons(w: Work, plans: Vec<Flat>, g: u64) -> bool {
+    let at = g
+    while true {
+        if w.is_halted(at) && (w.cancels >= KILLED || plans[w.graphs[at].plan].plan.inflight == "abandon") { return true }
+        match w.graphs[at].parent { .Some(p) => at = p.0, .None => return false }
+    }
+    false
+}
+
+priv fn Work.mark(mut w: Work, g: u64, i: u64, step: str, to: StepState, why: str) needs { Journal, std.sys.Clock } {
+    let iter = w.graphs[g].iter.clone()
+    let _ = w.move_to(iter, step, to, why)
+    w.graphs[g].states[i] = to
+}
+
+/// Looks at a graph again: something ended, or it has to stop.
+pub fn Work.advance(mut w: Work, plans: Vec<Flat>, g: u64) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders, reflex.Memory } {
+    if !w.graphs[g].alive { return }
+    let f: view Flat = plans[w.graphs[g].plan]
+    while true {
+        let cleaning = w.graphs[g].cleaning
+        if w.is_halted(g) {
+            if !w.graphs[g].stopping {
+                w.graphs[g].stopping = true
+                let e = blank_event(.RunCancelRequested)
+                e.iteration = w.graphs[g].iter.clone()
+                e.reason = if cleaning { "cancel requested again: cleanup stopped" } else if w.timed_out { "run timeout" } else { "cancel requested" }
+                let _ = Journal.event(e, .ByKind)
+            }
+            if w.graphs[g].running.len() > 0 && w.abandons(plans, g) { w.let_go(f, g) }
+        }
+        w.sweep(f, g)
+        if w.graphs[g].running.len() > 0 { return }
+        if cleaning { break }
+        w.begin_cleanup(f, g)
+        if !f.cleans { break }
+    }
+    let end = end_of(f, w.graphs[g])
+    w.over.push((g, end))
+}
+
+/// The calls that are out may still do their work: nobody knows. A step that runs a flow ends with its flow.
+priv fn Work.let_go(mut w: Work, f: Flat, g: u64) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let running = w.graphs[g].running.clone()
+    for i in running {
+        if !w.drop_flying(f, g, i) { continue }
+        w.any_unknown = true
+        w.mark(g, i, f.plan.steps[i].id, .Unknown, "abandoned in flight: the remote effect may still happen")
+        w.graphs[g].running.retain { x => x != i }
+    }
+}
+
+priv fn Work.begin_cleanup(mut w: Work, f: Flat, g: u64) needs { Journal, std.sys.Clock } {
+    let cut = w.is_stopped(w.graphs[g].iter)
+    for i in 0..f.plan.steps.len() { if f.plan.steps[i].phase.is_empty() && w.graphs[g].states[i] == StepState.Cancelled { cut = true } }
+    w.graphs[g].was_cancelled = cut
+    if !f.cleans { return }
+    w.graphs[g].cleaning = true
+    w.graphs[g].stopping = false
+    let failing = cut || (w.graphs[g].failure is .Some(_))
+    let n: u64 = 0
+    for i in 0..f.plan.steps.len() {
+        let s: view reflex.compiler.PStep = f.plan.steps[i]
+        if s.phase.is_empty() || w.graphs[g].states[i] != StepState.Pending { continue }
+        if s.phase == "fail" && !failing { w.mark(g, i, s.id, .Skipped, "fail path not taken: the run succeeded") } else { n += 1 }
+    }
+    if n == 0 { return }
+    let what = "${if failing { "fail path" } else { "finally" }}: $n steps"
+    Journal.log(.Info, "", what)
+    let e = blank_event(.Log)
+    e.iteration = w.graphs[g].iter.clone()
+    e.reason = what
+    let _ = Journal.event(e, .ByKind)
+}
+
+/// Begins and leaves out steps until nothing changes. What is only computed is done here.
+priv fn Work.sweep(mut w: Work, f: Flat, g: u64) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let most = std.num.max(f.plan.limits.max_parallel, 1).to_u64()
+    let cleaning = w.graphs[g].cleaning
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..f.plan.steps.len() {
+            let s: view reflex.compiler.PStep = f.plan.steps[i]
+            if w.graphs[g].states[i] != StepState.Pending || s.phase.is_empty() == cleaning { continue }
+            let turn = turn_of(f, w.graphs[g], i)
+            // One that waits for something that failed is left out, also when all stops: that is what happened to it.
+            if turn is .Skip { why } { w.mark(g, i, s.id, .Skipped, why); changed = true; continue }
+            if w.graphs[g].stopping {
+                w.mark(g, i, s.id, .Cancelled, if cleaning || w.is_cancelled() { "cancelled before start" } else { "not started: the run is failing" })
+                changed = true
+                continue
+            }
+            if turn is .Wait { continue }
+            let leaves = s.kind == "call" || s.kind == "foreach" || s.kind == "flow" || s.kind == "loop"
+            if leaves && w.graphs[g].running.len() >= most { continue }
+            changed = true
+            if s.r#guard is .Some(c) {
+                match eval(f.plan, c, w.graphs[g].values) {
+                    .Ok(v) => if !is_yes(v) { w.mark(g, i, s.id, .Skipped, "guard is false: ${c.source}"); continue },
+                    .Err(e) => { w.apply(f, g, i, .Fail { error: e.clone(), violations: [] }); continue },
+                }
+            }
+            if cleaning { w.shielded.push(key_of(w.graphs[g].iter, s.id)) }
+            w.mark(g, i, s.id, .Running, if leaves { "dispatching" } else { "evaluating" })
+            if leaves { w.graphs[g].running.push(i); w.begin.push((g, i)) } else { let out = compute(f, w.graphs[g], i); w.apply(f, g, i, out) }
+        }
+    }
+}
+
+/// Writes down how a step ended, for the store and for the steps after it.
+pub fn Work.apply(mut w: Work, f: Flat, g: u64, i: u64, out: Outcome) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let s: view reflex.compiler.PStep = f.plan.steps[i]
+    let iter = w.graphs[g].iter.clone()
+    match out {
+        .Ok { value } => {
+            let kept = w.keep(value, match s.call { .Some(c) => c.redact.clone(), .None => [] })
+            let reason = ""
+            let arm = ""
+            if s.kind == "branch" {
+                arm = value.as_str() ?? ""
+                reason = if arm.is_empty() { "no arm taken" } else { "arm '$arm' chosen" }
+                let e = blank_event(.Condition)
+                e.step_id = s.id.clone()
+                e.iteration = iter.clone()
+                e.reason = reason.clone()
+                let _ = Journal.event(e, .ByKind)
+            }
+            let row = w.move_to(iter, s.id, .Succeeded, reason)
+            w.rows[row].output = kept
+            w.rows[row].condition = arm
+            w.graphs[g].states[i] = .Succeeded
+            cel.Values.set(mut w.graphs[g].values, s.id, value)
+        },
+        .Fail { error, violations } => {
+            let why = "${store.word(error.class)}: ${error.message}"
+            let row = w.move_to(iter, s.id, .Failed, why)
+            w.rows[row].error = .Some(error.clone())
+            Journal.log(.Warn, s.id, why)
+            w.graphs[g].states[i] = .Failed
+            w.graphs[g].errs.push((s.id.clone(), error_value(error, violations)))
+            show_errors(mut w.graphs[g])
+            if s.handled { return }
+            let first = Failure { step: s.id.clone(), error: error.clone() }
+            if w.graphs[g].cleaning { if w.graphs[g].cleanup_failure is .None { w.graphs[g].cleanup_failure = .Some(first) } }
+            else {
+                if w.graphs[g].failure is .None { w.graphs[g].failure = .Some(first) }
+                if f.plan.on_failure != "continue" { w.graphs[g].stopping = true }
+            }
+        },
+        .Cancelled { reason } => w.mark(g, i, s.id, .Cancelled, reason),
+    }
+}
+
+/// A step that ran by itself ended. Nothing when it was given up before.
+pub fn Work.settle(mut w: Work, plans: Vec<Flat>, g: u64, i: u64, out: Outcome) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    if !w.graphs[g].alive || !w.graphs[g].running.contains(i) { return }
+    w.graphs[g].running.retain { x => x != i }
+    w.apply(plans[w.graphs[g].plan], g, i, out)
+    w.look.push(g)
+}
+
+/// The failure of a main step comes first: what cleans up never hides it.
+priv fn end_of(f: Flat, g: Graph) -> GraphEnd {
+    if g.failure is .Some(x) { return .Failed { step: x.step.clone(), error: x.error.clone() } }
+    if g.was_cancelled || g.states.contains(StepState.Cancelled) { return .Cancelled }
+    if g.cleanup_failure is .Some(x) { return .Failed { step: x.step.clone(), error: x.error.clone() } }
+    let outs = std.json.object()
+    for o in f.plan.outputs {
+        match eval_plain(f.plan, o.expr, g.values) {
+            .Ok(.Some(v)) => outs.push(o.name, v),
+            .Ok(.None) => (),
+            .Err(why) => return .Failed { step: "", error: step_error(.Cel, "output ${o.name}: $why") },
+        }
+    }
+    .Ok { value: flow_types.canonical(outs.finish()) }
+}

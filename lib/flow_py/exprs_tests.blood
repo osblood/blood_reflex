@@ -1,0 +1,127 @@
+/// Expressions: Python to CEL and back.
+namespace flow_py
+
+test "each expression of Python becomes this CEL" {
+    let wrong: Vec<str> = []
+    for (py, want) in exprs_read() {
+        let d = flow("v = $py")
+        let got = if d.steps.len() > 0 { d.steps[0].expr.clone() } else { d.name.clone() }
+        if got != want { wrong.push("$py\n  $got") }
+        if !is_same_again(d) { wrong.push("$py\n  ${round_trip(d)}") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+    // A text of several lines keeps them.
+    assert read("async def t(x):\n    v = f\"\"\"Hi {x}\nbye\"\"\"\n").steps[0].expr == "'Hi ' + string(in.x) + '\nbye'"
+    assert flow("v = \"a\\nb\"").steps[0].expr == "'a\\nb'"
+}
+
+/// The functions that are called and are no function of CEL, with how many arguments.
+priv fn helpers_called(n: cel.Node, mut out: Vec<(str, u64)>) {
+    match n.e {
+        .Lit { .. } | .Ident { .. } => {},
+        .Select { operand, .. } | .Has { operand, .. } | .OptSelect { operand, .. } => helpers_called(operand.view(), mut out),
+        .Index { operand, index } | .OptIndex { operand, index } => {
+            helpers_called(operand.view(), mut out)
+            helpers_called(index.view(), mut out)
+        },
+        .Call { target, func, args } => {
+            if target is .None && !cel.is_function(func) && !out.any({ x => x.0 == func }) { out.push((func.clone(), args.len())) }
+            if target is .Some(t) { helpers_called(t.view(), mut out) }
+            for a in args { helpers_called(a, mut out) }
+        },
+        .List { items } => for x in items { helpers_called(x, mut out) },
+        .Map { entries } => for x in entries {
+            helpers_called(x.key, mut out)
+            helpers_called(x.value, mut out)
+        },
+        .Unary { e, .. } => helpers_called(e.view(), mut out),
+        .Binary { l, r, .. } => {
+            helpers_called(l.view(), mut out)
+            helpers_called(r.view(), mut out)
+        },
+        .Cond { c, t, f } => {
+            helpers_called(c.view(), mut out)
+            helpers_called(t.view(), mut out)
+            helpers_called(f.view(), mut out)
+        },
+        .Comprehension { range, body, .. } => {
+            helpers_called(range.view(), mut out)
+            helpers_called(body.view(), mut out)
+        },
+        .Bind { init, body, .. } => {
+            helpers_called(init.view(), mut out)
+            helpers_called(body.view(), mut out)
+        },
+        .Comprehension2 { range, filter, body, .. } => {
+            helpers_called(range.view(), mut out)
+            if filter is .Some(f) { helpers_called(f.view(), mut out) }
+            helpers_called(body.view(), mut out)
+        },
+        .Fold { range, init, step, .. } => {
+            helpers_called(range.view(), mut out)
+            helpers_called(init.view(), mut out)
+            helpers_called(step.view(), mut out)
+        },
+    }
+}
+
+/// A flow that computes `e` as step `v`. Each other name in it is a step, and each function that is not known a helper.
+priv fn expr_flow(e: str) -> Option<flow_lang.Flow> {
+    let n = cel.parse(e, 64) catch { cel.CelError { .. } => return .None }
+    let d = flow_lang.Flow { name: "t" }
+    let roots: Vec<str> = []
+    for r in refs_of(e) {
+        if r.root == "in" || roots.contains(r.root) { continue }
+        let no_step = ["v", "err", "item", "index", "true", "false", "null"]
+        if among(r.root, no_step) || among(r.root, BUILTINS) || !flow_lang.is_ident(r.root) || among(r.root, flow_lang.RESERVED) { return .None }
+        roots.push(r.root.clone())
+        d.steps.push(flow_lang.Step { id: r.root.clone(), kind: .Transform, expr: "1" })
+    }
+    let calls: Vec<(str, u64)> = []
+    helpers_called(n, mut calls)
+    for (f, k) in calls { d.functions.push(flow_lang.FunctionDef { name: f.clone(), params: [flow_lang.ParamDef { name: "p$i", r#type: "int" } for i in 0..k], result: "int", body: "1" }) }
+    d.steps.push(flow_lang.Step { id: "v", kind: .Transform, expr: e.clone() })
+    .Some(d)
+}
+
+/// The line `v = …` of the flow with `e`, or what went wrong behind `!`.
+priv fn written(d: flow_lang.Flow, e: str) -> str {
+    let t = print(d)
+    let back = parse(t) catch { flow_lang.Refused { errors } => return "! $e\n${error_lines(t, errors)}\n$t" }
+    if contains_as_in(step(back.flow, "v").expr) != contains_as_in(e) { return "! $e\n  came back as ${step(back.flow, "v").expr}" }
+    if print(back.flow) != t { return "! $e\n  another text the second time" }
+    for l in t.split("\n") { if l.starts_with("    v = ") { return l[8..].clone() } }
+    "! $e: no line"
+}
+
+test "each form of CEL is written as this Python, and read back" {
+    let wrong: Vec<str> = []
+    for (e, py) in exprs_written() {
+        let got = if expr_flow(e) is .Some(d) { written(d, e) } else { "! no flow for $e" }
+        if got != py { wrong.push("$e\n  $got") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the expressions of the CEL library come back" {
+    let wrong: Vec<str> = []
+    let good: u64 = 0
+    for e in library_exprs() {
+        let .Some(d) = expr_flow(e) else { continue }
+        let got = written(d, e)
+        if got.starts_with("!") { wrong.push(got) } else { good += 1 }
+    }
+    assert std.text.join(wrong, "\n") == ""
+    assert good >= 100
+}
+
+test "a step with the name of a builtin hides it" {
+    let d = flow("list = await svc.d.list()\nsum = 1\nsorted = 2\nv = [math.sum(list), list.sort(), list.distinct(), math.greatest(list), lists.range(3), list.sortBy(j, j.n)]")
+    assert round_trip(d).contains("v = [math.sum(list), list.sort(), list.distinct(), max(list), range(3), list.sortBy(j, j.n)]")
+}
+
+test "zero and less than zero are two numbers" {
+    // `x[size(x) - 1]` is `x[-1]` only when both are the same.
+    let d = flow_lang.Flow { name: "t", steps: [flow_lang.Step { id: "v", kind: .Transform, expr: "[0.0][size([-0.0]) - 1]" }] }
+    assert print(d).contains("v = [0.0][len([-0.0]) - 1]")
+}

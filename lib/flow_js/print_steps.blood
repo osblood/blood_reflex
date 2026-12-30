@@ -1,0 +1,123 @@
+/// One step as a statement: its comment, its call, its value.
+namespace flow_js
+
+/// The names of `@after`, when the frontier here would not give the same ones.
+priv fn after_tag(p: Printer, i: u64) -> Option<str> {
+    let here: Vec<str> = []
+    for f in p.frontier { if !p.before_data[i].contains(f) { here.push(p.d.steps[f].id.clone()) } }
+    let want = p.d.steps[i].after.clone()
+    if here == want { .None } else { .Some(std.text.join(want, ", ")) }
+}
+
+/// The same for a step that starts nothing: it has no order of its own.
+priv fn own_after(s: flow_lang.Step) -> Option<str> { if s.after.is_empty() { .None } else { .Some(std.text.join(s.after, ", ")) } }
+
+/// The comment of a step.
+priv fn step_doc(p: Printer, i: u64, after: Option<str>, ind: str, sc: Scope) -> str {
+    let s = p.d.steps[i].clone()
+    let tags: Vec<NewTag> = []
+    if s.kind == .Validate { tags.push(tag("validate", "{${to_jsdoc(s.r#type)}}")) }
+    else if !s.r#type.is_empty() && s.kind != .Join { tags.push(tag("type", "{${to_jsdoc(s.r#type)}}")) }
+    change_tags(mut tags, s, sc, p.seq)
+    if after is .Some(a) { tags.push(tag("after", a)) }
+    if s.when != block_when(p, p.place[i]) { tags.push(tag("when", std.text.join(s.when, ", "))) }
+    render_doc(s.description, tags, ind)
+}
+
+/// The comment of a join, above its `let`. `level`: the block that it is in.
+priv fn join_text(p: Printer, j: u64, level: Place, ind: str, sc: Scope, few: bool) -> str {
+    let s = p.d.steps[j].clone()
+    let tags: Vec<NewTag> = []
+    if !s.r#type.is_empty() { tags.push(tag("type", "{${to_jsdoc(s.r#type)}}")) }
+    change_tags(mut tags, s, sc, p.seq)
+    if own_after(s) is .Some(a) { tags.push(tag("after", a)) }
+    if s.when != block_when(p, level) { tags.push(tag("when", std.text.join(s.when, ", "))) }
+    if few { tags.push(tag("join", "")) }
+    render_doc(s.description, tags, ind)
+}
+
+/// The tags for what a step has besides its call. `seq`: that it goes one by one is said already.
+priv fn change_tags(mut tags: Vec<NewTag>, s: flow_lang.Step, sc: Scope, seq: bool) {
+    let own = sc.clone()
+    if s.kind == .Loop { own.item = .Some(s.id.clone()) }
+    if !s.label.is_empty() { tags.push(tag("label", "\"${s.label.replace("\"", "\\\"")}\"")) }
+    if !s.node.is_empty() { tags.push(tag("node", s.node)) }
+    if !s.key.is_empty() { tags.push(tag("key", js(s.key, own))) }
+    if !s.expect.is_empty() { tags.push(tag("expect", js(s.expect, own))) }
+    if !s.guard.is_empty() { tags.push(tag("guard", js(s.guard, own))) }
+    if s.timeout_ms != 0 { tags.push(tag("timeout", flow_lang.fmt_duration(s.timeout_ms.to_i64()))) }
+    if s.retry is .Some(r) {
+        let t = flow_lang.fmt_retry(r)
+        tags.push(tag("retry", if t == "no retry" { "1" } else { flow_lang.trimmed(without(t, "retry") ?? t.clone()) }))
+    }
+    if s.max_items != 0 { tags.push(tag("max", "${s.max_items}")) }
+    if s.concurrency != 0 && !seq { tags.push(tag("parallel", "${s.concurrency}")) }
+    if s.mode is .Some(m) { tags.push(tag("mode", match m { .FailFast => "fail_fast", .Collect => "collect" })) }
+    if s.delay_ms != 0 { tags.push(tag("delay", flow_lang.fmt_duration(s.delay_ms.to_i64()))) }
+}
+
+/// The record of a call: on one line, or a line for each argument. "" when there is none.
+priv fn args_text(s: flow_lang.Step, sc: Scope, ind: str) -> str {
+    if s.args.len() == 0 { return "" }
+    let parts: Vec<str> = []
+    for k in flow_lang.sorted_keys(s.args) { parts.push(say_pair(k, js(s.args.get_cloned(k) ?? "", sc))) }
+    let one = "{ ${std.text.join(parts, ", ")} }"
+    if one.len() <= 70 && !one.contains("\n") { return one }
+    let out = "{\n"
+    for x in parts { out.push("$ind$IND$x,\n") }
+    "$out$ind}"
+}
+
+priv fn uses_index(s: flow_lang.Step) -> bool { s.args.values().any { v => reads_root(v, "index") } }
+
+/// What starts a step.
+priv fn call_text(p: Printer, i: u64, sc: Scope, ind: str) -> str {
+    let s = p.d.steps[i].clone()
+    let args = args_text(s, sc, ind)
+    match s.kind {
+        .Call => "${s.call.replace("/", ".")}($args)",
+        .Flow => "${s.body}($args)",
+        .Foreach => "Promise.all(${js_on(s.expr, sc)}.map(${if uses_index(s) { "(item, index)" } else { "item" }} => ${s.body}($args)))",
+        _ => "",
+    }
+}
+
+/// A value that is computed.
+priv fn write_value(mut p: Printer, i: u64, ind: str, sc: Scope) {
+    let s = p.d.steps[i].clone()
+    p.out.push(step_doc(p, i, own_after(s), ind, sc))
+    let name = p.set_as.get_cloned(i) ?? s.id.clone()
+    let word = if p.set_as.contains(i) || p.hoisted.contains(i) { "" } else if p.states.contains(i) { "let " } else { "const " }
+    p.out.push("$ind$word$name = ${js(s.expr, sc)};\n")
+    let _ = p.ready.insert(i)
+}
+
+/// `let s = { … }; do { s = await body(s); } while (…);`
+priv fn write_loop(mut p: Printer, i: u64, ind: str, sc: Scope) {
+    let s = p.d.steps[i].clone()
+    p.out.push(step_doc(p, i, after_tag(p, i), ind, sc))
+    let own = sc.clone()
+    own.item = .Some(s.id.clone())
+    let args = args_text(s, sc, ind)
+    p.out.push("${ind}let ${s.id} = ${if args.is_empty() { "{}" } else { args.clone() }};\n${ind}do {\n$ind$IND${s.id} = await ${s.body}(${s.id});\n$ind} while (${js_not(s.until, own)});\n")
+    done_step(mut p, i)
+}
+
+priv fn done_step(mut p: Printer, i: u64) {
+    let _ = p.ready.insert(i)
+    await_steps(mut p, [i])
+}
+
+/// `const item of xs`, or with the index too.
+priv fn for_head(s: flow_lang.Step, item: str, index: Option<str>, sc: Scope) -> str { if index is .Some(x) { "const [$x, $item] of ${js_on(s.expr, sc)}.entries()" } else { "const $item of ${js(s.expr, sc)}" } }
+
+/// `const rs = []; for (const item of xs) { rs.push(await body({ … })); }`
+priv fn write_for(mut p: Printer, i: u64, ind: str, sc: Scope) {
+    let s = p.d.steps[i].clone()
+    p.seq = true
+    p.out.push(step_doc(p, i, after_tag(p, i), ind, sc))
+    p.seq = false
+    let head = for_head(s, "item", if uses_index(s) { .Some("index") } else { .None }, sc)
+    p.out.push("${ind}const ${s.id} = [];\n${ind}for ($head) {\n$ind$IND${s.id}.push(await ${s.body}(${args_text(s, sc, "$ind$IND")}));\n$ind}\n")
+    done_step(mut p, i)
+}

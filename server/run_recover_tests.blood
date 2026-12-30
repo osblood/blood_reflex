@@ -1,0 +1,190 @@
+/// What happens to a run when the program stopped in the middle of it, what a run may be given, and what it may reach.
+namespace reflex.run
+
+/// How far a run had come: these steps were done, and this one was on its way.
+priv struct Broken { text: str, done: Vec<str> = [], on_its_way: str, sent: bool, stopping: bool = false, begun: bool = true }
+
+priv struct Healed { decision: Decision, rows: Vec<StepRun>, events: Vec<RunEvent> }
+
+priv fn Healed.state(h: Healed, step: str) -> StepState { for r in h.rows { if r.step_id == step { return r.state } }; .Pending }
+priv fn Healed.message(h: Healed) -> str { match h.decision.run.error { .Some(e) => e.message.clone(), .None => "" } }
+
+priv fn write_call(step: str, sent: bool, answered: bool) needs { Journal } {
+    let e = blank_event(.DispatchIntent)
+    e.step_id = step.clone()
+    e.rpc_id = "r1:$step:1"
+    let _ = Journal.event(e, .ByKind)
+    if sent { e.kind = .DispatchSent; let _ = Journal.event(e, .ByKind) }
+    if answered { e.kind = .Response; let _ = Journal.event(e, .ByKind) }
+}
+
+priv fn row_of(step: str, state: StepState) -> StepRun {
+    StepRun { run_sid: "r1", step_id: step.clone(), state, inputs: PayloadRef {}, output: PayloadRef {}, started_at: reflex.at(5), finished_at: reflex.at(if is_over(state) { 6 } else { 0 }), sid: .Some("s_$step") }
+}
+
+/// `lost`: the plan is gone, and why.
+priv fn heal_in(b: Broken, lost: str, steps: std.sync.Mutex<Vec<StepRun>>, files: std.sync.Mutex<OpenRun>) -> Decision needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+    provide { Journal.Of("r1", files), Rows.Kept(steps) } {
+        let rows: Vec<StepRun> = [row_of(s, .Succeeded) for s in b.done]
+        rows.push(row_of(b.on_its_way, .Running))
+        let _ = Rows.save_steps(rows)
+        for s in b.done { write_call(s, true, true) }
+        write_call(b.on_its_way, b.sent, false)
+        let run = Run {
+            plan_sid: "p1", flow_sid: "", status: if b.stopping { .Cancelling } else if b.begun { .Running } else { .Queued }, inputs: PayloadRef {}, outputs: PayloadRef {}, counts: StepCounts {},
+            started_at: reflex.at(if b.begun { 5 } else { 0 }), finished_at: reflex.at(0), cancel_requested: b.stopping, sid: .Some("r1"),
+        }
+        if !lost.is_empty() { return Decision { run: end_lost(run, rows, lost) } }
+        decide(run, rows, plan(b.text), Options { behalf: Behalf {} })
+    }
+}
+
+priv fn heal(b: Broken, lost: str) -> Healed needs { std.sys.Clock } {
+    let steps: std.sync.Mutex<Vec<StepRun>> = std.sync.Mutex.new([])
+    let out = provide { std.sys.MemFs, Silent, reflex.Folders.At("/p", "/d", "/v") } {
+        let opened = open_run("r1") catch { reflex.FileTrouble { text } => panic(text) }
+        let files = std.sync.Mutex.new(opened)
+        let decision = heal_in(b, lost, steps, files)
+        close_run_files(std.sync.Mutex.into_inner(move files))
+        Healed { decision, rows: [], events: read_events("r1", 0) }
+    }
+    out.rows = std.sync.Mutex.into_inner(move steps)
+    out
+}
+
+priv const FETCH: str = "[[steps]]\nid = \"fetch\"\nkind = \"call\"\ncall = \"hero_db/kvs/get\"\nargs = { key = \"'k'\" }\n\n[[outputs]]\nname = \"v\"\nexpr = \"fetch\"\n"
+
+test "a call that was not sent yet is sent after a restart" {
+    provide { std.sys.Clock.Live } {
+        let h = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: false }, "")
+        let .Some(s) = h.decision.go_on else { return panic("it does not go on") }
+        assert s.resumed && s.restored.len() == 1 && s.restored.contains("slow") && h.decision.lost == 0
+    }
+}
+
+test "a change that was sent and not answered is never sent again" {
+    provide { std.sys.Clock.Live } {
+        let h = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: true }, "")
+        assert h.decision.go_on is .None && h.decision.unknown && h.decision.lost == 1
+        assert h.decision.run.status == RunStatus.Unknown && h.state("next") == StepState.Unknown && h.state("slow") == StepState.Succeeded
+        assert h.message() == "crash with 1 attempt(s) of unknown outcome; remaining work is not idempotent"
+        assert h.events[h.events.len() - 1].kind == EventKind.RunFinished && h.decision.run.last_seq == h.events.len()
+    }
+}
+
+test "a call that only reads is sent again" {
+    provide { std.sys.Clock.Live } {
+        let h = heal(Broken { text: FETCH, on_its_way: "fetch", sent: true }, "")
+        assert h.decision.go_on is .Some(_) && h.decision.lost == 1
+        assert h.decision.note == "r1: resumed (0 steps restored, 1 idempotent unknown attempt(s) re-dispatched)"
+    }
+}
+
+test "a read without an answer does not let a change after it go on" {
+    provide { std.sys.Clock.Live } {
+        let h = heal(Broken { text: SLOW_PAIR, on_its_way: "slow", sent: true }, "")
+        assert h.decision.unknown && h.decision.go_on is .None
+    }
+}
+
+test "a run that had to stop is stopped after a restart" {
+    provide { std.sys.Clock.Live } {
+        let a = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: false, stopping: true }, "")
+        assert a.decision.go_on is .None && a.decision.run.status == RunStatus.Cancelled && a.state("next") == StepState.Cancelled
+        // But nobody knows what became of a change that was sent.
+        let b = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: true, stopping: true }, "")
+        assert b.decision.run.status == RunStatus.Unknown && b.state("next") == StepState.Unknown
+    }
+}
+
+test "a run whose plan is gone ends, with the reason" {
+    provide { std.sys.Clock.Live } {
+        let h = heal(Broken { text: SLOW_PAIR, on_its_way: "slow", sent: false }, "cannot load plan p1: bad signature")
+        assert h.decision.run.status == RunStatus.Unknown && h.message() == "not resumed after a restart: cannot load plan p1: bad signature" && h.state("slow") == StepState.Cancelled
+    }
+}
+
+priv fn given(p: reflex.compiler.CompiledPlan, text: str) -> str { let r: Result<std.json.Value, BadInputs> = try parse_inputs(p, text); match r { .Ok(v) => v.encode(), .Err(e) => std.text.join(e.lines, "\n") } }
+
+test "inputs are read and looked at before a run starts" {
+    let p = plan_for(RESTART_ALL, [], [])
+    assert given(p, "O:\nservice = \"hero_proc\"") == "{\"service\":\"hero_proc\"}"
+    assert given(p, "service = \"x\"") == "{\"service\":\"x\"}" && given(p, " {\"service\": \"x\"} ") == "{\"service\":\"x\"}"
+    assert given(p, "") == "/service: required input missing" && given(p, "service = ").starts_with("inputs: invalid OTOML: ")
+    assert given(p, "{\"service\": 5, \"extra\": 1}").split("\n").len() == 2
+}
+
+test "records and words in inputs are looked at too" {
+    let p = plan("[[inputs]]\nname = \"opts\"\ntype = \"{limit: int, label?: string}\"\nrequired = true\n\n[[inputs]]\nname = \"mode\"\ntype = \"'fast' | 'slow'\"\ndefault = \"'fast'\"\n\n[[inputs]]\nname = \"states\"\ntype = \"[('failed' | 'stopped')?]\"\ndefault = \"[]\"\n\n[[outputs]]\nname = \"o\"\nexpr = \"in.opts.limit\"\n")
+    assert given(p, "{\"opts\": {\"limit\": 5}, \"states\": [\"failed\", null]}") == "{\"opts\":{\"limit\":5},\"mode\":\"fast\",\"states\":[\"failed\",null]}"
+    // A record may have more than its type says.
+    assert given(p, "{\"opts\": {\"limit\": 5, \"more\": true}, \"mode\": \"slow\"}").starts_with("{")
+    let all = given(p, "{\"opts\": {\"label\": 3}, \"mode\": \"medium\", \"states\": [\"exploded\"]}")
+    for part in ["/opts/limit", "/opts/label", "/mode", "'medium'", "/states/0"] { assert all.contains(part) }
+}
+
+test "names of secrets" {
+    for n in ["token", "TOKEN", "join_token", "db_password", "api_key", "client_secret"] { assert is_secret_name(n) }
+    for n in ["name", "image", "tokens_used", "owner", "keyword", "stack"] { assert !is_secret_name(n) }
+}
+
+test "a plan is out of date when a flow it runs changed, also deep down" {
+    let leaf = loaded("O:\nname = \"leaf\"\n\n[[steps]]\nid = \"get\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\n")
+    let mid = "O:\nname = \"mid\"\n\n[[steps]]\nid = \"l\"\nkind = \"flow\"\nbody = \"leaf\"\n"
+    let p = plan_for("O:\nname = \"top\"\n\n[[steps]]\nid = \"m\"\nkind = \"flow\"\nbody = \"mid\"\n", [mid.clone(), reflex.define.dump(leaf)], [])
+    assert p.stale([leaf.clone(), loaded(mid)]) is .None
+    // What the server keeps in it is no change.
+    let same = leaf.clone()
+    same.revision = 7
+    same.status = .Valid
+    same.last_plan = "p"
+    assert p.stale([same, loaded(mid)]) is .None
+    let other = loaded("O:\nname = \"leaf\"\n\n[[steps]]\nid = \"get\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'k'\" }\n")
+    let why: str = p.stale([other, loaded(mid)]) ?? ""
+    assert why.contains("'leaf'") && why.contains("stale plan")
+    assert (p.stale([loaded(mid)]) ?? "").contains("no longer exists")
+    assert p.step_is_safe("m/l", "get") && !p.step_is_safe("m/x", "get") && !p.step_is_safe("", "nope")
+}
+
+test "a list of methods that would limit nothing is refused" {
+    let known: Option<Vec<str>> = .Some(["hero_proc", "forge"])
+    assert bad_methods([], ["hero_proc/jobs/service_status", "hero_proc/jobs/*", " "], known) is .None
+    for m in ["hero_proc.jobs.status", "jobs__status", "hero_proc/jobs", "hero_proc//x"] { assert (bad_methods([], [m.clone()], known) ?? "").contains("is not a method id") }
+    for m in ["*/jobs/*", "hero_*/jobs/x"] { assert (bad_methods([], [m.clone()], known) ?? "").contains("must be named exactly") }
+    assert (bad_methods([], ["hero_prok/jobs/x"], known) ?? "").contains("is not a service here") && bad_methods([], ["hero_prok/jobs/x"], .None) is .None
+    assert (bad_methods(["forge"], ["hero_proc/jobs/x"], known) ?? "").contains("which allow_services (forge) does not")
+    let domains: Map<str, Vec<str>> = Map.new()
+    let _ = domains.insert("forge", ["main"])
+    assert fit_domains(["forge/issue/issue_list", "forge/main/x", "forge/*/y", "other/a/b"], domains) == ["forge/*/issue_list", "forge/main/x", "forge/*/y", "other/a/b"]
+}
+
+test "how long a step ran" {
+    let s = row_of("s", .Succeeded)
+    assert step_ms(s, [], 100) == 1000
+    let e = blank_event(.StepState)
+    e.step_id = "s"
+    e.duration_ms = 420
+    assert step_ms(s, [e], 100) == 420
+    // It was skipped, so it never began.
+    s.started_at = reflex.at(0)
+    assert step_ms(s, [], 100) == 0
+    assert step_ms(row_of("s", .Running), [], 8) == 3000
+}
+
+/// What a program that just started gives.
+priv fn take_ids(many: u64) -> Vec<str> needs { std.sys.Fs, reflex.Folders } {
+    let numbers = std.sync.Mutex.new(Numbers.new())
+    let out = ids_from(numbers, many)
+    let _ = std.sync.Mutex.into_inner(move numbers)
+    out
+}
+priv fn ids_from(numbers: std.sync.Mutex<Numbers>, many: u64) -> Vec<str> needs { std.sys.Fs, reflex.Folders } { provide { RunIds.At(numbers) } { [RunIds.next() for _ in 0..many] } }
+
+test "the ids of runs are every third number, and never the same after a restart" {
+    provide { std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v") } {
+        let _ = try std.sys.Fs.make_dir_all("/v/flows")
+        let _ = try std.sys.Fs.write("/v/flows/contributor_2.seq", std.bytes.of_str("10\n"))
+        assert take_ids(2) == [rpcbin.sid_of(32), rpcbin.sid_of(35)]
+        assert take_ids(1) == [rpcbin.sid_of(74 * 3 + 2)]
+    }
+}

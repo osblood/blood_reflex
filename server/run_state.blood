@@ -1,0 +1,246 @@
+/// A run while it goes on. One task has all of it: the graph of the flow, and one more for every flow that a step runs.
+/// They are data here and no tasks, so a step that waits for its flow holds nothing up; only calls are tasks of their own.
+namespace reflex.run
+
+/// So many cancels is a kill: also the calls that are out are left alone.
+pub const KILLED: u32 = 1000000
+
+pub struct Options {
+    pub behalf: Behalf,
+    /// The most calls at the same time to one service, of all runs together. 0: any.
+    pub per_service: u32 = 0,
+    /// Of a sealed run: the services it may not call.
+    pub sealed: Option<reflex.catalog.AiServices> = .None,
+}
+
+/// How a step ended before a restart.
+pub struct Restored { pub state: StepState, pub value: Option<std.json.Value> = .None, pub error: Option<std.json.Value> = .None }
+
+/// A plan without the plans it runs: those stand next to it, and `bodies` says where.
+pub struct Flat { pub plan: reflex.compiler.CompiledPlan, pub bodies: Map<str, u64>, pub places: Map<str, u64>, pub cleans: bool }
+
+/// The plan and all that it runs. The first one is the plan itself.
+pub fn flat(p: reflex.compiler.CompiledPlan) -> Vec<Flat> { let out: Vec<Flat> = []; let _ = add_flat(p, mut out); out }
+
+priv fn add_flat(p: reflex.compiler.CompiledPlan, mut out: Vec<Flat>) -> u64 {
+    let own = p.clone()
+    own.bodies = Map.new()
+    let places: Map<str, u64> = Map.new()
+    let cleans = false
+    for i in 0..p.steps.len() { let _ = places.insert(p.steps[i].id.clone(), i); if !p.steps[i].phase.is_empty() { cleans = true } }
+    let at = out.len()
+    out.push(Flat { plan: own, bodies: Map.new(), places, cleans })
+    for k in reflex.catalog.sorted(p.bodies) { if p.bodies.get_view(k) is .Some(b) { let n = add_flat(b, mut out); let _ = out[at].bodies.insert(k.clone(), n) } }
+    at
+}
+
+pub enum Outcome { Ok { value: std.json.Value }, Fail { error: StepError, violations: Vec<str> }, Cancelled { reason: str } }
+pub enum GraphEnd { Ok { value: std.json.Value }, Failed { step: str, error: StepError }, Cancelled }
+
+pub struct Failure { pub step: str, pub error: StepError }
+
+pub struct Graph {
+    pub alive: bool,
+    /// In the list of plans.
+    pub plan: u64,
+    /// Where it runs: "" for the run itself, else `<step>` or `<step>[<n>]`, one behind the other with `/`.
+    pub iter: str,
+    /// The graph and the step that run it.
+    pub parent: Option<(u64, u64)>,
+    pub states: Vec<StepState>,
+    pub values: cel.Values,
+    pub errs: Vec<(str, std.json.Value)>,
+    /// First the main steps, then those that clean up.
+    pub cleaning: bool = false,
+    pub stopping: bool = false,
+    pub running: Vec<u64>,
+    pub failure: Option<Failure> = .None,
+    pub cleanup_failure: Option<Failure> = .None,
+    pub was_cancelled: bool = false,
+}
+
+pub enum Phase {
+    /// Reads the version of what it will change, or waits for another call that reads it.
+    Capturing,
+    Awaiting,
+    /// Waits until it may be sent.
+    Queued,
+    Flying,
+    /// Until this moment, then again.
+    Resting { until: u64 },
+}
+
+pub struct CallJob {
+    pub id: u64, pub graph: u64, pub step: u64,
+    pub params: str, pub inputs: PayloadRef,
+    pub attempt: u32 = 0, pub phase: Phase, pub since: u64 = 0,
+    /// What it changes, to put back later: the id, and a name for it that is its own in the run.
+    pub resource: str = "",
+    pub slot: str = "",
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Each, Once, Again }
+
+/// A step that runs another flow.
+pub struct BodyJob {
+    pub graph: u64, pub step: u64, pub body: u64, pub root: str, pub deadline: Option<u64>, pub after_ms: u64, pub kind: Kind,
+    /// For each: the list, the next one of it, and how many go on.
+    pub items: Vec<std.json.Value>, pub next: u64 = 0, pub width: u64 = 1, pub open: u64 = 0, pub collect: bool = false, pub stop: bool = false, pub results: Map<u64, Outcome>,
+    /// What goes in, the round, and until when it rests before that.
+    pub state: std.json.Value, pub n: u32 = 0, pub rest: Option<u64> = .None,
+}
+
+/// Something that was changed, and the version it had.
+pub struct Captured { pub ask: Ask, pub slot: str, pub id: str, pub version: std.json.Value, pub spec: reflex.compiler.PRestore }
+
+/// A call on its way: what a task needs of it.
+pub struct Flight { pub ask: Ask, pub sent: Option<RunEvent>, pub flush: Flush }
+pub struct Heard { pub id: u64, pub got: Got }
+
+pub struct Work {
+    pub run: str, pub options: Options,
+    pub graphs: Vec<Graph>,
+    pub rows: Vec<StepRun>, pub row_at: Map<str, u64>, pub changed: Vec<u64>, pub since: Map<str, u64>,
+    pub restored: Map<str, Restored>,
+    pub calls: Vec<CallJob>, pub bodies: Vec<BodyJob>, pub last_id: u64 = 0,
+    /// Steps to begin, steps that ended, graphs to look at again, and graphs that ended. In their order.
+    pub begin: Vec<(u64, u64)>, pub ended: Vec<(u64, u64, Outcome)>, pub look: Vec<u64>, pub over: Vec<(u64, GraphEnd)>,
+    pub launch: Vec<(u64, Flight)>, pub drop: Vec<u64>,
+    /// Iterations that go on, with their step.
+    pub open: Map<str, str>,
+    pub shielded: Vec<str>, pub secrets: Map<str, bool>,
+    pub flying: u64 = 0, pub by_method: Map<str, u64>,
+    pub capturing: Vec<str>, pub captured: Vec<Captured>, pub lost: Vec<str>,
+    pub cancels: u32 = 0, pub timed_out: bool = false,
+    /// A call waits for one of another run to the same service.
+    pub crowded: bool = false, pub any_unknown: bool = false,
+    pub began: u64, pub deadline: Option<u64>,
+    pub done: Option<GraphEnd> = .None,
+}
+
+pub fn Work.new(run: str, options: Options, restored: Map<str, Restored>, now: u64, run_ms: u64) -> Work {
+    Work {
+        run: run.clone(), options: options.clone(), graphs: [], rows: [], row_at: Map.new(), changed: [], since: Map.new(), restored: restored.clone(), calls: [], bodies: [],
+        begin: [], ended: [], look: [], over: [], launch: [], drop: [], open: Map.new(), shielded: [], secrets: Map.new(), by_method: Map.new(), capturing: [], captured: [], lost: [],
+        began: now, deadline: if run_ms > 0 { .Some(now + run_ms * 1000000) } else { .None },
+    }
+}
+
+pub fn is_over(s: StepState) -> bool { !(s == StepState.Pending || s == StepState.Ready || s == StepState.Running) }
+
+pub fn key_of(iter: str, step: str) -> str { if iter.is_empty() { step.clone() } else { "$iter/$step" } }
+
+/// Is this place `root`, or inside it?
+pub fn is_under(place: str, root: str) -> bool {
+    if !place.starts_with(root) { return false }
+    if place.len() == root.len() { return true }
+    let c = place.byte(root.len())
+    c == '/' || c == '['
+}
+
+pub fn step_error(class: ErrorClass, message: str) -> StepError { StepError { class, message: message.clone() } }
+
+/// What an expression sees as `err.<step>`.
+pub fn error_value(e: StepError, violations: Vec<str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("class", text_value(store.word(e.class)))
+    o.push("code", std.json.Value.from_i64(e.code))
+    o.push("message", text_value(e.message))
+    o.push("violations", flow_types.json_list([text_value(v) for v in violations]))
+    o.finish()
+}
+
+pub fn Work.is_cancelled(w: Work) -> bool { w.cancels > 0 || w.timed_out }
+
+/// Whether work in this place has to end. A step that cleans up only ends for a second cancel.
+pub fn Work.is_stopped(w: Work, at: str) -> bool {
+    if w.cancels > 1 { return true }
+    if !w.is_cancelled() { return false }
+    for k in w.shielded { if is_under(at, k) { return false } }
+    true
+}
+
+/// The row of a step, made when it is not there.
+pub fn Work.row(mut w: Work, iter: str, step: str) -> u64 {
+    let k = key_of(iter, step)
+    if w.row_at.lookup(k) is .Some(i) { return i }
+    let none = PayloadRef {}
+    w.rows.push(StepRun {
+        run_sid: w.run.clone(), step_id: step.clone(), iteration: iter.clone(), state: .Pending, inputs: none.clone(), output: none,
+        started_at: rpcbin.Time { secs: 0 }, finished_at: rpcbin.Time { secs: 0 },
+    })
+    let at = w.rows.len() - 1
+    let _ = w.row_at.insert(k, at)
+    at
+}
+
+pub fn Work.touch(mut w: Work, row: u64) { if !w.changed.contains(row) { w.changed.push(row) } }
+
+pub fn blank_event(kind: EventKind) -> RunEvent {
+    RunEvent { run_sid: "", at: rpcbin.Time { secs: 0 }, kind, method_id: "", payload: PayloadRef {} }
+}
+
+/// Puts a step in another state, with the event of it. Gives its row, for what else is to be said there.
+pub fn Work.move_to(mut w: Work, iter: str, step: str, to: StepState, reason: str) -> u64 needs { Journal, std.sys.Clock } {
+    let k = key_of(iter, step)
+    let i = w.row(iter, step)
+    let from = w.rows[i].state
+    let secs = rpcbin.Time { secs: reflex.now() }
+    w.rows[i].state = to
+    w.rows[i].reason = reason.clone()
+    let ran: u64 = 0
+    if to == StepState.Running {
+        if w.rows[i].started_at.secs == 0 { w.rows[i].started_at = secs }
+        if !w.since.contains(k) { let _ = w.since.insert(k, std.sys.Clock.now()) }
+    } else if is_over(to) {
+        w.rows[i].finished_at = secs
+        w.rows[i].waiting_on = []
+        if w.since.remove(k) is .Some(t) { ran = (std.sys.Clock.now() - t) / 1000000 }
+    }
+    w.touch(i)
+    let e = blank_event(.StepState)
+    e.step_id = step.clone()
+    e.iteration = iter.clone()
+    e.from_state = store.word(from)
+    e.to_state = store.word(to)
+    e.reason = reason.clone()
+    e.duration_ms = ran
+    let _ = Journal.event(e, .ByKind)
+    i
+}
+
+/// Keeps a value of the run. What it hides is remembered, to hide it in the results of the run too.
+pub fn Work.keep(mut w: Work, v: std.json.Value, hide: Vec<str>) -> PayloadRef needs { Journal, std.sys.Fs, reflex.Folders } {
+    if hide.len() > 0 { for s in redacted_values(v, hide) { let _ = w.secrets.insert(s.clone(), true) } }
+    put_payload(w.run, v, hide) catch { reflex.FileTrouble { text } => { Journal.log(.Error, "", "payload store failed: $text"); PayloadRef {} } }
+}
+
+pub fn Work.open_iteration(mut w: Work, step: str, iter: str) needs { Journal } {
+    let _ = w.open.insert(iter.clone(), step.clone())
+    let e = blank_event(.IterationStarted)
+    e.step_id = step.clone()
+    e.iteration = iter.clone()
+    let _ = Journal.event(e, .ByKind)
+}
+
+/// Nothing when it was closed already, by a timeout.
+pub fn Work.close_iteration(mut w: Work, step: str, iter: str, reason: str) needs { Journal } {
+    if w.open.remove(iter) is .None { return }
+    let e = blank_event(.IterationFinished)
+    e.step_id = step.clone()
+    e.iteration = iter.clone()
+    e.reason = reason.clone()
+    let _ = Journal.event(e, .ByKind)
+}
+
+pub fn Work.counts(w: Work) -> StepCounts {
+    let c = StepCounts {}
+    for r in w.rows {
+        match r.state {
+            .Pending => c.pending += 1, .Ready => c.ready += 1, .Running => c.running += 1, .Succeeded => c.succeeded += 1,
+            .Failed => c.failed += 1, .Skipped => c.skipped += 1, .Cancelled => c.cancelled += 1, .Unknown => c.unknown += 1,
+        }
+    }
+    c
+}

@@ -1,0 +1,297 @@
+/// Flows as people write them in Python. From `tests/corpus` of the Rust crate.
+namespace flow_py
+
+/// The name and the text.
+priv fn corpus_texts() -> Vec<(str, str)> {
+    [
+        (r##"cleanup_service"##, r##"import asyncio
+
+
+async def cleanup_service(name: str):
+    """Stop a service, then wipe its keys; report while the wipe runs."""
+    # first stop …
+    await hero_proc.service.service_stop(name=name)
+
+    # … then wipe: ordered after the stop although it reads nothing from it
+    wiped_task = asyncio.create_task(hero_db.kvs.redis_del(req={"key": name, "db": 0}))
+    logs, info = await asyncio.gather(
+        hero_proc.logs.log_tail(filter={"service": name, "limit": 100}),
+        hero_proc.service.service_get(name=name),
+    )
+
+    # @branch route
+    if len(logs) == 0:  # @arm quiet
+        summary = "no logs"
+    else:  # @arm noisy
+        summary = f"{len(logs)} lines, state {info.state}"
+
+    wiped = await wiped_task
+
+    try:
+        report = await hero_ai.chat.complete(prompt=f"Summarise for {name}: {summary}")
+    except Exception as e:
+        why = e.message
+
+    # @expect job.status == "succeeded" or job.status == "failed"
+    # @retry 20 every 500ms
+    job = await hero_proc.jobs.job_get(sid=name)
+
+    # @guard wiped > 0
+    await hero_provider_mail.main.send(body=f"wiped {name}", to="ops@example.com")
+
+    return {
+        "summary": summary,
+        "report": report,
+        "why": why,
+        "status": job.status,
+    }
+"##),
+        (r##"deploy_site"##, r##"async def deploy_site(name: str):
+    """Create a VM, point DNS at it and probe it; undo the VM when anything fails.
+
+    @node gw_amsterdam
+    """
+    try:
+        await hero_db.locks.lock_take(name=name)
+
+        vm = await tf.vm.vm_create(name=name)
+
+        # @node gw_brussels
+        record = await dns.records.record_set(ip=vm.ip, name=name)
+
+        try:
+            # @node local
+            probe_site = await probe_site(url=record.url)
+        except Exception as e:
+            note = e.message
+    except Exception:
+        # @guard vm.state == "running"
+        await tf.vm.vm_stop(id=vm.id)
+
+        await tf.vm.vm_delete(id=vm.id)
+        raise
+    finally:
+        await hero_db.locks.lock_release(name=name)
+
+    return {
+        "url": record.url,
+    }
+"##),
+        (r##"failed_logs"##, r##"import asyncio
+
+
+async def failed_logs():
+    """Logs of every failed job.
+
+    @title Failed job logs
+    """
+    jobs = await hero_proc.jobs.job_list_full()
+
+    failed = [j for j in jobs if j.status == "failed"]
+
+    # @parallel 4
+    # @mode collect
+    logs = await asyncio.gather(*(job_tail(job=item) for item in failed))
+
+    return {
+        "logs": logs,
+        "count": len(failed),
+    }
+"##),
+        (r##"inline_loops"##, r##"async def restart_failed(service: str, reason: str):
+    """Restart the failed jobs of a service, then wait for a fresh run to settle."""
+    jobs = await hero_proc.jobs.job_list(filter={"service": service})
+
+    failed = [j for j in jobs if j.status == "failed"]
+
+    statuses = []
+    for job in failed:
+        logs = await hero_proc.jobs.job_logs(sid=job.sid)
+
+        # @guard len(logs) > 0
+        await hero_proc.jobs.job_restart(reason=reason, sid=job.sid)
+        statuses.append(job.status)
+
+    # @parallel 4
+    for i, job in enumerate(failed):
+        await hero_proc.jobs.job_note(position=i, sid=job.sid)
+
+    # @parallel 0
+    sizes = []
+    for job in failed:
+        info = await hero_proc.jobs.job_get(sid=job.sid)
+        sizes.append(info.size)
+
+    run = await hero_proc.jobs.job_start(name=service)
+
+    # @max 20
+    # @delay 5s
+    while True:
+        run = await hero_proc.jobs.job_get(sid=run.sid)
+        if run.status != "running":
+            break
+
+    return {
+        "statuses": statuses,
+        "sizes": sizes,
+        "final": run.status,
+    }
+"##),
+        (r##"job_stats"##, r##"import asyncio
+import functools
+import math
+
+
+def failed_count(jobs: list[hero_proc.jobs.Job]) -> int:
+    """How many of the jobs failed."""
+    return functools.reduce(lambda n, j: n + 1 if j.status == "failed" else n, jobs, 0)
+
+
+def ratio(part: int, whole: int) -> float:
+    """part / whole, 0.0 for an empty whole."""
+    w = float(whole)
+    return 0.0 if w == 0.0 else float(part) / w
+
+
+async def job_stats(service: str, keep: int = 5, since: timestamp | None = None):
+    """Statistics over a service's jobs, with the CEL library in Python.
+
+    Args:
+        service: whose jobs
+        keep: how many of the slowest jobs to report
+        since: only jobs started after this time
+    """
+    jobs = await hero_proc.jobs.job_list(filter={"service": service})
+
+    recent = [j for j in jobs if since is None or timestamp(j.started) > since]
+
+    slowest = sorted(recent, key=lambda j: j.duration, reverse=True)[:keep]
+
+    names = list(set([j.name for j in recent]))
+
+    total = sum(j.duration for j in recent)
+
+    longest = max(j.duration for j in recent)
+
+    failed = failed_count(recent)
+
+    by_name = {j.name: j.duration for j in recent}
+
+    numbered = slowest.transformList(i, j, f"{i + 1}. {j.name}")
+
+    last = recent[-1].name if len(recent) > 0 else ""
+
+    summary = f"{service}: {failed} of {len(recent)} failed ({ratio(failed, len(recent)) * 100.0:.1f}%)"
+
+    for item in slowest:
+        await notify_slow(job=item.sid, seconds=math.floor(float(item.duration)))
+
+    report = await asyncio.gather(*(describe(job=item) for item in slowest))
+
+    return {
+        "summary": summary,
+        "names": names,
+        "total": total,
+        "longest": longest,
+        "by_name": by_name,
+        "numbered": numbered,
+        "last": last,
+        "report": report,
+    }
+"##),
+        (r##"job_tail"##, r##"async def job_tail(job: hero_proc.jobs.Job):
+    """Last 20 log lines of one job."""
+    # @validate str
+    sid = job.sid
+
+    lines = await hero_proc.jobs.job_logs(req={"sid": sid, "lines": 20})
+
+    return {
+        "lines": lines,
+    }
+"##),
+        (r##"optional_values"##, r##"async def optional_values():
+    actions = await hero_proc.jobs.action_list_full()
+
+    backup = [a for a in actions if hasattr(a, "name") and a.name == "backup"]
+
+    names = [a.name if hasattr(a, "name") else "" for a in actions]
+
+    res = await hero_code.code.list(input={})
+
+    # @validate list[hero_code.code.RepoStatus]
+    repos = res.repos
+
+    sids = await hero_proc.jobs.job_list()
+
+    first = sids[0] if len(sids) > 0 else ""
+
+    return {
+        "backup": backup,
+        "names": names,
+        "repos": repos,
+        "first": first,
+    }
+"##),
+        (r##"poll_job"##, r##"async def poll_job(job: hero_proc.jobs.Job, round: int):
+    """One polling round: fetch the job again, count the round."""
+    # @validate str
+    sid = job.sid
+
+    fresh = await hero_proc.jobs.job_get(sid=sid)
+
+    return {
+        "job": fresh,
+        "round": round + 1,
+    }
+"##),
+        (r##"restart_failed_jobs"##, r##"import asyncio
+
+
+async def restart_failed_jobs(service: str, limit: int = 50):
+    """Lists a service's jobs, keeps the failed ones and restarts each.
+
+    Args:
+        service: Service whose jobs are restarted
+        limit: at most this many
+
+    @title Restart the failed jobs of a service
+    @folder ops/processes
+    """
+    # every job of the service
+    list = await hero_proc.jobs.job_list(filter={"service": service}, limit=limit)
+
+    failed: list[Job] = [j for j in list if j.status == "failed" and j.attempts < 5]
+
+    # @branch route
+    if len(failed) == 0:  # @arm none
+        summary = "nothing to do"
+    else:  # @arm some
+        # @parallel 4
+        # @mode collect
+        restarted = await asyncio.gather(*(restart_one(job=item) for item in failed))
+        summary = f"{len(restarted)} restarted"
+
+    return {
+        # per-job outcome
+        "results": restarted,
+        "summary": summary,
+    }
+"##),
+        (r##"settle_job"##, r##"async def settle_job(start: hero_proc.jobs.Job):
+    """Poll a job until it finished, failed, or ten rounds passed."""
+    # @max 50
+    # @delay 2s
+    s = {"job": start, "round": 0}
+    while True:
+        s = await poll_job(**s)
+        if not (s.round < 10 and s.job.status != "succeeded" and s.job.status != "failed"):
+            break
+
+    return {
+        "status": s.job.status,
+        "rounds": s.round,
+    }
+"##),
+    ]
+}

@@ -1,0 +1,98 @@
+/// The rows of runs and their steps in the store.
+namespace reflex.run
+
+pub fn is_ended(s: RunStatus) -> bool { s == RunStatus.Succeeded || s == RunStatus.Failed || s == RunStatus.Cancelled || s == RunStatus.Unknown }
+
+pub fn load_run(sid: str) -> Run needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let r: Option<Run> = store.find<Run>(sid) ?? .None
+    match r { .Some(x) => x, .None => fail reflex.missing("no Run '$sid'") }
+}
+
+pub fn steps_of(run: str) -> Vec<StepRun> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    [s.clone() for s in store.having<StepRun>([store.word_cell("run_sid", run)])? if s.run_sid == run]
+}
+
+/// Stores a run under an id that we made. Not when there is one with it.
+pub fn make_run(run: Run, sid: str) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        if store.exists<Run>(sid)? { false } else {
+            let row = run.clone()
+            let now = "${reflex.now()}"
+            store.Row.stamp(mut row, sid, now, now)
+            store.put_row(store.Row.domain<Run>(), store.Row.index_fields<Run>(), store.Row.kind<Run>(), sid, store.row_bytes(row), store.Row.cells(row))?
+            true
+        }
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+priv fn update(run: Run) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let sid: str = run.sid.clone() ?? ""
+    let found: Option<Run> = store.find<Run>(sid)?
+    let .Some(now) = found else { return }
+    let x = now.clone()
+    // Somebody said stop before it began: that is not forgotten.
+    x.status = if run.status == RunStatus.Running && x.cancel_requested { .Cancelling } else { run.status }
+    x.inputs = run.inputs.clone()
+    x.outputs = run.outputs.clone()
+    x.error = run.error.clone()
+    x.failed_step = run.failed_step.clone()
+    x.counts = run.counts.clone()
+    x.started_at = run.started_at
+    x.finished_at = run.finished_at
+    x.duration_s = run.duration_s
+    x.last_seq = run.last_seq
+    let _ = store.set<Run>(x)?
+}
+
+priv fn save_all(rows: Vec<StepRun>) -> Vec<str> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for r in rows { out.push(store.set<StepRun>(r)?) }
+    out
+}
+
+/// Each save is one transaction.
+pub layer Rows.Stored: Rows needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    fn save_steps(rows: Vec<StepRun>) -> Result<Vec<str>, str> {
+        try { .Ok(sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { save_all(rows)? } }?) } catch {
+            rpcbin.Fault { text, .. } => .Err(text.clone()),
+            e => .Err(store.broken(e).text.clone()),
+        }
+    }
+    fn save_run(run: Run) {
+        try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { update(run)? } }? } catch {
+            rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("reflex: run ${run.sid ?? ""} is not stored: $text"),
+            e => std.sys.Stdio.eprintln("reflex: run ${run.sid ?? ""} is not stored: ${store.broken(e).text}"),
+        }
+    }
+}
+
+/// Writes that somebody asked a run to stop, when it did not end meanwhile. Gives it as it is then.
+pub fn ask_stop(sid: str) -> Run needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let r = load_run(sid)?
+        if is_ended(r.status) { r } else {
+            r.cancel_requested = true
+            r.status = .Cancelling
+            store.put<Run>(r)?
+        }
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+/// Removes an ended run with everything it left.
+pub fn purge(sid: str) -> bool needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    let gone = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        for s in steps_of(sid)? { if s.sid is .Some(id) { let _ = store.delete<StepRun>(id)? } }
+        store.delete<Run>(sid)?
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+    let _ = drop_files(sid) catch { reflex.FileTrouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text: "purge $sid: $text" } }
+    gone
+}

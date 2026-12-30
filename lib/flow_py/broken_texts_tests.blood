@@ -1,0 +1,1281 @@
+/// Texts with a fault, one for each kind of message, and what the Rust service says of them.
+namespace flow_py
+
+/// The text and its errors.
+priv fn broken_texts() -> Vec<(str, str)> {
+    [
+        (r##""##, r##"/: expected `async def name(inputs): …` @1:1"##),
+        (r##"!
+"##, r##"/: syntax: Got unexpected token ! @1:1"##),
+        (r##"$
+"##, r##"/: syntax: Got unexpected token $ @1:2"##),
+        (r##"'
+"##, r##"/: syntax: EOL while scanning string literal @2:1"##),
+        (r##"(
+"##, r##"/: syntax: unexpected EOF while parsing @2:1"##),
+        (r##")
+"##, r##"/: syntax: Got unexpected nesting @1:2"##),
+        (r##"+
+"##, r##"/: syntax: invalid syntax. Got unexpected token Newline @1:2"##),
+        (r##":
+"##, r##"/: syntax: invalid syntax. Got unexpected token ':' @1:1"##),
+        (r##"?
+"##, r##"/: syntax: Got unexpected token ? @1:2"##),
+        (r##"×
+"##, r##"/: syntax: Got unexpected token × @1:2"##),
+        (r##"é
+"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1"##),
+        (r##" 	
+"##, r##"/: syntax: Tabs not allowed as part of indentation after spaces @1:2"##),
+        (r##"'\
+"##, r##"/: syntax: Got unexpected string @2:1"##),
+        (r##"01
+"##, r##"/: syntax: Invalid Token @1:3"##),
+        (r##"0x
+"##, r##"/: syntax: ParseBigIntError { kind: Empty } @1:1"##),
+        (r##"1.e
+"##, r##"/: syntax: Invalid decimal literal @1:4"##),
+        (r##"(*a)
+"##, r##"/: syntax: cannot use starred expression here @1:2"##),
+        (r##"f'{'
+"##, r##"/: syntax: f-string: expecting '}' @1:4"##),
+        (r##"f'}'
+"##, r##"/: syntax: f-string: single '}' is not allowed @1:4"##),
+        (r##"x\ny
+"##, r##"/: syntax: unexpected character after line continuation character @1:3"##),
+        (r##"'\x1'
+"##, r##"/: syntax: Got unexpected unicode @1:4"##),
+        (r##"(**a)
+"##, r##"/: syntax: cannot use double starred expression here @1:2"##),
+        (r##"@dec
+
+"##, r##"/: syntax: Got unexpected EOF @2:1"##),
+        (r##"f'{}'
+"##, r##"/: syntax: f-string: empty expression not allowed @1:5"##),
+        (r##"def g():"##, r##"/: syntax: unindent does not match any outer indentation level @1:9"##),
+        (r##"f'{"a}'
+"##, r##"/: syntax: f-string: unterminated string @1:7"##),
+        (r##"f'{a)}'
+"##, r##"/: syntax: f-string: unmatched ')' @1:6"##),
+        (r##"
+    pass"##, r##"/: syntax: unexpected indent @2:1"##),
+        (r##"'a' b'c'
+"##, r##"/: syntax: cannot mix bytes and nonbytes literals @1:1"##),
+        (r##"f"{a b}"
+"##, r##"/: syntax: f-string: invalid syntax. Got unexpected token 'b' @1:4"##),
+        (r##"f'{a!x}'
+"##, r##"/: syntax: f-string: invalid conversion character @1:7"##),
+        (r##"f'{a[(}'
+"##, r##"/: syntax: f-string: closing parenthesis '}' does not match opening parenthesis '(' @1:8"##),
+        (r##"async def u"é""##, r##"/: syntax: invalid syntax. Got unexpected token u"é" @1:11"##),
+        (r##"f'{a:{b:{c}}}'
+"##, r##"/: syntax: f-string: expressions nested too deeply @1:9"##),
+        (r##"lambda *, a, a: 1
+"##, r##"/: syntax: duplicate argument 'a' in function definition @1:14"##),
+        (r##"async def t(x):
+{b}"##, r##"/: syntax: expected an indented block @2:1"##),
+        (r##"def 1j():
+    pass
+"##, r##"/: syntax: invalid syntax. Got unexpected token 0j1 @1:5"##),
+        (r##"async def t(x):
+    é
+"##, r##"/: unknown name 'é': not an input, a step or a builtin (pyflow has no globals, modules or system access) @2:5"##),
+        (r##"async def t(x):
+    ﻿
+"##, r##"/: syntax: Got unexpected token ﻿ @2:6"##),
+        (r##"async def t(x):
+    *a
+"##, r##"/: unpacking (*x) is not supported in pyflow @2:5"##),
+        (r##"async def t(x):
+    1j
+"##, r##"/: a value on its own does nothing; a note is a # comment @2:5"##),
+        (r##"async def t(x):
+    type
+"##, r##"/: pyflow has no 'type': no modules, builtins or system access; the only effects are catalog calls (svc.domain.method) and other Flows @2:5"##),
+        (r##"async def t(x):
+    break
+"##, r##"/: break belongs to the loop form: `while True:` … ending in `if cond: break` @2:5"##),
+        (r##"async def t(x):
+    del x
+"##, r##"/: this statement is not supported in pyflow @2:5"##),
+        (r##"async def t(x):
+    raise
+"##, r##"/: raise only ends the fail path: `except Exception:` … `raise` (to fail on a value, use @expect on a step) @2:5"##),
+        (r##"async def t(x):
+    v = é
+"##, r##"/steps/0/expr: unknown name 'é': not an input, a step or a builtin (pyflow has no globals, modules or system access) @2:9"##),
+        (r##"async def t(x):
+    yield
+"##, r##"/: yield is not supported @2:5"##),
+        (r##"async def t(**kw):
+    pass"##, r##"/inputs: no **kwargs: list the inputs by name @1:15"##),
+        (r##"async def t(x):
+    a=1, b
+"##, r##"/steps/0/expr: tuples are not pyflow values; use a list [a, b] @2:7"##),
+        (r##"async def t(x):
+    v = *a
+"##, r##"/steps/0/expr: unpacking (*x) is not supported in pyflow @2:9"##),
+        (r##"async def t(x):
+    v = +x
+"##, r##"/steps/0/expr: unary + is not supported @2:9"##),
+        (r##"async def t(x):
+    v = 1j
+"##, r##"/steps/0/expr: this literal is not a pyflow value @2:9"##),
+        (r##"async def t(x):
+    v = ~x
+"##, r##"/steps/0/expr: operator '~' is not supported @2:9"##),
+        (r##"async def t(x):
+    x += 1
+"##, r##"/: only `=`: pyflow values are set once @2:5"##),
+        (r##"async def t(x):
+    x: str
+"##, r##"/: NAME_CLASH: 'x' is both a step and an input @2:5"##),
+        (r##"def h(a: int):
+    return a"##, r##"/functions/0: a helper declares its result type: def name(…) -> T: @1:5"##),
+        (r##"async def t(x):
+    await t
+"##, r##"/: await needs a call or a task @2:5"##),
+        (r##"async def t(x):
+    f'{a=}'
+"##, r##"/: f-string conversions (!r, !s, !a) are not supported @2:5"##),
+        (r##"async def t(x):
+    len = 1
+"##, r##"/: 'len': a step name matches [a-z][a-z0-9_]* and is not in/err/item/index, a module or a builtin @2:5"##),
+        (r##"async def t(x):
+    v = ...
+"##, r##"/steps/0/expr: `...` is not a pyflow value @2:9"##),
+        (r##"async def t(x):
+    x.y = 1
+"##, r##"/: values cannot be changed: pyflow has no mutation (assign a new name) @2:5"##),
+        (r##"async def t(*args):
+    pass
+"##, r##"/inputs: no *args: list the inputs by name @1:14"##),
+        (r##"async def t(x):
+    k=1, k=2
+"##, r##"/: one name per assignment (no a = b = …) @2:5"##),
+        (r##"async def t(x):
+    v = b"x"
+"##, r##"/steps/0/expr: bytes are not a pyflow value @2:9"##),
+        (r##"async def t(x):
+    v = type
+"##, r##"/steps/0/expr: pyflow has no 'type': no modules, builtins or system access; the only effects are catalog calls (svc.domain.method) and other Flows @2:9"##),
+        (r##"async def t(x):
+    x[1:2,3]
+"##, r##"/: tuples are not pyflow values; use a list [a, b] @2:7"##),
+        (r##"async def t(x):
+    @dec
+    
+"##, r##"/: syntax: invalid syntax. Got unexpected token Dedent @4:1"##),
+        (r##"async def t(x):
+    import os
+"##, r##"/: pyflow has no imports here (only `import asyncio` / `re` / `math` / `functools` at the top) @2:5"##),
+        (r##"async def t(x):
+    not not x
+"##, r##"/: a statement is a call (await svc.domain.method(…)), an assignment, if, try or return @2:5"##),
+        (r##"async def t(x):
+    v = 1e400
+"##, r##"/steps/0/expr: not a finite number @2:9"##),
+        (r##"async def t(x):
+    v = x @ y
+"##, r##"/steps/0/expr: bit operators are not supported in pyflow @2:9"##),
+        (r##"async def t(x):
+    v = x()()
+"##, r##"/steps/0/expr: only builtins and builtin methods can be called here @2:9"##),
+        (r##"async def t(x):
+    v = yield
+"##, r##"/steps/0/expr: yield is not supported @2:9"##),
+        (r##"def a(*a) -> int:
+    return 1"##, r##"/functions/0: a helper takes plain parameters: def name(a: T, b: U) -> R: @1:5"##),
+        (r##"@index
+async def t():
+    pass
+"##, r##"/: decorators are not supported in pyflow @1:2"##),
+        (r##"async def t(x):
+    a = set(x)
+"##, r##"/steps/0/expr: sets are not pyflow values: list(set(xs)) is the distinct items @2:9"##),
+        (r##"async def t(x):
+    branch = 1
+"##, r##"/: 'branch' is a reserved word of the Flow text formats (hflow): pick another name so the Flow can be shown in every format @2:5"##),
+        (r##"async def t(x):
+    v = foo(1)
+"##, r##"/: a call takes named arguments: f(name=value) @2:13"##),
+        (r##"async def t(x):
+    v = x is 1
+"##, r##"/steps/0/expr: `is` only compares with None: x is None / x is not None @2:14"##),
+        (r##"async def t(x):
+    v = {1, 2}
+"##, r##"/steps/0/expr: sets are not pyflow values; use a list [a, b] @2:9"##),
+        (r##"def h(a: int) -> int:
+    h = a"##, r##"/functions/0/body: a helper ends with `return <value>` @1:1"##),
+        (r##"async def t(x):
+    lambda x: x
+"##, r##"/: no lambdas in pyflow except sorted(xs, key=lambda x: …) and functools.reduce(lambda acc, x: …, xs, init); use a comprehension [f(x) for x in xs] @2:5"##),
+        (r##"async def t(x):
+    v = all(xs)
+"##, r##"/steps/0/expr: all(p for x in xs) takes one generator @2:13"##),
+        (r##"async def t(x):
+    v = await x
+"##, r##"/: await needs a call or a task; 'x' is neither @2:15"##),
+        (r##"async def t(x):
+    v = f'{a=}'
+"##, r##"/steps/0/expr: f-string conversions (!r, !s, !a) are not supported @2:9"##),
+        (r##"async def t(x):
+    v = x.get()
+"##, r##"/steps/0/expr: d.get(key) or d.get(key, default) @2:9"##),
+        (r##"b"x" `async def name(inputs): …`"##, r##"/: syntax: Got unexpected token ` @1:7"##),
+        (r##"def h(a: int) -> int:
+    x = xs"##, r##"/functions/0/body: unknown name 'xs': a helper sees only its parameters, the names it assigns and the helpers defined above it (no inputs, no steps) @2:9"##),
+        (r##"def label(s: str) -> str:
+    s "##, r##"/functions/0/body: a helper holds assignments (x = …), `if c: return …`, a `for` loop that updates one accumulator, and ends with `return <value>` @2:5"##),
+        (r##"a = 1
+async def t():
+    all(xs)
+"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1
+/: all(p for x in xs) takes one generator @3:9"##),
+        (r##"async def t():
+    str(x) = "{}"
+"##, r##"/: assign to a plain name @2:5"##),
+        (r##"async def t(x):
+    a = x[1:9:2]
+"##, r##"/steps/0/expr: slice steps are not supported (only xs[::-1], the reverse) @2:15"##),
+        (r##"async def t(x):
+    svc.d.m(n=1)
+"##, r##"/: a call runs only when awaited: await it, or start it with asyncio.create_task(…) @2:5"##),
+        (r##"async def t(x):
+    v = (y := 1)
+"##, r##"/steps/0/expr: assignment expressions (:=) are not supported; bind a name with cel.bind(v, init, body), or assign it in a helper @2:10"##),
+        (r##"async def t(x):
+    v = x["__a"]
+"##, r##"/steps/0/expr: '__a' is not a field @2:11"##),
+        (r##"async def t(x):
+    v = xs.foo()
+"##, r##"/steps/0/expr: '.foo()' is not supported; pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @2:9"##),
+        (r##"def h(int: int) -> int:
+    x = a"##, r##"/functions/0: parameter 'int' must be a unique [a-z][a-z0-9_]* and not a builtin, a module or a reserved word @1:7
+/functions/0/body: unknown name 'a': a helper sees only its parameters, the names it assigns and the helpers defined above it (no inputs, no steps) @2:9"##),
+        (r##"# @bogus
+async def t(x):
+    pass
+"##, r##"/: unknown tag @bogus in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3"##),
+        (r##"async def t(**kw):
+    getattr(x)
+"##, r##"/inputs: no **kwargs: list the inputs by name @1:15
+/: pyflow has no 'getattr' but getattr(x, "field", default): a field that may be absent (write x.field for one that is there) @2:5"##),
+        (r##"async def t(x):
+    class A: pass
+"##, r##"/: no function inside the Flow: helpers are top-level `def name(…) -> T:` beside it (a sub-Flow may hold its own `def`s directly in its body); other Flows are called by name: await other(x=…) @2:5"##),
+        (r##"async def t(x):
+    v = f"{x:>3}"
+"##, r##"/steps/0/expr: format spec ':>3' is not supported; pyflow has :d :s :f :.Nf :e :x :X :o :b @2:9"##),
+        (r##"async def t(x):
+    v = int(x, 1)
+"##, r##"/steps/0/expr: expected 1 argument(s) @2:9"##),
+        (r##"async def t(x):
+    v = lambda: 1
+"##, r##"/steps/0/expr: no lambdas in pyflow except sorted(xs, key=lambda x: …) and functools.reduce(lambda acc, x: …, xs, init); use a comprehension [f(x) for x in xs] @2:9"##),
+        (r##"async def t(x):
+    v = x.items()
+"##, r##"/steps/0/expr: d.items() is usable in a comprehension: [… for k, v in d.items()] @2:9"##),
+        (r##"async def t(x):
+    v = xs.map(x)
+"##, r##"/steps/0/expr: map() takes its variable name(s) first, as in CEL: xs.map(x, e) @2:9"##),
+        (r##"def sum(a: int) -> _:
+    return a"##, r##"/functions/0/name: helper 'sum' must match [a-z][a-z0-9_]*, be defined once and not be a builtin, a module or a reserved word @1:5"##),
+        (r##"import os
+async def t():
+    pass
+"##, r##"/: pyflow has no imports beyond `import asyncio`, `import re`, `import math` and `import functools` (no 'os'): the only effects are catalog calls and other Flows @1:8"##),
+        (r##"async def t(**kw):
+    math.foo(x)
+"##, r##"/inputs: no **kwargs: list the inputs by name @1:15
+/: 'math.foo' is not available; there are math.floor ceil trunc sqrt pow sign abs round greatest least sum, lists.range, sets.contains intersects equivalent @2:5"##),
+        (r##"async def t(x):
+    (a for a in b)
+"##, r##"/: a generator is usable as the one argument of any all sum min max list or join; elsewhere write a list comprehension [… for x in xs] @2:5"##),
+        (r##"async def t(x):
+    a = cel.foo(1)
+"##, r##"/steps/0/expr: the only cel function is cel.bind(v, init, body) @2:9"##),
+        (r##"async def t(x):
+    v = a.b.c(x=1)
+"##, r##"/: a call runs only when awaited: v = await …, or start it now with asyncio.create_task(…) @2:5"##),
+        (r##"async def t(x):
+    v = f"{x:{y}}"
+"##, r##"/steps/0/expr: a format spec is fixed text (no {…} inside) @2:9"##),
+        (r##"async def t(x):
+    v = getattr(x)
+"##, r##"/steps/0/expr: pyflow has no 'getattr' but getattr(x, "field", default): a field that may be absent (write x.field for one that is there) @2:9"##),
+        (r##"async def t(x):
+    v = sum(xs, 1)
+"##, r##"/steps/0/expr: sum(xs) takes one list (no start value) @2:9"##),
+        (r##"async def t(x):
+    v = {"__a": 1}
+"##, r##"/steps/0/expr: '__a' is not a field name @2:10"##),
+        (r##"def label(s: str) -> b:
+    return "##, r##"/functions/0/body: return a value @2:5"##),
+        (r##"async def t(x):
+    a = x
+    a = 2
+"##, r##"/: 'a' is already a step: pyflow values are set once @3:5"##),
+        (r##"async def t(x):
+    v = math.foo(x)
+"##, r##"/steps/0/expr: 'math.foo' is not available; there are math.floor ceil trunc sqrt pow sign abs round greatest least sum, lists.range, sets.contains intersects equivalent @2:9"##),
+        (r##"async def t(x):
+    v = round(x, 2)
+"##, r##"/steps/0/expr: round(x, n) is not supported: round(x) rounds to a whole number; f"{x:.2f}" formats with n decimals @2:9"##),
+        (r##"def h(*a) -> int:
+    return await x"##, r##"/functions/0: a helper is a plain `def` without await (it lowers to one CEL expression); the Flow itself is the `async def` @1:5"##),
+        (r##"def h(h: int) -> int:
+    str(x) = a"##, r##"/functions/0/body: assign a plain name @2:5"##),
+        (r##"@h
+def h(a: int) -> int:
+    return a"##, r##"/functions/0: decorators are not supported in pyflow @1:2"##),
+        (r##"async def t(x):
+    a = svc.d.m(n=1)
+"##, r##"/: a call runs only when awaited: a = await …, or start it now with asyncio.create_task(…) @2:5"##),
+        (r##"async r"\d" t({name}: int):
+    pass
+"##, r##"/: syntax: invalid syntax. Got unexpected token r"\d" @1:7"##),
+        (r##"async def t(x):
+    v = enumerate(xs)
+"##, r##"/steps/0/expr: enumerate(xs) is usable in a comprehension ([f(i, x) for i, x in enumerate(xs)]) or a foreach @2:9"##),
+        (r##"async def t(x):
+    v = hasattr(x, 1)
+"##, r##"/steps/0/expr: hasattr(x, "field") takes a value and a field name @2:9"##),
+        (r##"async def t(x):
+    v = re.match("a")
+"##, r##"/steps/0/expr: the only regex function is re.search(pattern, s) @2:9"##),
+        (r##"def h(a: int = 1) -> int:
+    return a"##, r##"/functions/0: helper parameters have no defaults @1:7"##),
+        (r##"async def t(x):
+    a = x.filter(1, 2)
+"##, r##"/steps/0/expr: a variable here is a plain name @2:18"##),
+        (r##"async def t(x):
+    a = {v for v in x}
+"##, r##"/steps/0/expr: sets are not pyflow values: write list(set(xs)) for the distinct items @2:9"##),
+        (r##"async def t(x):
+    v = (a for a in b)
+"##, r##"/steps/0/expr: a generator is usable as the one argument of any all sum min max list or join; elsewhere write a list comprehension [… for x in xs] @2:9"##),
+        (r##"async def t(x):
+    v = range(1, 2, 3)
+"##, r##"/steps/0/expr: range(n) or range(a, b) (no step) @2:9"##),
+        (r##"async def t(x):
+    a = min(x, key=len)
+"##, r##"/steps/0/expr: min(…) takes no keyword arguments (no key=, default=) @2:9"##),
+        (r##"async def t(x):
+    """@join"""
+    pass
+"##, r##"/: unknown tag @join in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @2:8"##),
+        (r##"async def t(x):
+    """@node"""
+    pass
+"##, r##"/node: @node <name>: the node the Flow's calls run on @2:8"##),
+        (r##"async def t(x):
+    a = sorted(x, cmp=1)
+"##, r##"/steps/0/expr: sorted() takes key= and reverse= @2:19"##),
+        (r##"async def t(x):
+    return None
+    pass
+"##, r##"/outputs: return {…} is the last statement of the function @2:5"##),
+        (r##"async def t(x):
+    v = __import__("os")
+"##, r##"/: dunder names do not exist in pyflow @2:9"##),
+        (r##"async def t(x):
+    v = asyncio.sleep(1)
+"##, r##"/: pyflow has asyncio.gather and asyncio.create_task only @2:9"##),
+        (r##"async def t(x):
+    v = {"a": 1, "a": 2}
+"##, r##"/steps/0/expr: 'a' is given twice @2:18"##),
+        (r##"async def t(**kw):
+    int(x, 1)
+global x
+"##, r##"/inputs: no **kwargs: list the inputs by name @1:15
+/: expected 1 argument(s) @2:5
+/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @3:1"##),
+        (r##"async def t(x):
+    v = [a for a, b in m]
+"##, r##"/steps/0/expr: two variables iterate enumerate(xs) (index, item) or d.items() (key, value) @2:24"##),
+        (r##"async def t(x):
+    v = v"""Hi {x}
+bye"""
+"##, r##"/: syntax: invalid syntax. Got unexpected token """Hi {x}
+bye""" @2:10"##),
+        (r##"async def t(x):
+    while x:
+        pass
+"##, r##"/: a loop is `while True:` with a body that ends in `if cond: break` (the stop test, checked after each round) @2:5"##),
+        (r##"def h(a: int):
+    return asyncio.sleep(1)"##, r##"/functions/0: a helper declares its result type: def name(…) -> T: @1:5
+/functions/0/body: asyncio.gather / asyncio.create_task are statements: x = await asyncio.gather(…) @2:12"##),
+        (r##"async def t(x):
+    a = sorted(x, key=len)
+"##, r##"/steps/0/expr: expected a lambda with 1 parameter(s) @2:23"##),
+        (r##"async def t(x):
+    s = "ü"
+    a = s("1")
+"##, r##"/steps/1/expr: 's' is a value, not a function @3:9"##),
+        (r##"async def t(x):
+    v = {_: 1 for _ in xs}
+"##, r##"/steps/0/expr: '_' is the hidden index of a dict comprehension; name the item @2:19"##),
+        (r##"def h(a: int = 1) -> int:
+    return {1, 2}"##, r##"/functions/0: helper parameters have no defaults @1:7
+/functions/0/body: sets are not pyflow values; use a list [a, b] @2:12"##),
+        (r##"# @after a, b
+async def t(**join):
+    pass
+"##, r##"/: unknown tag @after in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3
+/inputs: no **kwargs: list the inputs by name @2:15"##),
+        (r##"async def t(x):
+    v = functools.reduce(1)
+"##, r##"/steps/0/expr: functools.reduce(lambda acc, x: step, xs, init) (the initial value is required) @2:9"##),
+        (r##"def h(a: int) -> int:
+    return a
+    a = 1"##, r##"/functions/0/body: unreachable: nothing runs after return @3:5"##),
+        (r##"async def t(x):
+    """@limits x"""
+    pass
+"##, r##"/limits: @bad limit 'x': limits parallel N, timeout 10m, items N, payload 1mb, cost N @2:8"##),
+        (r##"async def t(x):
+    a = [v async for v in x]
+"##, r##"/steps/0/expr: async comprehensions are not supported @2:9"##),
+        (r##"async def t(x):
+    for a in x:
+        pass
+"##, r##"/: loops: a loop body holds at least one step (to fold values, write a helper or a comprehension) @2:5"##),
+        (r##"async def t(x):
+    v = 99999999999999999999
+"##, r##"/steps/0/expr: integer out of range @2:9"##),
+        (r##"def sum(a: int) -> int:
+    return f"{x:{y}}""##, r##"/functions/0/name: helper 'sum' must match [a-z][a-z0-9_]*, be defined once and not be a builtin, a module or a reserved word @1:5
+/functions/0/body: a format spec is fixed text (no {…} inside) @2:12"##),
+        (r##"async def t(x):
+    """@version a"""
+    pass
+"##, r##"/dsl_version: @version takes a number @2:8"##),
+        (r##"async def t(x):
+    a = x.transformList(i, v)
+"##, r##"/steps/0/expr: transformList() takes its variable name(s) first, as in CEL: xs.transformList(i, x, [filter,] e) @2:9"##),
+        (r##"async def t(x):
+    v = sorted(xs, reverse=x)
+"##, r##"/steps/0/expr: reverse=True or reverse=False @2:28"##),
+        (r##"@decorator
+# @type Any
+async def t():
+    pass
+"##, r##"/: decorators are not supported in pyflow @1:2
+/: unknown tag @type in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @2:3"##),
+        (r##"async def t():
+    pass
+async def t():
+    pass"##, r##"/: 't' is defined twice: every async def of a document has its own name @3:1"##),
+        (r##"async def t(x):
+    """@inflight x"""
+    pass
+"##, r##"/inflight: @inflight let_finish | abandon @2:8"##),
+        (r##"async def t(x):
+    for a.b in x:
+        pass
+"##, r##"/: a for loop is `for item in xs:` or `for i, item in enumerate(xs):` with a body @2:9"##),
+        (r##"{hasattr(x, "a")}
+
+async def t():
+    xs.foo()
+"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1
+/: '.foo()' is not supported; pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @4:5"##),
+        (r##"async def t():
+    ~x
+
+
+async def t():
+    pass
+"##, r##"/: operator '~' is not supported @2:5
+/: 't' is defined twice: every async def of a document has its own name @5:1"##),
+        (r##"async def t(x):
+    a = 1 + undefined_helper(1)
+"##, r##"/steps/0/expr: 'undefined_helper(…)' inside an expression: not a builtin or a helper (a top-level `def undefined_helper(…) -> T:`); a Flow call is a step of its own (x = await undefined_helper(…)); pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @2:13"##),
+        (r##"async def t(x):
+    a = await svc.d.m(n=1, n=2)
+"##, r##"/: syntax: keyword argument repeated: n @2:28"##),
+        (r##"def h(a: int) -> int:
+    return x @ getattr(x)
+"##, r##"/functions/0/body: bit operators are not supported in pyflow @2:12"##),
+        (r##"async def t(a):
+    """Args:
+    b: nope
+    """
+"##, r##"/inputs: Args: 'b' is not a parameter of the function @2:5"##),
+        (r##"async def t(x):
+    """@on_failure x"""
+    pass
+"##, r##"/on_failure: @on_failure fail_fast | continue @2:8"##),
+        (r##"async def t(x):
+    # @key
+    a = await s.d.m()
+"##, r##"/steps/0/key: not a Python expression:  @2:7"##),
+        (r##"def h(a: h) -> int:
+    """@tag x"""
+    return a"##, r##"/functions/0: a helper's docstring is its description (no Args: section, no @tags) @2:5"##),
+        (r##"def h(a: int) -> int:
+    if a > 1:
+        x = 1"##, r##"/functions/0/body: in a helper an `if` returns: if c: return a (then the code for the other case) @2:5"##),
+        (r##"async def t(x):
+    v = [a for a, a in m.items()]
+"##, r##"/steps/0/expr: two different variable names @2:16"##),
+        (r##"global x
+def h(b"x"@ int) -> int:
+    return a * 2"##, r##"/: syntax: invalid syntax. Got unexpected token b"x" @2:7"##),
+        (r##"async def t(x):
+    # @arm x
+    a = await s.d.m()
+"##, r##"/steps/0: unknown tag @arm; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"async def t(x):
+    # @max x
+    a = await s.d.m()
+"##, r##"/steps/0/max_items: @max <number> @2:7"##),
+        (r##"async def t(x):
+    async for x in y:
+        pass
+"##, r##"/: loops: no `async for`; a sequential foreach is `for item in xs:` / `    await body(x=item)` @2:5"##),
+        (r##"async def t(x):
+    # @mode x
+    a = await s.d.m()
+"##, r##"/steps/0/mode: @mode fail_fast | collect @2:7"##),
+        (r##"async def t(x):
+    v = [x for x in xs for y in ys]
+"##, r##"/steps/0/expr: one `for` per comprehension @2:9"##),
+        (r##"{text}
+
+# @when choice.then
+async def t():
+    pass
+"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1
+/: unknown tag @when in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @3:3"##),
+        (r##"async def t():
+    xs.map(x)
+async def t():
+    pass
+"##, r##"/: map() takes its variable name(s) first, as in CEL: xs.map(x, e) @2:5
+/: 't' is defined twice: every async def of a document has its own name @3:1"##),
+        (r##"async def t(x):
+    # @delay x
+    a = await s.d.m()
+"##, r##"/steps/0/delay_ms: @delay <duration>, e.g. 5s @2:7"##),
+        (r##"async def t(x):
+    # @guard +
+    a = await s.d.m()
+"##, r##"/steps/0/guard: not a Python expression: + @2:14"##),
+        (r##"async def t(x):
+    # @retry x
+    a = await s.d.m()
+"##, r##"/steps/0/retry: @retry N [every|backoff <duration>] [max <duration>] (@retry 1 = no retry) @2:7"##),
+        (r##"def h(a: int) -> int:
+    a = a + 1
+    return foo(1)"##, r##"/functions/0/body: 'foo(…)' inside an expression: not a builtin or a helper (a top-level `def foo(…) -> T:`); a Flow call is a step of its own (x = await foo(…)); pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @3:12"##),
+        (r##"async def t(x):
+    # @branch y
+    a = await s.d.m()
+"##, r##"/steps/0: unknown tag @branch; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"async def t(x):
+    # @expect (
+    a = await s.d.m()
+"##, r##"/steps/0/expect: not a Python expression: ( @2:15"##),
+        (r##"async def t(x):
+    # @timeout x
+    a = await s.d.m()
+"##, r##"/steps/0/timeout_ms: @timeout <duration>, e.g. 10s @2:7"##),
+        (r##"async def t(x):
+    a = await svc.d.m(n=1, **{"n": 2})
+"##, r##"/: 'n' is given twice @2:31"##),
+        (r##"async def t(x):
+    a = len(hero_proc.jobs.job_list())
+"##, r##"/steps/0/expr: a service call is a step of its own: x = await service.domain.method(…) @2:13"##),
+        (r##"async def t(x):
+    # @parallel x
+    a = await s.d.m()
+"##, r##"/steps/0/concurrency: @parallel <number> @2:7"##),
+        (r##"async def t(x):
+    a = [await svc.d.m(v=i) for i in x]
+"##, r##"/: a sequential foreach is [await body(x=item) for item in xs] — the body is an `async def` beside the main one in this document @2:16"##),
+        (r##"async def f"{x:{y}}"():
+    pass
+
+
+async def t():
+    xs
+"##, r##"/: syntax: invalid syntax. Got unexpected token f"{x:{y}}" @1:11"##),
+        (r##"async def t(x):
+    # @max 1 @max 2
+    a = await s.d.m()
+"##, r##"/steps/0: @max is given twice @2:14"##),
+        (r##"async def t(x):
+    # @r r.n << 2
+    r = await svc.d.m()
+"##, r##"/steps/0: unknown tag @r; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"async def t(x):
+    a = [await body(v=i) for i in x if i]
+"##, r##"/: no `if` in a foreach: filter the list first (xs = [x for x in all if …]) @2:9"##),
+        (r##"async def t(x):
+    f = await hero_proc["jobs"].job_list()
+"##, r##"/: await needs a call: a service method, another Flow, or asyncio.gather @2:15"##),
+        (r##"# @delay 2
+async def sub(a: str = None):
+    return {"z": a}
+"##, r##"/: unknown tag @delay in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3"##),
+        (r##"async def t(x):
+    # @item r.n << 2
+    r = await svc.d.m()
+"##, r##"/steps/0: unknown tag @item; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"async def t(x):
+    # @expect r.n << 2
+    r = await svc.d.m()"##, r##"/steps/0/expect: bit operators are not supported in pyflow @2:15"##),
+        (r##"def h(a: int) -> int:
+    return a
+
+
+async def t():
+    h = 1
+"##, r##"/: 'h' is a helper (a top-level def) @6:5"##),
+        (r##"def h(a: int) -> join:
+
+
+    h = 1
+async def t():
+    return a
+"##, r##"/functions/0/body: a helper ends with `return <value>` @1:1
+/outputs: return a dict of outputs: return {"name": value} @6:5"##),
+        (r##"# @arm big
+async def t(s):
+    a = await x.y.z(s=s)
+    b = a.n
+"##, r##"/: unknown tag @arm in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3"##),
+        (r##"# @max 3 @parallel 2
+async def t(x):
+    é = "ü"
+    a = x << 2
+"##, r##"/: unknown tag @max in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3
+/: unknown tag @parallel in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:10
+/: 'é': a step name matches [a-z][a-z0-9_]* and is not in/err/item/index, a module or a builtin @3:5
+/steps/0/expr: bit operators are not supported in pyflow @4:9"##),
+        (r##"@d
+def h(a: int) -> int:
+    return a.b.c(x=1)  # @collect collect"##, r##"/functions/0: decorators are not supported in pyflow @1:2
+/functions/0/body: '.c()' is not supported; pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @3:12"##),
+        (r##"def h(a: int) -> int:
+    a = a + functools.reduce(1)
+    return a"##, r##"/functions/0/body: functools.reduce(lambda acc, x: step, xs, init) (the initial value is required) @2:13"##),
+        (r##"async def t(s):
+    a = await x.y.z(s=__import__("os"))
+    b = a.n
+"##, r##"/: '__import__(…)' inside an expression: not a builtin or a helper (a top-level `def __import__(…) -> T:`); a Flow call is a step of its own (x = await __import__(…)); pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @2:23
+/steps/0/expr: unknown name 'a': not an input, a step or a builtin (pyflow has no globals, modules or system access) @3:9"##),
+        (r##"async def t(x):
+    # @bogus
+    t = asyncio.create_task(p.q.r(x=1))
+"##, r##"/steps/0: unknown tag @bogus; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @2:7"##),
+        (r##"def h(a: int) -> int:
+    return a + 1
+async def t(**kw):
+    {1, 2}
+"##, r##"/inputs: no **kwargs: list the inputs by name @3:15
+/: sets are not pyflow values; use a list [a, b] @4:5"##),
+        (r##"def h(a: int) -> int:
+    x: str
+    while a:
+        pass
+    return a"##, r##"/functions/0/body: assign one plain name: x = … @2:5"##),
+        (r##"def h(xs: list[int]) -> int:
+    for x in xs:
+        pass
+    return 0"##, r##"/functions/0/body: initialise the accumulator right before the loop: acc = init, then for x in xs: acc = … @2:5"##),
+        (r##"from a import b
+def h(a: int) -> int:  # @key "a" + 1
+    return a * 1e400"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1
+/functions/0/body: not a finite number @3:16"##),
+        (r##"async def t(x):
+    p = asyncio.create_task(svc.d.m(sid=x))
+    s = p.status
+"##, r##"/steps/1/expr: 'p' is a task: await it first (v = await p) @3:9"##),
+        (r##"# @mode collect
+async def t(x):
+    # @expect r.n << 2
+    r = await svc.d.m()
+"##, r##"/: unknown tag @mode in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3
+/steps/0/expect: bit operators are not supported in pyflow @3:15"##),
+        (r##"async def t(x):
+    for a in x:
+        await body(v=a)
+    else:
+        pass
+"##, r##"/: no else on a for loop @2:5"##),
+        (r##"def h(xs: list[int]) -> t:
+    t = 0
+    for x in xs:
+        u = x
+    return t"##, r##"/functions/0/body: the loop updates the accumulator 't': t = t + …, or t += … @3:5"##),
+        (r##"async def t(x):
+    # @guard len(xs) > 0
+    t = asyncio.create_task(p.q.r(x=1))
+"##, r##"/steps/0/guard: unknown name 'xs': not an input, a step or a builtin (pyflow has no globals, modules or system access) @2:18"##),
+        (r##"async def t():
+    pass
+
+
+async def u():
+    """x
+    @folder ops
+    """
+    pass
+"##, r##"/subflows/0/folder: @folder belongs to the document (the first async def), not to a sub-Flow @7:5"##),
+        (r##"def h(xs: list[int]) -> int:
+    xs = 0
+    for x in xs:
+        u = x
+    return t"##, r##"/functions/0/body: the loop updates the accumulator 'xs': xs = xs + …, or xs += … @3:5"##),
+        (r##"async def t(x):
+    n = 1
+    try:
+        r = await svc.d.m()
+    finally:
+        pass
+"##, r##"/: an inline block needs cleanup: steps in `except Exception: … raise` or `finally:` @3:5"##),
+        (r##"def total(xs: list[int]) -> int:
+    t = 0
+    for err in xs:
+        t += x
+    return t"##, r##"/functions/0/body: for x in xs: one loop variable @3:9"##),
+        (r##"def total(xs: list[int]) -> int:
+    t = 0
+    for x in (a, b):
+        t += x
+    return t"##, r##"/functions/0/body: tuples are not pyflow values; use a list [a, b] @3:14"##),
+        (r##"def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+        return t"##, r##"/functions/0/body: a loop body updates the accumulator: acc = …, acc += …, if c: acc = … (with local names x = … before) @5:9"##),
+        (r##"def h(xs: list[int], k: int) -> int:
+    t = 0
+    for x in xs:
+        t += x
+        k = 1"##, r##"/functions/0/body: a helper loop updates one accumulator ('t'); 'k' is set outside the loop @3:5"##),
+        (r##"async def t():
+    pass
+
+
+async def u():
+    """x
+
+    @folder ops
+    """
+    hasattr(x, 1)
+"##, r##"/subflows/0/folder: @folder belongs to the document (the first async def), not to a sub-Flow @8:5
+/: hasattr(x, "field") takes a value and a field name @10:5"##),
+        (r##"async def t(x):
+    try:
+        r = await svc.d.m()
+    except Exception as e:
+        n = 1
+"##, r##"/steps/1: 'n' is in except but does not use 'e': a handler runs only on failure, so it must read the error @5:9"##),
+        (r##"async def t(x):  # @delay 2
+    # @expect x.ok
+    # @expect r.n << 2
+    r = await svc.d.m()
+"##, r##"/steps/0: @expect is given twice @3:7"##),
+        (r##"async def t():
+    pass
+
+
+async def u():
+    """x
+
+    @folder ops
+    """
+    [a for a. b in m]
+"##, r##"/subflows/0/folder: @folder belongs to the document (the first async def), not to a sub-Flow @8:5
+/: the comprehension variable is a plain name (or `i, x in enumerate(xs)` / `k, v in d.items()`) @10:12"##),
+        (r##"async def t(x):
+    while True:
+        n = await a.b.c(n=n)
+        if n.done:
+            break
+"##, r##"/: a while loop carries state: assign in its body a name set before it (x = …; while True: x = await …; if cond: break) @2:5"##),
+        (r##"async def t():
+    pass
+
+return None
+
+async def u():
+    x.__class__
+
+
+async def u():
+    xs[:(-1)]
+"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @4:1
+/: '__class__' is not a field @7:5
+/: 'u' is defined twice: every async def of a document has its own name @10:1"##),
+        (r##"async def t(s):
+    t = asyncio.create_task(list(set(xs))(x=1))
+    a = await x.y.z(s=s)
+    b = a.n"##, r##"/: asyncio.create_task takes a call: a service method or another Flow @2:29"##),
+        (r##"async def t(x):
+    try:
+        r = await svc.d.m()
+    except ValueError as e:
+        n = e.message
+"##, r##"/: pyflow catches every failure: except Exception as e @4:12"##),
+        (r##"def h(xs: list[int], k: int) -> int:
+    k = 0
+    for x in xs:
+        t += x
+        k = 1
+    return t"##, r##"/functions/0/body: 't' has no value yet @4:9"##),
+        (r##"def h(xs: list[int], k: int) -> int:
+    t = 0
+    for x in xs:
+        t += x
+        cel = 1
+    return t"##, r##"/functions/0/body: 'cel' is a builtin, a module or a reserved word: pick another name @5:9"##),
+        (r##"def avg(xs: list[float]) -> float:
+    s = 0.0
+    for x in xs:
+        n += x
+    return s / float(len(xs))"##, r##"/functions/0/body: the loop updates the accumulator 's': s = s + …, or s += … @3:5"##),
+        (r##"def total(xs: list[int]) -> int:
+    t = 0
+    # @after a, b
+    for x in x()():
+        t += x
+    return t"##, r##"/functions/0/body: only builtins and builtin methods can be called here @4:14"##),
+        (r##"def score(a: int, b: int) -> float:  # @key "a" + 1
+    t = a + b
+    return 0.0 if t == 0 else float(a) / type(t)
+"##, r##"/functions/0/body: pyflow has no 'type': no modules, builtins or system access; the only effects are catalog calls (svc.domain.method) and other Flows @3:42"##),
+        (r##"def avg(xs: math[float]) -> float:
+    s = 0.0
+    for x in xs:
+        s += x
+    return round(x, 2) / float(len(xs))"##, r##"/functions/0/body: round(x, n) is not supported: round(x) rounds to a whole number; f"{x:.2f}" formats with n decimals @5:12"##),
+        (r##"del x
+def h(xs: list[int]) -> int:
+    x = 0
+    for x in xs:
+        # note
+        # more
+        u = x
+    return t"##, r##"/: a pyflow document is `async def name(inputs): …` (after the imports) — more `async def`s are its sub-Flows — with helper `def`s beside them, and nothing else: no other imports, globals or classes @1:1
+/functions/0/body: the loop variable is not the accumulator @4:9"##),
+        (r##"async def t(x):
+    try:
+        a = await s.d.m(x=x)
+        b = await s.d.n(x=x)
+    except Exception:
+        a = 1
+"##, r##"/: a try whose value goes on in except holds exactly `a = …` (one step) @2:5"##),
+        (r##"async def t(x):
+    try:
+        a = await s.d.m(x=x)
+        b = await s.d.n(x=x)
+    except Exception:
+        x = 1
+"##, r##"/: a try around 2 steps is the fail path: end the handler with raise: the fail path cleans up, the run still fails (a handler for one step holds exactly one step) @3:9"##),
+        (r##"async def t(x):
+    try:
+        a = await s.d.m(x=x)
+        x = 1
+    except Exception:
+        b = await s.d.n(x=x)
+"##, r##"/: NAME_CLASH: 'x' is both a step and an input @4:9
+/: except Exception as e: name the error @5:5"##),
+        (r##"async def t(x):
+    if x > 1:
+        y = 1
+    else:
+        y = 2
+    if x > 1:
+        y = 1
+    else:
+        y = 2
+"##, r##"/: 'y' joins branch 'choice': assign it directly in each arm @7:9
+/: 'y' joins branch 'choice': assign it directly in each arm @9:9"##),
+        (r##"def avg(xs: list[float]) -> float:
+    s = 0.0
+    for x in xs:
+        s += {x for x in xs}
+    return s / float(len(xs))"##, r##"/functions/0/body: sets are not pyflow values: write list(set(xs)) for the distinct items @4:14"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any
+    if flag:
+        outcome = "yes"
+        outcome = 1
+    return {"outcome": outcome}
+"##, r##"/: 'outcome' is assigned twice; pyflow values are set once @5:9"##),
+        (r##"def grade(n: int) -> str:
+    if [a for a, b in m] > 90:
+        return "a"
+    elif n > 50:
+        return "b"
+    else:
+        return "c""##, r##"/functions/0/body: two variables iterate enumerate(xs) (index, item) or d.items() (key, value) @2:23"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any
+    if +x:
+        outcome = "yes"
+    else:
+        outcome = 1
+    return {"outcome": outcome}
+"##, r##"/steps/0/arms/0/expr: unary + is not supported @3:8"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any
+    if flag:
+        outcome = "yes"
+    else:
+        outcome = 1
+    return {"outcome": x // 2}
+"##, r##"/outputs/0/expr: unknown name 'x': not an input, a step or a builtin (pyflow has no globals, modules or system access) @7:24"##),
+        (r##"def best(xs: list[int]) -> int:
+    b = 0
+    for x in xs:
+        d = x * 2
+        # @label "hi"
+    if d > b:
+            b = d
+    return b"##, r##"/functions/0/body: the loop updates the accumulator 'b': b = b + …, or b += … @3:5"##),
+        (r##"def grade(n: int) -> str:
+    if n > sorted(xs, reverse=x):
+        return "a"
+    elif n > 50:
+        return "b"
+    else:
+        return "c""##, r##"/functions/0/body: reverse=True or reverse=False @2:31"##),
+        (r##"async def t(x):
+    try:
+        r = await a.b.c()
+    except Exception:
+        await a.b.x()
+        raise
+    r = [await body(x=i) for i in xs]
+"##, r##"/: 'r' is already defined: pyflow values are set once @7:5"##),
+        (r##"def failed(jobs: list[hero_proc.jobs.Job]) -> int:
+    n = 0
+    for j in jobs:
+        if j.status == "failed":
+            n + n + 1
+    return n"##, r##"/functions/0/body: the loop updates the accumulator 'n': n = n + …, or n += … @3:5"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any
+    if flag:
+        outcome = "yes"
+    else:
+        outcome = re.match("a")
+    return {"outcome": outcome}
+"##, r##"/: the only regex function is re.search(pattern, s) @6:19"##),
+        (r##"async def t(x):
+    try:
+        q = await a.b.c()
+    finally:
+        await a.b.d()
+    try:
+        q = await a.b.c()
+    finally:
+        await a.b.d()
+"##, r##"/: an inline block (try … except: … raise / finally:) holds at least one step @6:5
+/: NAME_CLASH: 'q' is both a step and an input @7:9"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any
+    if foo(1):
+        outcome = "yes"
+    else:
+        outcome = text("JSON", s)
+    return {"outcome": outcome}
+"##, r##"/steps/0/arms/0/expr: 'foo(…)' inside an expression: not a builtin or a helper (a top-level `def foo(…) -> T:`); a Flow call is a step of its own (x = await foo(…)); pyflow has builtins len str int float hasattr getattr any all sum min max abs round sorted reversed range list(set(…)) text timestamp duration; methods startswith endswith strip lower upper split join replace count find rfind get keys values; math.floor/ceil/trunc/sqrt/pow; functools.reduce; slices; comprehensions; and any CEL function in its CEL spelling (xs.flatten(), x.orValue(d), t.getHours(), cel.bind(v, init, body), sets.contains(a, b), …) @3:8
+/: unknown name 's': not an input, a step or a builtin (pyflow has no globals, modules or system access) @6:32"##),
+        (r##"async def t(x):
+    a, b = await asyncio.gather(p.q.r(), f(x=1))
+    try:
+        r = await a.b.c()
+    except Exception as e:
+        await a.b.d(m=e.message)
+"##, r##"/: a try block holds exactly one step (found 0) @4:9
+/: await needs a call: a service method, another Flow, or asyncio.gather @4:19"##),
+        (r##"def failed(jobs: list[hero_proc.jobs.Job]) -> int:
+    print = 0
+    for j in jobs:
+        if j.status == x if y else z:
+            n = n + 1
+    return (y := 1)"##, r##"/functions/0/body: the loop updates the accumulator 'print': print = print + …, or print += … @3:5"##),
+        (r##"async def t(x: str):
+    try:
+        v = await svc.d.get(x=x)
+    except Exception as e:
+        why @ e.message
+        v = "none"
+
+    out = await svc.d.put(v=v)
+"##, r##"/: bit operators are not supported in pyflow @5:9"##),
+        (r##"async def t():
+    all = await hero_router.services.service_list()
+    unhealthy = [s for s in all if s.status != "healthy"]
+    return {item: all, "unhealthy": unhealthy}
+"##, r##"/outputs/0/name: an output name is a string matching [a-z][a-z0-9_]* (got item) @4:13"##),
+        (r##"def failed(jobs: list[hero_proc.jobs.Job]) -> int:
+    _ = 0
+    for j in jobs:
+        # @validate list[int]
+        if j.status == "failed":
+            n = n + 1
+    return n"##, r##"/functions/0/body: the loop updates the accumulator '_': _ = _ + …, or _ += … @3:5"##),
+        (r##"async def t(x: str):
+    try:
+        v = await svc.d.get(x=x)
+    except Exception as e:
+        why = e.message
+        v = "none"
+  # @delay 2
+    out = await svc.d.put(v=b"x")
+"##, r##"/: bytes are not a pyflow value @8:29"##),
+        (r##"async def pick(flag: bool):
+    outcome: Any  # @type Any
+    if flag:
+        outcome = "yes"
+    else:
+        outcome = 1
+    return {"outcome": outcome}
+  # @xs.reduce(a, b, 0, a + b) 5s"##, r##"/steps/1: @type is given twice @2:14"##),
+        (r##"# @validate list[int]
+async def t():
+    all = await hero_router.services.service_list()
+    unhealthy = [s for s in all if s.status != "healthy"]
+    return {"all": all, "unhealthy": unhealthy}
+"##, r##"/: unknown tag @validate in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3"##),
+        (r##"# @guard len(xs) > 0
+async def job_tail(job: hero_proc.jobs.Job):
+    """Last 20 log lines of one job."""
+    # @validate str
+    sid = job.sid
+
+    lines = await hero_proc.jobs.job_logs(req={"sid": sid, "lines": 20})
+
+    return {
+        "lines": lines,
+    }
+"##, r##"/: unknown tag @guard in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @1:3"##),
+        (r##"async def poll_job(job: hero_proc.jobs.Job, round: int):
+    """One polling round: fetch the job again, count the round."""
+    # @await str
+    sid = job.sid
+
+    fresh = await hero_proc.jobs.job_get(sid=sid)
+
+    return {
+        "round": round + 1,
+        }
+"##, r##"/steps/0: unknown tag @await; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @3:7"##),
+        (r##"async def t(x: str, big: bool):
+    if big:
+        # @A 1m
+        try:
+            a = await svc.d.make(x=x)
+
+            try:
+                b = await svc.d.grow(id=a.id)
+            finally:
+                await svc.d.log(id=a.id)
+        except Exception:
+            await svc.d.drop(id=a.id)
+            raise
+
+        c = await svc.d.use(id=b.id)
+"##, r##"/steps/0: unknown tag @A; step tags: @label @node @key @expect @guard @after @when @timeout @retry @max @parallel @mode @delay @type @validate @join @3:11"##),
+        (r##"async def deploy_site(name: str):
+    await hero_db.locks.lock_take(name=name)
+
+    try:
+        vm = await x not in xs(name=name)
+
+        await tf.vm.vm_start(id=vm.id)
+    except Exception:
+        await tf.vm.vm_delete(id=vm.id)
+        raise
+
+    record = await dns.records.record_set(ip=vm.ip, name=name)
+
+    return {
+        "url": record.url,
+    }
+"##, r##"/subflows/0/steps/0/expr: await belongs on its own statement: x = await …, or x = [await body(v=item) for item in xs] @5:14"##),
+        (r##"import functools
+
+
+def double_it(v: int) -> int:
+    """Twice v."""
+    return v * 2
+
+
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += double_it(x)
+    return t
+
+
+def score(a: int, b: int) -> float:
+    t = a + b
+    return 0.0 if t == 0 else float(a) / float(t)
+
+
+async def t(xs: list[int]):
+    1.5e3 = total(xs)
+    return {
+        "n": double_it(n),
+    }
+"##, r##"/: assign to a plain name @22:5
+/outputs/0/expr: a helper takes positional arguments: double_it(a, b) @24:14"##),
+        (r##"import asyncio
+
+
+async def failed_logs():
+    """Logs of every failed job.
+
+    """
+    jobs = await hero_proc.jobs.job_list_full()
+
+    failed = [j for j in jobs if j.status == "failed"]
+
+    # @parallel 4
+    # @mode collect
+    logs = await asyncio.gather(*(job_tail(job=item) for item in failed))
+
+    return {
+        "logs": logs,
+        "logs": logs,
+        "count": len(failed),
+    }
+"##, r##"/outputs/1/name: output 'logs' is given twice @18:9"##),
+        (r##"import functools
+
+
+def double_it(v: int) -> int:
+    """Twice v."""
+    return v * 2
+
+
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += double_it(x)
+    return t
+
+
+def score(a: int, b: int) -> float:
+    t = a + b
+    return 0.0 if t == 0 else float(a) / float(t)
+
+  # @label "hi"
+async def t(xs: list[int]):
+    n = total(xs)
+    return {
+        "n": double_it(n),
+    }
+"##, r##"/: unknown tag @label in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @20:5"##),
+        (r##"import functools
+
+
+def double_it(v: int) -> int:
+    """Twice v."""
+    return v * 2
+
+
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += double_it(xs.find("a", 1, 2))
+    return t
+
+
+def score(a: int, b: int) -> float:
+    t = a + b
+    return 0.0 if t == 0 else float(a) / float(t)
+
+
+async def t(xs: list[int]):
+    n = total(xs)
+    return {
+        "n": double_it(n),
+    }
+"##, r##"/functions/1/body: a helper takes positional arguments: double_it(a, b) @12:14"##),
+        (r##"async def t(
+    len: str,
+    limit: int = 50,
+    job: hero_proc.jobs.Job | None = None,
+    tags: list[str] = [],
+    token: str = "x",
+):
+    """Does a thing.
+
+    Second paragraph.
+
+    assert x
+    Args:
+        service: which service
+            and more
+        token: (required) the token
+
+    @title The thing
+    @item ops, sync
+    @limits parallel 8, timeout 10m
+    @on_failure continue
+    """
+    pass
+"##, r##"/inputs/0/name: input 'len' must match [a-z][a-z0-9_]* and not be in/err/item/index, a module (asyncio re math functools cel lists sets), a builtin (len str int float hasattr text enumerate) or a reserved word (input, output, branch, join, loop, …) @2:5
+/inputs: Args: 'service' is not a parameter of the function @8:5
+/: unknown tag @item in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:) @19:5"##),
+        (r##"async def t(
+    service: str,
+    limit: int = 50,
+    job: hero_proc.jobs.Job | None = None,
+    tags: list[str] = [],
+    token: str = "x",
+):
+    """Does a thing.
+
+    Second paragraph.
+
+    Args:
+        service: which service
+            and more
+        token: (required) the token
+
+    @title The thing
+    @tags ops, sync
+    @limits parallel 8, timeout 10m
+    # @retry 3 every 2s
+    @on_failure continue
+    """
+    pass
+"##, r##"/limits: @limits parallel N, timeout 10m, items N, payload 1mb, cost N @19:5"##),
+        (r##"async def t(
+    service: str,
+    limit: int = 50,
+    job: hero_proc.jobs.Job | None = None,
+    tags: list[str] = [],
+    token: str = "x",
+):
+    """Does a thing.
+
+    Second paragraph.
+
+    Args:
+        service: which service
+            and more
+        token: (required) the token
+
+    @title The thing
+    @tags ops, cel.bind(1, 2, 3)
+    @limits parallel 8, timeout 10m
+    # @key "a" + 1
+    @on_failure continue
+    """
+    pass
+"##, r##"/tags: @tags a, b: each tag matches [a-z][a-z0-9_]* @18:5
+/limits: @limits parallel N, timeout 10m, items N, payload 1mb, cost N @19:5"##),
+    ]
+}

@@ -1,0 +1,196 @@
+/// A flow as Python text.
+///
+/// The text gives the same flow when it is read again, but for the order of the steps and the spelling of expressions.
+namespace flow_py
+
+priv const IND: str = "    "
+
+pub fn print(flow: flow_lang.Flow) -> str {
+    let inline = inline_set(flow)
+    while true {
+        let text = print_with(flow, inline)
+        // The body of a loop stays in place only when it is read back as the same loop.
+        let back = flow_lang.Flow {}
+        if inline.items_view().any({ n => is_loop_body(flow, n) }) {
+            let p: Option<flow_lang.Parsed> = try parse(text)
+            if p is .Some(x) { back = x.flow.clone() }
+        }
+        let bad: Vec<str> = inline.items().filter { n => is_loop_body(flow, n) && !same_body(flow, back, n) }
+        if bad.len() == 0 { return text }
+        for n in bad { let _ = inline.remove(n) }
+    }
+    ""
+}
+
+priv fn print_with(d: flow_lang.Flow, inline: Set<str>) -> str {
+    let subs: Map<str, flow_lang.Flow> = Map.new()
+    for s in subs_of(d) { subs.insert(s.name.clone(), flow_lang.sub_as_flow(s)) }
+    let parts: Vec<str> = [show_flow(new_writer(d, subs, inline))]
+    for s in subs_of(d) {
+        if inline.contains(s.name) { continue }
+        if subs.get_cloned_str(s.name) is .Some(f) { parts.push(show_flow(new_writer(f, subs, inline))) }
+    }
+    let all = "${show_helpers(d)}${std.text.join(parts, "\n\n")}"
+    let imports = ""
+    if all.contains("asyncio.") { imports.push("import asyncio\n") }
+    if all.contains("functools.reduce(") { imports.push("import functools\n") }
+    if all.contains("math.") { imports.push("import math\n") }
+    if all.contains("re.search(") { imports.push("import re\n") }
+    if imports.is_empty() { all } else { "$imports\n\n$all" }
+}
+
+/// `name: type`, or only the name.
+priv fn with_type(name: str, t: str) -> str { if t.is_empty() { name.clone() } else { "$name: ${to_py(t)}" } }
+
+/// The helpers, each with two empty lines behind it. `cel.bind(v, init, body)` at the front is `v = init`.
+priv fn show_helpers(d: flow_lang.Flow) -> str {
+    let out = ""
+    let names: Vec<str> = [f.name.clone() for f in d.functions]
+    for f in d.functions {
+        let params: Vec<str> = [with_type(p.name, p.r#type) for p in f.params]
+        out.push("def ${f.name}(${listed(params)})${if f.result.is_empty() { "" } else { " -> ${to_py(f.result)}" }}:\n")
+        out.push(show_docstring(f.description, [], [], IND))
+        out.push(helper_lines(f, names))
+        out.push("\n\n")
+    }
+    out
+}
+
+priv fn helper_lines(f: flow_lang.FunctionDef, names: Vec<str>) -> str {
+    let found: Option<cel.Node> = try cel.parse(f.body, 64)
+    let .Some(n) = found else { return "${IND}return ${f.body}\n" }
+    let sc = Scope {}
+    for p in f.params { let _ = sc.taken.insert(p.name.clone()) }
+    let given: Vec<(str, cel.Node)> = []
+    while n.e is .Bind { bound, init, body } {
+        let same = body.view().e is .Ident { name } && name == bound
+        if same || !is_py_name(bound) || is_reserved(bound) || names.contains(bound) { break }
+        given.push((bound.clone(), init.get()))
+        let _ = sc.taken.insert(bound.clone())
+        n = body.get()
+    }
+    let k = Look { src: f.body.clone() }
+    let out = ""
+    for g in given { out.push("$IND${g.0} = ${py_of(k, sc, g.1)}\n") }
+    out.push("${IND}return ${py_of(k, sc, n)}\n")
+    out
+}
+
+/// The tags of the text at the top of a function.
+priv fn header_tags(d: flow_lang.Flow) -> Vec<(str, str)> {
+    let t: Vec<(str, str)> = []
+    if !d.title.is_empty() { t.push(("title", d.title.clone())) }
+    if !d.folder.is_empty() { t.push(("folder", d.folder.clone())) }
+    if d.tags.len() > 0 { t.push(("tags", listed(d.tags))) }
+    if d.dsl_version != 0 { t.push(("version", "${d.dsl_version}")) }
+    if d.on_failure is .Some(f) { t.push(("on_failure", if f == .FailFast { "fail_fast" } else { "continue" })) }
+    if d.inflight is .Some(f) { t.push(("inflight", if f == .LetFinish { "let_finish" } else { "abandon" })) }
+    if d.node is .Some(n) && !n.is_empty() { t.push(("node", n.clone())) }
+    if d.limits is .Some(l) { t.push(("limits", behind(flow_lang.fmt_limits(l), "limits"))) }
+    t
+}
+
+/// `s` without the word at its front.
+priv fn behind(s: str, word: str) -> str {
+    let r = s.clone()
+    while r.starts_with(word) { r = r[word.len()..].clone() }
+    flow_lang.trimmed(r)
+}
+
+/// One input in the `def`.
+priv fn show_input(x: flow_lang.InputDef, sc: Scope) -> str {
+    let name = with_type(x.name, x.r#type)
+    if !x.r#default.is_empty() { return "$name = ${python(x.r#default, sc)}" }
+    if x.required { return name }
+    if x.r#type.is_empty() { "$name = None" } else { "$name | None = None" }
+}
+
+/// All inputs, and those that are used without being declared.
+priv fn show_inputs(mut w: Writer, sc: Scope) -> Vec<str> {
+    let out: Vec<str> = [show_input(x, sc) for x in w.d.inputs]
+    for u in flow_lang.sorted(inputs_read(w.d)) {
+        if w.d.inputs.any({ x => x.name == u }) { continue }
+        let _ = w.names.insert(u.clone())
+        out.push(u.clone())
+    }
+    // Python has the inputs with a value last. When they are not, none of them has a place: `*, …`.
+    let seen = false
+    for p in out {
+        if p.contains(" = ") { seen = true } else if seen {
+            let all: Vec<str> = ["*"]
+            for x in out { all.push(x.clone()) }
+            return all
+        }
+    }
+    out
+}
+
+/// What `Args:` tells about the inputs.
+priv fn input_docs(d: flow_lang.Flow) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for x in d.inputs {
+        let s = x.description.replace("\n", " ")
+        if x.required && !x.r#default.is_empty() { s = flow_lang.trimmed("(required) $s") }
+        if !s.is_empty() { out.push((x.name.clone(), s)) }
+    }
+    out
+}
+
+/// The lines of a text. An empty one at the end does not count.
+priv fn lines_of(s: str) -> Vec<str> {
+    let v = s.split("\n")
+    let n = v.len()
+    for i in 0..n - 1 { if v[i].ends_with("\r") { v[i] = v[i][..v[i].len() - 1].clone() } }
+    if v[n - 1].is_empty() { v.truncate(n - 1) }
+    v
+}
+
+/// The `async def` of a flow.
+priv fn show_flow(from_: Writer) -> str {
+    let w = from_.clone()
+    let d = w.d.clone()
+    let sc = body_scope(w, inputs_read(d))
+    let inputs = show_inputs(mut w, sc)
+    if d.steps.any({ s => phase_place(s).kind != .Top }) { write_fail_path(mut w, 1, sc) } else { write_block(mut w, at_top(), 1, sc) }
+    let body = w.out.clone()
+    if d.outputs.len() > 0 {
+        if !body.is_empty() { body.push("\n") }
+        body.push(show_outputs(d, sc))
+    }
+    let name = if d.name.is_empty() { "unnamed" } else { d.name.clone() }
+    let one = listed(inputs)
+    let out = "async def $name($one):\n"
+    if one.len() + name.len() >= 76 {
+        out = "async def $name(\n"
+        for p in inputs { out.push("$IND$p,\n") }
+        out.push("):\n")
+    }
+    let top = show_docstring(d.description, input_docs(d), header_tags(d), IND)
+    out.push(top)
+    if d.functions.len() > 0 && w.subs.contains(d.name) { out.push(show_own_helpers(d)) }
+    out.push(body)
+    if body.is_empty() && top.is_empty() { out.push("${IND}pass\n") }
+    out
+}
+
+priv fn show_outputs(d: flow_lang.Flow, sc: Scope) -> str {
+    let out = "${IND}return {\n"
+    for o in d.outputs {
+        for l in lines_of(o.description) { out.push("$IND$IND# $l\n") }
+        out.push("$IND$IND${py_text(o.name, '"')}: ${python(o.expr, sc)},\n")
+    }
+    out.push("$IND}\n")
+    out
+}
+
+/// The helpers of a flow that is not the first one, at the top of its body.
+priv fn show_own_helpers(d: flow_lang.Flow) -> str {
+    let out = ""
+    let was_empty = false
+    for l in lines_of(no_end_space(show_helpers(d))) {
+        if !l.is_empty() { out.push("$IND$l\n") } else if !was_empty { out.push("\n") }
+        was_empty = l.is_empty()
+    }
+    out.push("\n")
+    out
+}

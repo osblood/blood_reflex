@@ -1,0 +1,112 @@
+/// What each statement becomes.
+namespace flow_js
+
+test "await is the order" {
+    // One after the other.
+    assert after(flow("await svc.d.stop({ n: x });\nawait svc.d.wipe({ n: x });"), "wipe") == "stop"
+    // Together, and the next waits for both.
+    let d = flow("const [a, b] = await Promise.all([svc.d.a({}), svc.d.b({})]);\nconst c = await svc.d.c({});")
+    assert after(d, "a") == "" && after(d, "b") == ""
+    assert after(d, "c") == "a b"
+    // A value gives the order already.
+    assert after(flow("const a = await svc.d.a({});\nconst n = a.items.length;\nconst b = await svc.d.b({ n });"), "b") == ""
+    // Started now and awaited later: the `await` gives the name.
+    let p = flow("const p = svc.d.slow({});\nconst a = await svc.d.a({});\nconst s = await p;\nconst c = await svc.d.c({});")
+    assert after(p, "s") == "" && after(p, "a") == ""
+    assert after(p, "c") == "a s"
+    assert !has_step(p, "p")
+    // `@after` stands instead of it.
+    assert after(flow("await svc.d.a({});\n/** @after */\nconst b = await svc.d.b({});"), "b") == ""
+    // A value waits for nothing but what it reads.
+    assert after(flow("await svc.d.a({});\nconst t = x + 1;"), "t") == ""
+    // Behind a `catch`: after what is in it, not after the step that failed.
+    let e = flow("let r;\ntry { r = await svc.d.m({}); } catch (e) { const why = e.message; }\nconst z = await svc.d.z({});")
+    assert after(e, "z") == "why"
+    assert step(e, "why").expr == "err.r.message"
+}
+
+test "each shape is a step" {
+    let s = step(flow("const out = await Promise.all(x.map((item, index) => body({ v: item, i: index })));"), "out")
+    assert s.kind == .Foreach && s.expr == "in.x" && s.body == "body"
+    assert arg(s, "v") == "item" && arg(s, "i") == "index"
+
+    let d = flow("let done;\nif (x > 1) { done = await svc.d.a({}); } else if (x > 0) { done = 'one'; } else { done = 'none'; }")
+    let b = step(d, "branch")
+    assert b.kind == .Branch
+    assert std.text.join([a.name.clone() for a in b.arms], " ") == "then elif1 else"
+    let j = step(d, "done")
+    assert j.kind == .Join
+    assert j.arms[0].expr == "done_then"
+    assert step(d, "done_then").when == ["branch.then"]
+
+    assert flow("if (x > 1) { await svc.d.a({}); }").steps[0].guard == "in.x > 1"
+
+    let t = flow("const m = `Hi $${x}\nbye`;\nconst j = json`{\"a\": $${x}}`;\nconst h = x.name !== undefined && x.tags.includes('a') && /^a/.test(x.name);")
+    assert t.steps[0].expr == "'Hi ' + string(in.x) + '\nbye'"
+    assert t.steps[1].expr == "text('json', '{\"a\": ' + string(in.x) + '}')"
+    assert t.steps[2].expr == "has(in.x.name) && in.x.tags.contains('a') && in.x.name.matches('^a')"
+}
+
+test "an error is where the text is" {
+    let t = "async function t({ x }) {\n  const é = 1;\n  const a = x << 2;\n}\n"
+    let e = errors_of(t)
+    assert e.contains("<<") && e.ends_with("@3:13")
+}
+
+test "several tags on one line" {
+    let d = flow("/** @max 50 @delay 2s */\nlet s = { n: 0 };\ndo {\n  s = await step_once(s);\n} while (s.n < 10);\n/** @parallel 4 @mode collect */\nconst all = await Promise.all(x.map(item => body({ v: item })));")
+    assert step(d, "s").max_items == 50 && step(d, "s").delay_ms == 2000
+    assert step(d, "all").concurrency == 4 && step(d, "all").mode == .Some(.Collect)
+    // An `@` in a value is no tag.
+    assert flow("/** @expect r.to === 'ops@example.com' */\nconst r = await svc.d.m({});").steps[0].expect == "r.to == 'ops@example.com'"
+}
+
+test "a helper is one expression" {
+    let d = read(JS_HELPERS)
+    assert d.functions.len() == 3
+    assert d.functions[0].name == "failed_count" && d.functions[0].body == "jobs.reduce(n, j, 0, j.status == 'failed' ? n + 1 : n)"
+    assert d.functions[1].name == "ratio" && d.functions[1].body == "cel.bind(t, a + b, t == 0 ? 0.0 : double(a) / double(t))"
+    assert d.functions[2].name == "tagged" && d.functions[2].body == "[]"
+    assert d.functions[0].description == "How many jobs failed."
+    assert d.functions[0].params[0].r#type == "[hero_proc/jobs/Job]"
+    assert d.functions[0].result == "int"
+    assert d.functions[1].params[1].r#type == "int"
+    assert d.functions[1].result == "number"
+    assert d.steps[0].expr == "failed_count(in.jobs)"
+    assert round_trip(d).contains("function ratio(a, b) {\n  return cel.bind(t, a + b, t === 0 ? 0.0 : Number(a) / Number(t));\n}")
+    let e = read(EVENS)
+    assert e.functions[0].body == "xs.reduce(out, x, [], cel.bind(h, x / 2, h * 2 == x ? out + [h] : out))"
+    assert is_same_again(e)
+}
+
+test "for of is a loop that goes one by one" {
+    let s = flow("for (const job of x) {\n  await restart_one({ job });\n}").steps[0].clone()
+    assert s.id == "restart_one_each" && s.kind == .Foreach && s.expr == "in.x" && s.body == "restart_one" && s.concurrency == 1
+    assert arg(s, "job") == "item"
+
+    let d = flow("/** @mode collect */\nconst rs = [];\nfor (const [i, job] of x.entries()) {\n  rs.push(await restart_one({ job, n: i }));\n}\nconst c = rs.length;")
+    assert d.steps[0].id == "rs" && d.steps[0].concurrency == 1 && d.steps[0].mode == .Some(.Collect)
+    assert arg(d.steps[0], "n") == "index"
+    assert d.steps[1].expr == "size(rs)"
+    let t = round_trip(d)
+    assert t.contains("const rs = [];\n  for (const [index, item] of x.entries()) {\n    rs.push(await restart_one({ job: item, n: index }));\n  }")
+    assert !t.contains("@parallel")
+
+    assert after(flow("for (const j of x) { await one({ j }); }\nawait svc.d.done({});"), "done") == "one_each"
+    // The same step, written with `Promise.all`.
+    assert round_trip(flow("/** @parallel 1 */\nconst all = await Promise.all(x.map(item => body({ v: item })));")).contains("for (const item of x)")
+}
+
+test "a call for each item is a body in place" {
+    let d = read("async function t({ xs }) {\n  const rs = await Promise.all(xs.map(x => svc.d.get({ id: x.id })));\n  await Promise.all(xs.map(x => svc.d.touch({ id: x.id })));\n  return { rs };\n}\n")
+    assert step(d, "rs_each").body == "rs_body"
+    assert outputs_of(sub_flow(d, "rs_body")) == "value = get"
+    assert has_step(d, "touch_each")
+    assert round_trip(d).contains("return get;")
+}
+
+test "a made name is a new one" {
+    let d = read("async function t({ xs }) {\n  for (const x of xs) {\n    const logs = await svc.d.m({ id: x.id });\n  }\n  const logs_each = 1;\n  return { n: logs_each };\n}\n")
+    assert has_step(d, "logs_each_2")
+    assert is_same_again(d)
+}

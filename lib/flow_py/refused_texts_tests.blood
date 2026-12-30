@@ -1,0 +1,305 @@
+/// What the reader refuses, and a part of what it says. From `tests/pyflow.rs` of the Rust crate.
+namespace flow_py
+
+/// Bodies with something of Python that a flow does not have.
+priv fn refused_bodies() -> Vec<(str, str)> {
+    [
+        (r##"import os"##, r##"no imports"##),
+        (r##"from os import path"##, r##"no imports"##),
+        (r##"r = await open(x=x)"##, r##"pyflow has no 'open'"##),
+        (r##"e = eval("1")"##, r##"pyflow has no 'eval'"##),
+        (r##"exec("1")"##, r##"pyflow has no 'exec'"##),
+        (r##"f = getattr(x, "y")"##, r##"pyflow has no 'getattr'"##),
+        (r##"print(x)"##, r##"pyflow has no 'print'"##),
+        (r##"p = os.environ"##, r##"pyflow has no 'os'"##),
+        (r##"p = __import__("os")"##, r##"dunder"##),
+        (r##"c = x.__class__"##, r##"not a field"##),
+        (r##"c = x["__dict__"]"##, r##"not a field"##),
+        (r##"c = {"__proto__": x}"##, r##"not a field name"##),
+        (r##"f = hero_proc.jobs.job_list"##, r##"unknown name"##),
+        (r##"f = await hero_proc["jobs"].job_list()"##, r##"await needs a call"##),
+        (r##"for a in x:
+    pass"##, r##"loops"##),
+        (r##"while x:
+    pass"##, r##"a loop is"##),
+        (r##"a = x
+a = 2"##, r##"set once"##),
+        (r##"a = 1
+a += 2"##, r##"only `=`"##),
+        (r##"a = b = 1"##, r##"one name per assignment"##),
+        (r##"x.y = 1"##, r##"no mutation"##),
+        (r##"f = lambda v: v"##, r##"no lambdas"##),
+        (r##"class A:
+    pass"##, r##"no function inside the Flow"##),
+        (r##"def g():
+    pass"##, r##"helpers are top-level"##),
+        (r##"a = x << 1"##, r##"bit operators"##),
+        (r##"a = x is True"##, r##"`is` only compares with None"##),
+        (r##"a = (x, 1)"##, r##"tuples"##),
+        (r##"a = {1, 2}"##, r##"sets"##),
+        (r##"a = x[1:9:2]"##, r##"slice steps"##),
+        (r##"a = (b := 1)"##, r##"assignment expressions"##),
+        (r##"a = f"{x!r}""##, r##"conversions"##),
+        (r##"a = [*x]"##, r##"unpacking"##),
+        (r##"a = {**x}"##, r##"unpacking"##),
+        (r##"a = b"x""##, r##"bytes"##),
+        (r##"a = x.copy()"##, r##"'.copy()' is not supported"##),
+        (r##"a = len(hero_proc.jobs.job_list())"##, r##"a service call is a step of its own"##),
+        (r##"a = await svc.d.m(x)"##, r##"named arguments"##),
+        (r##"a = await svc.d.m(**x)"##, r##"dict literal of names"##),
+        (r##"a = svc.d.m(n=1)"##, r##"runs only when awaited"##),
+        (r##"svc.d.m(n=1)"##, r##"runs only when awaited"##),
+        (r##"a = await asyncio.sleep(1)"##, r##"asyncio.gather and asyncio.create_task only"##),
+        (r##"p = asyncio.create_task(svc.d.m(sid=x))
+s = p.status"##, r##"is a task"##),
+        (r##"p = asyncio.create_task(svc.d.m(sid=x))
+a = await p
+b = await p"##, r##"await needs a call or a task"##),
+        (r##"try:
+    r = await svc.d.m()
+except Exception as e:
+    n = 1"##, r##"does not use"##),
+        (r##"n = 1
+try:
+    r = await svc.d.m()
+finally:
+    pass"##, r##"needs cleanup"##),
+        (r##"try:
+    r = await svc.d.m()
+except ValueError as e:
+    n = e.message"##, r##"catches every failure"##),
+        (r##"item = 1"##, r##"in/err/item/index"##),
+        (r##"len = 1"##, r##"builtin"##),
+        (r##"branch = 1"##, r##"reserved word"##),
+        (r##"output = await svc.d.m()"##, r##"reserved word"##),
+        (r##"a = await svc.d.m(n=1, n=2)"##, r##"repeated"##),
+        (r##"a = await svc.d.m(n=1, **{"n": 2})"##, r##"given twice"##),
+        (r##"raise x"##, r##"raise only ends the fail path"##),
+        (r##"assert x"##, r##"not supported"##),
+        (r##"with x:
+    pass"##, r##"not supported"##),
+        (r##"global y"##, r##"not supported"##),
+        (r##"del x"##, r##"not supported"##),
+        (r##"a = [v async for v in x]"##, r##"async comprehensions"##),
+        (r##"a = 1
+"just a string""##, r##"does nothing"##),
+        (r##"a = x
+return {"a": a}
+b = 1"##, r##"last statement"##),
+    ]
+}
+
+/// Expressions and loops of a form that is not known.
+priv fn refused_forms() -> Vec<(str, str)> {
+    [
+        (r##"a = sorted(x, key=len)"##, r##"expected a lambda"##),
+        (r##"a = sorted(x, cmp=1)"##, r##"key= and reverse="##),
+        (r##"a = range(1, 2, 3)"##, r##"no step"##),
+        (r##"a = round(x, 2)"##, r##":.2f"##),
+        (r##"a = x.items()"##, r##"in a comprehension"##),
+        (r##"a = f"{x:>10}""##, r##"format spec ':>10'"##),
+        (r##"a = f"{x!r}""##, r##"conversions"##),
+        (r##"a = functools.reduce(lambda a, b: a + b, x)"##, r##"initial value"##),
+        (r##"a = math.factorial(3)"##, r##"not available"##),
+        (r##"a = cel.foo(1)"##, r##"cel.bind"##),
+        (r##"a = set(x)"##, r##"sets are not"##),
+        (r##"a = {v for v in x}"##, r##"sets are not"##),
+        (r##"a = x.title()"##, r##"'.title()' is not supported"##),
+        (r##"a = min(x, key=len)"##, r##"no keyword"##),
+        (r##"a = 1 + undefined_helper(1)"##, r##"not a builtin or a helper"##),
+        (r##"a = [v for i, v in x]"##, r##"enumerate"##),
+        (r##"a = [v for i, v in enumerate(x, 1)]"##, r##"enumerate"##),
+        (r##"a = x[1:5:2]"##, r##"slice steps"##),
+        (r##"a = (v for v in x)"##, r##"a generator is usable"##),
+        (r##"a = lambda v: v"##, r##"no lambdas"##),
+        (r##"a = sum(x, 10)"##, r##"no start value"##),
+        (r##"a = getattr(x, "y")"##, r##"pyflow has no 'getattr'"##),
+        (r##"a = x.filter(1, 2)"##, r##"variable here is a plain name"##),
+        (r##"a = x.transformList(i, v)"##, r##"variable name(s) first"##),
+        (r##"for a.b in x:
+    pass"##, r##"a for loop is"##),
+        (r##"for a in x:
+    await body(v=a)
+else:
+    pass"##, r##"no else"##),
+        (r##"a = [await body(v=i) for i in x if i]"##, r##"no `if`"##),
+        (r##"a = [await svc.d.m(v=i) for i in x]"##, r##"the body is an `async def` beside the main one"##),
+        (r##"async for a in x:
+    pass"##, r##"async for"##),
+    ]
+}
+
+/// Helpers that are no expression.
+priv fn refused_helpers() -> Vec<(str, str)> {
+    [
+        (r##"def h(a: int):
+    return a"##, r##"result type"##),
+        (r##"def h(a: int) -> int:
+    x = a"##, r##"ends with `return"##),
+        (r##"def h(a: int) -> int:
+    return await a"##, r##"without await"##),
+        (r##"def h(a: int) -> int:
+    if a > 1:
+        x = 1
+    return a"##, r##"an `if` returns"##),
+        (r##"def h(xs: list[int]) -> int:
+    for x in xs:
+        pass
+    return 0"##, r##"initialise the accumulator"##),
+        (r##"def h(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        u = x
+    return t"##, r##"updates the accumulator"##),
+        (r##"def h(xs: list[int], k: int) -> int:
+    t = 0
+    for x in xs:
+        t += x
+        k = 1
+    return t"##, r##"one accumulator"##),
+        (r##"def h(a: int) -> int:
+    return x"##, r##"a helper sees only"##),
+        (r##"def h(a: int) -> int:
+    return g(a)
+
+
+def g(a: int) -> int:
+    return a"##, r##"not a builtin or a helper"##),
+        (r##"def len(a: int) -> int:
+    return a"##, r##"must match"##),
+        (r##"def sum(a: int) -> int:
+    return a"##, r##"must match"##),
+        (r##"def h(a: int = 1) -> int:
+    return a"##, r##"no defaults"##),
+        (r##"def h(*a) -> int:
+    return 1"##, r##"plain parameters"##),
+        (r##"def h(a: int) -> int:
+    return a
+    a = 1"##, r##"unreachable"##),
+        (r##"def h(a: int) -> int:
+    while a:
+        pass
+    return a"##, r##"a helper holds"##),
+        (r##"def h(a: int) -> int:
+    """@tag x"""
+    return a"##, r##"no @tags"##),
+        (r##"@d
+def h(a: int) -> int:
+    return a"##, r##"decorators"##),
+    ]
+}
+
+/// `try` with cleaning up, in a wrong place or form.
+priv fn refused_cleanups() -> Vec<(str, str)> {
+    [
+        (r##"a = await svc.d.m1(x=x)
+try:
+    b = await svc.d.m2(x=x)
+finally:
+    pass"##, r##"needs cleanup"##),
+        (r##"a = await svc.d.m1(x=x)
+try:
+    pass
+finally:
+    await svc.d.unlock(x=x)"##, r##"holds at least one step"##),
+        (r##"try:
+    a = await svc.d.m1(x=x)
+    b = await svc.d.m2(x=x)
+except Exception as e:
+    why = e.message"##, r##"end the handler with raise"##),
+        (r##"try:
+    a = await svc.d.m1(x=x)
+except Exception as e:
+    await svc.d.undo(x=x)
+    raise"##, r##"binds no error"##),
+        (r##"try:
+    a = await svc.d.m1(x=x)
+except Exception:
+    await svc.d.undo(x=x)
+    raise ValueError()"##, r##"end the handler with raise"##),
+        (r##"raise"##, r##"raise only ends the fail path"##),
+    ]
+}
+
+/// Loops with a wrong body.
+priv fn refused_loops() -> Vec<(str, str)> {
+    [
+        (r##"out = []
+for j in x:
+    out.append(j)
+    await svc.d.m(j=j)
+"##, r##""##),
+        (r##"# @mode collect
+out = []
+for j in x:
+    r = await svc.d.m(j=j)
+    out.append(r)
+"##, r##"@mode collect"##),
+        (r##"s = 1
+# @max 3
+while True:
+    if x:
+        s = await svc.d.m(s=s)
+    if s > 2:
+        break
+"##, r##"set it directly in the loop body"##),
+        (r##"s = 1
+# @max 3
+while True:
+    s = await svc.d.m(s=s)
+    t = s + 1
+    if t > 2:
+        break
+"##, r##"the stop test reads only"##),
+        (r##"# @max 3
+while True:
+    t = await svc.d.m(s=x)
+    if t > 2:
+        break
+"##, r##"carries state"##),
+        (r##"for j in x:
+    await svc.d.m(j=j)
+else:
+    pass
+"##, r##"no else"##),
+        (r##"for j in x:
+    await svc.d.m(j=j)
+y = j
+"##, r##""##),
+    ]
+}
+
+/// More than one `async def`.
+priv fn refused_sub_flows() -> Vec<(str, str)> {
+    [
+        (r##"async def t():
+    pass
+
+
+async def u():
+    """x
+
+    @folder ops
+    """
+    pass
+"##, r##"belongs to the document"##),
+        (r##"async def t():
+    pass
+
+
+async def u():
+    pass
+
+
+async def u():
+    pass
+"##, r##"defined twice"##),
+        (r##"async def t():
+    pass
+
+
+async def t():
+    pass
+"##, r##"defined twice"##),
+    ]
+}

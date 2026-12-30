@@ -1,0 +1,112 @@
+/// What the tests use: flows that can be compared, and texts that are read and written again.
+namespace flow_js
+
+/// The errors of a text, as the service gives them.
+priv fn error_lines(t: str, errors: Vec<flow_lang.LangError>) -> str {
+    let out: Vec<str> = []
+    for x in errors {
+        let (l, c) = flow_lang.line_col(t, x.span.start)
+        out.push("${if x.path.is_empty() { "/" } else { x.path.clone() }}: ${x.message} @$l:$c")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The errors of a text that has to have some.
+priv fn errors_of(t: str) -> str {
+    match (try parse(t)) {
+        .Ok(_) => "accepted: $t",
+        .Err(e) => error_lines(t, e.errors),
+    }
+}
+
+/// The flow of a text without a fault. Else a flow with the errors as its name, that no test takes for a good one.
+priv fn read(t: str) -> flow_lang.Flow {
+    match (try parse(t)) {
+        .Ok(p) => p.flow,
+        .Err(e) => flow_lang.Flow { name: "does not parse: ${error_lines(t, e.errors)}\n$t" },
+    }
+}
+
+/// A flow with this body and the input `x`.
+priv fn flow(body: str) -> flow_lang.Flow { read("async function t({ x }) {\n$body\n}\n") }
+
+priv fn refused(body: str) -> str { errors_of("async function t({ x }) {\n$body\n}\n") }
+
+priv fn step(d: flow_lang.Flow, id: str) -> flow_lang.Step {
+    for s in d.steps { if s.id == id { return s.clone() } }
+    flow_lang.Step { id: "no step $id" }
+}
+
+priv fn after(d: flow_lang.Flow, id: str) -> str {
+    let s = step(d, id)
+    if s.id == id { std.text.join(s.after, " ") } else { s.id.clone() }
+}
+
+priv fn arg(s: flow_lang.Step, name: str) -> str { s.args.get_cloned(name) ?? "no argument $name" }
+
+priv fn sub_flow(d: flow_lang.Flow, name: str) -> flow_lang.SubFlow {
+    let none: Vec<flow_lang.SubFlow> = []
+    for s in d.subflows.clone() ?? none { if s.name == name { return s.clone() } }
+    flow_lang.SubFlow { name: "no sub-flow $name" }
+}
+
+priv fn inputs_of(s: flow_lang.SubFlow) -> str { std.text.join([x.name.clone() for x in s.inputs], " ") }
+
+priv fn outputs_of(s: flow_lang.SubFlow) -> str { std.text.join(["${x.name} = ${x.expr}" for x in s.outputs], ", ") }
+
+priv fn arms_of(s: flow_lang.Step) -> str { std.text.join(["${a.name}: ${a.expr}" for a in s.arms], ", ") }
+
+/// An expression without how it is spelled.
+priv fn cel_shape(e: str) -> str {
+    if e.is_empty() { return "" }
+    match (try cel.parse(e, 64)) { .Ok(n) => shape(n), .Err(_) => e.clone() }
+}
+
+/// The flow without the order of its steps and the spelling of its expressions.
+priv fn norm(f: flow_lang.Flow) -> flow_lang.Flow {
+    let d = f.clone()
+    d.layout = []
+    if d.name.is_empty() { d.name = "unnamed" }
+    for x in flow_lang.sorted(all_fields(d, "in")) { if !has_input(d, x) { d.inputs.push(flow_lang.InputDef { name: x.clone(), required: true }) } }
+    for i in 0..d.steps.len() {
+        flow_lang.each_step_expr(mut d.steps[i], { mut e => e = cel_shape(e) })
+        d.steps[i].after.sort_by { a, b => std.text.cmp(a, b) }
+        d.steps[i].when.sort_by { a, b => std.text.cmp(a, b) }
+    }
+    d.steps.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    for i in 0..d.inputs.len() { d.inputs[i].r#default = cel_shape(d.inputs[i].r#default) }
+    for i in 0..d.functions.len() { d.functions[i].body = cel_shape(d.functions[i].body) }
+    for i in 0..d.outputs.len() { d.outputs[i].expr = cel_shape(d.outputs[i].expr) }
+    if d.subflows is .Some(subs) {
+        let out: Vec<flow_lang.SubFlow> = []
+        for s in subs {
+            let n = norm(flow_lang.Flow { name: s.name.clone(), inputs: s.inputs.clone(), outputs: s.outputs.clone(), steps: s.steps.clone(), functions: s.functions.clone() })
+            let x = s.clone()
+            x.inputs = n.inputs.clone()
+            x.outputs = n.outputs.clone()
+            x.steps = n.steps.clone()
+            x.functions = n.functions.clone()
+            x.layout = []
+            out.push(x)
+        }
+        out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        d.subflows = .Some(out)
+    }
+    d
+}
+
+/// Writes a flow, reads it, and writes it again. Gives the text, or what went wrong behind `!`.
+priv fn round_trip(d: flow_lang.Flow) -> str {
+    let t = print(d)
+    let p = parse(t) catch { flow_lang.Refused { errors } => return "! does not parse: ${error_lines(t, errors)}\n$t" }
+    let a = norm(d)
+    let b = norm(p.flow)
+    for s in a.steps { if !step(b, s.id).same(s) { return "! step ${s.id} changed\n$t" } }
+    if a.inputs != b.inputs { return "! the inputs changed\n$t" }
+    if a.outputs != b.outputs { return "! the outputs changed\n$t" }
+    if !a.same(b) { return "! the flow changed\n$t" }
+    if print(p.flow) != t { return "! another text the second time\n$t" }
+    t
+}
+
+priv fn is_same_again(d: flow_lang.Flow) -> bool { !round_trip(d).starts_with("!") }

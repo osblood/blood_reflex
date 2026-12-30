@@ -1,0 +1,259 @@
+/// Statements.
+namespace flow_py
+
+priv fn lower_block(mut lw: Lower, body: [Stmt]) {
+    let k: u64 = 0
+    while k < body.len() {
+        let next: Option<Stmt> = if k + 1 < body.len() { .Some(body[k + 1].clone()) } else { .None }
+        if lower_stmt(mut lw, body[k], next) { k += 1 }
+        k += 1
+    }
+}
+
+/// The statements of a block inside this one.
+priv fn lower_inside(mut lw: Lower, body: [Stmt]) {
+    lw.f.depth += 1
+    lower_block(mut lw, body)
+    lw.f.depth -= 1
+}
+
+/// One statement. True: it took `next` too.
+priv fn lower_stmt(mut lw: Lower, s: Stmt, next: Option<Stmt>) -> bool {
+    let at = at_stmt(s)
+    match s.s {
+        .Pass => {},
+        .Expr { value } => {
+            if is_constant(value) {
+                err(mut lw, at, "", "a value on its own does nothing; a note is a # comment")
+                return false
+            }
+            let d = doc_of(mut lw, at)
+            lower_expr_stmt(mut lw, value, d, at)
+        },
+        .Assign { targets, value } => {
+            if targets.len() != 1 {
+                err(mut lw, at, "", "one name per assignment (no a = b = …)")
+                return false
+            }
+            let d = doc_of(mut lw, at)
+            match targets[0].e {
+                .Name { id } => return assign(mut lw, id, at_node(targets[0]), value, d, at, next),
+                .Tuple { items } | .List { items } => lower_unpack(mut lw, items, value, d, at),
+                .Subscript { .. } | .Attribute { .. } => err(mut lw, at, "", "values cannot be changed: pyflow has no mutation (assign a new name)"),
+                _ => err(mut lw, at, "", "assign to a plain name"),
+            }
+        },
+        .Annotated { target, annotation, value } => {
+            let d = doc_of(mut lw, at)
+            let name = name_in(target)
+            if name.is_empty() {
+                err(mut lw, at, "", "annotate a plain name: x: T = …")
+                return false
+            }
+            d.tags.push(Tag { name: "type", text: text_of(lw, annotation), at: annotation.start })
+            if value is .Some(v) { return assign(mut lw, name, at_node(target), v, d, at, next) }
+            declare(mut lw, name, at_node(target), d, at)
+        },
+        .Change { .. } => err(mut lw, at, "", "only `=`: pyflow values are set once"),
+        .If { .. } => {
+            let d = leading(mut lw, s.start)
+            lower_if(mut lw, s, d)
+        },
+        .Try { star, .. } => if star { err(mut lw, at, "", "no except*: one `except Exception as e:`") } else { lower_try(mut lw, s) },
+        .Return { .. } => err(mut lw, at, "/outputs", "return {…} is the last statement of the function"),
+        .While { .. } => {
+            let d = leading(mut lw, s.start)
+            lower_while(mut lw, s, d)
+        },
+        .For { is_async, .. } => if is_async { err(mut lw, at, "", "loops: no `async for`; a sequential foreach is `for item in xs:` / `    await body(x=item)`") } else { lower_for(mut lw, s) },
+        .Def { .. } | .Class => err(mut lw, at, "", "no function inside the Flow: helpers are top-level `def name(…) -> T:` beside it (a sub-Flow may hold its own `def`s directly in its body); other Flows are called by name: await other(x=…)"),
+        .Import { .. } | .ImportFrom { .. } => err(mut lw, at, "", "pyflow has no imports here (only `import asyncio` / `re` / `math` / `functools` at the top)"),
+        .Break | .Continue => err(mut lw, at, "", "break belongs to the loop form: `while True:` … ending in `if cond: break`"),
+        .Raise { .. } => err(mut lw, at, "", "raise only ends the fail path: `except Exception:` … `raise` (to fail on a value, use @expect on a step)"),
+        .Other { .. } => err(mut lw, at, "", "this statement is not supported in pyflow"),
+    }
+    false
+}
+
+/// `x: T`: a name that gets its value later.
+priv fn declare(mut lw: Lower, name: str, name_at: At, d: Doc, at: At) {
+    if !check_new_name(mut lw, name, name_at) { return }
+    lw.f.names.lets.push(LetVar { name: name.clone(), doc: d.clone(), at })
+    bind(mut lw, name, .Let { at: lw.f.names.lets.len() - 1 })
+}
+
+/// `name = value`. True: it took `next` too, a loop.
+priv fn assign(mut lw: Lower, name: str, name_at: At, value: Node, d: Doc, at: At, next: Option<Stmt>) -> bool {
+    if next is .Some(w) {
+        if value.e is .Dict { .. } && bind_of(lw.f.names, name) is .None && named_loop(name, w) is .Some(l) {
+            lower_named_loop(mut lw, name, name_at, value, l, w, d, at)
+            return true
+        }
+        // `xs = []`, and a loop that ends in `xs.append(v)`.
+        if value.e is .List { items } && items.len() == 0 && w.s is .For { is_async, .. } && !is_async && appended(w, name) is .Some(_) {
+            let all = merge_doc(d, leading(mut lw, w.start))
+            lower_for_block(mut lw, w, .Some((name.clone(), name_at)), all, At { start: at.start, end: w.end })
+            return true
+        }
+    }
+    if lw.f.state.contains(name) {
+        if next_state(mut lw, name, name_at) is .Some(id) {
+            define(mut lw, id, value, d, at, .None)
+            state_is(mut lw, name, id)
+        }
+        return false
+    }
+    if bind_of(lw.f.names, name) is .Some(b) && b is .Let { at: i } {
+        assign_let(mut lw, i, name, name_at, value, d, at)
+        return false
+    }
+    if check_new_name(mut lw, name, name_at) { define(mut lw, name, value, d, at, .None) }
+    false
+}
+
+/// A value for a name that was declared before, or that joins a branch.
+priv fn assign_let(mut lw: Lower, i: u64, name: str, name_at: At, value: Node, d: Doc, at: At) {
+    let l = lw.f.names.lets[i].clone()
+    if tag(d, "type") is .Some(_) && tag(l.doc, "type") is .Some(_) {
+        err(mut lw, name_at, "", "'$name' is annotated twice")
+        return
+    }
+    let .Some(branch) = l.join else {
+        if l.value is .Some(_) { err(mut lw, name_at, "", "'$name' is assigned twice; pyflow values are set once") }
+        else { define(mut lw, name, value, d, at, .Some(i)) }
+        return
+    }
+    let n = lw.f.arms.len()
+    if n == 0 || lw.f.arms[n - 1].branch != branch {
+        err(mut lw, name_at, "", "'$name' joins branch '$branch': assign it directly in each arm")
+        return
+    }
+    let place = lw.f.arms[n - 1].clone()
+    if place.depth != lw.f.depth {
+        err(mut lw, name_at, "", "assign '$name' directly in the arm, not in a nested block")
+        return
+    }
+    if l.arms.any({ a => a.0 == place.arm }) {
+        err(mut lw, name_at, "", "'$name' is assigned twice in arm '${place.arm}'")
+        return
+    }
+    let v = ""
+    if is_await(value) || is_seq_loop(value) {
+        v = auto_id(lw, "${name}_${place.arm}")
+        define(mut lw, v, value, d, at, .None)
+        if !lw.f.m.ids.contains(v) { return }
+    } else {
+        let .Some(c) = cel_or_told(mut lw, value, "") else { return }
+        v = c
+    }
+    lw.f.names.lets[i].arms.push((place.arm, v))
+}
+
+/// The steps `ids` were waited for: they are the frontier now, without those that come before another one of them.
+priv fn awaited(mut lw: Lower, ids: Vec<str>) {
+    let all = lw.f.m.frontier.clone()
+    for id in ids { if !all.contains(id) { all.push(id.clone()) } }
+    lw.f.m.frontier = last_ones(lw, all)
+}
+
+/// The steps that come before no other one of them.
+priv fn last_ones(lw: Lower, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in ids {
+        let before = false
+        for y in ids { if y != x && lw.f.m.before.get_view_str(y) is .Some(b) && b.contains(x) { before = true } }
+        if !before { out.push(x.clone()) }
+    }
+    out
+}
+
+/// The step `name` was made by an assignment.
+priv fn give_value(mut lw: Lower, name: str, declared: Option<u64>) {
+    if declared is .Some(i) { lw.f.names.lets[i].value = .Some(name.clone()) } else { bind(mut lw, name, .Step { id: name.clone() }) }
+}
+
+/// The call that `e` is. None: it is none, or something is wrong with it, and that is told.
+priv fn call_or_told(mut lw: Lower, e: Node) -> (bool, Option<flow_lang.Launch>) {
+    let l = launch_of(lw.f.names, e) catch { Fault { at, message } => {
+        err(mut lw, at, "", message)
+        return (false, .None)
+    } }
+    (true, l)
+}
+
+/// `name = value` as a step. `declared`: the place of its declaration, whose comments count too.
+priv fn define(mut lw: Lower, name: str, value: Node, doc: Doc, at: At, declared: Option<u64>) {
+    let d = if declared is .Some(i) { merge_doc(lw.f.names.lets[i].doc, doc) } else { doc.clone() }
+    if value.e is .Await { of } {
+        define_awaited(mut lw, name, of.view(), d, at, declared)
+        return
+    }
+    if is_seq_loop(value) {
+        let l = seq_foreach(lw.f.names, value) catch { Fault { at: place, message } => {
+            err(mut lw, place, "", message)
+            return
+        } }
+        let _ = launch(mut lw, name, l, d, at)
+        awaited(mut lw, [name.clone()])
+        give_value(mut lw, name, declared)
+        return
+    }
+    if create_task_arg(value) is .Some(inner) {
+        if declared is .Some(_) {
+            err(mut lw, at, "", "await the call: $name = await …")
+            return
+        }
+        let l = call_or_told(mut lw, inner)
+        if !l.0 { return }
+        let .Some(c) = l.1 else {
+            err(mut lw, at_node(inner), "", "asyncio.create_task takes a call: a service method or another Flow")
+            return
+        }
+        let _ = launch(mut lw, name, c, d, at)
+        bind(mut lw, name, .Pending { id: name.clone() })
+        return
+    }
+    let l = call_or_told(mut lw, value)
+    if !l.0 { return }
+    if l.1 is .Some(_) {
+        err(mut lw, at, "", "a call runs only when awaited: $name = await …, or start it now with asyncio.create_task(…)")
+        return
+    }
+    if gather_list(value) is .Some(_) {
+        err(mut lw, at, "", "await it: a, b = await asyncio.gather(…)")
+        return
+    }
+    transform(mut lw, name, value, d, at)
+    give_value(mut lw, name, declared)
+}
+
+/// `name = await …`
+priv fn define_awaited(mut lw: Lower, name: str, of: Node, d: Doc, at: At, declared: Option<u64>) {
+    let task = name_in(of)
+    if !task.is_empty() {
+        // `v = await t`: the step of the task gets this name.
+        if bind_of(lw.f.names, task) is .Some(b) && b is .Pending { id } {
+            lw.f.m.rename_step(id, name)
+            bind(mut lw, task, .Awaited)
+            awaited(mut lw, [name.clone()])
+            give_value(mut lw, name, declared)
+            for s in mut lw.f.m.flow.steps { if s.id == name && s.description.is_empty() { s.description = d.description.clone() } }
+            return
+        }
+        err(mut lw, at_node(of), "", "await needs a call or a task; '$task' is neither")
+        return
+    }
+    if gather_list(of) is .Some(_) {
+        err(mut lw, at, "", "name each result: a, b = await asyncio.gather(…)")
+        return
+    }
+    let l = call_or_told(mut lw, of)
+    if !l.0 { return }
+    let .Some(c) = l.1 else {
+        err(mut lw, at_node(of), "", "await needs a call: a service method, another Flow, or asyncio.gather")
+        return
+    }
+    let _ = launch(mut lw, name, c, d, at)
+    awaited(mut lw, [name.clone()])
+    give_value(mut lw, name, declared)
+}

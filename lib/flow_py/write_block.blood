@@ -1,0 +1,194 @@
+/// Writes what is in a block.
+///
+/// A call starts as soon as it can, and is waited for only when something needs it. Calls that are waited for together go in one
+/// `asyncio.gather`. The frontier of the reader is kept here too, so that `@after` stands only where the text says something else.
+namespace flow_py
+
+/// A call that is not waited for yet. `task`: its name, when it is written.
+priv struct Started { priv i: u64, priv task: Option<str> }
+
+priv fn indent(depth: u64) -> str { IND.repeat(depth) }
+
+/// An empty line before everything but the first.
+priv fn gap(mut w: Writer, mut first: bool) {
+    if !first { w.out.push("\n") }
+    first = false
+}
+
+/// Is it a call that can run beside others?
+priv fn is_awaitable(s: flow_lang.Step) -> bool { s.kind == .Call || s.kind == .Flow || (s.kind == .Foreach && !is_sequential(s)) }
+
+/// One item at a time.
+priv fn is_sequential(s: flow_lang.Step) -> bool { s.kind == .Foreach && s.concurrency == 1 }
+
+priv fn all_done(w: Writer, need: Set<u64>) -> bool {
+    for d in need.items_view() { if !w.done.contains(d) { return false } }
+    true
+}
+
+priv fn write_block(mut w: Writer, level: Place, depth: u64, sc: Scope) {
+    let ind = indent(depth)
+    let left = order(w, level).0
+    let needs: Vec<Set<u64>> = [needs_of(w, it) for it in left]
+    let written: Vec<bool> = Vec.filled(left.len(), false)
+    let started: Vec<Started> = []
+    let first = true
+    let count: u64 = 0
+    while count < left.len() {
+        let next: Option<u64> = .None
+        let waiting: Option<u64> = .None
+        for k in 0..left.len() {
+            if written[k] { continue }
+            if waiting is .None { waiting = .Some(k) }
+            if all_done(w, needs[k]) {
+                next = .Some(k)
+                break
+            }
+        }
+        if next is .Some(k) {
+            write_item(mut w, left[k], mut started, mut first, depth, sc)
+            written[k] = true
+            count += 1
+            continue
+        }
+        // Nothing can be written: wait for what the first one needs.
+        let .Some(k) = waiting else { break }
+        let need: Vec<u64> = [x.i for x in started if needs[k].contains(x.i)]
+        if need.len() == 0 {
+            add_items(mut w.done, needs[k])
+            continue
+        }
+        gap(mut w, mut first)
+        write_await(mut w, need, mut started, ind, sc)
+    }
+    if started.len() > 0 {
+        gap(mut w, mut first)
+        write_await(mut w, [x.i for x in started], mut started, ind, sc)
+    }
+}
+
+priv fn write_item(mut w: Writer, it: Item, mut started: Vec<Started>, mut first: bool, depth: u64, sc: Scope) {
+    let i = it.of
+    let ind = indent(depth)
+    let s = w.d.steps[i].clone()
+    if it.kind == .Step {
+        if is_collector(w, i) {
+            let _ = w.done.insert(i)
+            return
+        }
+        if !is_inline_loop(w, i) && !is_block(w, i) {
+            if is_awaitable(s) {
+                started.push(Started { i, task: .None })
+                return
+            }
+            if s.kind != .Loop && !is_sequential(s) {
+                gap(mut w, mut first)
+                write_value(mut w, i, ind, sc)
+                let _ = w.done.insert(i)
+                return
+            }
+        }
+    }
+    // All else waits for something, so the calls before it start here.
+    write_tasks(mut w, mut started, [], ind, sc)
+    gap(mut w, mut first)
+    match it.kind {
+        .Outcome => write_outcome(mut w, i, depth, sc),
+        .Branch => write_branch(mut w, i, depth, sc),
+        .Try => write_try(mut w, i, depth, sc),
+        .Step => if is_inline_loop(w, i) { write_loop_block(mut w, i, depth, sc) } else if is_block(w, i) { write_inline_block(mut w, i, depth, sc) } else if s.kind == .Loop { write_loop(mut w, i, ind, sc) } else { write_sequential(mut w, i, ind, sc) },
+    }
+}
+
+/// Writes the calls that have started and are not written yet as tasks, but those in `skip`.
+priv fn write_tasks(mut w: Writer, mut started: Vec<Started>, skip: Vec<u64>, ind: str, sc: Scope) {
+    for k in 0..started.len() {
+        let i = started[k].i
+        if started[k].task is .Some(_) || skip.contains(i) { continue }
+        let task = fresh_name(mut w, "${w.d.steps[i].id}_task")
+        let head = show_step_doc(w, i, after_tag(w, i), ind, sc, false)
+        w.out.push("$head$ind$task = asyncio.create_task(${show_launch(w, i, sc, ind)})\n")
+        started[k].task = .Some(task)
+    }
+}
+
+/// A call whose value nobody reads, with the name that the reader gives it: it is written without a name.
+priv fn is_nameless(w: Writer, i: u64) -> bool {
+    let s = w.d.steps[i].clone()
+    if w.rename.contains(i) || w.read[i] || !s.r#type.is_empty() { return false }
+    let base = match s.kind {
+        .Call => {
+            let p = s.call.split("/")
+            p[p.len() - 1].clone()
+        },
+        .Flow => s.body.clone(),
+        .Foreach => "${s.body}_each",
+        _ => return false,
+    }
+    s.id == base && is_py_name(base)
+}
+
+priv fn name_of(w: Writer, i: u64) -> str { w.rename.get_cloned(i) ?? w.d.steps[i].id.clone() }
+
+/// The name with its type.
+priv fn target_of(w: Writer, i: u64) -> str { with_type(name_of(w, i), if w.d.steps[i].kind == .Validate { "" } else { w.d.steps[i].r#type.clone() }) }
+
+/// Waits for the calls `need`.
+priv fn write_await(mut w: Writer, need: Vec<u64>, mut started: Vec<Started>, ind: str, sc: Scope) {
+    write_tasks(mut w, mut started, need, ind, sc)
+    let group: Vec<Started> = started.filter { x => need.contains(x.i) }
+    let inner = "$ind$IND"
+    if group.len() == 1 {
+        let i = group[0].i
+        if group[0].task is .Some(t) { w.out.push("$ind${name_of(w, i)} = await $t\n") } else {
+            let head = show_step_doc(w, i, after_tag(w, i), ind, sc, true)
+            let name = if is_nameless(w, i) { "" } else { "${target_of(w, i)} = " }
+            w.out.push("$head$ind${name}await ${show_launch(w, i, sc, ind)}\n")
+        }
+    } else {
+        let names: Vec<str> = [if x.task is .None && is_nameless(w, x.i) { "_" } else { name_of(w, x.i) } for x in group]
+        w.out.push("$ind${listed(names)} = await asyncio.gather(\n")
+        for x in group {
+            if x.task is .Some(t) { w.out.push("$inner$t,\n") } else {
+                let head = show_step_doc(w, x.i, after_tag(w, x.i), inner, sc, false)
+                w.out.push("$head$inner${show_launch(w, x.i, sc, inner)},\n")
+            }
+        }
+        w.out.push("$ind)\n")
+    }
+    started = started.filter { x => !need.contains(x.i) }
+    for i in need { let _ = w.done.insert(i) }
+    waited(mut w, need)
+}
+
+/// The `@after` of a call, when the frontier here gives something else.
+priv fn after_tag(w: Writer, i: u64) -> Option<str> {
+    let here: Vec<str> = [w.d.steps[f].id.clone() for f in w.frontier if !w.before_data[i].contains(f)]
+    let after = w.d.steps[i].after.clone()
+    if here == after { .None } else { .Some(listed(after)) }
+}
+
+/// The steps were waited for: they are the frontier.
+priv fn waited(mut w: Writer, ids: Vec<u64>) {
+    let all = w.frontier.clone()
+    for i in ids { if !all.contains(i) { all.push(i) } }
+    w.frontier = latest(w, all)
+}
+
+/// The steps that come before no other one of them.
+priv fn latest(w: Writer, ids: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in ids {
+        let before = false
+        for y in ids { if y != x && w.before[y].contains(x) { before = true } }
+        if !before { out.push(x) }
+    }
+    out
+}
+
+/// A value that is no call.
+priv fn write_value(mut w: Writer, i: u64, ind: str, sc: Scope) {
+    let s = w.d.steps[i].clone()
+    let after: Option<str> = if s.after.len() == 0 { .None } else { .Some(listed(s.after)) }
+    w.out.push("${show_step_doc(w, i, after, ind, sc, true)}$ind${target_of(w, i)} = ${python(s.expr, sc)}\n")
+}

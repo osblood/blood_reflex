@@ -1,0 +1,140 @@
+/// The value of string literals: the escapes, and strings that stand next to each other. For f-strings see `fstrings.blood`.
+namespace flow_py
+
+/// Walks through what stands between the quotes.
+priv struct Inside {
+    priv s: str,
+    priv i: u64 = 0,
+    /// Where `s` begins in the document.
+    priv base: u64,
+    priv raw: bool,
+    priv bytes: bool,
+    /// The whole literal.
+    priv start: u64,
+    priv end: u64,
+}
+
+priv fn in_here(p: Inside) -> u64 { p.base + p.i }
+
+priv fn in_end(p: Inside) -> bool { p.i >= p.s.len() }
+
+/// The character here, 0 at the end. In a text that holds a 0 itself `in_end` tells them apart.
+priv fn in_peek(p: Inside) -> u32 { if in_end(p) { 0 } else { std.text.decode_char(p.s, p.i).c } }
+
+priv fn in_next(mut p: Inside) -> u32 {
+    let c = in_peek(p)
+    if !in_end(p) { p.i = flow_lang.next_char(p.s, p.i) }
+    c
+}
+
+/// The number of `n` hexadecimal digits, as a character.
+priv fn hex_char(mut p: Inside, n: u64) -> str fails { NotPython } {
+    let at = in_here(p)
+    let v: u64 = 0
+    for k in 0..n {
+        let c = in_next(mut p)
+        if c >= 128 || !std.text.is_ascii_hexdigit(c.to_u8()) { fail wrong(at, "Got unexpected unicode") }
+        v = v * 16 + (std.num.parse_u64_radix(std.text.from_scalar(c), 16) ?? 0)
+    }
+    if v >= 0xD800 && v <= 0xDFFF { return "\u{fffd}" }
+    if v > 0x10FFFF { fail wrong(at, "Got unexpected unicode") }
+    std.text.from_scalar(v.to_u32())
+}
+
+/// `\N{name}`. The names of all characters are not in this library, so none is known here.
+priv fn named_char(mut p: Inside) -> str fails { NotPython } {
+    let at = in_here(p)
+    if in_end(p) || in_next(mut p) != '{' { fail wrong(at, "Got unexpected string") }
+    let name_at = in_here(p)
+    let from_ = p.i
+    while true {
+        if in_end(p) { fail wrong(in_here(p), "Got unexpected string") }
+        if in_next(mut p) == '}' { break }
+    }
+    fail wrong(if p.i - 1 - from_ > 88 { in_here(p) } else { name_at }, "Got unexpected unicode")
+}
+
+priv fn is_octal(c: u32) -> bool { c >= '0' && c <= '7' }
+
+/// What the escape stands for. The `\` is taken already.
+priv fn escaped(mut p: Inside) -> str fails { NotPython } {
+    if in_end(p) { fail wrong(in_here(p), "Got unexpected string") }
+    let c = in_next(mut p)
+    if is_octal(c) {
+        let v = c - '0'
+        for k in 0..2 { if is_octal(in_peek(p)) { v = v * 8 + (in_next(mut p) - '0') } }
+        return std.text.from_scalar(v)
+    }
+    match c {
+        '\\' | '\'' | '"' => std.text.from_scalar(c),
+        'a' => "\u{7}",
+        'b' => "\u{8}",
+        'f' => "\u{c}",
+        'n' => "\n",
+        'r' => "\r",
+        't' => "\t",
+        'v' => "\u{b}",
+        'x' => hex_char(mut p, 2)?,
+        'u' if !p.bytes => hex_char(mut p, 4)?,
+        'U' if !p.bytes => hex_char(mut p, 8)?,
+        'N' if !p.bytes => named_char(mut p)?,
+        '\n' => "",
+        _ => {
+            if p.bytes && c >= 128 { fail not_ascii(p) }
+            "\\${std.text.from_scalar(c)}"
+        },
+    }
+}
+
+priv fn not_ascii(p: Inside) -> NotPython { wrong(in_here(p), "bytes can only contain ASCII literal characters") }
+
+priv fn plain_text(mut p: Inside) -> str fails { NotPython } {
+    let out = ""
+    while !in_end(p) {
+        let c = in_next(mut p)
+        if c == '\\' && !p.raw { out.push(escaped(mut p)?) } else {
+            if p.bytes && c >= 128 { fail not_ascii(p) }
+            out.push_scalar(c)
+        }
+    }
+    out
+}
+
+/// The strings here are one value: `"a" "b"` is `"ab"`. `in_case`: they are a pattern of a `match`.
+priv fn read_strings(mut r: Reader, in_case: bool) -> Node fails { NotPython } {
+    let all: Vec<Lexeme> = []
+    while kind(r) == .Str {
+        all.push(r.t[r.i].clone())
+        take(mut r)?
+    }
+    if in_case { pattern_ends(r)? } else { value_ends(r)? }
+    let at = all[0].start
+    let triple = all[0].triple
+    let bytes: u64 = 0
+    let formatted = false
+    for t in all {
+        if t.prefix.contains("b") { bytes += 1 }
+        if t.prefix.contains("f") { formatted = true }
+    }
+    if bytes > 0 && bytes < all.len() { fail wrong(at, "cannot mix bytes and nonbytes literals") }
+    let parts: Vec<Node> = []
+    let text = ""
+    for t in all {
+        let p = Inside { s: t.text.clone(), base: t.start + t.prefix.len() + (if t.triple { 3 } else { 1 }), raw: t.prefix.contains("r"), bytes: bytes > 0, start: t.start, end: t.end }
+        if !t.prefix.contains("f") {
+            text.push(plain_text(mut p)?)
+            continue
+        }
+        for x in fstring_parts(mut p, 0, r.depth)? {
+            if x.e is .Str { value, .. } { text.push(value) } else {
+                if !text.is_empty() { parts.push(node(.Str { value: text, triple }, at, r)) }
+                text = ""
+                parts.push(x.clone())
+            }
+        }
+    }
+    if bytes > 0 { return node(.Bytes, at, r) }
+    if !formatted { return node(.Str { value: text, triple }, at, r) }
+    if !text.is_empty() { parts.push(node(.Str { value: text, triple }, at, r)) }
+    node(.Joined { parts, triple }, at, r)
+}

@@ -1,0 +1,123 @@
+/// The words of a Python text: names, numbers, strings, signs, and what the indentation says.
+namespace flow_py
+
+@derive(Copy, Eq)
+priv enum LexKind {
+    Name,
+    /// `text`: the number in tens, without a sign.
+    Int,
+    Float,
+    /// `text`: what stands before the `j`.
+    Complex,
+    /// `text`: what stands between the quotes, as written.
+    Str,
+    Comment,
+    /// The end of an empty line, or of a line between brackets.
+    BlankEnd,
+    LineEnd,
+    Indent,
+    Dedent,
+    /// A sign or a word of the language itself.
+    Sign,
+    /// The text cannot be read here. `text`: the message, `start`: the place.
+    Bad,
+    End,
+}
+
+priv struct Lexeme {
+    priv kind: LexKind,
+    priv text: str = "",
+    priv start: u64,
+    priv end: u64,
+    /// Of a string: "", f, b, r, rf, rb or u. Of a float: the number as written.
+    priv prefix: str = "",
+    priv triple: bool = false,
+    /// A `(` stands before it, with at most spaces and ends of lines between.
+    priv after_round: bool = false,
+}
+
+priv const PY_WORDS: [str; 38] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def", "del", "elif", "else", "except",
+    "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+    "type", "while", "with", "yield",
+]
+
+priv fn is_py_word(s: str) -> bool {
+    for w in PY_WORDS { if w == s { return true } }
+    false
+}
+
+priv fn is_sign(t: Lexeme, sign: str) -> bool { t.kind == .Sign && t.text == sign }
+
+/// A lexeme as a message names it.
+priv fn shown(t: Lexeme) -> str {
+    match t.kind {
+        .Name | .Int | .Sign => "'${t.text}'",
+        .Float => "'${plain_float(std.num.parse_f64(t.text) ?? 0.0)}'",
+        .Complex => "0j${plain_float(std.num.parse_f64(t.text) ?? 0.0)}",
+        .Str => {
+            let q = if t.triple { "\"\"\"" } else { "\"" }
+            "${t.prefix}$q${t.text}$q"
+        },
+        .Comment | .Bad => t.text.clone(),
+        .BlankEnd => "NonLogicalNewline",
+        .LineEnd => "Newline",
+        .Indent => "Indent",
+        .Dedent => "Dedent",
+        .End => "EOF",
+    }
+}
+
+/// A float as Rust's `{}` writes it: all digits, never an exponent.
+priv fn plain_float(x: f64) -> str {
+    let s = ""
+    s.push_f64_shortest(x)
+    let sign = if s.starts_with("-") { "-" } else { "" }
+    let body = s[sign.len()..].clone()
+    let .Some(e) = first_of(body, "e") else { return "$sign${without_zero(body)}" }
+    let exp = std.num.parse_i64(body[e + 1..].clone()) ?? 0
+    let mantissa = body[..e].clone()
+    let dot = first_of(mantissa, ".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let at = dot.to_i64() + exp
+    if at <= 0 { return "${sign}0.${"0".repeat((0 - at).to_u64())}${without_ending_zeros(digits)}" }
+    let point = at.to_u64()
+    if point >= digits.len() { return "$sign$digits${"0".repeat(point - digits.len())}" }
+    "$sign${without_zero("${digits[..point].clone()}.${digits[point..].clone()}")}"
+}
+
+priv fn without_ending_zeros(s: str) -> str {
+    let n = s.len()
+    while n > 1 && s.byte(n - 1) == '0' { n -= 1 }
+    s[..n].clone()
+}
+
+priv fn without_zero(s: str) -> str { if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s.clone() } }
+
+priv fn first_of(s: str, part: str) -> Option<u64> { try s.find(part) }
+
+/// Does the character stand in one of the ranges? They are sorted: first, last, first, last, …
+priv fn in_ranges(c: u32, ranges: [u32]) -> bool {
+    let low: u64 = 0
+    let high = ranges.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if c < ranges[mid * 2] { high = mid }
+        else if c > ranges[mid * 2 + 1] { low = mid + 1 }
+        else { return true }
+    }
+    false
+}
+
+priv fn starts_name(c: u32) -> bool {
+    if c < 128 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+    in_ranges(c, NAME_STARTS)
+}
+
+priv fn goes_on_name(c: u32) -> bool {
+    if c < 128 { return starts_name(c) || (c >= '0' && c <= '9') }
+    in_ranges(c, NAME_PARTS)
+}
+
+/// A pictogram stands for a name of one character.
+priv fn is_picture(c: u32) -> bool { in_ranges(c, PICTURES) }

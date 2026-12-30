@@ -1,0 +1,208 @@
+/// The colours of a JavaScript text for an editor, with the classes of hflow. This looks at the signs only: a text that is half written is fine, and no sign of it gets lost.
+namespace flow_js
+
+priv fn is_name_part(c: u8) -> bool { flow_lang.is_id(c) || c == '$' }
+
+/// The end of the name that starts at `i`.
+priv fn name_end(b: [u8], from_: u64) -> u64 {
+    let i = from_
+    while i < b.len() && is_name_part(b[i]) { i += 1 }
+    i
+}
+
+/// The first `part` from `i` on.
+priv fn next_of(t: str, i: u64, part: str) -> Option<u64> { try std.text.find_from(t, part, i) }
+
+/// The names that a text gives.
+priv struct Given {
+    steps: Set<str> = Set.new()
+    inputs: Set<str> = Set.new()
+}
+
+/// `const x`, `let x` and `const [a, b]`, and the inputs in the `({ … })` of the function.
+priv fn given_names(t: str) -> Given {
+    let g = Given {}
+    let words: Vec<flow_lang.Span> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let e = if flow_lang.is_id_start(t.byte(i)) { name_end(t, i) } else { i }
+        if e > i { words.push(span(i, e)) }
+        i = if e > i { e } else { i + 1 }
+    }
+    for k in 0..words.len() {
+        let w = t[words[k].start..words[k].end].clone()
+        if w != "const" && w != "let" { continue }
+        let at_ = flow_lang.after_space(t, words[k].end, t.len())
+        if flow_lang.byte_at(t, at_) == '[' {
+            for n in t[at_ + 1..next_of(t, at_, "]") ?? t.len()].clone().split(",") { note(mut g.steps, n) }
+        } else if k + 1 < words.len() { note(mut g.steps, t[words[k + 1].start..words[k + 1].end]) }
+    }
+    let f = next_of(t, 0, "async function") ?? (next_of(t, 0, "function") ?? t.len())
+    if next_of(t, f, "({") is .Some(open) {
+        for part_ in t[open + 2..next_of(t, open + 2, "}") ?? t.len()].clone().split(",") { note(mut g.inputs, part_.split("=")[0]) }
+    }
+    g
+}
+
+priv fn note(mut s: Set<str>, name: str) {
+    let n = flow_lang.trimmed(name)
+    if !n.is_empty() { let _ = s.insert(n) }
+}
+
+priv fn put(mut out: Vec<flow_lang.Token>, start: u64, end: u64, class: str) { if end > start { out.push(flow_lang.Token { start, end, class: class.clone() }) } }
+
+/// The text of a template from `s` on, up to its end or a `$${`. Gives the place behind it.
+priv fn colour_template(t: str, s: u64, mut open: Vec<u64>, mut out: Vec<flow_lang.Token>) -> u64 {
+    let i = s
+    while i < t.len() && t.byte(i) != '`' && !flow_lang.stands(t, i, "$${") { i += if t.byte(i) == '\\' { 2 } else { 1 } }
+    if i > t.len() { i = t.len() }
+    put(mut out, s, i, "tk-text")
+    if i >= t.len() { return i }
+    if t.byte(i) == '`' {
+        put(mut out, i, i + 1, "tk-str")
+        open.truncate(open.len() - 1)
+        return i + 1
+    }
+    put(mut out, i, i + 2, "tk-interp")
+    let last = open.len() - 1
+    open[last] = 1
+    i + 2
+}
+
+/// A `/* */` with the tags and types in it. Gives the place behind it.
+priv fn colour_comment(t: str, s: u64, mut out: Vec<flow_lang.Token>) -> u64 {
+    let end = if next_of(t, s + 2, "*/") is .Some(x) { x + 2 } else { t.len() }
+    let from_ = s
+    let j = s
+    while j < end {
+        let e: u64 = 0
+        let class = "tk-kw"
+        if t.byte(j) == '@' && j + 1 < end && flow_lang.is_letter(t.byte(j + 1)) { e = name_end(t, j + 1) }
+        if t.byte(j) == '{' && j > s + 2 {
+            class = "tk-type"
+            if next_of(t, j, "}") is .Some(x) && x < end { e = x + 1 }
+        }
+        if e > 0 {
+            put(mut out, from_, j, "tk-comment")
+            put(mut out, j, e, class)
+            from_ = e
+            j = e
+        } else { j = flow_lang.next_char(t, j) }
+    }
+    put(mut out, from_, end, "tk-comment")
+    end
+}
+
+/// The class of the word at `s..i`. `before`: the word in front of it.
+priv fn colour_of(t: str, g: Given, before: str, s: u64, i: u64) -> str {
+    let w = t[s..i].clone()
+    let next = flow_lang.byte_at(t, flow_lang.after_space(t, i, t.len()))
+    match w {
+        "async" | "function" | "const" | "let" | "await" | "return" | "if" | "else" | "try" | "catch" | "do" | "while" | "for" | "of" => return "tk-kw",
+        "true" | "false" | "null" | "undefined" => return "tk-bool",
+        _ => {},
+    }
+    if before == "const" || before == "let" || before == "function" { return "tk-def" }
+    if g.inputs.contains(w) { return "tk-input" }
+    if g.steps.contains(w) { return "tk-ref" }
+    match w {
+        "Promise" | "String" | "Number" | "parseInt" | "parseFloat" | "Math" | "Object" | "Array" | "Set" | "math" | "lists" | "sets" | "cel" | "item" | "index" => return "tk-scope",
+        _ => {},
+    }
+    if next == '(' || (next == '.' && next_of(t, s, "(") is .Some(_)) { return "tk-method" }
+    // A label: `route:` before an `if` or a block.
+    if next == ':' && !flow_lang.stands(t, flow_lang.after_space(t, i, t.len()), "::") { "tk-key" } else { "" }
+}
+
+priv fn tokens(t: str) -> Vec<flow_lang.Token> {
+    let g = given_names(t)
+    let out: Vec<flow_lang.Token> = []
+    let before = ""
+    // For each template that is open: how many `{` in it are open. 0: this is its text.
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        let s = i
+        let deep = open.len()
+        if deep > 0 && open[deep - 1] == 0 {
+            i = colour_template(t, s, mut open, mut out)
+            continue
+        }
+        if flow_lang.is_ascii_ws(c) {
+            i += 1
+            continue
+        }
+        if flow_lang.stands(t, i, "//") {
+            i = next_of(t, i, "\n") ?? t.len()
+            put(mut out, s, i, "tk-comment")
+            continue
+        }
+        if flow_lang.stands(t, i, "/*") {
+            i = colour_comment(t, s, mut out)
+            continue
+        }
+        if c == '\'' || c == '"' {
+            i += 1
+            while i < t.len() && t.byte(i) != c && t.byte(i) != '\n' { i += if t.byte(i) == '\\' { 2 } else { 1 } }
+            i = if i + 1 < t.len() { i + 1 } else { t.len() }
+            put(mut out, s, i, "tk-str")
+            continue
+        }
+        if c == '`' {
+            i += 1
+            put(mut out, s, i, "tk-str")
+            open.push(0)
+            continue
+        }
+        if deep > 0 && c == '{' { open[deep - 1] += 1 }
+        if deep > 0 && c == '}' {
+            open[deep - 1] -= 1
+            if open[deep - 1] == 0 {
+                i += 1
+                put(mut out, s, i, "tk-interp")
+                continue
+            }
+        }
+        if flow_lang.is_digit(c) {
+            while i < t.len() && (flow_lang.is_id(t.byte(i)) || t.byte(i) == '.') { i += 1 }
+            put(mut out, s, i, "tk-num")
+            continue
+        }
+        if is_name_part(c) {
+            i = name_end(t, i)
+            let class = colour_of(t, g, before, s, i)
+            if !class.is_empty() { put(mut out, s, i, class) }
+            before = t[s..i].clone()
+            continue
+        }
+        i = flow_lang.next_char(t, i)
+        if c < 0x80 { put(mut out, s, i, "tk-punct") }
+    }
+    out
+}
+
+/// The text as HTML with its colours: `<span class="tk-…">`.
+pub fn highlight(text: str) -> str { flow_lang.render(text, tokens(text)) }
+
+/// HTML without its tags: the text again.
+priv fn plain(html: str) -> str {
+    let out = ""
+    for p in html.split("<") { out.push(if next_of(p, 0, ">") is .Some(k) { p[k + 1..] } else { p }) }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+test "colours keep the text, also of a text that is half written" {
+    let src = r##"/** @param {string} s - é */
+async function t({ s }) {
+  const a = await x.y.z({ s, n: `a ${s.length} \` b` });
+  r: if (a.ok) yes: { } // done
+}
+"##
+    assert trim_end(plain(highlight(src))) == trim_end(src)
+    for k in 0..src.len() + 1 {
+        if !src.is_char_boundary(k) { continue }
+        let p = src[0..k].clone()
+        assert trim_end(plain(highlight(p))) == trim_end(p)
+    }
+}

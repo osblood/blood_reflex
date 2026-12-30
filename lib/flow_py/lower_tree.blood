@@ -1,0 +1,211 @@
+/// Questions about a tree: which form is it?
+namespace flow_py
+
+/// Deepest that statements and expressions may be nested.
+priv const MAX_DEPTH: u64 = 64
+
+/// How deep `e` goes when it stands at depth `d`.
+priv fn depth_expr(e: Node, d: u64) -> u64 {
+    if d > MAX_DEPTH { return d }
+    let n = d + 1
+    match e.e {
+        .Logic { items, .. } | .List { items } | .Tuple { items } => depth_all(items, d),
+        .Joined { parts, .. } => depth_all(parts, d),
+        .Binary { left, right, .. } => std.num.max(depth_expr(left.view(), n), depth_expr(right.view(), n)),
+        .Unary { of, .. } | .Attribute { of, .. } | .Await { of } | .Starred { of } => depth_expr(of.view(), n),
+        .Formatted { value, .. } => depth_expr(value.view(), n),
+        .IfElse { when, yes, no } => std.num.max(depth_expr(when.view(), n), std.num.max(depth_expr(yes.view(), n), depth_expr(no.view(), n))),
+        .Dict { keys, values } => {
+            let m = depth_all(values, d)
+            for k in keys { if k is .Some(x) { m = std.num.max(m, depth_expr(x, n)) } }
+            m
+        },
+        .Compare { left, others, .. } => std.num.max(depth_expr(left.view(), n), depth_all(others, d)),
+        .Call { of, args, keywords } => {
+            let m = std.num.max(depth_expr(of.view(), n), depth_all(args, d))
+            for k in keywords { m = std.num.max(m, depth_expr(k.value, n)) }
+            m
+        },
+        .Subscript { of, index } => std.num.max(depth_expr(of.view(), n), depth_expr(index.view(), n)),
+        .ListLoop { item, loops } | .Generator { item, loops } => {
+            let m = depth_expr(item.view(), n)
+            for g in loops { m = std.num.max(m, std.num.max(depth_expr(g.iter, n), depth_all(g.ifs, d))) }
+            m
+        },
+        _ => d,
+    }
+}
+
+priv fn depth_all(items: [Node], d: u64) -> u64 {
+    let m = d
+    for x in items { m = std.num.max(m, depth_expr(x, d + 1)) }
+    m
+}
+
+priv fn depth_maybe(e: Option<Node>, d: u64) -> u64 { if e is .Some(x) { depth_expr(x, d + 1) } else { d } }
+
+priv fn depth_stmts(all: [Stmt], d: u64) -> u64 {
+    let m = d
+    let n = d + 1
+    for s in all {
+        if m > MAX_DEPTH { return m }
+        let v = match s.s {
+            .If { when, body, no } => std.num.max(depth_expr(when, n), std.num.max(depth_stmts(body, n), depth_stmts(no, n))),
+            .Try { body, handlers, star, .. } => {
+                let t: u64 = if star { d } else { depth_stmts(body, n) }
+                if !star { for h in handlers { t = std.num.max(t, depth_stmts(h.body, n)) } }
+                t
+            },
+            .While { when, body, .. } => std.num.max(depth_stmts(body, n), depth_expr(when, n)),
+            .For { is_async, body, .. } => if is_async { d } else { depth_stmts(body, n) },
+            .Def { def } => depth_stmts(def.body, n),
+            .Assign { value, .. } | .Expr { value } => depth_expr(value, n),
+            .Annotated { value, .. } | .Return { value } => depth_maybe(value, d),
+            _ => d,
+        }
+        m = std.num.max(m, v)
+    }
+    m
+}
+
+/// A literal value.
+priv fn is_constant(e: Node) -> bool { e.e is .None | .Ellipsis | .Bytes | .Complex | .Bool { .. } | .Int { .. } | .Float { .. } | .Str { .. } }
+
+priv fn is_true(e: Node) -> bool { e.e is .Bool { value } && value }
+
+/// `[await f(x) for x in xs]`: one item at a time.
+priv fn is_seq_loop(e: Node) -> bool { e.e is .ListLoop { item, .. } && item.view().e is .Await { .. } }
+
+priv fn is_await(e: Node) -> bool { e.e is .Await { .. } }
+
+/// Is it the call `asyncio.<what>(…)`?
+priv fn is_asyncio(of: Node, what: str) -> bool {
+    let .Some(p) = dotted(of) else { return false }
+    p.len() == 2 && p[0] == "asyncio" && p[1] == what
+}
+
+/// The values of `asyncio.gather(a, b)`. None: it is something else, or has a `*x`.
+priv fn gather_list(e: Node) -> Option<Vec<Node>> {
+    let .Call { of, args, keywords } = e.e else { return .None }
+    if keywords.len() > 0 || !is_asyncio(of.view(), "gather") || args.any({ a => a.e is .Starred { .. } }) { return .None }
+    .Some(args.clone())
+}
+
+/// The call in `asyncio.create_task(call)`.
+priv fn create_task_arg(e: Node) -> Option<Node> {
+    let .Call { of, args, .. } = e.e else { return .None }
+    if args.len() != 1 || !is_asyncio(of.view(), "create_task") { return .None }
+    .Some(args[0].clone())
+}
+
+/// A `try` for what must be done after a failure: it ends in `raise`, or has a `finally:`.
+priv fn is_fail_path(s: Stmt) -> bool {
+    let .Try { handlers, finally, star, .. } = s.s else { return false }
+    !star && (finally.len() > 0 || handlers.any({ h => h.body.len() > 0 && h.body[h.body.len() - 1].s is .Raise { .. } }))
+}
+
+/// The body of `f` and the end of the loop, in `while True:` / `s = await f(**s)` / `if cond: break`.
+priv fn named_loop(name: str, w: Stmt) -> Option<(str, Node)> {
+    let .While { when, body, no } = w.s else { return .None }
+    if !is_true(when) || no.len() > 0 || body.len() != 2 { return .None }
+    let .Assign { targets, value } = body[0].s else { return .None }
+    let .Some(cond) = stop_test(body[1]) else { return .None }
+    if targets.len() != 1 || name_in(targets[0]) != name { return .None }
+    let .Await { of: call } = value.e else { return .None }
+    let .Call { of, args, keywords } = call.view().e else { return .None }
+    let f = name_in(of.view())
+    if f.is_empty() || args.len() != 0 || keywords.len() != 1 || keywords[0].name is .Some(_) || name_in(keywords[0].value) != name { return .None }
+    .Some((f, cond))
+}
+
+/// The condition of `if cond: break`.
+priv fn stop_test(s: Stmt) -> Option<Node> {
+    let .If { when, body, no } = s.s else { return .None }
+    if no.len() > 0 || body.len() != 1 || !(body[0].s is .Break) { return .None }
+    .Some(when.clone())
+}
+
+/// `v` when a `for` ends in `name.append(v)`.
+priv fn appended(f: Stmt, name: str) -> Option<Node> {
+    let .For { body, .. } = f.s else { return .None }
+    let .Expr { value } = body[body.len() - 1].s else { return .None }
+    let .Call { of, args, keywords } = value.e else { return .None }
+    let .Attribute { of: list, name: method } = of.view().e else { return .None }
+    if method != "append" || keywords.len() > 0 || name_in(list.view()) != name || args.len() != 1 { return .None }
+    .Some(args[0].clone())
+}
+
+priv fn add_new(mut out: Vec<str>, name: str) { if !name.is_empty() && !out.contains(name) { out.push(name.clone()) } }
+
+priv fn add_target(mut out: Vec<str>, e: Node) {
+    match e.e {
+        .Tuple { items } | .List { items } => for x in items { add_new(mut out, name_in(x)) },
+        _ => add_new(mut out, name_in(e)),
+    }
+}
+
+/// The names that these statements give a value, not looking into blocks, in their order.
+priv fn top_assigns(body: [Stmt]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in body {
+        match s.s {
+            .Assign { targets, .. } => for t in targets { add_target(mut out, t) },
+            .Annotated { target, value, .. } => if value is .Some(_) { add_target(mut out, target) },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The names of `x = …` and `x: T = …` in these statements, sorted.
+priv fn direct_assigns(body: [Stmt]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in body {
+        match s.s {
+            .Assign { targets, .. } => if targets.len() == 1 { add_new(mut out, name_in(targets[0])) },
+            .Annotated { target, value, .. } => if value is .Some(_) { add_new(mut out, name_in(target)) },
+            _ => {},
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The names that get a value here or in an `if` here.
+priv fn add_assigned(body: [Stmt], mut out: Vec<str>) {
+    for s in body {
+        match s.s {
+            .Assign { targets, .. } => for t in targets { add_new(mut out, name_in(t)) },
+            .Annotated { target, .. } | .Change { target, .. } => add_new(mut out, name_in(target)),
+            .If { body: yes, no, .. } => {
+                add_assigned(yes, mut out)
+                add_assigned(no, mut out)
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn all_assigned(body: [Stmt]) -> Vec<str> {
+    let out: Vec<str> = []
+    add_assigned(body, mut out)
+    out.sort()
+    out
+}
+
+/// Does each way through the statements end in `return`?
+priv fn ends_in_return(body: [Stmt]) -> bool {
+    if body.len() == 0 { return false }
+    match body[body.len() - 1].s {
+        .Return { .. } => true,
+        .If { body: yes, no, .. } => ends_in_return(yes) && ends_in_return(no),
+        _ => false,
+    }
+}
+
+/// Each `except` catches everything: `Exception`, `BaseException` or no name at all.
+priv fn catches_all(h: Handler) -> bool {
+    let .Some(k) = h.kind else { return true }
+    let n = name_in(k)
+    n == "Exception" || n == "BaseException"
+}

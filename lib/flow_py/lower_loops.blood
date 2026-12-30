@@ -1,0 +1,213 @@
+/// Loops: `for`, and `while True:`.
+namespace flow_py
+
+/// `s = {…}`, and `while True:` with `s = await f(**s)` and `if cond: break`. `l`: the flow `f` and the condition.
+priv fn lower_named_loop(mut lw: Lower, name: str, name_at: At, start: Node, l: (str, Node), w: Stmt, d: Doc, at: At) {
+    if !check_new_name(mut lw, name, name_at) { return }
+    let .Dict { keys, values } = start.e else { return }
+    let args = named_values(lw.f.names, [], keys, values) catch { Fault { at: place, message } => {
+        err(mut lw, place, "", message)
+        return
+    } }
+    add_scope(mut lw, name, "item")
+    let until = cel_or_told(mut lw, l.1, "")
+    drop_scope(mut lw)
+    let .Some(u) = until else { return }
+    put_span(mut lw, "/steps/${lw.f.m.flow.steps.len()}/until", at_node(l.1))
+    let s = flow_lang.Step { id: name.clone(), kind: .Loop, body: l.0.clone(), until: u }
+    for a in args { s.args.insert(a.name.clone(), a.cel.clone()) }
+    let _ = push_step(mut lw, s, d, At { start: at.start, end: w.end }, true)
+    awaited(mut lw, [name.clone()])
+    bind(mut lw, name, .Step { id: name.clone() })
+}
+
+/// The step for a new value of a name that the loop carries on. None: it cannot stand here.
+priv fn next_state(mut lw: Lower, name: str, at: At) -> Option<str> {
+    if lw.f.depth != 0 || lw.f.arms.len() > 0 || !lw.f.guard.is_empty() {
+        err(mut lw, at, "", "'$name' is the loop's state: set it directly in the loop body, not inside an if")
+        return .None
+    }
+    .Some(made_name(lw, "${name}_next"))
+}
+
+/// From here `name` is the value of step `id`, and `id` is no name.
+priv fn state_is(mut lw: Lower, name: str, id: str) {
+    if !lw.f.m.ids.contains(id) { return }
+    if lw.f.names.scopes[0].get_cloned_str(id) is .Some(b) && b is .Step { id: x } && x == id { let _ = lw.f.names.scopes[0].remove(id) }
+    bind(mut lw, name, .Step { id: id.clone() })
+}
+
+/// A `for` that only calls a flow is a step. Any other body is written where it stands.
+priv fn lower_for(mut lw: Lower, s: Stmt) {
+    let .For { target, iter, body, no, .. } = s.s else { return }
+    let d = leading(mut lw, s.start)
+    if no.len() > 0 {
+        err(mut lw, at_stmt(s), "", "no else on a for loop")
+        return
+    }
+    let call: Option<Node> = .None
+    if body.len() == 1 && body[0].s is .Expr { value } && value.e is .Await { of } && of.view().e is .Call { of: f, .. } && !name_in(f.view()).is_empty() { call = .Some(of.get()) }
+    let .Some(c) = call else {
+        lower_for_block(mut lw, s, .None, d, at_stmt(s))
+        return
+    }
+    let shape = "loops: a `for` loop is a sequential foreach — `for item in xs:` holding one statement, `await body(x=item)` (the body is an `async def` beside the main one in this document); a helper `def` may loop to fold a value"
+    let l = foreach_of(lw.f.names, target, iter, c, span_of(c), true, shape) catch { Fault { at, message } => {
+        err(mut lw, at, "", message)
+        return
+    } }
+    let id = auto_id(lw, launch_base(l))
+    let _ = launch(mut lw, id, l, d, at_stmt(s))
+    awaited(mut lw, [id])
+}
+
+/// Can the variable of a loop have this name?
+priv fn is_loop_name(lw: Lower, n: str) -> bool {
+    flow_lang.is_ident(n) && (!among(n, SCOPE_NAMES) || n == "item" || n == "index") && !among(n, BUILTINS) && !lw.f.names.helpers.contains(n)
+}
+
+/// The item, the index ("" for none), and the list of a `for`.
+priv fn loop_head(target: Node, iter: Node) -> (str, str, Node) fails { Fault } {
+    let one = name_in(target)
+    if !one.is_empty() { return (one, "", iter.clone()) }
+    let e = enumerated(target, iter, "a for loop is `for item in xs:` or `for i, item in enumerate(xs):` with a body")?
+    (e.1, e.0, e.2)
+}
+
+/// A `for` with its body in place: a foreach of a flow `<name>_body`. `collect`: the list before it, `xs = []`, that the last statement `xs.append(v)` fills.
+priv fn lower_for_block(mut lw: Lower, s: Stmt, collect: Option<(str, At)>, d: Doc, at: At) {
+    let .For { target, iter, body, no, .. } = s.s else { return }
+    if no.len() > 0 {
+        err(mut lw, at, "", "no else on a for loop")
+        return
+    }
+    let head = loop_head(target, iter) catch { Fault { at: place, message } => {
+        err(mut lw, place, "", message)
+        return
+    } }
+    let vars: Vec<str> = [head.0.clone()]
+    if !head.1.is_empty() { vars.push(head.1.clone()) }
+    for n in vars {
+        if !is_loop_name(lw, n) {
+            err(mut lw, at_node(target), "", "'$n': a loop variable matches [a-z][a-z0-9_]* and is not a module, a builtin or a helper")
+            return
+        }
+    }
+    if head.0 == head.1 {
+        err(mut lw, at_node(target), "", "the index and the item need two names")
+        return
+    }
+    let .Some(list) = cel_or_told(mut lw, head.2, "") else { return }
+    let stmts = body.clone()
+    let added: Option<Node> = .None
+    if collect is .Some(c) {
+        if !check_new_name(mut lw, c.0, c.1) { return }
+        if tag(d, "mode") is .Some(t) && flow_lang.trimmed(t.text) == "collect" {
+            err(mut lw, at, "", "@mode collect does not go with a collected list: collect the outcomes on a loop without one")
+            return
+        }
+        added = appended(s, c.0)
+        stmts.truncate(stmts.len() - 1)
+    }
+    let b = begin_body(mut lw, vars, [])
+    // A body that is one `try` for cleaning up has it as its own, like a function.
+    if collect is .None && stmts.len() == 1 && is_fail_path(stmts[0]) { lower_fail_path(mut lw, stmts[0]) } else { lower_block(mut lw, stmts) }
+    let value: Option<str> = .None
+    let fault_: Option<Fault> = .None
+    if added is .Some(v) { value = .Some(cel_here(lw, v) catch { Fault { at: place, message } => {
+        fault_ = .Some(Fault { at: place, message })
+        ""
+    } }) }
+    let made = end_body(mut lw, b)
+    if fault_ is .Some(x) {
+        value = .None
+        err(mut lw, x.at, "", x.message)
+    }
+    if collect is .None && made.m.flow.steps.len() == 0 {
+        err(mut lw, at, "", "loops: a loop body holds at least one step (to fold values, write a helper or a comprehension)")
+        return
+    }
+    // Its name comes from the list that it fills, else from its first step.
+    let base = first_step(made)
+    if base.is_empty() { base = head.0.clone() }
+    if collect is .Some(c) { base = c.0.clone() }
+    let exprs = all_exprs(made.m.flow.steps)
+    if value is .Some(v) { exprs.push(v.clone()) }
+    let reads = fields_read(exprs, "in", b.outer).filter { n => !vars.contains(n) }
+    let each = made_name(lw, "${base}_each")
+    let name = body_name(mut lw, base)
+    let inputs = vars.clone()
+    for n in reads { inputs.push(n.clone()) }
+    let outputs: Vec<flow_lang.OutputDef> = if value is .Some(v) { [flow_lang.OutputDef { name: "value", expr: v.clone() }] } else { [] }
+    keep_body(mut lw, b, made, name, inputs, outputs)
+    if value is .Some(_) && added is .Some(v) { lw.sub_map.spans.insert("/subflows/${b.k}/outputs/0/expr", span_of(v)) }
+    let given = b.outer.clone()
+    given.insert(head.0.clone(), "item")
+    if !head.1.is_empty() { given.insert(head.1.clone(), "index") }
+    put_span(mut lw, "/steps/${lw.f.m.flow.steps.len()}/expr", at_node(head.2))
+    let step = flow_lang.Step { id: each.clone(), kind: .Foreach, expr: list, body: name, args: pick(given, inputs), concurrency: 1 }
+    let _ = push_step(mut lw, step, d, at, true)
+    awaited(mut lw, [each.clone()])
+    if collect is .Some(c) {
+        let t = flow_lang.Step { id: c.0.clone(), kind: .Transform, expr: "$each.map(x, x.value)" }
+        let _ = push_step(mut lw, t, Doc {}, c.1, false)
+        bind(mut lw, c.0, .Step { id: c.0.clone() })
+    }
+}
+
+priv const WHILE_SHAPE: str = "a loop is `while True:` with a body that ends in `if cond: break` (the stop test, checked after each round)"
+
+/// `while True:` that ends in `if cond: break`. It carries on the names from before it that get a value in it.
+priv fn lower_while(mut lw: Lower, s: Stmt, d: Doc) {
+    let .While { when, body, no } = s.s else { return }
+    let at = at_stmt(s)
+    let end = body[body.len() - 1].clone()
+    if !is_true(when) || no.len() > 0 || !(end.s is .If { .. }) {
+        err(mut lw, at, "", WHILE_SHAPE)
+        return
+    }
+    let .Some(cond) = stop_test(end) else {
+        err(mut lw, at_stmt(end), "", WHILE_SHAPE)
+        return
+    }
+    let stmts: Vec<Stmt> = body.slice(0, body.len() - 1)
+    let outer = visible(lw)
+    // A name that gets its value in an `if` counts too: that is told where it stands.
+    let state: Vec<str> = []
+    for n in top_assigns(stmts) { if outer.contains(n) { add_new(mut state, n) } }
+    for n in all_assigned(stmts) { if outer.contains(n) { add_new(mut state, n) } }
+    if state.len() == 0 {
+        err(mut lw, at, "", "a while loop carries state: assign in its body a name set before it (x = …; while True: x = await …; if cond: break)")
+        return
+    }
+    let b = begin_body(mut lw, state, state)
+    lower_block(mut lw, stmts)
+    let outputs: Vec<flow_lang.OutputDef> = []
+    for n in state { if meaning(lw.f.names, n) is .Cel { text } { outputs.push(flow_lang.OutputDef { name: n.clone(), expr: text }) } }
+    // The test reads what the round gives: `x` is `item.x`.
+    let names: Map<str, Bind> = Map.new()
+    for n in outer.keys() { names.insert(n.clone(), .Local { cel: "item.$n" }) }
+    lw.f.names.scopes = [names]
+    let bad: Option<Fault> = .None
+    let until = cel_here(lw, cond) catch { Fault { at: place, message } => {
+        bad = .Some(Fault { at: place, message })
+        ""
+    } }
+    let made = end_body(mut lw, b)
+    if bad is .Some(x) {
+        err(mut lw, x.at, "", "${x.message} (the stop test reads only the loop's state and names from before the loop)")
+        return
+    }
+    let more = flow_lang.set_of(fields_read(all_exprs(made.m.flow.steps), "in", outer))
+    for n in fields_read([until.clone()], "item", outer) { let _ = more.insert(n.clone()) }
+    let inputs = state.clone()
+    for n in flow_lang.sorted(more) { add_new(mut inputs, n) }
+    let id = made_name(lw, "${state[0]}_loop")
+    let name = body_name(mut lw, state[0])
+    keep_body(mut lw, b, made, name, inputs, outputs)
+    put_span(mut lw, "/steps/${lw.f.m.flow.steps.len()}/until", at_node(cond))
+    let step = flow_lang.Step { id: id.clone(), kind: .Loop, body: name, args: pick(outer, inputs), until }
+    let _ = push_step(mut lw, step, d, at, true)
+    awaited(mut lw, [id.clone()])
+    for n in state { bind(mut lw, n, .Local { cel: "$id.$n" }) }
+}

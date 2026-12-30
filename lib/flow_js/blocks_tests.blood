@@ -1,0 +1,150 @@
+/// The fail path, sub-flows, and blocks and loops that are written in place.
+namespace flow_js
+
+/// A text of the corpus.
+priv fn corpus(name: str) -> str {
+    for (n, text, _, _) in corpus_texts() { if n == name { return text.clone() } }
+    "no $name"
+}
+
+test "the node of the flow and of each step" {
+    let d = read(corpus("placed"))
+    assert d.node is .None
+    assert step(d, "a").node == "gw_a" && step(d, "many").node == "gw_b" && step(d, "seq").node == "gw_c" && step(d, "settle").node == "gw_d"
+    let e = read(corpus("deploy_site"))
+    assert e.node == .Some("gw_amsterdam")
+    assert print(e).contains(" * @node gw_amsterdam\n")
+    assert !errors_of("/** @node */\nasync function t() {}\n").starts_with("accepted")
+}
+
+test "the phases of the fail path, and their order" {
+    let d = read(corpus("deploy_site"))
+    let main: Vec<str> = ["lock_take", "vm", "record", "probe_site", "note"]
+    for id in main { assert step(d, id).id == id && step(d, id).phase is .None }
+    assert step(d, "vm_stop").phase == .Some(.Fail) && step(d, "vm_delete").phase == .Some(.Fail)
+    assert step(d, "vm_stop").guard == "vm.state == 'running'"
+    assert step(d, "lock_release").phase == .Some(.Finally)
+    // Each block of cleanup starts anew.
+    assert after(d, "lock_release") == "" && after(d, "vm_stop") == ""
+    assert after(d, "vm_delete") == "vm_stop"
+    // One step with a `catch` in it is still only that.
+    assert step(d, "note").expr == "err.probe_site.message"
+}
+
+test "finally without a catch" {
+    let d = flow("let v;\ntry {\n  v = await svc.d.m({ a: x });\n} finally {\n  await svc.d.unlock({ a: x });\n}")
+    assert step(d, "unlock").phase == .Some(.Finally)
+    assert step(d, "v").phase is .None
+    let t = round_trip(d)
+    assert t.contains("} finally {") && !t.contains("catch")
+}
+
+test "a fail path that was not made in JavaScript" {
+    let d = flow("const a = await svc.d.make({ a: x });\nconst b = await svc.d.use({ a: a.id });")
+    let undo = flow_lang.Step { id: "undo", kind: .Call, call: "svc/d/drop", phase: .Some(.Fail) }
+    undo.args.insert("id", "a.id")
+    d.steps.push(undo)
+    // After a main step: that needs `@after`.
+    d.steps.push(flow_lang.Step { id: "log", kind: .Call, call: "svc/d/log", after: ["b"], phase: .Some(.Finally) })
+    d.outputs.push(flow_lang.OutputDef { name: "id", expr: "b.id" })
+    let t = round_trip(d)
+    assert t.contains("let a;") && t.contains("let b;")
+    assert t.contains("throw e;") && t.contains("@after b")
+}
+
+test "the form of a fail path" {
+    assert refused("try {\n  await svc.d.a();\n  await svc.d.b();\n} catch (e) {\n  await svc.d.c({ m: e.message });\n}").contains("end the handler with `throw e;`")
+    assert refused("try {\n  await svc.d.a();\n} catch (e) {\n  await svc.d.c({ m: e.message });\n  throw e;\n}").contains("only rethrown")
+    assert refused("try {\n  await svc.d.a();\n} catch (e) {\n  throw e;\n}\nawait svc.d.z();").contains("needs cleanup steps")
+    assert refused("try {\n  await svc.d.a();\n} catch (e) {\n  await svc.d.c();\n  throw new Error('x');\n}").contains("throw e;")
+}
+
+test "each further async function is a sub-flow" {
+    let p = parse(TWO_FLOWS) catch { flow_lang.Refused { .. } => flow_lang.Parsed { flow: flow_lang.Flow {}, map: flow_lang.SourceMap {} } }
+    let d = p.flow.clone()
+    assert d.name == "deploy_site"
+    let s = sub_flow(d, "provision_vm")
+    assert s.name == "provision_vm" && !s.inline && s.node == .Some("gw_amsterdam")
+    assert inputs_of(s) == "name" && outputs_of(s) == "id = created.id"
+    assert s.steps.any { x => x.call == "tf/vm/vm_delete" && x.phase == .Some(.Fail) }
+    assert step(d, "vm").kind == .Flow && step(d, "vm").body == "provision_vm"
+    assert p.map.spans.contains("/subflows/0/steps/0")
+    assert is_same_again(d)
+    let e = errors_of(TWO_FLOWS.replace("@node gw_amsterdam", "@folder ops"))
+    assert e.starts_with("/subflows/0") && e.contains("not to a sub-Flow")
+}
+
+test "a try with a fail path in the middle is a block in place" {
+    let d = read(TRY_BLOCK)
+    let s = sub_flow(d, "vm_block")
+    assert s.inline && inputs_of(s) == "name" && outputs_of(s) == "vm = vm"
+    let b = step(d, "vm_block")
+    assert b.kind == .Flow && b.body == "vm_block" && arg(b, "name") == "in.name" && b.after == ["lock_take"]
+    assert arg(step(d, "record"), "ip") == "vm_block.vm.ip"
+    assert after(d, "record") == ""
+    let t = round_trip(d)
+    assert t.contains("  try {\n    vm = await tf.vm.vm_create") && !t.contains("async function vm_block")
+}
+
+test "a block in a block" {
+    let d = read(NESTED_BLOCKS)
+    // `tmp` is not read behind the block.
+    assert outputs_of(sub_flow(d, "tmp_block")) == "vm = vm"
+    assert inputs_of(sub_flow(d, "disk_block")) == "a tmp"
+    assert arg(step(flow_lang.sub_as_flow(sub_flow(d, "tmp_block")), "disk_block"), "a") == "in.a"
+    assert arg(step(d, "tmp_block"), "a") == "a"
+    assert is_same_again(d)
+}
+
+test "a value that is set in try and in catch" {
+    let d = read(TRY_VALUE)
+    assert step(d, "ip_ok").call == "dns_primary/lookup/resolve"
+    assert step(d, "ip_failed").when == ["ip_ok.failed"]
+    let j = step(d, "ip")
+    assert j.kind == .Join && j.branch == "ip_ok" && arms_of(j) == "ok: ip_ok, failed: ip_failed"
+    assert arg(step(d, "record"), "ip") == "ip.address"
+    assert round_trip(d).contains("  let ip;\n  try {\n    ip = await dns_primary.lookup.resolve({ name });\n  } catch (e) {\n    ip = await dns_backup.lookup.resolve({ name });\n  }")
+    let c = read(TRY_VALUE.replace("ip = await dns_backup.lookup.resolve({ name });", "ip = { address: '0.0.0.0' };"))
+    assert !has_step(c, "ip_failed")
+    assert step(c, "ip").arms[1].expr == "{'address': '0.0.0.0'}"
+    assert is_same_again(c)
+}
+
+test "blocks in hard places" {
+    for (what, text) in hard_shapes() {
+        let d = read(text)
+        assert d.subflows is .Some(_) == what.contains("block")
+        let t = round_trip(d)
+        assert !t.starts_with("!") && !t.contains("_block(")
+    }
+    // These two go through the compiler in the Rust tests.
+    assert is_same_again(read(COMPILED_BLOCKS))
+    assert is_same_again(read(COMPILED_LOOPS))
+}
+
+test "a sub-flow from elsewhere is a function" {
+    let d = flow("const a = await svc.d.m({});")
+    let run = flow_lang.Step { id: "run", kind: .Flow, body: "helper_flow" }
+    run.args.insert("n", "a.n")
+    d.steps.push(run)
+    let done = flow_lang.Step { id: "done", kind: .Call, call: "svc/d/k" }
+    done.args.insert("n", "in.n")
+    let s = flow_lang.SubFlow { name: "helper_flow", description: "Does one thing.", inputs: [flow_lang.InputDef { name: "n", r#type: "int", required: true }] }
+    s.steps.push(done)
+    d.subflows = .Some([s])
+    assert round_trip(d).contains("async function helper_flow({ n })")
+}
+
+test "a sub-flow has helpers of its own" {
+    let d = read(SUB_HELPERS)
+    assert d.functions.len() == 1 && d.functions[0].name == "label"
+    let s = sub_flow(d, "describe")
+    assert std.text.join([f.name.clone() for f in s.functions], " ") == "label shout"
+    assert s.functions[0].body == "'[' + s + ']'" && s.functions[0].result == "string"
+    assert s.functions[1].body == "label(s).upperAscii()"
+    assert s.steps.all { x => x.kind != .Transform }
+    assert print(d) == SUB_HELPERS
+    assert is_same_again(d)
+    let e = errors_of(SUB_HELPERS.replace("async function report({ sid }) {\n", "async function report({ sid }) {\n  function inner(x) {\n    return x;\n  }\n"))
+    assert e.contains("a function inside the Flow")
+}

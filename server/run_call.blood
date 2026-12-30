@@ -1,0 +1,232 @@
+/// One call of a run: the only place here that calls a method of another service for a flow. This Hero and other ones
+/// are the same: hero_router puts the services of the others under `<sockets>/<hero>/<service>/rpc_bin.sock`.
+namespace reflex.run
+
+/// How long a call waits for a service that is declared and does not run yet.
+priv const DECLARED_SECS: u64 = 120
+
+/// Whom a run is for, as the services it calls see it. Never more rights than who started it.
+pub struct Behalf {
+    /// 40 hex; "" is somebody without a name, and `.None` this Hero itself.
+    pub person: Option<str> = .None,
+    /// The router key that started the run, 64 hex, and whom it is for.
+    pub source_key: str = "",
+    pub source_user: Option<str> = .None,
+}
+
+pub struct Ask {
+    pub node: str, pub r#service: str, pub domain: str, pub method: str,
+    /// Of the contract that the plan was made with: with another one the interface is read again.
+    pub schema_hash: str = "",
+    /// JSON.
+    pub params: str,
+    pub timeout_ms: u64,
+    pub behalf: Behalf,
+    /// `<run>:<step>`
+    pub flow: str = "",
+}
+
+pub enum Got {
+    Ok { value: std.json.Value },
+    /// The service said no.
+    Application { code: i64, message: str, data: Option<std.json.Value> },
+    /// `sent`: it may have reached the method.
+    Transport { sent: bool, message: str },
+    TimedOut { sent: bool },
+    Protocol { message: str },
+}
+
+/// A call that only has to be sent.
+pub struct Ready { pub path: str, pub kind: str, pub session: Vec<u8>, pub packed: Packed }
+
+/// In two parts, because it has to be written down that a call is sent before it is sent.
+pub shareable service Transport {
+    fn prepare(a: Ask) -> Result<Ready, Got>
+    fn send(a: Ask, r: Ready) -> Got
+}
+
+priv fn place_of(node: str) -> str { if node.is_empty() { "local" } else { node.clone() } }
+pub fn endpoint_of(node: str, r#service: str, domain: str) -> str { "${place_of(node)}/${r#service}/$domain (rpc_bin)" }
+
+priv fn code_of_status(s: u8) -> i64 { match s { 6 => -32602, 15 => -32602, 14 => -32601, n => -32050 - n.to_i64() } }
+
+priv const STATUS_WORDS: [str; 16] = ["ok", "rpc_error", "bad_frame", "no_session", "not_allowed", "restart_session", "bad_params", "busy", "service_down", "timeout", "running", "done_before", "parts", "ended", "unknown_method", "does_not_fit"]
+
+/// What a reply that is not ok means for the step.
+priv fn refusal(status: u8, text: str) -> Got {
+    let message = if !text.is_empty() { text.clone() } else if status.to_u64() < STATUS_WORDS.len() { STATUS_WORDS[status.to_u64()].clone() } else { "status $status" }
+    match status {
+        1 => .Application { code: code_of_status(status), message, data: .None },
+        4 => .Application { code: code_of_status(status), message, data: .None },
+        6 => .Application { code: code_of_status(status), message, data: .None },
+        14 => .Application { code: code_of_status(status), message, data: .None },
+        15 => .Application { code: code_of_status(status), message, data: .None },
+        9 => .TimedOut { sent: true },
+        2 => .Protocol { message },
+        n => .Transport { sent: n >= 10, message },
+    }
+}
+
+/// The same with the code and the data of the service: a flow tells "not found" from "invalid" by them.
+priv fn refusal_of(r: rpcbin.Reply) -> Got {
+    let body: Option<rpcbin.ErrorBody> = try rpcbin.unpack<rpcbin.ErrorBody>(r.result.clone())
+    let .Some(b) = body else { return refusal(r.status, "") }
+    match refusal(r.status, b.text) {
+        .Application { message, .. } => {
+            let data: Option<std.json.Value> = .None
+            if b.data is .Some(d) { let v: Option<std.json.Value> = try std.json.Value.parse(d); data = .Some(if v is .Some(x) { flow_types.canonical(x) } else { text_value(d) }) }
+            .Application { code: b.code, message: message.clone(), data }
+        },
+        other => other.clone(),
+    }
+}
+
+/// Sends on one connection. `.None`: it did not go out, so the service has not seen it.
+priv fn on_line(raw: i32, path: str, body: Vec<u8>, ms: u64) -> Option<Result<rpcbin.Reply, Got>> needs { std.sys.Net, std.tasks.Tasks } {
+    let fd = std.os.from_raw(raw)
+    // Only lent.
+    defer { let _ = std.os.into_raw(move fd) }
+    let went = try { rpcbin.send_message(fd, body)?; true } catch { std.sys.IoError { .. } => false }
+    if !went { return .None }
+    let said = try { with_timeout(std.time.millis(std.num.max(ms, 1).to_i64())) { rpcbin.read_message(fd, rpcbin.MAX_ANSWER + 2)? } } catch {
+        std.tasks.Timeout { .. } => return .Some(.Err(.TimedOut { sent: true })),
+        std.sys.IoError { kind, .. } => return .Some(.Err(.Transport { sent: true, message: "$path closed before it answered: $kind" })),
+    }
+    let .Some(m) = said else { return .Some(.Err(.Transport { sent: true, message: "$path closed before it answered: early eof" })) }
+    if m.len() < 2 || m[0] != rpcbin.KIND_REPLY { return .Some(.Err(.Protocol { message: "$path gave an answer that is not of this protocol" })) }
+    .Some(.Ok(rpcbin.Reply { status: m[1], result: m.slice(2, m.len()) }))
+}
+
+priv fn drop_line(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+
+/// A connection that was kept can be closed by now. Then nothing can be written to it, and the call goes out on another one.
+priv fn over_socket(path: str, body: Vec<u8>, ms: u64) -> Result<rpcbin.Reply, Got> needs { Links, std.sys.Net, std.tasks.Tasks } {
+    while Links.take(path) is .Some(raw) {
+        let r = on_line(raw, path, body, ms)
+        if r is .Some(.Ok(reply)) { if !Links.give(path, raw) { drop_line(raw) }; return .Ok(reply.clone()) }
+        drop_line(raw)
+        if r is .Some(.Err(g)) { return .Err(g.clone()) }
+    }
+    let raw = try { std.os.into_raw(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }) } catch { std.sys.IoError { kind, .. } => return .Err(.Transport { sent: false, message: "$path: $kind" }) }
+    match on_line(raw, path, body, ms) {
+        .Some(.Ok(reply)) => { if !Links.give(path, raw) { drop_line(raw) }; .Ok(reply.clone()) },
+        .Some(.Err(g)) => { drop_line(raw); .Err(g.clone()) },
+        .None => { drop_line(raw); .Err(.Transport { sent: false, message: "$path: broken pipe" }) },
+    }
+}
+
+priv fn is_here(node: str) -> bool { node.is_empty() || node == "local" }
+
+/// The session for this call, and the name under which it is kept.
+priv fn wanted(a: Ask) -> (rpcbin.LocalSession, str) {
+    let here = is_here(a.node)
+    let s = rpcbin.LocalSession { r#service: reflex.NAME, flow: a.flow.clone() }
+    if !here {
+        s.hero = .Some(a.node.clone())
+        // hero_router makes the socket of a service on another Hero when a session names it.
+        s.clients = [rpcbin.ClientVersion { r#service: a.r#service.clone(), commit: rpcbin.Bin { bytes: Vec.filled(20, 0) } }]
+    }
+    if !a.behalf.source_key.is_empty() { s.router_key = .Some(a.behalf.source_key.clone()); s.user_key = a.behalf.source_user.clone() }
+    else if here { if a.behalf.person is .Some(p) { if p.is_empty() { s.anonymous = true } else { s.user_key = .Some(p.clone()) } } }
+    let to = if here { "" } else { "${a.node}/${a.r#service}" }
+    (s.clone(), "$to|${a.flow}|${s.router_key ?? "-"}|${s.user_key ?? "-"}|${s.anonymous}")
+}
+
+priv fn session_for(a: Ask) -> Result<Vec<u8>, Got> needs { Links, reflex.Router, std.sys.Net } {
+    let (want, name) = wanted(a)
+    if Links.pass(name) is .Some(id) { return .Ok(id) }
+    let opened = try { provide { rpcbin.Sessions.Remote(reflex.Router.peer()) } { rpcbin.Sessions.session_open_local(want)? } } catch {
+        rpcbin.Fault { status, text, .. } => return .Err(if status == 8 || status == 9 { .Transport { sent: false, message: "hero_router binary session open failed: the router cannot be asked: $text" } } else { refusal(status, text) }),
+    }
+    Links.keep_pass(name, opened.rpc_session.bytes, opened.ends_at.secs)
+    .Ok(opened.rpc_session.bytes)
+}
+
+priv enum Waited { Live, NotDeclared, NotUp { why: str } }
+
+/// Waits for a service that hero_router knows and that does not run yet.
+priv fn wait_declared(node: str, r#service: str) -> Waited needs { reflex.Router, std.sys.Net } {
+    let peer: Option<rpcbin.Peer> = try reflex.open_at("hero_router")
+    let .Some(p) = peer else { return .NotDeclared }
+    let out = provide { reflex.router_catalog.CatalogCalls.Remote(p) } {
+        let known: Option<reflex.router_catalog.CatalogService> = try reflex.router_catalog.CatalogCalls.catalog_service_get(reflex.router_catalog.ServiceRef { location: node.clone(), r#service: r#service.clone() })
+        let waits = if known is .Some(k) { !k.live } else { false }
+        if !waits { Waited.NotDeclared } else {
+            try { let _ = reflex.router_catalog.CatalogCalls.catalog_service_wait(reflex.router_catalog.ServiceWaitArgs { location: node.clone(), r#service: r#service.clone(), timeout_ms: (DECLARED_SECS * 1000).to_u32() })?; Waited.Live }
+            catch { rpcbin.Fault { code, text, .. } => Waited.NotUp { why: "RPC error $code: $text" } }
+        }
+    }
+    reflex.close_at(p)
+    out
+}
+
+/// Reads what a domain can be asked, from hero_router. `.Some`: why not.
+priv fn learn(a: Ask, node: str, kind: str) -> Option<str> needs { Links, reflex.Router, std.sys.Net } {
+    let place = "$node/${a.r#service}/${a.domain}"
+    let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Some("hero_router: $text") }
+    let said: Result<str, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } {
+        reflex.router_catalog.CatalogCalls.catalog_domain_openrpc(reflex.router_catalog.DomainRef { location: node.clone(), r#service: a.r#service.clone(), domain: a.domain.clone() })?
+    } }
+    reflex.close_at(peer)
+    let text = match said { .Ok(t) => t.clone(), .Err(e) => return .Some("$place catalog.catalog_domain_openrpc: RPC error ${e.code}: ${e.text}") }
+    let x = json_wire.Interface.read(a.r#service, std.bytes.of_str("{${std.json.encode(a.domain)}:$text}")) catch { json_wire.NotDefinitions { what } => return .Some("$place: invalid wire schema: $what") }
+    if x.domains.len() > 0 { Links.learn(kind, x.domains[0]) }
+    .None
+}
+
+priv fn prepare_call(sockets: str, a: Ask) -> Result<Ready, Got> needs { Links, reflex.Router, std.sys.Net, std.sys.Fs } {
+    let node = place_of(a.node)
+    let path = "$sockets/$node/${a.r#service}/rpc_bin.sock"
+    if !is_here(node) {
+        // A session from before hero_router started again brings no socket: that needs a new one.
+        for last in [false, true] {
+            if session_for(a) is .Err(g) { return .Err(g) }
+            if last || reflex.has_file(path) { break }
+            Links.drop_pass(wanted(a).1)
+        }
+    }
+    if !reflex.has_file(path) {
+        match wait_declared(node, a.r#service) {
+            .Live => (),
+            .NotDeclared => return .Err(.Transport { sent: false, message: "binary socket missing: $path (service '${a.r#service}' on '$node' is not running)" }),
+            .NotUp { why } => return .Err(.Transport { sent: false, message: "${a.r#service} is declared on $node but did not come up within $DECLARED_SECS s ($why)" }),
+        }
+    }
+    let kind = "$node/${a.r#service}/${a.domain}#${a.schema_hash}"
+    if !Links.knows(kind) { if learn(a, node, kind) is .Some(why) { return .Err(.Transport { sent: false, message: why }) } }
+    let packed = match Links.pack(kind, a.method, a.params) {
+        .Ok(p) => p,
+        .Err(.NoMethod) => return .Err(.Application { code: -32601, message: "method ${a.r#service}/${a.domain}/${a.method} not found in binary catalog", data: .None }),
+        .Err(.Bad { why }) => return .Err(.Application { code: -32602, message: "failed to pack params for ${a.domain}.${a.method}: $why", data: .None }),
+    }
+    match session_for(a) { .Ok(session) => .Ok(Ready { path, kind, session, packed }), .Err(g) => .Err(g) }
+}
+
+priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys.Net, std.tasks.Tasks } {
+    let session = r.session.clone()
+    for attempt in 0..2 {
+        let m = rpcbin.call_head(rpcbin.KIND_CALL, session, r.packed.id)
+        m.append_copy(r.packed.params)
+        let reply = match over_socket(r.path, m, a.timeout_ms) { .Ok(x) => x, .Err(g) => return g }
+        if reply.status == 0 {
+            return match Links.show(r.kind, a.method, reply.result) {
+                .Ok(text) => { let v: Option<std.json.Value> = try std.json.Value.parse(text); if v is .Some(x) { Got.Ok { value: flow_types.canonical(x) } } else { Got.Protocol { message: "unpack reply failed: not JSON" } } },
+                .Err(why) => .Protocol { message: "unpack reply failed: $why" },
+            }
+        }
+        // The session is over: the call was not done, and goes again with another one.
+        if attempt == 0 && (reply.status == 3 || reply.status == 5) {
+            Links.drop_pass(wanted(a).1)
+            match session_for(a) { .Ok(id) => session = id, .Err(g) => return g }
+            continue
+        }
+        return refusal_of(reply)
+    }
+    .Transport { sent: false, message: "session could not be established after retry" }
+}
+
+/// `sockets`: the folder of all sockets.
+pub layer Transport.Router(sockets: str): Transport needs { Links, reflex.Router, std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
+    fn prepare(a: Ask) -> Result<Ready, Got> { prepare_call(sockets, a) }
+    fn send(a: Ask, r: Ready) -> Got { send_call(a, r) }
+}

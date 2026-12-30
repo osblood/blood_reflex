@@ -1,0 +1,242 @@
+/// The block of each step, and the order of what is in a block.
+namespace flow_py
+
+/// Puts each step in its block.
+priv fn find_places(mut w: Writer) {
+    let n = w.d.steps.len()
+    for i in 0..n { w.place[i] = step_place(w, i) }
+    for i in 0..n { place_in_branch(mut w, i) }
+    for j in 0..n { place_outcome(mut w, j) }
+    place_handlers(mut w)
+    dissolve_circles(mut w)
+}
+
+/// A join, or a step with one gate that is an arm.
+priv fn place_in_branch(mut w: Writer, i: u64) {
+    let s = w.d.steps[i].clone()
+    let gate = if s.kind == .Join { s.branch.clone() } else if s.when.len() == 1 && s.when[0].contains(".") { before_dot(s.when[0]) } else { "" }
+    let .Some(b) = w.index.get_cloned_str(gate) else { return }
+    if w.d.steps[b].kind != .Branch || step_place(w, b) != phase_place(s) { return }
+    if s.kind == .Join {
+        w.place[i] = Place { kind: .Join, of: b }
+        return
+    }
+    let arm = s.when[0][gate.len() + 1..].clone()
+    for k in 0..w.d.steps[b].arms.len() {
+        if w.d.steps[b].arms[k].name == arm {
+            w.place[i] = Place { kind: .Arm, of: b, arm: k }
+            return
+        }
+    }
+}
+
+/// A join of `<j>_ok` and what comes when that fails: `try: j = …` / `except Exception: j = …`.
+priv fn place_outcome(mut w: Writer, j: u64) {
+    let s = w.d.steps[j].clone()
+    if s.kind != .Join { return }
+    let .Some(x) = w.index.get_cloned_str(s.branch) else { return }
+    let ok = w.d.steps[x].clone()
+    if ok.kind == .Branch || ok.kind == .Join || ok.id != "${s.id}_ok" || w.place[x] != w.place[j] { return }
+    if s.arms.len() != 2 || s.arms[0].name != "ok" || s.arms[1].name != "failed" || s.arms[0].expr != ok.id { return }
+    let outer = w.place[j]
+    if outer.kind != .Top && outer.kind != .Arm && outer.kind != .Fail && outer.kind != .Finally { return }
+    let want = implied_when(w, outer)
+    want.push("${ok.id}.failed")
+    w.outer.insert(j, outer)
+    w.place[x] = Place { kind: .OkBody, of: j }
+    w.place[j] = Place { kind: .OkJoin, of: j }
+    w.rename.insert(x, s.id.clone())
+    for i in 0..w.d.steps.len() {
+        if i != j && i != x && w.place[i] == outer && step_place(w, i) == phase_place(s) && w.d.steps[i].when == want { w.place[i] = Place { kind: .OkCatch, of: j } }
+    }
+    if w.index.get_cloned_str(s.arms[1].expr) is .Some(f) && w.place[f] == (Place { kind: .OkCatch, of: j }) && w.d.steps[f].id == "${s.id}_failed" { w.rename.insert(f, s.id.clone()) }
+}
+
+/// The steps that read the error of one other step in their own block.
+priv fn place_handlers(mut w: Writer) {
+    let found: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..w.d.steps.len() {
+        let s = w.d.steps[i].clone()
+        if s.kind == .Join || s.kind == .Branch || s.kind == .Loop { continue }
+        let errors: Set<str> = Set.new()
+        for e in flow_lang.step_exprs(s) { for f in fields_of(e, "err") { let _ = errors.insert(f.clone()) } }
+        if errors.len() != 1 { continue }
+        let .Some(x) = w.index.get_cloned_str(errors.items()[0]) else { continue }
+        let k = w.d.steps[x].kind
+        if k == .Branch || k == .Join || k == .Loop || w.place[x] != w.place[i] { continue }
+        let list = found.get_cloned(x) ?? []
+        list.push(i)
+        found.insert(x, list)
+    }
+    let tries = found.keys()
+    tries.sort()
+    for x in tries {
+        w.outer.insert(x, w.place[x])
+        w.place[x] = Place { kind: .TryBody, of: x }
+        for h in found.get_cloned(x) ?? [] { w.place[h] = Place { kind: .Catch, of: x } }
+    }
+}
+
+priv fn rank(k: PlaceKind) -> u64 {
+    match k {
+        .Top => 0,
+        .Arm => 1,
+        .Join => 2,
+        .TryBody => 3,
+        .Catch => 4,
+        .Fail => 5,
+        .Finally => 6,
+        .OkBody => 7,
+        .OkCatch => 8,
+        .OkJoin => 9,
+    }
+}
+
+/// When a statement needs what comes behind it, and that needs something in the statement, it cannot be one statement: its steps
+/// are written one by one, with `@when`.
+priv fn dissolve_circles(mut w: Writer) {
+    let gone: Vec<Item> = []
+    while true {
+        let levels: Vec<Place> = [at_top()]
+        for p in w.place { if !levels.contains(p) { levels.push(p) } }
+        levels.sort_by { a, b => if a.kind != b.kind { rank(a.kind).cmp(rank(b.kind)) } else if a.of != b.of { a.of.cmp(b.of) } else { a.arm.cmp(b.arm) } }
+        let bad: Option<Item> = .None
+        for l in levels {
+            let o = order(w, l)
+            if o.1 is .Some(u) && !gone.contains(u) {
+                bad = .Some(u)
+                break
+            }
+        }
+        let .Some(u) = bad else { return }
+        gone.push(u)
+        if u.kind != .Branch && u.kind != .Try { return }
+        let to = if u.kind == .Branch { w.place[u.of] } else { w.outer.remove(u.of) ?? step_place(w, u.of) }
+        for i in 0..w.place.len() {
+            let p = w.place[i]
+            let inside = if u.kind == .Branch { p.kind == .Arm } else { p.kind == .Catch || p.kind == .TryBody }
+            if inside && p.of == u.of { w.place[i] = to }
+        }
+    }
+}
+
+priv fn outer_of(w: Writer, x: u64) -> Place { w.outer.get_cloned(x) ?? at_top() }
+
+/// The statement that step `i` begins with, and its block.
+priv fn base_item(w: Writer, i: u64) -> (Item, Place) {
+    let p = w.place[i]
+    if p.kind == .TryBody && p.of == i { return (Item { kind: .Try, of: i }, outer_of(w, i)) }
+    if p.kind == .OkJoin { return (Item { kind: .Outcome, of: p.of }, outer_of(w, p.of)) }
+    (Item { kind: if w.d.steps[i].kind == .Branch { .Branch } else { .Step }, of: i }, p)
+}
+
+/// The statement that has this block in it, and the block of that.
+priv fn parent_of(w: Writer, p: Place) -> Option<(Item, Place)> {
+    match p.kind {
+        .Top | .Fail | .Finally => .None,
+        .Arm | .Join => .Some((Item { kind: .Branch, of: p.of }, w.place[p.of])),
+        .TryBody | .Catch => .Some((Item { kind: .Try, of: p.of }, outer_of(w, p.of))),
+        .OkBody | .OkCatch | .OkJoin => .Some((Item { kind: .Outcome, of: p.of }, outer_of(w, p.of))),
+    }
+}
+
+/// What in block `level` has step `i` in it.
+priv fn item_at(w: Writer, i: u64, level: Place) -> Option<Item> {
+    let at = base_item(w, i)
+    for _ in 0..w.d.steps.len() + 1 {
+        if at.1 == level { return .Some(at.0) }
+        at = parent_of(w, at.1)?
+    }
+    .None
+}
+
+priv fn items_of(w: Writer, level: Place) -> Vec<Item> {
+    if level.kind == .TryBody { return [Item { kind: .Step, of: level.of }] }
+    let out: Vec<Item> = []
+    for i in 0..w.d.steps.len() {
+        if level.kind == .OkBody {
+            if w.place[i] == level { out.push(Item { kind: .Step, of: i }) }
+            continue
+        }
+        let b = base_item(w, i)
+        if b.1 == level && w.place[i].kind != .Join && !out.contains(b.0) { out.push(b.0) }
+    }
+    out
+}
+
+/// The steps in a statement.
+priv fn members(w: Writer, it: Item) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    if it.kind == .Step {
+        let _ = out.insert(it.of)
+        return out
+    }
+    for i in 0..w.d.steps.len() {
+        let at: Option<(Item, Place)> = .Some(base_item(w, i))
+        for _ in 0..w.d.steps.len() + 1 {
+            let .Some(a) = at else { break }
+            if a.0 == it {
+                let _ = out.insert(i)
+                break
+            }
+            at = parent_of(w, a.1)
+        }
+    }
+    out
+}
+
+/// The steps outside a statement that it needs.
+priv fn needs_of(w: Writer, it: Item) -> Set<u64> {
+    let m = members(w, it)
+    let out: Set<u64> = Set.new()
+    for i in m.items_view() {
+        for d in w.deps[i].items_view() { if !m.contains(d) { let _ = out.insert(d) } }
+        if w.extra.get_cloned(i) is .Some(more) { for d in more.items_view() { if !m.contains(d) { let _ = out.insert(d) } } }
+    }
+    out
+}
+
+/// What is in a block, each behind what it needs. When that cannot be: the statement that is in the way.
+priv fn order(w: Writer, level: Place) -> (Vec<Item>, Option<Item>) {
+    let left = items_of(w, level)
+    let first: Vec<Vec<Item>> = []
+    for it in left {
+        let v: Vec<Item> = []
+        for d in needs_of(w, it).items_view() { if item_at(w, d, level) is .Some(x) && x != it && !v.contains(x) { v.push(x) } }
+        first.push(v)
+    }
+    let out: Vec<Item> = []
+    let written: Vec<bool> = Vec.filled(left.len(), false)
+    while out.len() < left.len() {
+        let next: Option<u64> = .None
+        for k in 0..left.len() {
+            if !written[k] && !first[k].any({ x => !out.contains(x) }) {
+                next = .Some(k)
+                break
+            }
+        }
+        let .Some(k) = next else {
+            let bad: Option<Item> = .None
+            for i in 0..left.len() { if !written[i] && (bad is .None || (bad is .Some(b) && b.kind == .Step && left[i].kind != .Step)) { bad = .Some(left[i]) } }
+            return (left, bad)
+        }
+        written[k] = true
+        out.push(left[k])
+    }
+    (out, .None)
+}
+
+/// The gate that a step has already by standing in this block.
+priv fn implied_when(w: Writer, p: Place) -> Vec<str> {
+    match p.kind {
+        .Top | .Fail | .Finally => [],
+        .Arm => ["${w.d.steps[p.of].id}.${w.d.steps[p.of].arms[p.arm].name}"],
+        .Join => implied_when(w, w.place[p.of]),
+        .TryBody | .Catch | .OkBody | .OkJoin => implied_when(w, outer_of(w, p.of)),
+        .OkCatch => {
+            let v = implied_when(w, outer_of(w, p.of))
+            v.push("${w.d.steps[p.of].branch}.failed")
+            v
+        },
+    }
+}

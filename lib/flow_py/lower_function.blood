@@ -1,0 +1,177 @@
+/// The head of a flow: its name, the text at its top, its inputs, and its outputs.
+namespace flow_py
+
+/// The tags that the text at the top of a function can have.
+priv const HEADER_TAGS: [str; 10] = ["title", "folder", "tags", "version", "on_failure", "inflight", "limits", "node", "example", "see"]
+
+priv fn lower_function(mut lw: Lower, s: Stmt) {
+    let .Def { def } = s.s else { return }
+    let lead = leading(mut lw, s.start)
+    for d in def.decorators { err(mut lw, at_node(d), "", "decorators are not supported in pyflow") }
+    let at = name_place(lw, s, def.name)
+    put_span(mut lw, "/name", at)
+    if !flow_lang.is_ident(def.name) { err(mut lw, at, "/name", "Flow name '${def.name}' must match [a-z][a-z0-9_]*") }
+    lw.f.m.flow.name = def.name.clone()
+    let head = Header { doc: Doc {}, args: [] }
+    let first: u64 = 0
+    if docstring_of(lw, def.body) is .Some(h) {
+        head = h
+        first = 1
+    }
+    let d = merge_doc(lead, head.doc)
+    lw.f.m.flow.description = d.description.clone()
+    lower_header(mut lw, d)
+    lower_inputs(mut lw, def.params, head)
+    let last = def.body.len()
+    let result: Option<Node> = .None
+    if last > first && def.body[last - 1].s is .Return { value } {
+        last -= 1
+        result = value.clone()
+    }
+    let body: Vec<Stmt> = def.body.slice(first, last)
+    // One `try` for all of the body is what is done after a failure. Among other statements it is a block.
+    if body.len() == 1 && is_fail_path(body[0]) { lower_fail_path(mut lw, body[0]) } else { lower_block(mut lw, body) }
+    if result is .Some(v) { lower_outputs(mut lw, v, at_stmt(def.body[last])) }
+}
+
+/// The names between the commas.
+priv fn name_list(s: str) -> Vec<str> { [flow_lang.trimmed(x) for x in s.split(",") if !blank(x)] }
+
+/// The place of a tag.
+priv fn at_tag(t: Tag) -> At { At { start: t.at, end: t.at + 1 + t.name.len() + t.text.len() } }
+
+/// A text between quotes, or as it is.
+priv fn unquote(s: str) -> str {
+    let v = flow_lang.trimmed(s)
+    if v.len() >= 2 && v.starts_with("\"") && v.ends_with("\"") { v[1..v.len() - 1].clone().replace("\\\"", "\"") } else { v }
+}
+
+/// A number in a field of 32 bits, as Rust puts it in: what is too large loses its upper part.
+priv fn low32(n: i64) -> u32 { (n & 0xFFFFFFFF).to_u32() }
+
+priv fn lower_header(mut lw: Lower, d: Doc) {
+    for t in d.tags {
+        let at = at_tag(t)
+        let path = if t.name == "version" { "/dsl_version" } else { "/${t.name}" }
+        let known = among(t.name, HEADER_TAGS)
+        if known { put_span(mut lw, path, at) }
+        if lw.in_sub && (t.name == "folder" || t.name == "tags" || t.name == "version") {
+            err(mut lw, at, path, "@${t.name} belongs to the document (the first async def), not to a sub-Flow")
+            continue
+        }
+        if !known {
+            err(mut lw, at, "", "unknown tag @${t.name} in the docstring; known: @title @folder @tags @version @node @on_failure @inflight @limits (inputs are described in Args:)")
+            continue
+        }
+        let why = header_tag(mut lw.f.m.flow, t.name, t.text)
+        if !why.is_empty() { err(mut lw, at, path, why) }
+    }
+}
+
+/// Puts one tag in the flow. Gives what is wrong with it, or "".
+priv fn header_tag(mut f: flow_lang.Flow, name: str, v: str) -> str {
+    match name {
+        "title" => f.title = unquote(v),
+        "folder" => f.folder = v.clone(),
+        "tags" => {
+            f.tags = name_list(v)
+            for x in f.tags { if !flow_lang.is_ident(x) { return "@tags a, b: each tag matches [a-z][a-z0-9_]*" } }
+        },
+        "version" => if flow_lang.whole(v) is .Some(n) { f.dsl_version = low32(n) } else { return "@version takes a number" },
+        "on_failure" => match v {
+            "fail_fast" => f.on_failure = .Some(.FailFast),
+            "continue" => f.on_failure = .Some(.Continue),
+            _ => return "@on_failure fail_fast | continue",
+        },
+        "inflight" => match v {
+            "let_finish" => f.inflight = .Some(.LetFinish),
+            "abandon" => f.inflight = .Some(.Abandon),
+            _ => return "@inflight let_finish | abandon",
+        },
+        "node" => {
+            let w = flow_lang.words(v)
+            if w.len() != 1 || w[0] != v { return "@node <name>: the node the Flow's calls run on" }
+            f.node = .Some(v.clone())
+        },
+        "limits" => match flow_lang.parse_limits(v) {
+            .Ok(l) => f.limits = .Some(l),
+            .Err(m) => return "@$m",
+        },
+        _ => {},
+    }
+    ""
+}
+
+priv fn lower_inputs(mut lw: Lower, p: Params, head: Header) {
+    for v in p.rest { err(mut lw, At { start: v.start, end: v.end }, "/inputs", "no *args: list the inputs by name") }
+    for v in p.keywords { err(mut lw, At { start: v.start, end: v.end }, "/inputs", "no **kwargs: list the inputs by name") }
+    for v in p.positional { err(mut lw, At { start: v.start, end: v.end }, "/inputs", "no positional-only inputs (/)") }
+    // Of two entries with one name the last one counts.
+    let docs: std.OrderedMap<str, ArgDoc> = std.OrderedMap.new()
+    for a in head.args { docs.insert(a.name.clone(), a.clone()) }
+    let all: Vec<Param> = p.args.clone()
+    for v in p.named { all.push(v.clone()) }
+    for v in all { lower_input(mut lw, v, docs.remove(v.name)) }
+    if head.doc.span is .Some(at) {
+        for a in head.args { if docs.remove(a.name) is .Some(_) { err(mut lw, at, "/inputs", "Args: '${a.name}' is not a parameter of the function") } }
+    }
+}
+
+/// One input. `told`: its line below `Args:`.
+priv fn lower_input(mut lw: Lower, v: Param, told: Option<ArgDoc>) {
+    let path = "/inputs/${lw.f.m.flow.inputs.len()}"
+    let at = At { start: v.start, end: if v.or_else is .Some(d) { d.end } else { v.end } }
+    if !is_step_name(v.name) || among(v.name, flow_lang.RESERVED) {
+        err(mut lw, at, "$path/name", "input '${v.name}' must match [a-z][a-z0-9_]* and not be in/err/item/index, a module (asyncio re math functools cel lists sets), a builtin (len str int float hasattr text enumerate) or a reserved word (input, output, branch, join, loop, …)")
+    }
+    put_span(mut lw, path, at)
+    let ty = if v.annotation is .None && told is .Some(d) { from_py(d.r#type) } else { type_of(lw, v.annotation) }
+    let value = ""
+    let optional = false
+    if v.or_else is .Some(e) {
+        if e.e is .None {
+            // `x: T | None = None`: not required, and without a value.
+            if ty.ends_with("?") { ty = ty[..ty.len() - 1].clone() }
+            optional = true
+        } else if cel_or_told(mut lw, e, "$path/default") is .Some(c) { value = c }
+    }
+    let description = if told is .Some(d) { d.description.clone() } else { "" }
+    let required = value.is_empty() && !optional
+    if description.starts_with("(required)") {
+        required = true
+        description = flow_lang.trimmed(description[10..].clone())
+    }
+    lw.f.m.flow.inputs.push(flow_lang.InputDef { name: v.name.clone(), r#type: ty, required, r#default: value, description })
+    bind(mut lw, v.name, .Input)
+}
+
+/// `return {"name": value}`
+priv fn lower_outputs(mut lw: Lower, v: Node, at: At) {
+    if v.e is .None { return }
+    let .Dict { keys, values } = v.e else {
+        err(mut lw, at, "/outputs", "return a dict of outputs: return {\"name\": value}")
+        return
+    }
+    for i in 0..keys.len() {
+        let path = "/outputs/${lw.f.m.flow.outputs.len()}"
+        let .Some(k) = keys[i] else {
+            err(mut lw, at_node(values[i]), "/outputs", "no unpacking (**x) in outputs")
+            continue
+        }
+        let place = At { start: k.start, end: values[i].end }
+        let d = doc_of(mut lw, place)
+        let name = if k.e is .Str { value, .. } { value.clone() } else { "" }
+        if !flow_lang.is_ident(name) {
+            let written = text_of(lw, k)
+            err(mut lw, place, "$path/name", "an output name is a string matching [a-z][a-z0-9_]* (got $written)")
+            continue
+        }
+        if lw.f.m.flow.outputs.any({ o => o.name == name }) {
+            err(mut lw, place, "$path/name", "output '$name' is given twice")
+            continue
+        }
+        put_span(mut lw, path, place)
+        let expr = cel_or_told(mut lw, values[i], "$path/expr") ?? ""
+        lw.f.m.flow.outputs.push(flow_lang.OutputDef { name, expr, description: d.description })
+    }
+}

@@ -1,0 +1,231 @@
+/// `const x = …`, `let x`, `x = …` and calls that stand alone.
+namespace flow_js
+
+priv fn lower_vars(mut l: Lower, d: Decl, next: Option<Stmt>) -> bool {
+    let doc = doc_of(mut l, d.at)
+    let here = d.at
+    if d.items.len() > 1 && d.kind == "let" && (d.items.all { x => x.init is .None }) {
+        for k in 0..d.items.len() {
+            let at_ = d.items[k].pattern.at
+            if plain_name(d.items[k].pattern) is .Some(name) { add_let(mut l, name, at_, if k == 0 { doc.clone() } else { Doc {} }, at_) } else { err(mut l, here, "", "let a, b; declares plain names") }
+        }
+        return false
+    }
+    if d.items.len() != 1 {
+        err(mut l, here, "", "one name per declaration")
+        return false
+    }
+    let p = d.items[0].pattern.clone()
+    let init = d.items[0].init.clone()
+    let name = plain_name(p)
+    if d.kind != "const" && d.kind != "let" {
+        err(mut l, here, "", "use const (or let for a value set later)")
+        return false
+    }
+    if name is .Some(n) && d.kind == "let" && init is .None {
+        add_let(mut l, n, p.at, doc, here)
+        return false
+    }
+    let .Some(value) = init else {
+        err(mut l, here, "", "const needs a value")
+        return false
+    }
+    if name is .Some(n) && next is .Some(after) {
+        if d.kind == "const" && value.e is .Array { items } && items.is_empty() && after.s is .ForOf { f } {
+            // const rs = []; for (const item of xs) { rs.push(…); }
+            if check_new_name(mut l, n, p.at) { lower_for(mut l, f.view(), .Some(n), doc, span(here.start, f.view().at.end)) }
+            return true
+        }
+        if d.kind == "let" && after.s is .DoWhile { d: w } && loop_body_name(n, w.view()) is .Some(body) {
+            named_loop(mut l, Name { text: n, at: p.at }, value, w.view(), body, doc, here)
+            return true
+        }
+    }
+    match p.p {
+        .Name { name: n } => if check_new_name(mut l, n, p.at) { define(mut l, n, value, doc, here, .None) },
+        .List { items, rest } => destructure(mut l, items, rest is .Some(_), value, doc, here),
+        _ => err(mut l, here, "", "destructuring is only `const [a, b] = await Promise.all([…])`"),
+    }
+    false
+}
+
+priv fn add_let(mut l: Lower, name: str, name_at: flow_lang.Span, doc: Doc, at_: flow_lang.Span) {
+    if !check_new_name(mut l, name, name_at) { return }
+    l.names.lets.push(LetVar { name: name.clone(), doc: doc.clone(), span: at_ })
+    let i = l.names.lets.len() - 1
+    bind(mut l, name, .Let { i })
+}
+
+/// `name = init` as a step. `lets`: the number of the `let` that it sets.
+priv fn define(mut l: Lower, name: str, init: Node, own: Doc, at_: flow_lang.Span, lets: Option<u64>) {
+    let doc = if lets is .Some(i) { merge_doc(l.names.lets[i].doc, own) } else { own.clone() }
+    if init.e is .Await { e } { return define_awaited(mut l, name, e.view(), doc, at_, lets) }
+    if map_in_place(init) is .Some(_) { return err(mut l, at_, "", "await it: const $name = await Promise.all(…)") }
+    let started = launch_of(l.names, init, false) catch { Fault { text: why, at } => return err(mut l, at, "", why) }
+    if started is .Some(x) {
+        if lets is .Some(_) { return err(mut l, at_, "", "await the call: $name = await …") }
+        let _ = launch(mut l, name, x, doc, at_)
+        return bind(mut l, name, .Pending { id: name.clone() })
+    }
+    if promise_list(init) is .Some(_) { return err(mut l, at_, "", "await it: const [a, b] = await Promise.all([…])") }
+    transform(mut l, name, init, doc, at_)
+    named(mut l, name, lets)
+}
+
+/// `name = await e`
+priv fn define_awaited(mut l: Lower, name: str, e: Node, doc: Doc, at_: flow_lang.Span, lets: Option<u64>) {
+    if name_of(e) is .Some(p) {
+        let .Some(id) = pending(l, p) else { return err(mut l, e.at, "", "await needs a call or a promise; '$p' is neither") }
+        l.make.rename_step(id, name)
+        bind(mut l, p, .Awaited)
+        awaited(mut l, [name.clone()])
+        named(mut l, name, lets)
+        for s in mut l.make.flow.steps { if s.id == name && s.description.is_empty() { s.description = doc.description.clone() } }
+        return
+    }
+    if promise_list(e) is .Some(_) { return err(mut l, at_, "", "name each result: const [a, b] = await Promise.all([…])") }
+    if map_in_place(e) is .Some(m) { return map_body(mut l, m.list, m.f, .Some(Collect { name: name.clone(), lets }), doc, at_) }
+    let started = launch_of(l.names, e, true) catch { Fault { text: why, at } => return err(mut l, at, "", why) }
+    let .Some(x) = started else { return err(mut l, e.at, "", "await needs a call: a service method, another Flow, or Promise.all") }
+    let _ = launch(mut l, name, x, doc, at_)
+    awaited(mut l, [name.clone()])
+    named(mut l, name, lets)
+}
+
+/// The step of a call that was started and not awaited yet.
+priv fn pending(l: Lower, name: str) -> Option<str> { if bind_of(l.names, name) is .Some(b) && b is .Pending { id } { .Some(id.clone()) } else { .None } }
+
+/// The step `name` is there: the name now stands for it.
+priv fn named(mut l: Lower, name: str, lets: Option<u64>) { if lets is .Some(i) { l.names.lets[i].value = .Some(name.clone()) } else { bind(mut l, name, .Step { id: name.clone() }) } }
+
+/// `const [a, b] = await Promise.all([…])`
+priv fn destructure(mut l: Lower, items: Vec<Option<Pattern>>, rest: bool, init: Node, doc: Doc, at_: flow_lang.Span) {
+    let list: Option<Vec<Node>> = if init.e is .Await { e } { promise_list(e.view()) } else { .None }
+    let .Some(calls) = list else { return err(mut l, at_, "", "destructuring is only `const [a, b] = await Promise.all([…])`") }
+    if rest || items.len() != calls.len() { return err(mut l, at_, "", "name every result: as many names as calls") }
+    let ids: Vec<str> = []
+    for k in 0..items.len() {
+        let name: Option<str> = .None
+        if items[k] is .Some(p) {
+            name = plain_name(p)
+            let .Some(n) = name else {
+                err(mut l, p.at, "", "a plain name")
+                continue
+            }
+            if !check_new_name(mut l, n, p.at) { continue }
+        }
+        if element(mut l, calls[k], name, doc) is .Some(id) {
+            if name is .Some(n) { bind(mut l, n, .Step { id: n.clone() }) }
+            ids.push(id)
+        }
+    }
+    awaited(mut l, ids)
+}
+
+/// One of the items of `Promise.all([…])`: a call, or a promise. Gives its step.
+priv fn element(mut l: Lower, e: Node, name: Option<str>, outer: Doc) -> Option<str> {
+    let doc = merge_doc(outer, leading(mut l, e.at.start))
+    if name_of(e) is .Some(p) && pending(l, p) is .Some(id) {
+        bind(mut l, p, .Awaited)
+        if name is .Some(n) { l.make.rename_step(id, n) }
+        return .Some(name.clone() ?? id)
+    }
+    let started = launch_of(l.names, e, true) catch {
+        Fault { text: why, at } => {
+            err(mut l, at, "", why)
+            return .None
+        },
+    }
+    let .Some(x) = started else {
+        err(mut l, e.at, "", "Promise.all takes calls or promises")
+        return .None
+    }
+    let id = if name is .Some(n) { n.clone() } else { auto_id(l, launch_base(x)) }
+    let _ = launch(mut l, id, x, doc, e.at)
+    .Some(id)
+}
+
+/// An expression that stands alone.
+priv fn lower_expr(mut l: Lower, e: Node, doc: Doc, at_: flow_lang.Span) {
+    match e.e {
+        .Await { e: x } => return lower_await(mut l, x.view(), doc, at_),
+        .Assign { op, left, right } => return assign(mut l, op, left.view(), right.view(), doc, at_),
+        _ => {},
+    }
+    let started = launch_of(l.names, e, false) catch { Fault { text: why, at } => return err(mut l, at, "", why) }
+    if started is .Some(x) {
+        // Nobody waits for it, but it runs.
+        let id = auto_id(l, launch_base(x))
+        let _ = launch(mut l, id, x, doc, at_)
+        return
+    }
+    if e.e is .Call { callee, .. } && callee.view().e is .Field { of_, .. } && name_of(of_.view()) is .Some(n) {
+        // `rs.push(v)`, where only the last statement of the loop may do so.
+        if bind_of(l.names, n) is .Some(b) && b is .Refused { why } { return err(mut l, at_, "", why) }
+    }
+    err(mut l, at_, "", "a statement is a call (await svc.domain.method({…})), a const, a let assignment, if, try or return")
+}
+
+/// `await e;`
+priv fn lower_await(mut l: Lower, e: Node, doc: Doc, at_: flow_lang.Span) {
+    if name_of(e) is .Some(p) && pending(l, p) is .Some(id) {
+        bind(mut l, p, .Awaited)
+        return awaited(mut l, [id])
+    }
+    if map_in_place(e) is .Some(m) { return map_body(mut l, m.list, m.f, .None, doc, at_) }
+    if promise_list(e) is .Some(calls) {
+        let ids: Vec<str> = []
+        for c in calls { if element(mut l, c, .None, doc) is .Some(id) { ids.push(id) } }
+        return awaited(mut l, ids)
+    }
+    let started = launch_of(l.names, e, true) catch { Fault { text: why, at } => return err(mut l, at, "", why) }
+    let .Some(x) = started else { return err(mut l, at_, "", "await needs a call or a promise") }
+    let id = auto_id(l, launch_base(x))
+    let _ = launch(mut l, id, x, doc, at_)
+    awaited(mut l, [id])
+}
+
+/// `name = value;`
+priv fn assign(mut l: Lower, op: str, target: Node, value: Node, doc: Doc, at_: flow_lang.Span) {
+    let t = strip(target)
+    let .Some(name) = name_of(t) else { return err(mut l, at_, "", "only a `let` name can be assigned") }
+    if op != "=" { return err(mut l, at_, "", "only `=`: jsflow values are set once") }
+    let b = bind_of(l.names, name)
+    if b is .Some(x) && x is .Refused { why } { return err(mut l, t.at, "", why) }
+    let number: Option<u64> = if b is .Some(x) && x is .Let { i } { .Some(i) } else { .None }
+    let .Some(i) = number else { return err(mut l, t.at, "", "'$name' is not a `let`; declare it first: let $name;") }
+    let v = l.names.lets[i].clone()
+    if v.state {
+        // The state of a loop: each value is a step of its own.
+        if l.depth != 0 { return err(mut l, t.at, "", "set the loop state '$name' at the top level of the loop body") }
+        let id = auto_id(l, "${name}_next")
+        define(mut l, id, value, doc, at_, .None)
+        if l.make.ids.contains(id) { l.names.lets[i].value = .Some(id) }
+        return
+    }
+    if v.join is .Some(branch) { return assign_arm(mut l, i, branch, value, doc, Name { text: name, at: t.at }, at_) }
+    if v.value is .Some(_) { return err(mut l, t.at, "", "'$name' is assigned twice; jsflow values are set once") }
+    define(mut l, name, value, doc, at_, .Some(i))
+}
+
+/// Sets a value that is joined after the branch: once in each arm.
+priv fn assign_arm(mut l: Lower, i: u64, branch: str, value: Node, doc: Doc, n: Name, at_: flow_lang.Span) {
+    let name = n.text.clone()
+    let k = l.arms.len()
+    if k == 0 || l.arms[k - 1].branch != branch { return err(mut l, n.at, "", "'$name' joins branch '$branch': assign it directly in each arm") }
+    let here = l.arms[k - 1].clone()
+    let arm = here.arm.clone()
+    if here.depth != l.depth { return err(mut l, n.at, "", "assign '$name' directly in the arm, not in a nested block") }
+    let twice = l.names.lets[i].arms.any { a => a.name == arm }
+    if twice { return err(mut l, n.at, "", "'$name' is assigned twice in arm '$arm'") }
+    let e = ""
+    if value.e is .Await { .. } {
+        e = auto_id(l, "${name}_$arm")
+        define(mut l, e, value, doc, at_, .None)
+        if !l.make.ids.contains(e) { return }
+    } else {
+        let .Some(c) = cel_or_err(mut l, value, "") else { return }
+        e = c
+    }
+    l.names.lets[i].arms.push(flow_lang.Arm { name: arm, expr: e })
+}

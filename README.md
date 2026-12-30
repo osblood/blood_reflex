@@ -5,13 +5,14 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | Domain | State |
 |---|---|
 | skills, ai_profile | done |
-| system | done, except recover and reset |
+| system | done, except reset |
 | schedule | cron lines and the schedules themselves; nothing starts a run yet |
 | research | the tree, the search and the contracts of the catalog |
-| define | done, except the formats jsflow and pyflow and the library of checked flows (flow_check, flow_checked_*) |
+| define | done, except the format pyflow (its library `lib/flow_py` is there, not used yet) and the library of checked flows (flow_check, flow_checked_*) |
 | check | the compiler: flows, documents, expressions, types; plans are signed and stored. Not yet: repair by a model, completion |
 | logging, eventmgt | done, not yet compared with Rust |
-| run, compose, cache, coordinator, intent_gen | the stored rows only |
+| run | runs start, stop, go on after a crash and can be looked at. Not yet: the report, the page made of a run, live tracing, and cleaning up old runs |
+| compose, cache, coordinator, intent_gen | the stored rows only |
 
 A method that is not written yet answers with error -32601.
 
@@ -24,6 +25,8 @@ A method that is not written yet answers with error -32601.
     compatibility_test/flows.py         # every stored flow, its text compared byte for byte
     compatibility_test/checks.py --broken   # every stored flow checked by both, also with a mistake put in
     compatibility_test/changes.py       # the same changes of test flows in both; it deletes them again
+    compatibility_test/runs.py          # the same flows run in both: ends, steps, events, payloads; it deletes them again
+    compatibility_test/restarts.py      # runs here that are stopped, killed, or cut off by a crash
     compatibility_test/plans.py         # the plans that Rust stored, against those made here
 
 The comparisons need a running hero_reflex and hero_router, and `../blood_router/target/hrouter`. They start this service as `test_blood_reflex` with a new database and remove that again.
@@ -32,3 +35,16 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 
 - The text of an error in broken JSON or OTOML, and of a word that is not one of a list, is shorter. Code and place are the same.
 - A signing key (`plan.key`) that is there and cannot be read stops the start. Rust writes a new one, and all stored plans are void.
+- A call that waits for its turn is not sent any more when its run is told to stop. Rust still sends it.
+- When a step that runs a flow is killed, its open calls become `unknown` and the step itself `cancelled`. In Rust the step is `unknown` too.
+- A step of a fan-out whose inputs fail closes the rounds that still go on.
+- At most 96 runs go on at once; the others wait as `queued`. `max_runs_active` (64 when nobody set it) comes first.
+- The ids of runs come from the same file as those of the Rust service, 64 at a time. When both start at the very same moment they could take the same ones: run one of the two.
+
+## Needs
+
+- A hero_router of 29 December 2026, 17:40 or later. With an older one the flows that services carry are not found.
+
+## How a run works
+
+One task drives a run and holds all that it knows; only the calls are tasks of their own. What a call will do is on the disk before it is sent (`run_journal.blood`), so after a crash (`run_recover.blood`) it is known what may be sent again. Connections, sessions and the interfaces of services are shared by all runs (`run_links.blood`). `lib/json_wire` is the one of blood_router.

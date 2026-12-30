@@ -1,0 +1,117 @@
+/// Comments and the text at the top of a function: a description, and tags like `@max 50`.
+///
+/// The `#` lines directly above a statement tell about it. Up to the first tag they are the description, and each tag goes on
+/// up to the next one.
+namespace flow_py
+
+/// `@name text`. `at`: the place of the `@`.
+priv struct Tag {
+    priv name: str,
+    priv text: str,
+    priv at: u64,
+}
+
+priv struct Doc {
+    priv description: str = "",
+    priv tags: Vec<Tag> = [],
+    priv span: Option<At> = .None,
+}
+
+priv fn tag(d: Doc, name: str) -> Option<Tag> {
+    for t in d.tags { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+/// A line of text, and where it begins.
+priv struct Line { priv at: u64, priv text: str }
+
+/// `s` without the spaces at its end.
+priv fn no_end_space(s: str) -> str { s[..flow_lang.before_space(s, 0, s.len())].clone() }
+
+/// `s` without the spaces at its begin.
+priv fn no_start_space(s: str) -> str { s[flow_lang.after_space(s, 0, s.len())..].clone() }
+
+priv fn blank(s: str) -> bool { flow_lang.is_blank(s, 0, s.len()) }
+
+/// The text of a comment, without the `#` and one space.
+priv fn comment_line(src: str, c: At) -> Line {
+    let body = src[c.start + 1..c.end].clone()
+    let skip: u64 = if body.starts_with(" ") { 1 } else { 0 }
+    Line { at: c.start + 1 + skip, text: no_end_space(body[skip..].clone()) }
+}
+
+/// Is the end of `s` inside quotes?
+priv fn ends_quoted(s: str) -> bool {
+    let quote: u8 = 0
+    let slash = false
+    for c in std.bytes.of_str(s) {
+        if slash { slash = false } else if quote != 0 {
+            if c == '\\' { slash = true } else if c == quote { quote = 0 }
+        } else if is_quote(c) { quote = c }
+    }
+    quote != 0
+}
+
+/// The tags of one line, `@max 50 @delay 2s`. An `@` inside a word or inside quotes begins none.
+priv fn split_tags(l: Line) -> Vec<Line> {
+    let b: [u8] = l.text
+    let cuts: Vec<u64> = [0]
+    for i in 1..std.num.max(b.len(), 1) {
+        if b[i] == '@' && flow_lang.is_ascii_ws(b[i - 1]) && flow_lang.is_letter(flow_lang.byte_at(b, i + 1)) && no_start_space(l.text[..i].clone()).starts_with("@") && !ends_quoted(l.text[..i].clone()) { cuts.push(i) }
+    }
+    cuts.push(b.len())
+    let out: Vec<Line> = []
+    for i in 1..cuts.len() { out.push(Line { at: l.at + cuts[i - 1], text: flow_lang.trimmed(l.text[cuts[i - 1]..cuts[i]].clone()) }) }
+    out
+}
+
+priv fn tag_of(l: Line) -> Option<Tag> {
+    let b: [u8] = l.text
+    if flow_lang.byte_at(b, 0) != '@' || !flow_lang.is_letter(flow_lang.byte_at(b, 1)) { return .None }
+    let e: u64 = 2
+    while e < b.len() && flow_lang.is_id(b[e]) { e += 1 }
+    .Some(Tag { name: l.text[1..e].clone(), text: flow_lang.trimmed(l.text[e..].clone()), at: l.at })
+}
+
+/// Puts the tags of the lines into `d`, and gives the lines of the description.
+priv fn fold(lines: Vec<Line>, mut d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        if tag_of(l) is .Some(_) {
+            for p in split_tags(l) { if tag_of(p) is .Some(t) { d.tags.push(t) } }
+        } else if d.tags.len() > 0 {
+            let more = flow_lang.trimmed(l.text)
+            if more.is_empty() { continue }
+            let k = d.tags.len() - 1
+            if !d.tags[k].text.is_empty() { d.tags[k].text.push(" ") }
+            d.tags[k].text.push(more)
+        } else { out.push(l.text.clone()) }
+    }
+    out
+}
+
+/// The lines without the empty ones around them.
+priv fn join_lines(lines: Vec<str>) -> str {
+    let a: u64 = 0
+    let b = lines.len()
+    while b > a && blank(lines[b - 1]) { b -= 1 }
+    while a < b && blank(lines[a]) { a += 1 }
+    std.text.join(lines.slice(a, b), "\n")
+}
+
+priv fn doc_of_comments(src: str, comments: Vec<At>) -> Doc {
+    let d = Doc {}
+    if comments.len() == 0 { return d }
+    d.span = .Some(At { start: comments[0].start, end: comments[comments.len() - 1].end })
+    let lines = fold([comment_line(src, c) for c in comments], mut d)
+    d.description = join_lines(lines)
+    d
+}
+
+/// The doc as `#` lines.
+priv fn show_doc(description: str, tags: Vec<(str, str)>, indent: str) -> str {
+    let out = ""
+    if !description.is_empty() { for l in description.split("\n") { out.push(if l.is_empty() { "$indent#\n" } else { "$indent# $l\n" }) } }
+    for t in tags { out.push(if t.1.is_empty() { "$indent# @${t.0}\n" } else { "$indent# @${t.0} ${t.1}\n" }) }
+    out
+}

@@ -17,15 +17,19 @@ pub struct Kept {
     priv next: u64 = 0,
     /// Its model, "" when it does not answer, and when it was asked.
     priv embedder: Option<(str, i64)> = .None,
-    /// The runs that go on in this program.
-    priv active: Map<str, bool>,
+    /// The runs that go on in this program, and how often each was told to stop.
+    priv active: Map<str, u32>,
+    /// By service: the calls that are out, of all runs.
+    priv out: Map<str, u32>,
     /// Signs the plans of this server.
     priv key: Vec<u8> = [],
     /// By service: the hash of what it carries, and its flows.
     priv carried: Map<str, (str, Vec<reflex.define.Flow>)>,
+    /// Plans that can be used again, by all that they depend on.
+    priv plans: Map<str, str>,
 }
 
-pub fn nothing_kept(started: i64, key: Vec<u8>) -> Kept { Kept { started, settings: Map.new(), active: Map.new(), carried: Map.new(), key: key.clone() } }
+pub fn nothing_kept(started: i64, key: Vec<u8>) -> Kept { Kept { started, settings: Map.new(), active: Map.new(), out: Map.new(), carried: Map.new(), plans: Map.new(), key: key.clone() } }
 
 pub shareable service Memory {
     fn started() -> i64
@@ -43,10 +47,19 @@ pub shareable service Memory {
     fn release(run: str)
     fn is_active(run: str) -> bool
     fn active() -> u64
+    /// Tells a run to stop: once for its steps, twice for what cleans up too. Not when it does not go on here.
+    fn cancel(run: str, times: u32) -> bool
+    fn cancels(run: str) -> u32
+    /// A place for one more call to a service, when fewer than `most` are out.
+    fn take_place(r#service: str, most: u32) -> bool
+    fn give_place(r#service: str)
     fn signing_key() -> Vec<u8>
     /// The flows that a service carries, when they were read from what has this hash.
     fn carried(r#service: str, hash: str) -> Option<Vec<reflex.define.Flow>>
     fn keep_carried(r#service: str, hash: str, flows: Vec<reflex.define.Flow>)
+    fn kept_plan(key: str) -> Option<str>
+    /// Keeps it, or forgets it when `plan` is "". Gives all of them as JSON when that changed something.
+    fn keep_plan(key: str, plan: str, most: u64) -> Option<str>
 }
 
 pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
@@ -72,15 +85,45 @@ pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
         all.with { mut k => match k.embedder.clone() { .Some(e) => if !e.0.is_empty() || now - e.1 < EMBEDDER_SECS { Option.Some(e.0.clone()) } else { Option.None }, .None => Option.None } }
     }
     fn keep_embedder(model: str, now: i64) { all.with { mut k => k.embedder = Option.Some((model.clone(), now)) } }
-    fn claim(run: str) -> bool { all.with { mut k => if k.active.contains(run) { false } else { let _ = k.active.insert(run.clone(), true); true } } }
+    fn claim(run: str) -> bool { all.with { mut k => if k.active.contains(run) { false } else { let _ = k.active.insert(run.clone(), 0); true } } }
     fn release(run: str) { all.with { mut k => let _ = k.active.remove(run) } }
     fn is_active(run: str) -> bool { all.with { mut k => k.active.contains(run) } }
+    fn cancel(run: str, times: u32) -> bool {
+        all.with { mut k => match k.active.lookup(run) { .Some(n) => { let _ = k.active.insert(run.clone(), if n > 2000000 { n } else { n + times }); true }, .None => false } }
+    }
+    fn cancels(run: str) -> u32 { all.with { mut k => k.active.lookup(run) ?? 0 } }
+    fn take_place(r#service: str, most: u32) -> bool {
+        all.with { mut k =>
+            let n = k.out.lookup(r#service) ?? 0
+            if n < most { let _ = k.out.insert(r#service.clone(), n + 1) }
+            n < most
+        }
+    }
+    fn give_place(r#service: str) {
+        all.with { mut k =>
+            let n = k.out.lookup(r#service) ?? 0
+            if n > 1 { let _ = k.out.insert(r#service.clone(), n - 1) } else { let _ = k.out.remove(r#service) }
+        }
+    }
     fn active() -> u64 { all.with { mut k => k.active.len() } }
     fn signing_key() -> Vec<u8> { all.with { mut k => k.key.clone() } }
     fn carried(r#service: str, hash: str) -> Option<Vec<reflex.define.Flow>> {
         all.with { mut k => match k.carried.lookup(r#service) { .Some(c) => if c.0 == hash { Option.Some(c.1.clone()) } else { Option.None }, .None => Option.None } }
     }
     fn keep_carried(r#service: str, hash: str, flows: Vec<reflex.define.Flow>) { all.with { mut k => let _ = k.carried.insert(r#service.clone(), (hash.clone(), flows.clone())) } }
+    fn kept_plan(key: str) -> Option<str> { all.with { mut k => k.plans.lookup(key) } }
+    fn keep_plan(key: str, plan: str, most: u64) -> Option<str> {
+        all.with { mut k =>
+            let was: str = k.plans.lookup(key) ?? ""
+            if was == plan { return Option.None }
+            // Keys of what was before never come back, so all go at once.
+            if k.plans.len() >= most { k.plans = Map.new() }
+            if plan.is_empty() { let _ = k.plans.remove(key) } else { let _ = k.plans.insert(key.clone(), plan.clone()) }
+            let o = std.json.object()
+            for (a, b) in k.plans.entries() { o.push(a, .Str { value: b.clone() }) }
+            Option.Some(o.finish().encode())
+        }
+    }
 }
 
 /// A setting of this service, from the secrets of hero_router. "" when it is not set, or when hero_router is away.

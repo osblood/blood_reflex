@@ -1,0 +1,127 @@
+/// `import` and `export`. A flow has none: they are read for their errors only.
+namespace flow_js
+
+/// A text where a module is named.
+priv fn read_source(mut p: Reader) {
+    if at(p, "'str") { bump(mut p) } else { unexpected(mut p) }
+    if !at(p, "with") || p.tok.nl { return }
+    bump(mut p)
+    expect(mut p, "{")
+    let _ = read_list(mut p, "}") { r =>
+        if at(r, "'str") { bump(mut r) } else { let _ = read_word(mut r) }
+        expect(mut r, ":")
+        let here = tok_span(r)
+        if at(r, "'str") { bump(mut r) } else { stop(mut r, "Only string literals are allowed as module attribute values.", here) }
+    }
+    expect(mut p, "}")
+}
+
+priv fn read_import(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    let here = tok_span(p)
+    bump(mut p)
+    report(mut p, "Cannot use import statement outside a module", here)
+    if !at(p, "'str") {
+        if (at(p, "defer") || at(p, "source")) && peek(mut p).kind != "from" && peek(mut p).kind != "," && peek(mut p).kind != "=" { bump(mut p) }
+        let more = true
+        if !at(p, "{") && !at(p, "*") {
+            more = false
+        }
+        if !more && is_binding(p.tok) {
+            let _ = read_binding(mut p)
+            if at(p, "=") {
+                bump(mut p)
+                let _ = read_expr(mut p)
+                statement_end(mut p)
+                let all = since(p, s)
+                report(mut p, "'import ... =' can only be used in TypeScript files.", all)
+                return stmt(.Other, all)
+            }
+            more = eat(mut p, ",")
+        }
+        if more { import_names(mut p) }
+        expect(mut p, "from")
+    }
+    read_source(mut p)
+    statement_end(mut p)
+    stmt(.Other, since(p, s))
+}
+
+/// `* as x` or `{ a, b as c }`
+priv fn import_names(mut p: Reader) {
+    if eat(mut p, "*") {
+        expect(mut p, "as")
+        let _ = read_binding(mut p)
+        return
+    }
+    if !at(p, "{") {
+        unexpected(mut p)
+        return
+    }
+    bump(mut p)
+    let _ = read_list(mut p, "}") { r =>
+        let t = r.tok.clone()
+        let here = tok_span(r)
+        export_name(mut r)
+        if eat(mut r, "as") { let _ = read_binding(mut r) }
+        else if t.kind == "'str" { stop(mut r, "Identifier expected.", here) }
+        else if t.class == RESERVED_WORD { report(mut r, "Identifier expected. '${t.kind}' is a reserved word that cannot be used here.", here) }
+    }
+    expect(mut p, "}")
+}
+
+priv fn export_name(mut p: Reader) { if at(p, "'str") { bump(mut p) } else { let _ = read_word(mut p) } }
+
+priv fn read_export(mut p: Reader) -> Stmt {
+    let s = p.tok.start
+    let here = tok_span(p)
+    report(mut p, "Cannot use export statement outside a module", here)
+    bump(mut p)
+    match p.tok.kind.clone() {
+        "default" => {
+            bump(mut p)
+            let a = p.tok.start
+            let t = peek(mut p)
+            if at(p, "class") { read_class(mut p) }
+            else if at(p, "function") || (at(p, "async") && t.kind == "function" && !t.nl) {
+                let is_async = eat(mut p, "async")
+                let _ = read_function_expr(mut p, a, is_async)
+            } else {
+                let _ = read_inner_value(mut p)
+                statement_end(mut p)
+            }
+        },
+        "*" => {
+            bump(mut p)
+            if eat(mut p, "as") { export_name(mut p) }
+            expect(mut p, "from")
+            read_source(mut p)
+            statement_end(mut p)
+        },
+        "{" => export_names(mut p),
+        _ => {
+            let k = p.tok.kind.clone()
+            let declares = k == "const" || k == "let" || k == "var" || k == "class" || k == "function" || k == "async" || k == "@"
+            if declares { let _ = read_stmt(mut p, false) } else { unexpected(mut p) }
+        },
+    }
+    stmt(.Other, since(p, s))
+}
+
+priv fn export_names(mut p: Reader) {
+    let locals: Vec<Token> = []
+    expect(mut p, "{")
+    let _ = read_list(mut p, "}") { r =>
+        locals.push(r.tok.clone())
+        export_name(mut r)
+        if eat(mut r, "as") { export_name(mut r) }
+    }
+    expect(mut p, "}")
+    if eat(mut p, "from") { read_source(mut p) } else {
+        for t in locals {
+            if t.kind == "'str" { report(mut p, "A string literal cannot be used as an exported binding without `from`", span(t.start, t.end)) }
+            else if t.class == RESERVED_WORD { report(mut p, "A reserved word cannot be used as an exported binding without `from`", span(t.start, t.end)) }
+        }
+    }
+    statement_end(mut p)
+}

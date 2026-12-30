@@ -1,0 +1,238 @@
+/// Reads expressions into a tree. An operator that binds tighter is read by a function further down.
+namespace flow_py
+
+/// `yes if test else no`, `lambda x: …`, and all below.
+priv fn read_value(mut r: Reader) -> Node fails { NotPython } {
+    deeper(mut r)?
+    let at = start(r)
+    if on(r, "lambda") {
+        let f = read_lambda(mut r)?
+        r.depth -= 1
+        return f
+    }
+    let yes = read_or(mut r)?
+    if eat(mut r, "if")? {
+        let when = read_or(mut r)?
+        need(mut r, "else")?
+        let no = read_value(mut r)?
+        yes = node(.IfElse { when: Box.new(when), yes: Box.new(yes), no: Box.new(no) }, at, r)
+    }
+    r.depth -= 1
+    yes
+}
+
+/// A value, or `name := value`.
+priv fn read_named(mut r: Reader) -> Node fails { NotPython } {
+    if kind(r) != .Name || !next_on(r, ":=") { return read_value(mut r)? }
+    let at = start(r)
+    take(mut r)?
+    take(mut r)?
+    let v = read_value(mut r)?
+    Node { e: .Named, start: at, end: v.end }
+}
+
+priv fn read_starred(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "*")?
+    let v = read_binary(mut r, 1)?
+    node(.Starred { of: Box.new(v) }, at, r)
+}
+
+priv fn read_starred_or_value(mut r: Reader) -> Node fails { NotPython } { if on(r, "*") { read_starred(mut r)? } else { read_value(mut r)? } }
+
+priv fn read_starred_or_named(mut r: Reader) -> Node fails { NotPython } { if on(r, "*") { read_starred(mut r)? } else { read_named(mut r)? } }
+
+/// `a, b, c`: one value, or a tuple when there is a comma.
+priv fn read_values(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let first = read_starred_or_value(mut r)?
+    if !on(r, ",") { return first }
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, ",")? && value_starts(r) { items.push(read_starred_or_value(mut r)?) }
+    node(.Tuple { items }, at, r)
+}
+
+/// The same for what a loop gives its values to: without comparisons.
+priv fn read_targets(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let first = if on(r, "*") { read_starred(mut r)? } else { read_binary(mut r, 1)? }
+    if !on(r, ",") { return first }
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, ",")? && value_starts(r) { items.push(if on(r, "*") { read_starred(mut r)? } else { read_binary(mut r, 1)? }) }
+    node(.Tuple { items }, at, r)
+}
+
+priv fn read_or(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let first = read_and(mut r)?
+    if !on(r, "or") { return first }
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, "or")? { items.push(read_and(mut r)?) }
+    node(.Logic { op: "or", items }, at, r)
+}
+
+priv fn read_and(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let first = read_not(mut r)?
+    if !on(r, "and") { return first }
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, "and")? { items.push(read_not(mut r)?) }
+    node(.Logic { op: "and", items }, at, r)
+}
+
+priv fn read_not(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    if !on(r, "not") { return read_comparison(mut r)? }
+    deeper(mut r)?
+    take(mut r)?
+    let v = read_not(mut r)?
+    r.depth -= 1
+    node(.Unary { op: "not", of: Box.new(v) }, at, r)
+}
+
+/// The comparison here, taken. "" when there is none.
+priv fn take_comparison(mut r: Reader) -> str fails { NotPython } {
+    let s = sign(r)
+    match s {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" => {
+            take(mut r)?
+            s
+        },
+        "is" => {
+            take(mut r)?
+            if eat(mut r, "not")? { "is not" } else { "is" }
+        },
+        "not" => {
+            take(mut r)?
+            need(mut r, "in")?
+            "not in"
+        },
+        _ => "",
+    }
+}
+
+priv fn read_comparison(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let left = read_binary(mut r, 1)?
+    let ops: Vec<str> = []
+    let others: Vec<Node> = []
+    while true {
+        let op = take_comparison(mut r)?
+        if op.is_empty() { break }
+        ops.push(op)
+        others.push(read_binary(mut r, 1)?)
+    }
+    if ops.len() == 0 { return left }
+    node(.Compare { left: Box.new(left), ops, others }, at, r)
+}
+
+/// How tight an operator binds. 0: it is none.
+priv fn tightness(op: str) -> u64 {
+    match op {
+        "|" => 1,
+        "^" => 2,
+        "&" => 3,
+        "<<" | ">>" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "//" | "%" | "@" => 6,
+        _ => 0,
+    }
+}
+
+/// Operators that bind at least as tight as `least`.
+priv fn read_binary(mut r: Reader, least: u64) -> Node fails { NotPython } {
+    let at = start(r)
+    let left = read_unary(mut r)?
+    while true {
+        let op = sign(r)
+        let n = tightness(op)
+        if n == 0 || n < least { break }
+        take(mut r)?
+        let right = read_binary(mut r, n + 1)?
+        left = node(.Binary { op, left: Box.new(left), right: Box.new(right) }, at, r)
+    }
+    left
+}
+
+priv fn read_unary(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let op = sign(r)
+    if op == "-" || op == "+" || op == "~" {
+        deeper(mut r)?
+        take(mut r)?
+        let v = read_unary(mut r)?
+        r.depth -= 1
+        return node(.Unary { op, of: Box.new(v) }, at, r)
+    }
+    let v = read_await(mut r)?
+    if !on(r, "**") { return v }
+    deeper(mut r)?
+    take(mut r)?
+    let right = read_unary(mut r)?
+    r.depth -= 1
+    node(.Binary { op: "**", left: Box.new(v), right: Box.new(right) }, at, r)
+}
+
+priv fn read_await(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    if !eat(mut r, "await")? { return read_postfix(mut r)? }
+    let v = read_postfix(mut r)?
+    node(.Await { of: Box.new(v) }, at, r)
+}
+
+/// A value with calls, `[…]` and `.name` behind it.
+priv fn read_postfix(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let v = read_atom(mut r)?
+    while true {
+        if eat(mut r, "(")? {
+            let a = read_arguments(mut r)?
+            need(mut r, ")")?
+            v = node(.Call { of: Box.new(v), args: a.args, keywords: a.keywords }, at, r)
+        } else if eat(mut r, "[")? {
+            let index = read_index(mut r)?
+            need(mut r, "]")?
+            v = node(.Subscript { of: Box.new(v), index: Box.new(index) }, at, r)
+        } else if eat(mut r, ".")? {
+            let name = need_name(mut r)?
+            v = node(.Attribute { of: Box.new(v), name }, at, r)
+        } else { break }
+    }
+    v
+}
+
+/// What stands between `[` and `]` behind a value.
+priv fn read_index(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let first = read_index_item(mut r)?
+    if !on(r, ",") { return first }
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, ",")? && (value_starts(r) || on(r, ":")) { items.push(read_index_item(mut r)?) }
+    node(.Tuple { items }, at, r)
+}
+
+/// A value, `*x`, or `low:high:step` where each may be missing.
+priv fn read_index_item(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let low: Option<Box<Node>> = .None
+    if !on(r, ":") {
+        let v = read_starred_or_named(mut r)?
+        if !on(r, ":") || v.e is .Starred { .. } || v.e is .Named { return v }
+        low = .Some(Box.new(v))
+    }
+    need(mut r, ":")?
+    let high = read_bound(mut r)?
+    let step: Option<Box<Node>> = .None
+    if eat(mut r, ":")? { step = read_bound(mut r)? }
+    node(.Slice { low, high, step }, at, r)
+}
+
+priv fn read_bound(mut r: Reader) -> Option<Box<Node>> fails { NotPython } {
+    if !value_starts(r) || on(r, "*") { return .None }
+    .Some(Box.new(read_value(mut r)?))
+}

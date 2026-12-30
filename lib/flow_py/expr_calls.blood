@@ -1,0 +1,284 @@
+/// The calls in an expression: functions of Python, and methods.
+namespace flow_py
+
+priv struct CallArgs { priv args: Vec<Node>, priv keywords: Vec<Keyword> }
+
+/// The arguments without a name.
+priv fn plain_args(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Vec<str> fails { Fault } {
+    if c.keywords.len() > 0 { fail fault(e, "this function takes no keyword arguments") }
+    let out: Vec<str> = []
+    for a in c.args {
+        if a.e is .Starred { of } { fail fault(of.view(), "unpacking (*x) is not supported") }
+        out.push(cel_of(n, locals, a)?)
+    }
+    out
+}
+
+/// `count` arguments.
+priv fn exact_args(n: Names, locals: Vec<str>, e: Node, c: CallArgs, count: u64) -> Vec<str> fails { Fault } {
+    if c.args.len() != count { fail fault(e, "expected $count argument(s)") }
+    plain_args(n, locals, e, c)?
+}
+
+priv fn listed(args: Vec<str>) -> str { std.text.join(args, ", ") }
+
+priv fn cel_call(n: Names, locals: Vec<str>, e: Node, of: Node, args: Vec<Node>, keywords: Vec<Keyword>) -> Shown fails { Fault } {
+    let c = CallArgs { args: args.clone(), keywords: keywords.clone() }
+    if of.e is .Name { id } { return cel_function(n, locals, e, id, c)? }
+    let .Attribute { of: on_, name } = of.e else { fail fault(of, "only builtins and builtin methods can be called here") }
+    if dotted(of) is .Some(path) {
+        if !is_bound(n, locals, path[0]) && cel_module_call(n, locals, e, path, c)? is .Some(done) { return done }
+    }
+    if among(name, MACROS) { return cel_macro(n, locals, e, on_.view(), name, c)? }
+    cel_method(n, locals, e, on_.view(), name, c)?
+}
+
+/// A call through a module, `math.sqrt(x)`. None: it is no module.
+priv fn cel_module_call(n: Names, locals: Vec<str>, e: Node, path: Vec<str>, c: CallArgs) -> Option<Shown> fails { Fault } {
+    let root = path[0].clone()
+    if root == "re" {
+        if path.len() != 2 || path[1] != "search" { fail fault(e, "the only regex function is re.search(pattern, s)") }
+        let a = exact_args(n, locals, e, c, 2)?
+        return .Some(post("${wrap(to_cel(n, locals, c.args[1])?, flow_lang.P_POST)}.matches(${a[0]})"))
+    }
+    if root == "asyncio" { fail fault(e, "asyncio.gather / asyncio.create_task are statements: x = await asyncio.gather(…)") }
+    // The path of a service: no expression can call it.
+    if path.len() == 3 { fail fault(e, "a service call is a step of its own: x = await service.domain.method(…)") }
+    if path.len() != 2 { return .None }
+    match root {
+        "math" | "lists" | "sets" => {
+            let f = "$root.${path[1]}"
+            if !cel.is_function(f) {
+                fail fault(e, "'$f' is not available; there are math.floor ceil trunc sqrt pow sign abs round greatest least sum, lists.range, sets.contains intersects equivalent")
+            }
+            .Some(whole("$f(${listed(plain_args(n, locals, e, c)?)})"))
+        },
+        "cel" => {
+            if path[1] != "bind" { fail fault(e, "the only cel function is cel.bind(v, init, body)") }
+            .Some(cel_bind(n, locals, e, c)?)
+        },
+        "functools" => {
+            if path[1] != "reduce" { fail fault(e, "the only functools function is functools.reduce(lambda acc, x: …, xs, init)") }
+            .Some(cel_reduce(n, locals, e, c)?)
+        },
+        _ => .None,
+    }
+}
+
+/// A method that CEL has under another name, and how many arguments it takes: at least and at most.
+priv fn other_name(name: str) -> Option<(str, u64, u64)> {
+    match name {
+        "startswith" => .Some(("startsWith", 1, 1)),
+        "endswith" => .Some(("endsWith", 1, 1)),
+        "strip" => .Some(("trim", 0, 0)),
+        "lower" => .Some(("lowerAscii", 0, 0)),
+        "upper" => .Some(("upperAscii", 0, 0)),
+        "find" => .Some(("indexOf", 1, 2)),
+        "rfind" => .Some(("lastIndexOf", 1, 2)),
+        _ => .None,
+    }
+}
+
+priv fn cel_method(n: Names, locals: Vec<str>, e: Node, on_: Node, name: str, c: CallArgs) -> Shown fails { Fault } {
+    if name == "join" && c.args.len() == 1 && c.keywords.len() == 0 {
+        // `sep.join(xs)` in Python is `xs.join(sep)` in CEL.
+        let sep = cel_of(n, locals, on_)?
+        return post("${wrap(cel_list(n, locals, c.args[0])?, flow_lang.P_POST)}.join($sep)")
+    }
+    if name == "items" { fail fault(e, "d.items() is usable in a comprehension: [… for k, v in d.items()]") }
+    let known = name == "get" || name == "keys" || name == "values" || other_name(name) is .Some(_) || (cel.is_function(name) && !name.contains("."))
+    if !known { fail fault(e, "'.$name()' is not supported; pyflow has $SUPPORTED") }
+    let r = wrap(to_cel(n, locals, on_)?, flow_lang.P_POST)
+    if name == "get" {
+        let a = plain_args(n, locals, e, c)?
+        if a.len() == 1 { return post("$r[?${a[0]}]") }
+        if a.len() == 2 { return post("$r[?${a[0]}].orValue(${a[1]})") }
+        fail fault(e, "d.get(key) or d.get(key, default)")
+    }
+    if name == "keys" || name == "values" {
+        let _ = exact_args(n, locals, e, c, 0)?
+        return post(if name == "keys" { "$r.map(k, k)" } else { "$r.transformList(k, v, v)" })
+    }
+    if other_name(name) is .Some(o) {
+        if c.args.len() < o.1 || c.args.len() > o.2 { fail fault(e, "'.$name()' takes ${o.1}..=${o.2} argument(s)") }
+        return post("$r.${o.0}(${listed(plain_args(n, locals, e, c)?)})")
+    }
+    post("$r.$name(${listed(plain_args(n, locals, e, c)?)})")
+}
+
+/// A function of one argument that has another name in CEL.
+priv fn renamed(name: str) -> str {
+    match name {
+        "len" => "size",
+        "str" => "string",
+        "int" => "int",
+        "float" => "double",
+        "timestamp" => "timestamp",
+        "duration" => "duration",
+        "abs" => "math.abs",
+        "round" => "math.round",
+        _ => "",
+    }
+}
+
+/// `name(…)`
+priv fn cel_function(n: Names, locals: Vec<str>, e: Node, name: str, c: CallArgs) -> Shown fails { Fault } {
+    if is_bound(n, locals, name) { fail fault(e, "'$name' is a value, not a function") }
+    let f = renamed(name)
+    if !f.is_empty() {
+        if name == "round" && c.args.len() == 2 { fail fault(e, "round(x, n) is not supported: round(x) rounds to a whole number; f\"{x:.2f}\" formats with n decimals") }
+        return whole("$f(${exact_args(n, locals, e, c, 1)?[0]})")
+    }
+    match name {
+        "hasattr" | "getattr" => return cel_field(n, locals, e, name, c)?,
+        "any" | "all" => {
+            let why = "$name(p for x in xs) takes one generator"
+            if c.args.len() != 1 { fail fault(e, why) }
+            let makes: Makes = if name == "any" { .Any } else { .All }
+            return match c.args[0].e {
+                .Generator { item, loops } | .ListLoop { item, loops } => cel_loop(n, locals, c.args[0], item.view(), loops, makes)?,
+                _ => fail fault(c.args[0], why),
+            }
+        },
+        "sum" => {
+            if c.args.len() != 1 { fail fault(e, "sum(xs) takes one list (no start value)") }
+            if c.keywords.len() > 0 { fail fault(e, "sum(xs) takes no keyword arguments") }
+            return whole("math.sum(${cel_list(n, locals, c.args[0])?.s})")
+        },
+        "min" | "max" => {
+            if c.keywords.len() > 0 { fail fault(e, "$name(…) takes no keyword arguments (no key=, default=)") }
+            if c.args.len() == 0 { fail fault(e, "$name(xs) or $name(a, b, …)") }
+            let a: Vec<str> = if c.args.len() == 1 { [cel_list(n, locals, c.args[0])?.s] } else { plain_args(n, locals, e, c)? }
+            return whole("${if name == "min" { "math.least" } else { "math.greatest" }}(${listed(a)})")
+        },
+        "range" => {
+            if c.args.len() < 1 || c.args.len() > 2 { fail fault(e, "range(n) or range(a, b) (no step)") }
+            return whole("lists.range(${listed(plain_args(n, locals, e, c)?)})")
+        },
+        "sorted" => return cel_sorted(n, locals, e, c)?,
+        "reversed" => {
+            if c.args.len() != 1 { fail fault(e, "reversed(xs) takes one list") }
+            return post("${wrap(cel_list(n, locals, c.args[0])?, flow_lang.P_POST)}.reverse()")
+        },
+        "list" => return cel_list_function(n, locals, e, c)?,
+        "set" => fail fault(e, "sets are not pyflow values: list(set(xs)) is the distinct items"),
+        "text" => return cel_marked_text(n, locals, e, c)?,
+        "enumerate" => fail fault(e, "enumerate(xs) is usable in a comprehension ([f(i, x) for i, x in enumerate(xs)]) or a foreach"),
+        _ => {},
+    }
+    if among(name, NO_SUCH) { fail fault(e, no_such(name)) }
+    if n.helpers.contains(name) {
+        // Whatever is wrong with the arguments, this is the message.
+        let a = plain_args(n, locals, e, c) catch { Fault { .. } => fail fault(e, "a helper takes positional arguments: $name(a, b)") }
+        return whole("$name(${listed(a)})")
+    }
+    if among(name, CEL_GLOBALS) { return whole("$name(${listed(plain_args(n, locals, e, c)?)})") }
+    fail fault(e, "'$name(…)' inside an expression: not a builtin or a helper (a top-level `def $name(…) -> T:`); a Flow call is a step of its own (x = await $name(…)); pyflow has $SUPPORTED")
+}
+
+/// `hasattr(x, "field")` and `getattr(x, "field", default)`
+priv fn cel_field(n: Names, locals: Vec<str>, e: Node, name: str, c: CallArgs) -> Shown fails { Fault } {
+    let has = name == "hasattr"
+    let how = if has { "hasattr(x, \"field\") takes a value and a field name" } else { "pyflow has no 'getattr' but getattr(x, \"field\", default): a field that may be absent (write x.field for one that is there)" }
+    if c.keywords.len() > 0 || c.args.len() != (if has { 2 } else { 3 }) { fail fault(e, how) }
+    let .Str { value: field, .. } = c.args[1].e else { fail fault(e, how) }
+    if !is_py_name(field) || is_dunder(field) { fail fault(c.args[1], "'$field' is not a field name") }
+    let v = wrap(to_cel(n, locals, c.args[0])?, flow_lang.P_POST)
+    if has { return whole("has($v.$field)") }
+    if c.args[2].e is .None { return post("$v.?$field") }
+    post("$v.?$field.orValue(${cel_of(n, locals, c.args[2])?})")
+}
+
+/// `list(xs)` and `list(set(xs))`
+priv fn cel_list_function(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Shown fails { Fault } {
+    if c.args.len() != 1 { fail fault(e, "list(x) takes one argument") }
+    if c.keywords.len() > 0 { fail fault(e, "list(x) takes no keyword arguments") }
+    let a = c.args[0].clone()
+    if a.e is .Call { of, args, .. } && name_in(of.view()) == "set" && !is_bound(n, locals, "set") {
+        if args.len() != 1 { fail fault(a, "set(xs) takes one list") }
+        return post("${wrap(cel_list(n, locals, args[0])?, flow_lang.P_POST)}.distinct()")
+    }
+    cel_list(n, locals, a)?
+}
+
+/// `text("json", s)`: a text that says which language it is in.
+priv fn cel_marked_text(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Shown fails { Fault } {
+    let a = exact_args(n, locals, e, c, 2)?
+    let language = if c.args[0].e is .Str { value, .. } { value.clone() } else { "" }
+    let good = !language.is_empty()
+    for b in std.bytes.of_str(language) { if !flow_lang.is_low(b) && !flow_lang.is_digit(b) && b != '_' { good = false } }
+    if !good { fail fault(c.args[0], "text(\"json\", s): a lower-case language name") }
+    whole("text('$language', ${a[1]})")
+}
+
+/// `sorted(xs, key=lambda x: k, reverse=True)`
+priv fn cel_sorted(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Shown fails { Fault } {
+    if c.args.len() != 1 { fail fault(e, "sorted(xs, key=lambda x: …, reverse=True) takes one list") }
+    let key: Option<(Vec<str>, Node)> = .None
+    let reverse = false
+    for k in c.keywords {
+        match k.name ?? "" {
+            "key" => key = .Some(lambda_parts(k.value, 1)?),
+            "reverse" => {
+                let .Bool { value } = k.value.e else { fail fault(k.value, "reverse=True or reverse=False") }
+                reverse = value
+            },
+            _ => fail Fault { at: At { start: k.start, end: k.end }, message: "sorted() takes key= and reverse=" },
+        }
+    }
+    let list = wrap(cel_list(n, locals, c.args[0])?, flow_lang.P_POST)
+    let out = if key is .Some(f) { "$list.sortBy(${f.0[0]}, ${cel_with(n, locals, f.0, f.1)?})" } else { "$list.sort()" }
+    post(if reverse { "$out.reverse()" } else { out })
+}
+
+/// `functools.reduce(lambda acc, x: step, xs, init)`
+priv fn cel_reduce(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Shown fails { Fault } {
+    if c.args.len() != 3 { fail fault(e, "functools.reduce(lambda acc, x: step, xs, init) (the initial value is required)") }
+    if c.keywords.len() > 0 { fail fault(e, "functools.reduce takes no keyword arguments") }
+    let f = lambda_parts(c.args[0], 2)?
+    let list = wrap(cel_list(n, locals, c.args[1])?, flow_lang.P_POST)
+    let init = cel_of(n, locals, c.args[2])?
+    post("$list.reduce(${f.0[0]}, ${f.0[1]}, $init, ${cel_with(n, locals, f.0, f.1)?})")
+}
+
+/// `cel.bind(v, init, body)`
+priv fn cel_bind(n: Names, locals: Vec<str>, e: Node, c: CallArgs) -> Shown fails { Fault } {
+    if c.args.len() != 3 { fail fault(e, "cel.bind(v, init, body)") }
+    if c.keywords.len() > 0 { fail fault(e, "cel.bind takes no keyword arguments") }
+    let v = variable(c.args[0])?
+    let init = cel_of(n, locals, c.args[1])?
+    whole("cel.bind($v, $init, ${cel_with(n, locals, [v], c.args[2])?})")
+}
+
+/// A macro written as in CEL: `xs.exists_one(x, p)`, `xs.reduce(acc, x, init, step)`.
+priv fn cel_macro(n: Names, locals: Vec<str>, e: Node, on_: Node, name: str, c: CallArgs) -> Shown fails { Fault } {
+    if c.keywords.len() > 0 { fail fault(e, "$name() takes no keyword arguments") }
+    let count = c.args.len()
+    let names: u64 = match name {
+        "filter" | "map" | "sortBy" | "countBy" => 1,
+        "all" | "exists" | "exists_one" | "existsOne" => if count == 3 { 2 } else { 1 },
+        _ => 2,
+    }
+    if count <= names || (name == "reduce" && count != 4) {
+        let form = match name {
+            "reduce" => "acc, x, init, step",
+            "transformList" | "transformMap" => "i, x, [filter,] e",
+            "transformMapEntry" => "i, x, [filter,] {key: value}",
+            _ => if names == 2 { "i, x, p" } else { "x, e" },
+        }
+        fail fault(e, "$name() takes its variable name(s) first, as in CEL: xs.$name($form)")
+    }
+    let vars: Vec<str> = []
+    for i in 0..names { vars.push(variable(c.args[i])?) }
+    let r = wrap(to_cel(n, locals, on_)?, flow_lang.P_POST)
+    if name == "reduce" {
+        let init = cel_of(n, locals, c.args[2])?
+        return post("$r.reduce(${vars[0]}, ${vars[1]}, $init, ${cel_with(n, locals, vars, c.args[3])?})")
+    }
+    let rest: Vec<str> = []
+    for i in names..count {
+        if c.args[i].e is .Starred { of } { fail fault(of.view(), "unpacking (*x) is not supported") }
+        rest.push(cel_with(n, locals, vars, c.args[i])?)
+    }
+    post("$r.$name(${listed(vars)}, ${listed(rest)})")
+}

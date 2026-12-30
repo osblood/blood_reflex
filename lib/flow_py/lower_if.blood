@@ -1,0 +1,153 @@
+/// `if`: a branch with arms, or a condition on the steps in it.
+namespace flow_py
+
+/// The name of a branch that has none. Not `branch`: hflow has that word.
+priv const AUTO_BRANCH: str = "choice"
+
+/// An arm: its name, its condition, and its statements.
+priv struct IfArm { priv name: str, priv when: Option<Node>, priv body: Vec<Stmt> }
+
+/// Where the `else` between two arms stands.
+priv fn else_at(src: str, from_: u64, to: u64) -> u64 {
+    let at = from_
+    for l in src[from_..to].clone().split("\n") {
+        let a = flow_lang.after_space(l, 0, l.len())
+        if flow_lang.stands(l, a, "else") {
+            let b = flow_lang.after_space(l, a + 4, l.len())
+            if flow_lang.stands(l, b, ":") { return at + a }
+        }
+        at += l.len() + 1
+    }
+    to
+}
+
+priv fn arm_name(d: Doc, or_else: str) -> str { if tag(d, "arm") is .Some(t) { t.text } else { or_else.clone() } }
+
+/// All arms of the `if`. The names are in comments: `if c:  # @arm name`.
+priv fn if_arms(mut lw: Lower, first: Stmt) -> Vec<IfArm> {
+    let arms: Vec<IfArm> = []
+    let cur = first.clone()
+    while true {
+        let .If { when, body, no } = cur.s else { break }
+        let k = arms.len()
+        let name = arm_name(header_comment(mut lw, when.end), if k == 0 { "then" } else { "elif$k" })
+        let body_end = body[body.len() - 1].end
+        arms.push(IfArm { name, when: .Some(when), body })
+        if no.len() == 0 { break }
+        if no.len() == 1 && no[0].s is .If { .. } && flow_lang.stands(lw.src, no[0].start, "elif") {
+            cur = no[0].clone()
+            continue
+        }
+        let at = else_at(lw.src, body_end, no[0].start)
+        let last = arm_name(header_comment(mut lw, at), "else")
+        arms.push(IfArm { name: last, when: .None, body: no })
+        break
+    }
+    arms
+}
+
+priv fn lower_if(mut lw: Lower, s: Stmt, doc: Doc) {
+    let .If { when, body, no } = s.s else { return }
+    let named = tag(doc, "branch")
+    let d = doc.clone()
+    d.tags = d.tags.filter { t => t.name != "branch" }
+    if named is .None && no.len() == 0 {
+        let _ = header_comment(mut lw, when.end)
+        lower_guard(mut lw, when, body)
+        return
+    }
+    let arms = if_arms(mut lw, s)
+    for a in arms { if !flow_lang.is_ident(a.name) { err(mut lw, at_stmt(a.body[0]), "", "arm name '${a.name}' must match [a-z][a-z0-9_]*") } }
+    let id = ""
+    if named is .Some(t) {
+        id = flow_lang.trimmed(t.text)
+        if !check_new_name(mut lw, id, At { start: t.at, end: t.at + 8 + id.len() }) { return }
+    } else { id = auto_id(lw, AUTO_BRANCH) }
+    let joins = find_joins(mut lw, arms, s.start)
+    for i in joins { lw.f.names.lets[i].join = .Some(id.clone()) }
+    let step = branch_step(mut lw, id, arms)
+    let _ = push_step(mut lw, step, d, At { start: s.start, end: std.num.min(when.end + 1, s.end) }, false)
+    lower_arms(mut lw, id, arms)
+    for i in joins { join_step(mut lw, id, arms, i) }
+}
+
+/// The steps in the arms. Each arm begins behind the same steps.
+priv fn lower_arms(mut lw: Lower, id: str, arms: Vec<IfArm>) {
+    let when = lw.f.when.clone()
+    let guard = lw.f.guard.clone()
+    let before = lw.f.m.frontier.clone()
+    let all = before.clone()
+    for a in arms {
+        lw.f.when = ["$id.${a.name}"]
+        lw.f.guard = ""
+        lw.f.m.frontier = before.clone()
+        lw.f.arms.push(ArmPlace { branch: id.clone(), arm: a.name.clone(), depth: lw.f.depth + 1 })
+        lower_inside(mut lw, a.body)
+        lw.f.arms.truncate(lw.f.arms.len() - 1)
+        for x in lw.f.m.frontier { if !all.contains(x) { all.push(x.clone()) } }
+    }
+    lw.f.when = when
+    lw.f.guard = guard
+    lw.f.m.frontier = last_ones(lw, all)
+}
+
+/// The names that join the arms: two arms or more give them a value, or they were declared with `@join`. Gives their places.
+priv fn find_joins(mut lw: Lower, arms: Vec<IfArm>, at: u64) -> Vec<u64> {
+    let counts: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    for a in arms { for n in direct_assigns(a.body) { counts.insert(n.clone(), (counts.get_cloned(n) ?? 0) + 1) } }
+    let out: Vec<u64> = []
+    for c in counts.entries() {
+        let name = c.0.clone()
+        if bind_of(lw.f.names, name) is .Some(b) {
+            let .Let { at: i } = b else { continue }
+            let l = lw.f.names.lets[i].clone()
+            if l.value is .None && l.join is .None && (c.1 >= 2 || tag(l.doc, "join") is .Some(_)) { out.push(i) }
+        } else if c.1 >= 2 && flow_lang.is_ident(name) {
+            lw.f.names.lets.push(LetVar { name: name.clone(), doc: Doc {}, at: At { start: at, end: at } })
+            let i = lw.f.names.lets.len() - 1
+            bind(mut lw, name, .Let { at: i })
+            out.push(i)
+        }
+    }
+    out
+}
+
+priv fn branch_step(mut lw: Lower, id: str, arms: Vec<IfArm>) -> flow_lang.Step {
+    let i = lw.f.m.flow.steps.len()
+    let b = flow_lang.Step { id: id.clone(), kind: .Branch }
+    for k in 0..arms.len() {
+        let expr = ""
+        if arms[k].when is .Some(c) {
+            expr = cel_or_told(mut lw, c, "/steps/$i/arms/$k/expr") ?? ""
+            put_span(mut lw, "/steps/$i/arms/$k", at_node(c))
+        }
+        b.arms.push(flow_lang.Arm { name: arms[k].name.clone(), expr })
+    }
+    b
+}
+
+priv fn join_step(mut lw: Lower, branch: str, arms: Vec<IfArm>, i: u64) {
+    let l = lw.f.names.lets[i].clone()
+    let j = flow_lang.Step { id: l.name.clone(), kind: .Join, branch: branch.clone() }
+    for a in arms {
+        for v in l.arms {
+            if v.0 == a.name {
+                j.arms.push(flow_lang.Arm { name: a.name.clone(), expr: v.1.clone() })
+                break
+            }
+        }
+    }
+    let d = l.doc.clone()
+    d.tags = d.tags.filter { t => t.name != "join" }
+    let _ = push_step(mut lw, j, d, l.at, false)
+    lw.f.names.lets[i].value = .Some(l.name.clone())
+}
+
+/// An `if` without `else` and without a name: its condition is the guard of each step in it.
+priv fn lower_guard(mut lw: Lower, when: Node, body: Vec<Stmt>) {
+    let .Some(c) = cel_or_told(mut lw, when, "") else { return }
+    let guard = lw.f.guard.clone()
+    lw.f.guard = both(guard, c)
+    lower_inside(mut lw, body)
+    lw.f.guard = guard
+}

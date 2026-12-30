@@ -1,0 +1,181 @@
+/// Comments: the text and the `@tags` in them. All comments right above a statement, without an empty line between, are its doc. The text before the first tag is the description; a tag goes on to the next one.
+namespace flow_js
+
+/// A comment, with its `//` or `/* */`.
+@derive(Copy)
+priv struct Comment {
+    start: u64
+    end: u64
+    block: bool
+}
+
+/// `@name text`, and where the `@` is.
+priv struct Tag {
+    name: str
+    text: str
+    at: u64
+}
+
+priv struct Doc {
+    description: str = ""
+    tags: Vec<Tag> = []
+}
+
+priv fn tag_of(d: Doc, name: str) -> Option<Tag> {
+    for t in d.tags { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+priv fn tag_span(t: Tag) -> flow_lang.Span { span(t.at, t.at + 1 + t.name.len() + t.text.len()) }
+
+/// A line of a comment, and where its text starts.
+priv struct Line {
+    at: u64
+    text: str
+}
+
+priv fn trim_end(s: str) -> str { s[0..flow_lang.before_space(s, 0, s.len())].clone() }
+
+priv fn trim_start(s: str) -> str { s[flow_lang.after_space(s, 0, s.len())..].clone() }
+
+/// The text without `part` at its start, if it is there.
+priv fn without(s: str, part: str) -> Option<str> { if s.starts_with(part) { .Some(s[part.len()..].clone()) } else { .None } }
+
+priv fn comment_lines(src: str, c: Comment) -> Vec<Line> {
+    let raw = src[c.start..c.end].clone()
+    if !c.block {
+        let body = without(raw, "//") ?? raw.clone()
+        let skip: u64 = if body.starts_with(" ") { 1 } else { 0 }
+        return [Line { at: c.start + 2 + skip, text: trim_end(body[skip..].clone()) }]
+    }
+    let end = if raw.len() >= 4 && raw.ends_with("*/") { raw.len() - 2 } else { raw.len() }
+    let start: u64 = if raw.starts_with("/**") && end >= 3 { 3 } else { 2 }
+    if start > end { start = end }
+    let out: Vec<Line> = []
+    let off = c.start + start
+    for line in raw[start..end].clone().split("\n") {
+        let t = trim_start(line)
+        let rel = line.len() - t.len()
+        for sign_ in ["*", " "] {
+            if without(t, sign_) is .Some(x) {
+                t = x
+                rel += 1
+            }
+        }
+        out.push(Line { at: off + rel, text: trim_end(t) })
+        off += line.len() + 1
+    }
+    let first: u64 = 0
+    while first < out.len() && out[first].text.is_empty() { first += 1 }
+    let last = out.len()
+    while last > first && out[last - 1].text.is_empty() { last -= 1 }
+    out.slice(first, last)
+}
+
+/// A line with several tags, `@max 50 @delay 2s`, cut before each. An `@` in a value is text: `'ops@example.com'`.
+priv fn split_tags(l: Line) -> Vec<Line> {
+    let b: [u8] = l.text
+    let cuts: Vec<u64> = [0]
+    if trim_start(l.text).starts_with("@") {
+        for i in 1..b.len() {
+            if b[i] == '@' && flow_lang.is_ascii_ws(b[i - 1]) && flow_lang.is_letter(flow_lang.byte_at(b, i + 1)) && trim_start(l.text[0..i].clone()).starts_with("@") && !in_quotes(l.text[0..i].clone()) { cuts.push(i) }
+        }
+    }
+    cuts.push(b.len())
+    let out: Vec<Line> = []
+    for k in 1..cuts.len() { out.push(Line { at: l.at + cuts[k - 1], text: flow_lang.trimmed(l.text[cuts[k - 1]..cuts[k]].clone()) }) }
+    out
+}
+
+/// Is the end of the text inside quotes?
+priv fn in_quotes(s: str) -> bool {
+    let q: u8 = 0
+    let esc = false
+    for c in std.bytes.of_str(s) {
+        if esc { esc = false }
+        else if q != 0 && c == '\\' { esc = true }
+        else if q != 0 && c == q { q = 0 }
+        else if q == 0 && (c == '\'' || c == '"' || c == '`') { q = c }
+    }
+    q != 0
+}
+
+/// The doc of comments that stand together.
+priv fn doc_of_comments(src: str, comments: Vec<Comment>) -> Doc {
+    let d = Doc {}
+    let text: Vec<str> = []
+    for c in comments {
+        for whole in comment_lines(src, c) {
+            for l in split_tags(whole) {
+                let n = d.tags.len()
+                if without(l.text, "@") is .Some(rest) {
+                    let e: u64 = 0
+                    while e < rest.len() && flow_lang.is_id(rest.byte(e)) { e += 1 }
+                    d.tags.push(Tag { name: rest[0..e].clone(), text: flow_lang.trimmed(rest[e..].clone()), at: l.at })
+                } else if n > 0 {
+                    if !l.text.is_empty() {
+                        if !d.tags[n - 1].text.is_empty() { d.tags[n - 1].text.push(" ") }
+                        d.tags[n - 1].text.push(flow_lang.trimmed(l.text))
+                    }
+                } else { text.push(l.text.clone()) }
+            }
+        }
+    }
+    while text.len() > 0 && text[text.len() - 1].is_empty() { text.truncate(text.len() - 1) }
+    d.description = std.text.join(text, "\n")
+    d
+}
+
+/// `a`, and then what `b` adds.
+priv fn merge_doc(a: Doc, b: Doc) -> Doc {
+    let d = a.clone()
+    if !b.description.is_empty() {
+        if !d.description.is_empty() { d.description.push("\n") }
+        d.description.push(b.description)
+    }
+    for t in b.tags { d.tags.push(t.clone()) }
+    d
+}
+
+/// `{type} rest`: both parts. None: it does not start with a `{`.
+priv fn braced(text: str) -> Option<(str, str)> {
+    let t = trim_start(text)
+    if !t.starts_with("{") { return .None }
+    let depth: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == '{' { depth += 1 }
+        if c == '}' {
+            depth -= 1
+            if depth == 0 { return .Some((flow_lang.trimmed(t[1..i].clone()), trim_start(t[i + 1..].clone()))) }
+        }
+    }
+    .None
+}
+
+/// A tag to write.
+priv struct NewTag {
+    name: str
+    text: str
+}
+
+priv fn no_end(s: str) -> str { s.replace("*/", "*\\/") }
+
+/// A doc as a comment: `// text` when it is one line without tags.
+priv fn render_doc(description: str, tags: Vec<NewTag>, indent: str) -> str {
+    if description.is_empty() && tags.is_empty() { return "" }
+    if tags.is_empty() && !description.contains("\n") && !description.contains("*/") { return "$indent// $description\n" }
+    if description.is_empty() && tags.len() == 1 && !tags[0].text.contains("*/") {
+        let line = tag_line(tags[0].name, tags[0].text)
+        if indent.len() + line.len() < 90 { return "$indent/** $line */\n" }
+    }
+    let out = "$indent/**\n"
+    if !description.is_empty() {
+        for l in description.split("\n") { out.push(if l.is_empty() { "$indent *\n" } else { "$indent * ${no_end(l)}\n" }) }
+    }
+    for t in tags { out.push("$indent * ${tag_line(t.name, no_end(t.text))}\n") }
+    out.push("$indent */\n")
+    out
+}
+
+priv fn tag_line(name: str, text: str) -> str { if text.is_empty() { "@$name" } else { "@$name $text" } }

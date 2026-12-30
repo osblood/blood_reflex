@@ -1,0 +1,243 @@
+/// What is kept while a tree becomes a flow, and its comments.
+///
+/// The order of the steps follows `await`: a call comes `after` the calls that were waited for before it (the frontier), without
+/// those that it needs already for its values. Python has no blocks for names, so a name of an `if` or a `try` can be used behind it.
+namespace flow_py
+
+/// What belongs to one function. It is set aside while a flow inside it is made.
+priv struct Frame {
+    priv m: flow_lang.Making = (flow_lang.Making {}),
+    priv map: flow_lang.SourceMap = (flow_lang.SourceMap {}),
+    priv names: Names = (Names {}),
+    /// The gate of the arm that is made now.
+    priv when: Vec<str> = [],
+    /// The condition of an `if` without a branch.
+    priv guard: str = "",
+    priv arms: Vec<ArmPlace> = [],
+    priv depth: u64 = 0,
+    priv phase: Option<flow_lang.StepPhase> = .None,
+    /// The names that a `while` carries on. A value for one of them is a step `<name>_next`.
+    priv state: Vec<str> = [],
+}
+
+/// The arm of a branch that is made now.
+priv struct ArmPlace { priv branch: str, priv arm: str, priv depth: u64 }
+
+/// A block in the middle of a flow whose outputs are not known yet.
+priv struct Block {
+    /// Its step.
+    priv id: str,
+    /// Its place in the flows of the document.
+    priv k: u64,
+    /// The names that get a value in it, and what that value is there.
+    priv assigned: Map<str, str>,
+    /// The block that it is in.
+    priv parent: Option<u64>,
+}
+
+priv struct Lower {
+    priv src: str,
+    priv comments: Vec<At>,
+    /// The comments that have been used.
+    priv claimed: Vec<bool>,
+    /// Every name in the text. A name that we make up is not among them.
+    priv doc_names: Set<str>,
+    /// Where an `await` stands.
+    priv awaits: Vec<u64>,
+    priv f: Frame = (Frame {}),
+    priv errors: Vec<flow_lang.LangError> = [],
+    /// The other flows: first each `async def`, then the blocks as they come.
+    priv subflows: Vec<flow_lang.SubFlow> = [],
+    priv sub_names: Set<str> = Set.new(),
+    /// The places of the parts of `subflows`.
+    priv sub_map: flow_lang.SourceMap = (flow_lang.SourceMap {}),
+    /// An `async def` after the first one is made now.
+    priv in_sub: bool = false,
+    priv blocks: Vec<Block> = [],
+    /// The block that is made now.
+    priv cur_block: Option<u64> = .None,
+}
+
+/// The places and the names that a tree does not hold.
+priv const SCOPE_NAMES: [str; 11] = ["in", "err", "item", "index", "asyncio", "re", "math", "functools", "cel", "lists", "sets"]
+
+priv fn err(mut lw: Lower, at: At, path: str, message: str) {
+    lw.errors.push(flow_lang.LangError { span: flow_lang.Span { start: at.start, end: at.end }, path: path.clone(), message: message.clone() })
+}
+
+priv fn put_span(mut lw: Lower, path: str, at: At) { lw.f.map.spans.insert(path.clone(), flow_lang.Span { start: at.start, end: at.end }) }
+
+/// The CEL of `e` where we are now.
+priv fn cel_here(lw: Lower, e: Node) -> str fails { Fault } { cel_of(lw.f.names, [], e)? }
+
+/// The same. A fault is told at `path`, and gives none.
+priv fn cel_or_told(mut lw: Lower, e: Node, path: str) -> Option<str> {
+    let c = cel_here(lw, e) catch { Fault { at, message } => {
+        err(mut lw, at, path, message)
+        return .None
+    } }
+    .Some(c)
+}
+
+/// Gives a name its meaning up to the end of the function.
+priv fn bind(mut lw: Lower, name: str, b: Bind) { lw.f.names.scopes[0].insert(name.clone(), b.clone()) }
+
+/// The text of a part of the tree.
+priv fn text_of(lw: Lower, n: Node) -> str { lw.src[n.start..n.end].clone() }
+
+/// The start of the line that `at` is in.
+priv fn line_start(src: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && src.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+/// The comments directly above `start`, without an empty line between.
+priv fn leading(mut lw: Lower, start: u64) -> Doc {
+    let picked: Vec<At> = []
+    let until = start
+    let ls = line_start(lw.src, start)
+    if flow_lang.is_blank(lw.src, ls, start) { until = ls }
+    let k = lw.comments.len()
+    while k > 0 {
+        k -= 1
+        let c = lw.comments[k]
+        if c.end > until { continue }
+        if lw.claimed[k] || !flow_lang.is_blank(lw.src, c.end, until) { break }
+        let lines: u64 = 0
+        for i in c.end..until { if lw.src.byte(i) == '\n' { lines += 1 } }
+        if lines > 1 { break }
+        // A comment behind code belongs to that code.
+        let from_ = line_start(lw.src, c.start)
+        if !flow_lang.is_blank(lw.src, from_, c.start) { break }
+        picked.push(c)
+        lw.claimed[k] = true
+        until = from_
+    }
+    let found: Vec<At> = [picked[picked.len() - 1 - i] for i in 0..picked.len()]
+    doc_of_comments(lw.src, found)
+}
+
+/// The comment behind `end` in the same line.
+priv fn trailing(mut lw: Lower, end: u64) -> Doc {
+    for k in 0..lw.comments.len() {
+        let c = lw.comments[k]
+        if c.start < end || lw.claimed[k] { continue }
+        let gap = lw.src[end..c.start].clone()
+        if gap.contains("\n") { return Doc {} }
+        gap = flow_lang.trimmed(gap)
+        while gap.ends_with(",") { gap = gap[..gap.len() - 1].clone() }
+        if !blank(gap) { return Doc {} }
+        lw.claimed[k] = true
+        return doc_of_comments(lw.src, [c])
+    }
+    Doc {}
+}
+
+priv fn doc_of(mut lw: Lower, at: At) -> Doc {
+    let d = leading(mut lw, at.start)
+    merge_doc(d, trailing(mut lw, at.end))
+}
+
+/// The comment at the end of the line that `at` is in: `if c:  # @arm name`.
+priv fn header_comment(mut lw: Lower, at: u64) -> Doc {
+    let ls = line_start(lw.src, at)
+    let le = at
+    while le < lw.src.len() && lw.src.byte(le) != '\n' { le += 1 }
+    for k in 0..lw.comments.len() {
+        let c = lw.comments[k]
+        if c.start >= ls && c.start < le && !lw.claimed[k] {
+            lw.claimed[k] = true
+            return doc_of_comments(lw.src, [c])
+        }
+    }
+    Doc {}
+}
+
+/// Both descriptions, and the tags of both.
+priv fn merge_doc(a: Doc, b: Doc) -> Doc {
+    let d = a.clone()
+    if !b.description.is_empty() {
+        if !d.description.is_empty() { d.description.push("\n") }
+        d.description.push(b.description)
+    }
+    for t in b.tags { d.tags.push(t.clone()) }
+    if d.span is .None { d.span = b.span }
+    d
+}
+
+/// A name that no step, input, helper or name in a helper can have.
+priv fn is_reserved(s: str) -> bool { among(s, BUILTINS) || among(s, SCOPE_NAMES) || among(s, KEYWORDS) || among(s, flow_lang.RESERVED) }
+
+/// Has something this name already?
+priv fn taken(lw: Lower, name: str) -> bool {
+    lw.f.names.helpers.contains(name) || lw.f.m.ids.contains(name) || bind_of(lw.f.names, name) is .Some(_) || is_reserved(name)
+}
+
+/// `base`, or `base_2`, `base_3`, …: the first one that is free.
+priv fn auto_id(lw: Lower, base: str) -> str {
+    let b = if flow_lang.is_ident(base) { base.clone() } else { "step" }
+    let name = b.clone()
+    let n: u64 = 2
+    while taken(lw, name) {
+        name = "${b}_$n"
+        n += 1
+    }
+    name
+}
+
+/// The same for a name that must not be in the text at all.
+priv fn made_name(lw: Lower, base: str) -> str {
+    let name = base.clone()
+    let n: u64 = 2
+    while taken(lw, name) || lw.doc_names.contains(name) || lw.sub_names.contains(name) {
+        name = "${base}_$n"
+        n += 1
+    }
+    name
+}
+
+/// Can a step or an input have this name? `any` and `all` can: they only mean something when they are called.
+priv fn is_step_name(name: str) -> bool { flow_lang.is_ident(name) && !among(name, SCOPE_NAMES) && (!among(name, BUILTINS) || name == "any" || name == "all") }
+
+/// Tells what is wrong with the name of a new step.
+priv fn check_new_name(mut lw: Lower, name: str, at: At) -> bool {
+    let why = ""
+    if !is_step_name(name) { why = "'$name': a step name matches [a-z][a-z0-9_]* and is not in/err/item/index, a module or a builtin" }
+    else if among(name, flow_lang.RESERVED) { why = "'$name' is a reserved word of the Flow text formats (hflow): pick another name so the Flow can be shown in every format" }
+    else if lw.f.m.ids.contains(name) { why = "'$name' is already a step: pyflow values are set once" }
+    else if lw.f.names.helpers.contains(name) { why = "'$name' is a helper (a top-level def)" }
+    else if bind_of(lw.f.names, name) is .Some(b) { why = if b is .Input { "NAME_CLASH: '$name' is both a step and an input" } else { "'$name' is already defined: pyflow values are set once" } }
+    if why.is_empty() { return true }
+    err(mut lw, at, "", why)
+    false
+}
+
+/// The names that can be used here, with their CEL.
+priv fn visible(lw: Lower) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for sc in lw.f.names.scopes {
+        for n in sc.keys() {
+            if !flow_lang.is_ident(n) || among(n, SCOPE_NAMES) || out.contains(n) { continue }
+            if meaning(lw.f.names, n) is .Cel { text } { out.insert(n.clone(), text) }
+        }
+    }
+    out
+}
+
+/// The fields of `root` that the expressions read, when `known` has them. Sorted.
+priv fn fields_read(exprs: Vec<str>, root: str, known: Map<str, str>) -> Vec<str> {
+    let out: Set<str> = Set.new()
+    for e in exprs {
+        if e.is_empty() { continue }
+        let found: Vec<cel.Reference> = cel.parse_refs(e) catch { cel.CelError { .. } => [] }
+        for r in found { if r.root == root && r.field is .Some(f) && known.contains(f) { let _ = out.insert(f.clone()) } }
+    }
+    flow_lang.sorted(out)
+}
+
+priv fn all_exprs(steps: Vec<flow_lang.Step>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in steps { for e in flow_lang.step_exprs(s) { out.push(e.clone()) } }
+    out
+}

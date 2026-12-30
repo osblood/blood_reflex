@@ -1,0 +1,327 @@
+/// Expressions as Python and as CEL. From `tests/pyflow.rs` of the Rust crate.
+namespace flow_py
+
+/// Python, and the CEL that it is read as.
+priv fn exprs_read() -> Vec<(str, str)> {
+    [
+        (r##"x == 1 and not x.ok or x.n != 2"##, r##"in.x == 1 && !in.x.ok || in.x.n != 2"##),
+        (r##"x.a if x.b else 3"##, r##"in.x.b ? in.x.a : 3"##),
+        (r##"x.n // 2 + x.n % 3"##, r##"in.x.n / 2 + in.x.n % 3"##),
+        (r##"-x.n * (1 + 2)"##, r##"-in.x.n * (1 + 2)"##),
+        (r##"x is None"##, r##"in.x == null"##),
+        (r##"x is not None"##, r##"in.x != null"##),
+        (r##""a" in x.tags"##, r##"'a' in in.x.tags"##),
+        (r##""a" not in x.tags"##, r##"!('a' in in.x.tags)"##),
+        (r##"len(x)"##, r##"size(in.x)"##),
+        (r##"str(x) + "!""##, r##"string(in.x) + '!'"##),
+        (r##"int(x.s)"##, r##"int(in.x.s)"##),
+        (r##"float(x.s)"##, r##"double(in.x.s)"##),
+        (r##"hasattr(x, "name")"##, r##"has(in.x.name)"##),
+        (r##"[j.id for j in x]"##, r##"in.x.map(j, j.id)"##),
+        (r##"[j for j in x if j.ok]"##, r##"in.x.filter(j, j.ok)"##),
+        (r##"[j.id for j in x if j.ok]"##, r##"in.x.filter(j, j.ok).map(j, j.id)"##),
+        (r##"[j for j in x if j.ok if j.n > 1]"##, r##"in.x.filter(j, j.ok && j.n > 1)"##),
+        (r##"any(j.ok for j in x)"##, r##"in.x.exists(j, j.ok)"##),
+        (r##"all(j.ok for j in x)"##, r##"in.x.all(j, j.ok)"##),
+        (r##"x.name.startswith("a")"##, r##"in.x.name.startsWith('a')"##),
+        (r##"x.name.endswith("a")"##, r##"in.x.name.endsWith('a')"##),
+        (r##"x.name.strip().lower().upper()"##, r##"in.x.name.trim().lowerAscii().upperAscii()"##),
+        (r##"x.csv.split(",")"##, r##"in.x.csv.split(',')"##),
+        (r##"", ".join(x.names)"##, r##"in.x.names.join(', ')"##),
+        (r##"re.search("^a+", x.name)"##, r##"in.x.name.matches('^a+')"##),
+        (r##"f"Hi {x.name}!""##, r##"'Hi ' + string(in.x.name) + '!'"##),
+        (r##"text("json", f"{{\"a\": {x.n}}}")"##, r##"text('json', '{"a": ' + string(in.x.n) + '}')"##),
+        (r##"x["from"]"##, r##"in.x['from']"##),
+        (r##"x.items[0]"##, r##"in.x.items[0]"##),
+        (r##"[1, 2.5, True, None, "s"]"##, r##"[1, 2.5, true, null, 's']"##),
+        (r##"{"a": 1, "b": x}"##, r##"{'a': 1, 'b': in.x}"##),
+        (r##"1_000"##, r##"1000"##),
+        (r##"sum(x)"##, r##"math.sum(in.x)"##),
+        (r##"sum(j.n for j in x)"##, r##"math.sum(in.x.map(j, j.n))"##),
+        (r##"sum([j.n for j in x if j.ok])"##, r##"math.sum(in.x.filter(j, j.ok).map(j, j.n))"##),
+        (r##"min(x)"##, r##"math.least(in.x)"##),
+        (r##"max(x.a, x.b)"##, r##"math.greatest(in.x.a, in.x.b)"##),
+        (r##"abs(x.n)"##, r##"math.abs(in.x.n)"##),
+        (r##"round(x.f)"##, r##"math.round(in.x.f)"##),
+        (r##"math.floor(x.f) + math.sqrt(x.f)"##, r##"math.floor(in.x.f) + math.sqrt(in.x.f)"##),
+        (r##"x.n ** 2"##, r##"math.pow(in.x.n, 2)"##),
+        (r##"sorted(x)"##, r##"in.x.sort()"##),
+        (r##"sorted(x, key=lambda j: j.n)"##, r##"in.x.sortBy(j, j.n)"##),
+        (r##"sorted(x, key=lambda j: j.n, reverse=True)"##, r##"in.x.sortBy(j, j.n).reverse()"##),
+        (r##"sorted(x, reverse=True)"##, r##"in.x.sort().reverse()"##),
+        (r##"sorted(x, reverse=False)"##, r##"in.x.sort()"##),
+        (r##"reversed(x)"##, r##"in.x.reverse()"##),
+        (r##"x[::-1]"##, r##"in.x.reverse()"##),
+        (r##"range(3)"##, r##"lists.range(3)"##),
+        (r##"range(1, x.n)"##, r##"lists.range(1, in.x.n)"##),
+        (r##"list(set(x))"##, r##"in.x.distinct()"##),
+        (r##"list(range(3))"##, r##"lists.range(3)"##),
+        (r##"x[1:3]"##, r##"in.x.slice(1, 3)"##),
+        (r##"x[:2]"##, r##"in.x.slice(0, 2)"##),
+        (r##"x[1:]"##, r##"in.x.slice(1, size(in.x))"##),
+        (r##"x[-2:]"##, r##"in.x.slice(size(in.x) - 2, size(in.x))"##),
+        (r##"x[:-1]"##, r##"in.x.slice(0, size(in.x) - 1)"##),
+        (r##"x.name[1:3]"##, r##"in.x.name.slice(1, 3)"##),
+        (r##"x[-1]"##, r##"in.x.last()"##),
+        (r##"x[-2]"##, r##"in.x[size(in.x) - 2]"##),
+        (r##"x[0]"##, r##"in.x[0]"##),
+        (r##"x[(-1)]"##, r##"in.x[-1]"##),
+        (r##"x.count(1)"##, r##"in.x.count(1)"##),
+        (r##"x.s.find("a")"##, r##"in.x.s.indexOf('a')"##),
+        (r##"x.s.rfind("a")"##, r##"in.x.s.lastIndexOf('a')"##),
+        (r##"x.s.replace("a", "b", 1)"##, r##"in.x.s.replace('a', 'b', 1)"##),
+        (r##"[f"{i}:{v}" for i, v in enumerate(x)]"##, r##"in.x.transformList(i, v, string(i) + ':' + string(v))"##),
+        (r##"[v for i, v in enumerate(x) if i > 0]"##, r##"in.x.transformList(i, v, i > 0, v)"##),
+        (r##"any(v > i for i, v in enumerate(x))"##, r##"in.x.exists(i, v, v > i)"##),
+        (r##"all(v > i for i, v in enumerate(x))"##, r##"in.x.all(i, v, v > i)"##),
+        (r##"any(v for i, v in enumerate(x) if i > 0)"##, r##"in.x.exists(i, v, i > 0 && v)"##),
+        (r##"all(v for i, v in enumerate(x) if i > 0)"##, r##"in.x.all(i, v, !(i > 0) || v)"##),
+        (r##"[k for k, v in x.items() if v > 1]"##, r##"in.x.transformList(k, v, v > 1, k)"##),
+        (r##"{k: v * 2 for k, v in x.items()}"##, r##"in.x.transformMap(k, v, v * 2)"##),
+        (r##"{k: v for k, v in x.items() if v}"##, r##"in.x.transformMap(k, v, v, v)"##),
+        (r##"{j.id: j for j in x}"##, r##"in.x.transformMapEntry(_, j, {j.id: j})"##),
+        (r##"{v: i for i, v in enumerate(x)}"##, r##"in.x.transformMapEntry(i, v, {v: i})"##),
+        (r##"[k for k in x]"##, r##"in.x.map(k, k)"##),
+        (r##"list(x.keys())"##, r##"in.x.map(k, k)"##),
+        (r##"x.values()"##, r##"in.x.transformList(k, v, v)"##),
+        (r##"x.get("k")"##, r##"in.x[?'k']"##),
+        (r##"x.get("k", 0)"##, r##"in.x[?'k'].orValue(0)"##),
+        (r##"getattr(x, "k", None)"##, r##"in.x.?k"##),
+        (r##"getattr(x, "k", 1)"##, r##"in.x.?k.orValue(1)"##),
+        (r##"f"{x.f:.2f}""##, r##"'%.2f'.format([in.x.f])"##),
+        (r##"f"n={x.n:d} hex={x.n:x}""##, r##"'n=' + '%d'.format([in.x.n]) + ' hex=' + '%x'.format([in.x.n])"##),
+        (r##"1 < x < 3"##, r##"1 < in.x && in.x < 3"##),
+        (r##"x is not None == True"##, r##"in.x != null && null == true"##),
+        (r##"functools.reduce(lambda a, j: a + j.n, x, 0)"##, r##"in.x.reduce(a, j, 0, a + j.n)"##),
+        (r##"timestamp("2026-01-01T00:00:00Z")"##, r##"timestamp('2026-01-01T00:00:00Z')"##),
+        (r##"duration("1h")"##, r##"duration('1h')"##),
+        (r##"x.t.getHours()"##, r##"in.x.t.getHours()"##),
+        (r##"cel.bind(v, x.n * 2, v + v)"##, r##"cel.bind(v, in.x.n * 2, v + v)"##),
+        (r##"x.exists_one(j, j.ok)"##, r##"in.x.exists_one(j, j.ok)"##),
+        (r##"x.transformList(i, j, i)"##, r##"in.x.transformList(i, j, i)"##),
+        (r##"x.map(j, j.ok, j.n)"##, r##"in.x.map(j, j.ok, j.n)"##),
+        (r##"x.reduce(a, j, 0, a + j)"##, r##"in.x.reduce(a, j, 0, a + j)"##),
+        (r##"x.flatten()"##, r##"in.x.flatten()"##),
+        (r##"x.first().orValue(0)"##, r##"in.x.first().orValue(0)"##),
+        (r##"sets.contains(x, [1])"##, r##"sets.contains(in.x, [1])"##),
+        (r##""-".join(s for s in x)"##, r##"in.x.map(s, s).join('-')"##),
+        (r##"max(j.n for j in x)"##, r##"math.greatest(in.x.map(j, j.n))"##),
+        (r##"x.join()"##, r##"in.x.join()"##),
+        (r##"size(x)"##, r##"size(in.x)"##),
+    ]
+}
+
+/// CEL, and the Python that is written for it.
+priv fn exprs_written() -> Vec<(str, str)> {
+    [
+        (r##"size(xs)"##, r##"len(xs)"##),
+        (r##"xs.size()"##, r##"xs.size()"##),
+        (r##"string(n)"##, r##"str(n)"##),
+        (r##"double(n)"##, r##"float(n)"##),
+        (r##"int(s)"##, r##"int(s)"##),
+        (r##"s.contains('a')"##, r##""a" in s"##),
+        (r##"s.startsWith('a') && s.endsWith('b')"##, r##"s.startswith("a") and s.endswith("b")"##),
+        (r##"s.matches('^a')"##, r##"re.search("^a", s)"##),
+        (r##"has(m.k)"##, r##"hasattr(m, "k")"##),
+        (r##"text('json', s)"##, r##"text("json", s)"##),
+        (r##"s[0]"##, r##"s[0]"##),
+        (r##"s.charAt(1)"##, r##"s.charAt(1)"##),
+        (r##"s.indexOf('o')"##, r##"s.find("o")"##),
+        (r##"s.indexOf('o', 5)"##, r##"s.find("o", 5)"##),
+        (r##"s.lastIndexOf('o')"##, r##"s.rfind("o")"##),
+        (r##"s.replace('o', '0')"##, r##"s.replace("o", "0")"##),
+        (r##"s.replace('o', '0', 1)"##, r##"s.replace("o", "0", 1)"##),
+        (r##"s.substring(1, 3)"##, r##"s.substring(1, 3)"##),
+        (r##"s.lowerAscii().upperAscii().trim()"##, r##"s.lower().upper().strip()"##),
+        (r##"s.split(',')"##, r##"s.split(",")"##),
+        (r##"xs.join(', ')"##, r##"", ".join(xs)"##),
+        (r##"xs.join()"##, r##"xs.join()"##),
+        (r##"xs.map(x, string(x)).join('-')"##, r##""-".join(str(x) for x in xs)"##),
+        (r##"s.reverse()"##, r##"reversed(s)"##),
+        (r##"s.count('l')"##, r##"s.count("l")"##),
+        (r##"s.slice(0, 5)"##, r##"s[:5]"##),
+        (r##"'%s has %d'.format([s, n])"##, r##""%s has %d".format([s, n])"##),
+        (r##"'%.2f'.format([f])"##, r##"f"{f:.2f}""##),
+        (r##"'Total: ' + '%.2f'.format([f]) + ' (' + string(n) + ')'"##, r##"f"Total: {f:.2f} ({n})""##),
+        (r##"'%d/%x/%X/%o/%b/%e/%s/%f'.format([n])"##, r##""%d/%x/%X/%o/%b/%e/%s/%f".format([n])"##),
+        (r##"'n=' + '%x'.format([n])"##, r##"f"n={n:x}""##),
+        (r##"xs.slice(1, 3)"##, r##"xs[1:3]"##),
+        (r##"xs.slice(0, 2)"##, r##"xs[:2]"##),
+        (r##"xs.slice(1, size(xs))"##, r##"xs[1:]"##),
+        (r##"xs.slice(size(xs) - 2, size(xs))"##, r##"xs[-2:]"##),
+        (r##"xs.slice(0, size(xs) - 1)"##, r##"xs[:-1]"##),
+        (r##"xs.slice(-1, 2)"##, r##"xs[(-1):2]"##),
+        (r##"xs.slice(n, size(xs) - 1)"##, r##"xs[n:-1]"##),
+        (r##"xs[size(xs) - 2]"##, r##"xs[-2]"##),
+        (r##"xs[size(xs) - 1]"##, r##"xs[len(xs) - 1]"##),
+        (r##"xs[-1]"##, r##"xs[(-1)]"##),
+        (r##"xs.last()"##, r##"xs[-1]"##),
+        (r##"xs.last().orValue(0)"##, r##"xs[-1].orValue(0)"##),
+        (r##"xs.first()"##, r##"xs.first()"##),
+        (r##"nested.flatten()"##, r##"nested.flatten()"##),
+        (r##"xs.distinct()"##, r##"list(set(xs))"##),
+        (r##"row.merge({'n': 1})"##, r##"row.merge({"n": 1})"##),
+        (r##"xs.reverse()"##, r##"reversed(xs)"##),
+        (r##"xs.sort()"##, r##"sorted(xs)"##),
+        (r##"xs.sort().reverse()"##, r##"sorted(xs, reverse=True)"##),
+        (r##"xs.sortBy(x, x.n)"##, r##"sorted(xs, key=lambda x: x.n)"##),
+        (r##"xs.sortBy(x, x.n).reverse()"##, r##"sorted(xs, key=lambda x: x.n, reverse=True)"##),
+        (r##"xs.count(3)"##, r##"xs.count(3)"##),
+        (r##"lists.range(3)"##, r##"range(3)"##),
+        (r##"lists.range(2, n)"##, r##"range(2, n)"##),
+        (r##"xs.filter(x, x > 1)"##, r##"[x for x in xs if x > 1]"##),
+        (r##"xs.map(x, x * 2)"##, r##"[x * 2 for x in xs]"##),
+        (r##"xs.map(x, x > 1, x * 10)"##, r##"[x * 10 for x in xs if x > 1]"##),
+        (r##"xs.all(x, x > 0)"##, r##"all(x > 0 for x in xs)"##),
+        (r##"xs.exists(x, x > 0)"##, r##"any(x > 0 for x in xs)"##),
+        (r##"xs.exists_one(x, x > 2)"##, r##"xs.exists_one(x, x > 2)"##),
+        (r##"xs.all(i, x, x > i - 5)"##, r##"xs.all(i, x, x > i - 5)"##),
+        (r##"xs.exists(i, x, i == 2 && x == 2)"##, r##"xs.exists(i, x, i == 2 and x == 2)"##),
+        (r##"xs.existsOne(i, x, i == 2)"##, r##"xs.existsOne(i, x, i == 2)"##),
+        (r##"xs.transformList(i, x, i * x)"##, r##"xs.transformList(i, x, i * x)"##),
+        (r##"xs.transformList(i, x, i > 1, x)"##, r##"xs.transformList(i, x, i > 1, x)"##),
+        (r##"m.transformMap(k, v, v * 10)"##, r##"m.transformMap(k, v, v * 10)"##),
+        (r##"m.transformMap(k, v, v > 1, v)"##, r##"m.transformMap(k, v, v > 1, v)"##),
+        (r##"xs.transformMapEntry(i, x, {string(x): i})"##, r##"xs.transformMapEntry(i, x, {str(x): i})"##),
+        (r##"xs.transformMapEntry(_, x, {string(x): 1})"##, r##"{str(x): 1 for x in xs}"##),
+        (r##"xs.transformMapEntry(_, x, x > 1, {string(x): x})"##, r##"{str(x): x for x in xs if x > 1}"##),
+        (r##"m.map(k, k)"##, r##"[k for k in m]"##),
+        (r##"m.transformList(k, v, v)"##, r##"m.transformList(k, v, v)"##),
+        (r##"cel.bind(k, n * 2, k + k)"##, r##"cel.bind(k, n * 2, k + k)"##),
+        (r##"xs.reduce(acc, x, 0, acc + x)"##, r##"functools.reduce(lambda acc, x: acc + x, xs, 0)"##),
+        (r##"xs.reduce(acc, x, 0, x > 1 ? acc + 1 : acc)"##, r##"functools.reduce(lambda acc, x: acc + 1 if x > 1 else acc, xs, 0)"##),
+        (r##"math.greatest(xs)"##, r##"max(xs)"##),
+        (r##"math.least(n, 7, 2)"##, r##"min(n, 7, 2)"##),
+        (r##"math.greatest(xs.map(x, x.n))"##, r##"max(x.n for x in xs)"##),
+        (r##"math.abs(-3)"##, r##"abs(-3)"##),
+        (r##"math.round(f)"##, r##"round(f)"##),
+        (r##"math.ceil(f) + math.floor(f) + math.trunc(f)"##, r##"math.ceil(f) + math.floor(f) + math.trunc(f)"##),
+        (r##"math.sign(-4)"##, r##"math.sign(-4)"##),
+        (r##"math.sqrt(16.0)"##, r##"math.sqrt(16.0)"##),
+        (r##"math.pow(2, 10)"##, r##"math.pow(2, 10)"##),
+        (r##"math.sum(xs)"##, r##"sum(xs)"##),
+        (r##"math.sum(xs.filter(x, x > 1))"##, r##"sum(x for x in xs if x > 1)"##),
+        (r##"math.sum(jobs.map(j, j.pid)) / size(jobs)"##, r##"sum(j.pid for j in jobs) / len(jobs)"##),
+        (r##"sets.contains(xs, [1, 2])"##, r##"sets.contains(xs, [1, 2])"##),
+        (r##"sets.intersects(xs, [7, 3])"##, r##"sets.intersects(xs, [7, 3])"##),
+        (r##"sets.equivalent([1, 2, 3], xs)"##, r##"sets.equivalent([1, 2, 3], xs)"##),
+        (r##"m[?'a']"##, r##"m.get("a")"##),
+        (r##"m[?'a'].orValue(0)"##, r##"m.get("a", 0)"##),
+        (r##"m[?'a'].orValue(null)"##, r##"m.get("a", None)"##),
+        (r##"m[?'z'].hasValue()"##, r##"m.get("z").hasValue()"##),
+        (r##"xs[?9].orValue(-1)"##, r##"xs.get(9, -1)"##),
+        (r##"m.?a"##, r##"getattr(m, "a", None)"##),
+        (r##"m.?a.orValue(5)"##, r##"getattr(m, "a", 5)"##),
+        (r##"m.?a.orValue(null)"##, r##"getattr(m, "a", None).orValue(None)"##),
+        (r##"m.?a.?b"##, r##"getattr(getattr(m, "a", None), "b", None)"##),
+        (r##"timestamp('2026-01-01T00:00:00Z')"##, r##"timestamp("2026-01-01T00:00:00Z")"##),
+        (r##"t - duration('1h30m')"##, r##"t - duration("1h30m")"##),
+        (r##"t.getHours('+02:00') + d.getMinutes()"##, r##"t.getHours("+02:00") + d.getMinutes()"##),
+        (r##"t.getFullYear() + t.getDayOfWeek()"##, r##"t.getFullYear() + t.getDayOfWeek()"##),
+        (r##"int(t) + timestamp(0).getMonth()"##, r##"int(t) + timestamp(0).getMonth()"##),
+        (r##"t > timestamp('2026-01-01T00:00:00Z')"##, r##"t > timestamp("2026-01-01T00:00:00Z")"##),
+        (r##"a < b && b < c"##, r##"a < b and b < c"##),
+        (r##"!(n in xs)"##, r##"n not in xs"##),
+    ]
+}
+
+/// A helper, and its one expression.
+priv fn helpers_read() -> Vec<(str, str)> {
+    [
+        (r##"def h(a: int) -> int:
+    return a * 2"##, r##"a * 2"##),
+        (r##"def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+    return t"##, r##"xs.reduce(t, x, 0, t + x)"##),
+        (r##"def failed(jobs: list[hero_proc.jobs.Job]) -> int:
+    n = 0
+    for j in jobs:
+        if j.status == "failed":
+            n = n + 1
+    return n"##, r##"jobs.reduce(n, j, 0, j.status == 'failed' ? n + 1 : n)"##),
+        (r##"def score(a: int, b: int) -> float:
+    t = a + b
+    if t == 0:
+        return 0.0
+    return float(a) / float(t)"##, r##"cel.bind(t, a + b, t == 0 ? 0.0 : double(a) / double(t))"##),
+        (r##"def grade(n: int) -> str:
+    if n > 90:
+        return "a"
+    elif n > 50:
+        return "b"
+    else:
+        return "c""##, r##"n > 90 ? 'a' : n > 50 ? 'b' : 'c'"##),
+        (r##"def avg(xs: list[float]) -> float:
+    s = 0.0
+    for x in xs:
+        s += x
+    return s / float(len(xs))"##, r##"cel.bind(s, xs.reduce(s, x, 0.0, s + x), s / double(size(xs)))"##),
+        (r##"def best(xs: list[int]) -> int:
+    b = 0
+    for x in xs:
+        d = x * 2
+        if d > b:
+            b = d
+    return b"##, r##"xs.reduce(b, x, 0, cel.bind(d, x * 2, d > b ? d : b))"##),
+        (r##"def h(a: int) -> int:
+    """Doubles."""
+    b: int = a * 2
+    c = b + 1
+    return c * b"##, r##"cel.bind(b, a * 2, cel.bind(c, b + 1, c * b))"##),
+        (r##"def h(a: int) -> int:
+    a = a + 1
+    return a"##, r##"a + 1"##),
+    ]
+}
+
+/// What is tried, and a body with a loop.
+priv fn loops_written() -> Vec<(str, str)> {
+    [
+        (r##"sequential, uncollected"##, r##"for job in x:
+    await svc.d.restart(sid=job.sid)
+"##),
+        (r##"parallel with the index"##, r##"# @parallel 4
+for i, job in enumerate(x):
+    await svc.d.restart(sid=job.sid, n=i)
+"##),
+        (r##"parallel 0 (the jsflow Promise.all default)"##, r##"# @parallel 0
+out = []
+for job in x:
+    r = await svc.d.restart(sid=job.sid)
+    out.append(r.status)
+n = len(out)
+"##),
+        (r##"loop variable named item"##, r##"for item in x:
+    await svc.d.restart(sid=item.sid)
+"##),
+        (r##"nested loops and an inline block"##, r##"for job in x:
+    parts = await svc.d.parts(sid=job.sid)
+    for p in parts:
+        try:
+            v = await svc.d.make(p=p)
+        finally:
+            await svc.d.clean(p=p)
+        await svc.d.use(v=v.id)
+"##),
+        (r##"while with a capture and two state names"##, r##"a = await svc.d.start(n=1)
+b = 0
+# @max 9
+while True:
+    a = await svc.d.step(sid=a.sid, by=x)
+    b = b + 1
+    if a.done or b > 3:
+        break
+r = a.sid
+"##),
+        (r##"while reassigning twice"##, r##"s = await svc.d.start(n=1)
+# @max 9
+while True:
+    s = await svc.d.step(sid=s.sid)
+    s = await svc.d.step(sid=s.sid)
+    if s.done:
+        break
+"##),
+    ]
+}

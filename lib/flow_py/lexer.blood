@@ -1,0 +1,261 @@
+/// Cuts a Python text into lexemes, one after the other. After a part that it cannot read it goes on behind it.
+namespace flow_py
+
+/// The text is no Python here.
+priv struct NotPython {
+    priv at: u64,
+    priv message: str,
+}
+
+/// How far a line stands from the left side.
+@derive(Copy)
+priv struct Indentation { priv tabs: u64, priv spaces: u64 }
+
+priv struct Lexer {
+    priv src: str,
+    priv i: u64 = 0,
+    /// What the places of the lexemes begin at. Not 0 for an expression inside an f-string.
+    priv base: u64 = 0,
+    priv line_start: bool = true,
+    priv nesting: u64 = 0,
+    priv levels: Vec<Indentation> = [],
+    /// Read already and not given yet.
+    priv ready: Vec<Lexeme> = [],
+    priv given: u64 = 0,
+}
+
+priv fn new_lexer(src: str, base: u64) -> Lexer {
+    // A byte order mark says nothing.
+    let i: u64 = if src.starts_with("\u{feff}") { 3 } else { 0 }
+    Lexer { src: src.clone(), i, base, levels: [Indentation { tabs: 0, spaces: 0 }] }
+}
+
+priv fn here(lx: Lexer) -> u64 { lx.base + lx.i }
+
+/// The byte that is `n` further, and 0 behind the end.
+priv fn ahead(lx: Lexer, n: u64) -> u8 { flow_lang.byte_at(lx.src, lx.i + n) }
+
+priv fn at_end(lx: Lexer) -> bool { lx.i >= lx.src.len() }
+
+priv fn char_at(lx: Lexer) -> u32 { if at_end(lx) { 0 } else { std.text.decode_char(lx.src, lx.i).c } }
+
+/// Over one character. The end of a line, `\r`, `\r\n` or `\n`, is one.
+priv fn step_char(mut lx: Lexer) {
+    if ahead(lx, 0) == '\r' && ahead(lx, 1) == '\n' { lx.i += 2 } else if !at_end(lx) { lx.i = flow_lang.next_char(lx.src, lx.i) }
+}
+
+priv fn put(mut lx: Lexer, kind: LexKind, text: str, start: u64) {
+    lx.ready.push(Lexeme { kind, text: text.clone(), start, end: here(lx) })
+}
+
+priv fn wrong(at: u64, message: str) -> NotPython { NotPython { at, message: message.clone() } }
+
+/// The next lexeme. `.Bad` for what cannot be read, `.End` at the end.
+priv fn next_lexeme(mut lx: Lexer) -> Lexeme {
+    while lx.given >= lx.ready.len() {
+        lx.ready = []
+        lx.given = 0
+        // What was read before the fault stays ready, and comes after it.
+        read_some(mut lx) catch { NotPython { at, message } => return Lexeme { kind: .Bad, text: message.clone(), start: at, end: at } }
+    }
+    let t = lx.ready[lx.given].clone()
+    lx.given += 1
+    t
+}
+
+priv fn read_some(mut lx: Lexer) fails { NotPython } {
+    if lx.line_start { read_indentation(mut lx)? }
+    if at_end(lx) { return read_end(mut lx)? }
+    if starts_name(char_at(lx)) { return read_name(mut lx)? }
+    read_sign(mut lx)?
+}
+
+priv fn read_end(mut lx: Lexer) fails { NotPython } {
+    if lx.nesting > 0 { fail wrong(here(lx), "unexpected EOF while parsing") }
+    let at = here(lx)
+    if !lx.line_start {
+        lx.line_start = true
+        put(mut lx, .LineEnd, "", at)
+    }
+    while lx.levels.len() > 1 {
+        lx.levels.truncate(lx.levels.len() - 1)
+        put(mut lx, .Dedent, "", at)
+    }
+    put(mut lx, .End, "", at)
+}
+
+/// The spaces before a line. Empty lines and lines with a comment only do not count.
+priv fn count_indentation(mut lx: Lexer) -> Indentation fails { NotPython } {
+    let n = Indentation { tabs: 0, spaces: 0 }
+    while !at_end(lx) {
+        let c = ahead(lx, 0)
+        if c == ' ' {
+            lx.i += 1
+            n.spaces += 1
+        } else if c == '\t' {
+            if n.spaces != 0 { fail wrong(here(lx), "Tabs not allowed as part of indentation after spaces") }
+            lx.i += 1
+            n.tabs += 1
+        } else if c == '#' || c == 12 || c == '\n' || c == '\r' {
+            let start = here(lx)
+            if c == '#' { read_comment(mut lx) } else {
+                step_char(mut lx)
+                if c != 12 { put(mut lx, .BlankEnd, "", start) }
+            }
+            n = Indentation { tabs: 0, spaces: 0 }
+        } else {
+            lx.line_start = false
+            return n
+        }
+    }
+    Indentation { tabs: 0, spaces: 0 }
+}
+
+/// Is `a` further to the right than `b`? Refused when that depends on how wide a tab is.
+priv fn compare(a: Indentation, b: Indentation, at: u64) -> Ordering fails { NotPython } {
+    let unclear = (a.tabs < b.tabs && a.spaces > b.spaces) || (a.tabs > b.tabs && a.spaces < b.spaces)
+    if unclear { fail wrong(at, "inconsistent use of tabs and spaces in indentation") }
+    if a.tabs == b.tabs { a.spaces.cmp(b.spaces) } else { a.tabs.cmp(b.tabs) }
+}
+
+priv fn read_indentation(mut lx: Lexer) fails { NotPython } {
+    let n = count_indentation(mut lx)?
+    if lx.nesting != 0 { return }
+    let at = here(lx)
+    match compare(n, lx.levels[lx.levels.len() - 1], at)? {
+        .Equal => {},
+        .Greater => {
+            lx.levels.push(n)
+            put(mut lx, .Indent, "", at - n.spaces - n.tabs)
+        },
+        .Less => {
+            while true {
+                match compare(n, lx.levels[lx.levels.len() - 1], at)? {
+                    .Less => {
+                        lx.levels.truncate(lx.levels.len() - 1)
+                        put(mut lx, .Dedent, "", at)
+                    },
+                    .Equal => break,
+                    .Greater => fail wrong(at, "unindent does not match any outer indentation level"),
+                }
+            }
+        },
+    }
+}
+
+priv fn read_comment(mut lx: Lexer) {
+    let start = here(lx)
+    let from_ = lx.i
+    while !at_end(lx) && ahead(lx, 0) != '\n' && ahead(lx, 0) != '\r' { lx.i += 1 }
+    put(mut lx, .Comment, lx.src[from_..lx.i].clone(), start)
+}
+
+/// The kind of a string by the letters before it. None: these letters are no such kind.
+priv fn string_prefix(s: str) -> Option<str> {
+    match std.text.ascii_lower_str(s) {
+        "r" => .Some("r"),
+        "f" => .Some("f"),
+        "u" => .Some("u"),
+        "b" => .Some("b"),
+        "rf" | "fr" => .Some("rf"),
+        "rb" | "br" => .Some("rb"),
+        _ => .None,
+    }
+}
+
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '\'' }
+
+priv fn read_name(mut lx: Lexer) fails { NotPython } {
+    for n in 1..3 {
+        if ahead(lx, n) >= 128 || ahead(lx, 0) >= 128 { break }
+        if is_quote(ahead(lx, n)) {
+            if string_prefix(lx.src[lx.i..lx.i + n].clone()) is .Some(p) { return read_string(mut lx, p)? }
+            break
+        }
+    }
+    let start = here(lx)
+    let from_ = lx.i
+    while !at_end(lx) && goes_on_name(char_at(lx)) { step_char(mut lx) }
+    let name = lx.src[from_..lx.i].clone()
+    put(mut lx, if is_py_word(name) { .Sign } else { .Name }, name, start)
+}
+
+priv fn read_string(mut lx: Lexer, prefix: str) fails { NotPython } {
+    let start = here(lx)
+    lx.i += prefix.len()
+    let q = ahead(lx, 0)
+    lx.i += 1
+    let triple = ahead(lx, 0) == q && ahead(lx, 1) == q
+    if triple { lx.i += 2 }
+    let text = ""
+    while true {
+        if at_end(lx) { fail wrong(here(lx), if triple { "unexpected EOF while parsing" } else { "Got unexpected string" }) }
+        let c = char_at(lx)
+        step_char(mut lx)
+        if c == '\\' && !at_end(lx) {
+            text.push("\\")
+            text.push_scalar(line_char(char_at(lx)))
+            step_char(mut lx)
+            continue
+        }
+        if line_char(c) == '\n' && !triple { fail wrong(here(lx), "EOL while scanning string literal") }
+        if c == q.to_u32() {
+            if !triple { break }
+            if ahead(lx, 0) == q && ahead(lx, 1) == q {
+                lx.i += 2
+                break
+            }
+        }
+        text.push_scalar(line_char(c))
+    }
+    lx.ready.push(Lexeme { kind: .Str, text, start, end: here(lx), prefix: prefix.clone(), triple })
+}
+
+/// `\r` ends a line too.
+priv fn line_char(c: u32) -> u32 { if c == '\r' { '\n' } else { c } }
+
+/// The signs, the long ones first.
+priv const PY_SIGNS: [str; 47] = [
+    "**=", "//=", "<<=", ">>=", "...", "==", "+=", "*=", "**", "/=", "//", "%=", "|=", "^=", "&=", "-=", "->", "@=", "!=", ":=", "<<", "<=", ">>", ">=",
+    "=", "+", "*", "/", "%", "|", "^", "&", "-", "@", "~", "(", ")", "[", "]", "{", "}", ":", ";", "<", ">", ",", ".",
+]
+
+priv fn read_sign(mut lx: Lexer) fails { NotPython } {
+    let start = here(lx)
+    let c = ahead(lx, 0)
+    if flow_lang.is_digit(c) || (c == '.' && flow_lang.is_digit(ahead(lx, 1))) { return read_number(mut lx)? }
+    if c == '#' { return read_comment(mut lx) }
+    if is_quote(c) { return read_string(mut lx, "")? }
+    if c == ' ' || c == '\t' || c == 12 {
+        lx.i += 1
+        return
+    }
+    if c == '\n' || c == '\r' {
+        step_char(mut lx)
+        if lx.nesting == 0 { lx.line_start = true }
+        return put(mut lx, if lx.nesting == 0 { .LineEnd } else { .BlankEnd }, "", start)
+    }
+    if c == '\\' {
+        lx.i += 1
+        if ahead(lx, 0) != '\n' && ahead(lx, 0) != '\r' { fail wrong(here(lx), "unexpected character after line continuation character") }
+        step_char(mut lx)
+        if at_end(lx) { fail wrong(here(lx), "unexpected EOF while parsing") }
+        return
+    }
+    for s in PY_SIGNS {
+        if !flow_lang.stands(lx.src, lx.i, s) { continue }
+        lx.i += s.len()
+        put(mut lx, .Sign, s, start)
+        if s == "(" || s == "[" || s == "{" { lx.nesting += 1 }
+        if s == ")" || s == "]" || s == "}" {
+            if lx.nesting == 0 { fail wrong(here(lx), "Got unexpected nesting") }
+            lx.nesting -= 1
+        }
+        return
+    }
+    let u = char_at(lx)
+    step_char(mut lx)
+    if is_picture(u) { return put(mut lx, .Name, std.text.from_scalar(u), start) }
+    // Rust gives the place of a `!`, and the place behind any other sign.
+    fail wrong(if u == '!' { start } else { here(lx) }, "Got unexpected token ${std.text.from_scalar(u)}")
+}

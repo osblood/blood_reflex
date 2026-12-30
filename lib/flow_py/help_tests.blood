@@ -1,0 +1,174 @@
+/// What the tests use: flows that can be compared, and texts that are read and written again.
+namespace flow_py
+
+/// The errors of a text, as the service gives them.
+priv fn error_lines(t: str, errors: Vec<flow_lang.LangError>) -> str {
+    let out: Vec<str> = []
+    for x in errors {
+        let (l, c) = flow_lang.line_col(t, x.span.start)
+        out.push("${if x.path.is_empty() { "/" } else { x.path.clone() }}: ${x.message} @$l:$c")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The errors of a text that has to have some.
+priv fn errors_of(t: str) -> str {
+    match (try parse(t)) {
+        .Ok(_) => "accepted: $t",
+        .Err(e) => error_lines(t, e.errors),
+    }
+}
+
+/// The flow of a text without a fault. Else a flow with the errors as its name, that no test takes for a good one.
+priv fn read(t: str) -> flow_lang.Flow {
+    match (try parse(t)) {
+        .Ok(p) => p.flow,
+        .Err(e) => flow_lang.Flow { name: "does not parse: ${error_lines(t, e.errors)}\n$t" },
+    }
+}
+
+/// `body` in a flow with the input `x`.
+priv fn around(body: str) -> str {
+    let out = "async def t(x):\n"
+    for l in lines_of(body) { out.push("    $l\n") }
+    out
+}
+
+priv fn flow(body: str) -> flow_lang.Flow { read(around(body)) }
+
+priv fn body_errors(body: str) -> str { errors_of(around(body)) }
+
+priv fn step_in(steps: Vec<flow_lang.Step>, id: str) -> flow_lang.Step {
+    for s in steps { if s.id == id { return s.clone() } }
+    flow_lang.Step { id: "no step $id" }
+}
+
+priv fn step(d: flow_lang.Flow, id: str) -> flow_lang.Step { step_in(d.steps, id) }
+
+priv fn has_step(d: flow_lang.Flow, id: str) -> bool { step(d, id).id == id }
+
+priv fn after(d: flow_lang.Flow, id: str) -> str {
+    let s = step(d, id)
+    if s.id == id { std.text.join(s.after, " ") } else { s.id.clone() }
+}
+
+priv fn arg(s: flow_lang.Step, name: str) -> str { s.args.get_cloned_str(name) ?? "no argument $name" }
+
+priv fn sub_flow(d: flow_lang.Flow, name: str) -> flow_lang.SubFlow { sub_named(d, name) ?? (flow_lang.SubFlow { name: "no sub-flow $name" }) }
+
+priv fn inputs_of(s: flow_lang.SubFlow) -> str { std.text.join([x.name.clone() for x in s.inputs], " ") }
+
+priv fn outputs_of(s: flow_lang.SubFlow) -> str { std.text.join(["${x.name} = ${x.expr}" for x in s.outputs], ", ") }
+
+priv fn arms_of(s: flow_lang.Step) -> str { std.text.join(["${a.name}: ${a.expr}" for a in s.arms], ", ") }
+
+priv fn is_phase(s: flow_lang.Step, id: str, p: flow_lang.StepPhase) -> bool { s.id == id && s.phase == .Some(p) }
+
+priv fn is_main(s: flow_lang.Step, id: str) -> bool { s.id == id && s.phase is .None }
+
+/// `xs.contains(v)` and `v in xs` are the same: Python writes both as `v in xs`.
+priv fn contains_as_in(e: str) -> str {
+    match (try cel.parse(e, 64)) {
+        .Ok(n) => tree(n),
+        .Err(_) => e.clone(),
+    }
+}
+
+priv fn trees(v: Vec<cel.Node>) -> str { std.text.join([tree(x) for x in v], " ") }
+
+/// An expression as a tree in brackets, without how it is spelled.
+priv fn tree(n: cel.Node) -> str {
+    match n.e {
+        .Lit { lit } => literal(lit),
+        .Ident { name } => name.clone(),
+        .Select { operand, field } => "(. ${tree(operand.view())} $field)",
+        .Has { operand, field } => "(has ${tree(operand.view())} $field)",
+        .OptSelect { operand, field } => "(.? ${tree(operand.view())} $field)",
+        .Index { operand, index } => "([] ${tree(operand.view())} ${tree(index.view())})",
+        .OptIndex { operand, index } => "([?] ${tree(operand.view())} ${tree(index.view())})",
+        .Call { target, func, args } => {
+            if target is .Some(t) {
+                if func == "contains" && args.len() == 1 { "(in ${tree(args[0])} ${tree(t.view())})" } else { "(call $func of ${tree(t.view())} ${trees(args)})" }
+            } else { "(call $func ${trees(args)})" }
+        },
+        .List { items } => "(list ${trees(items)})",
+        .Map { entries } => "(map ${std.text.join(["${tree(x.key)} ${tree(x.value)}" for x in entries], " ")})",
+        .Unary { op, e } => "(${op.name()} ${tree(e.view())})",
+        .Binary { op, l, r } => if op == .In { "(in ${tree(l.view())} ${tree(r.view())})" } else { "(${op.name()} ${tree(l.view())} ${tree(r.view())})" },
+        .Cond { c, t, f } => "(if ${tree(c.view())} ${tree(t.view())} ${tree(f.view())})",
+        .Bind { bound, init, body } => "(bind $bound ${tree(init.view())} ${tree(body.view())})",
+        _ => tree_of_loop(n),
+    }
+}
+
+/// The forms with a variable.
+priv fn tree_of_loop(n: cel.Node) -> str {
+    match n.e {
+        .Comprehension { kind, range, bound, body } => "(${kind.name()} ${tree(range.view())} $bound ${tree(body.view())})",
+        .Comprehension2 { kind, range, var1, var2, filter, body } => "(${kind.name()} ${tree(range.view())} $var1 $var2 ${if filter is .Some(f) { tree(f.view()) } else { "-" }} ${tree(body.view())})",
+        .Fold { range, acc, bound, init, step } => "(fold ${tree(range.view())} $acc $bound ${tree(init.view())} ${tree(step.view())})",
+        _ => "",
+    }
+}
+
+priv fn literal(l: cel.Lit) -> str {
+    match l {
+        .Int { value } => "$value",
+        .Double { value } => "double $value",
+        .Str { value } => "'${value.replace("'", "\\'")}'",
+        .Bool { value } => "$value",
+        .Null => "null",
+    }
+}
+
+priv fn tidy_steps(mut steps: Vec<flow_lang.Step>) {
+    for i in 0..steps.len() {
+        flow_lang.each_step_expr(mut steps[i], { mut e => if !e.is_empty() { e = contains_as_in(e) } })
+        steps[i].after.sort()
+        steps[i].when.sort()
+        // The main phase is where a step is when the text says nothing.
+        if steps[i].phase == .Some(.Main) { steps[i].phase = .None }
+    }
+    steps.sort_by { a, b => std.text.cmp(a.id, b.id) }
+}
+
+priv fn tidy(e: str) -> str { if e.is_empty() { "" } else { contains_as_in(e) } }
+
+/// The flow without the order of its steps and the spelling of its expressions.
+priv fn norm(f: flow_lang.Flow) -> flow_lang.Flow {
+    let d = f.clone()
+    d.layout = []
+    // A function of Python has a name, and says all its inputs.
+    if d.name.is_empty() { d.name = "unnamed" }
+    for u in flow_lang.sorted(inputs_read(d)) { if !d.inputs.any({ x => x.name == u }) { d.inputs.push(flow_lang.InputDef { name: u.clone(), required: true }) } }
+    if d.node == .Some("") { d.node = .None }
+    tidy_steps(mut d.steps)
+    for i in 0..d.inputs.len() { d.inputs[i].r#default = tidy(d.inputs[i].r#default) }
+    for i in 0..d.outputs.len() { d.outputs[i].expr = tidy(d.outputs[i].expr) }
+    for i in 0..d.functions.len() { d.functions[i].body = tidy(d.functions[i].body) }
+    let subs = subs_of(d)
+    for i in 0..subs.len() {
+        tidy_steps(mut subs[i].steps)
+        for k in 0..subs[i].outputs.len() { subs[i].outputs[k].expr = tidy(subs[i].outputs[k].expr) }
+        subs[i].layout = []
+    }
+    subs.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    d.subflows = if subs.len() == 0 { .None } else { .Some(subs) }
+    d
+}
+
+/// Writes a flow, reads it, and writes it again. Gives the text, or what went wrong behind `!`.
+priv fn round_trip(d: flow_lang.Flow) -> str {
+    let t = print(d)
+    let p = parse(t) catch { flow_lang.Refused { errors } => return "! does not parse: ${error_lines(t, errors)}\n$t" }
+    let a = norm(d)
+    let b = norm(p.flow)
+    for s in a.steps { if !step(b, s.id).same(s) { return "! step ${s.id} changed\n$t" } }
+    if a.inputs != b.inputs { return "! the inputs changed\n$t" }
+    if a.outputs != b.outputs { return "! the outputs changed\n$t" }
+    if !a.same(b) { return "! the flow changed\n$t" }
+    if print(p.flow) != t { return "! another text the second time\n$t" }
+    t
+}
+
+priv fn is_same_again(d: flow_lang.Flow) -> bool { !round_trip(d).starts_with("!") }

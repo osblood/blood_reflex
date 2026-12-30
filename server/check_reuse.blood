@@ -1,0 +1,69 @@
+/// Plans that can be used again. A run of a flow that did not change, with contracts that did not change, starts without
+/// reading them all again. It is kept in a file, so the first run after a restart is as quick.
+namespace reflex.check
+
+priv const MOST: u64 = 512
+
+/// This program: another build may make another plan.
+priv fn build_id() -> str needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat("/proc/self/exe")
+    match s { .Some(x) => "${reflex.VERSION}+${x.len}:${x.modified.ns}", .None => "${reflex.VERSION}" }
+}
+
+/// All that a check of this flow depends on, as one text. `.None`: hero_router does not say, so nothing is used again.
+/// The flows that it runs are not in it: a start refuses a plan when one of them changed.
+pub fn reuse_key(f: reflex.define.Flow, who: reflex.catalog.Caller, sealed: bool) -> Option<str>
+    needs { sql.Db, store.Place, std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls } fails { rpcbin.Fault }
+{
+    let own: str = f.sid.clone() ?? ""
+    let heroes: Option<Vec<reflex.router_catalog.CatalogLocation>> = try reflex.router_catalog.CatalogCalls.location_list()
+    let .Some(all) = heroes else { return .None }
+    let key = "${build_id()}|$own@${f.revision}@${f.node ?? "-"}|"
+    // A flow of a service has no revisions.
+    if reflex.define.service_of(own) is .Some(_) { key.push(reflex.compiler.source_hash(f)) }
+    let wanted: Map<str, Vec<str>> = Map.new()
+    for (node, id) in reflex.catalog.call_targets(f, flows_for(own)?) {
+        let s = reflex.catalog.segment(id, 0)
+        let list: Vec<str> = wanted.lookup(node) ?? []
+        if !list.contains(s) { list.push(s) }
+        wanted.insert(node.clone(), list)
+    }
+    for node in reflex.catalog.sorted(wanted) {
+        let known = false
+        for l in all { if l.location == node { known = true } }
+        if !known { key.push("|$node:absent"); continue }
+        let got: Option<Vec<reflex.router_catalog.CatalogService>> = try reflex.router_catalog.CatalogCalls.catalog_service_list_all(reflex.router_catalog.LocationRef { location: node.clone() })
+        let .Some(there) = got else { return .None }
+        let names: Vec<str> = wanted.lookup(node) ?? []
+        names.sort()
+        for n in names {
+            let how = "none"
+            for s in there { if s.r#service == n { how = "${s.spec_hash}:${s.live}" } }
+            key.push("|$node/$n:$how")
+        }
+    }
+    let ai = if sealed || f.sealed { reflex.Memory.setting("REFLEX_AI_SERVICES", 0) ?? "usual" } else { "" }
+    key.push("|${who.trusted}|${who.subject}|$sealed|$ai|${std.json.encode(reflex.system.limits())}|${std.json.encode(store.all<reflex.research.PolicyOverlay>()?)}")
+    .Some(reflex.compiler.content_hash(key))
+}
+
+priv fn reuse_file() -> str needs { reflex.Folders } { "${reflex.Folders.data()}/plan_reuse.json" }
+
+/// Reads what the last program kept.
+pub fn load_reuse() needs { std.sys.Fs, reflex.Folders, reflex.Memory } {
+    let text: str = reflex.read_file(reuse_file()) ?? "{}"
+    let v: Option<std.json.Value> = try std.json.Value.parse(text)
+    if v is .Some(.Object { keys, values }) { for i in 0..keys.len() { let _ = reflex.Memory.keep_plan(keys.get(i), values.get(i).as_str() ?? "", MOST) } }
+}
+
+pub fn reused(key: str) -> Option<str> needs { reflex.Memory } { reflex.Memory.kept_plan(key) }
+
+/// `plan` "": forget it.
+pub fn remember(key: str, plan: str) needs { std.sys.Fs, std.sys.Stdio, reflex.Folders, reflex.Memory } {
+    let .Some(text) = reflex.Memory.keep_plan(key, plan, MOST) else { return }
+    let file = reuse_file()
+    try { reflex.write_file("$file.part", text)?; std.sys.Fs.rename("$file.part", file)? } catch {
+        reflex.FileTrouble { text } => std.sys.Stdio.eprintln("reflex: $file: $text"),
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("reflex: $file: $kind"),
+    }
+}

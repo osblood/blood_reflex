@@ -1,0 +1,103 @@
+/// Patterns: what stands left of the `=` in a declaration, and parameters.
+namespace flow_js
+
+/// A name that is declared.
+priv fn read_binding(mut p: Reader) -> Name {
+    let here = tok_span(p)
+    if !is_binding(p.tok) {
+        if p.tok.class == RESERVED_WORD {
+            let word = p.tok.kind.clone()
+            stop(mut p, "Identifier expected. '$word' is a reserved word that cannot be used here.", here)
+        } else { unexpected(mut p) }
+        return Name { text: "", at: here }
+    }
+    check_name(mut p)
+    let text = word_text(p, p.tok)
+    advance(mut p, false)
+    Name { text, at: here }
+}
+
+priv fn read_pattern(mut p: Reader) -> Pattern {
+    if at(p, "{") { return read_record_pattern(mut p) }
+    if at(p, "[") { return read_list_pattern(mut p) }
+    let n = read_binding(mut p)
+    Pattern { p: .Name { name: n.text }, at: n.at }
+}
+
+/// A pattern with perhaps `= default` behind it.
+priv fn read_pattern_default(mut p: Reader) -> Pattern {
+    let s = p.tok.start
+    let l = read_pattern(mut p)
+    with_default(mut p, s, l)
+}
+
+priv fn with_default(mut p: Reader, s: u64, move l: Pattern) -> Pattern {
+    if !eat(mut p, "=") { return l }
+    let r = read_inner_value(mut p)
+    Pattern { p: .Default { left: Box.new(l), right: Box.new(r) }, at: since(p, s) }
+}
+
+/// The items of a pattern up to `close`. The last one may be `...rest`.
+priv fn read_items(mut p: Reader, close: str, item: (mut Reader) -> ()) -> Option<flow_lang.Span> {
+    let rest: Option<flow_lang.Span> = .None
+    let first = true
+    while !at(p, close) && !over(p) {
+        if !first {
+            if !at(p, ",") {
+                let here = tok_span(p)
+                let found = shown(p.tok.kind)
+                stop(mut p, "Expected `,` or `$close` but found `$found`", here)
+                break
+            }
+            let comma = tok_span(p)
+            bump(mut p)
+            if at(p, close) {
+                if rest is .Some(_) { report(mut p, "A rest parameter or binding pattern may not have a trailing comma.", comma) }
+                break
+            }
+            if at(p, "EOF") || at(p, "Unknown") { break }
+        }
+        first = false
+        if rest is .Some(r) {
+            stop(mut p, "A rest element must be last in a destructuring pattern", r)
+            break
+        }
+        if at(p, "...") { rest = .Some(read_rest(mut p, "A rest element cannot have an initializer.", close == "}")) } else { item(mut p) }
+    }
+    rest
+}
+
+priv fn read_list_pattern(mut p: Reader) -> Pattern {
+    let s = p.tok.start
+    expect(mut p, "[")
+    let items: Vec<Option<Pattern>> = []
+    let rest = read_items(mut p, "]") { r => items.push(if at(r, ",") { .None } else { .Some(read_pattern_default(mut r)) }) }
+    expect(mut p, "]")
+    Pattern { p: .List { items, rest }, at: since(p, s) }
+}
+
+priv fn read_record_pattern(mut p: Reader) -> Pattern {
+    let s = p.tok.start
+    expect(mut p, "{")
+    let props: Vec<PatternProp> = []
+    let rest = read_items(mut p, "}") { r => props.push(read_pattern_prop(mut r)) }
+    expect(mut p, "}")
+    Pattern { p: .Record { props, rest }, at: since(p, s) }
+}
+
+priv fn read_pattern_prop(mut p: Reader) -> PatternProp {
+    let s = p.tok.start
+    let word = p.tok.clone()
+    let (key, computed) = read_prop_name(mut p)
+    if !is_binding(word) || at(p, ":") {
+        expect(mut p, ":")
+        let value = read_pattern_default(mut p)
+        return PatternProp { key, value, computed, shorthand: false, at: since(p, s) }
+    }
+    let here = key.at
+    if word.kind == "await" && p.around.await_ { report(mut p, "Cannot use `await` as an identifier in an async context", here) }
+    if word.kind == "yield" && p.around.yield_ { report(mut p, "Cannot use `yield` as an identifier in a generator context", here) }
+    let l = Pattern { p: .Name { name: name_of(key) ?? "" }, at: here }
+    let value = with_default(mut p, s, l)
+    PatternProp { key, value, computed: false, shorthand: true, at: since(p, s) }
+}

@@ -72,7 +72,7 @@ priv fn stats() -> RunStats needs { sql.Db, store.Place } fails { rpcbin.Fault }
     out
 }
 
-pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.run.Runner } {
     fn system_ping() -> str fails { rpcbin.Fault } { "pong" }
     fn system_status() -> SystemStatus fails { rpcbin.Fault } {
         let model = reflex.embedder()
@@ -91,7 +91,7 @@ pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, 
         l
     }
     fn system_stats() -> RunStats fails { rpcbin.Fault } { stats()? }
-    fn system_recover() -> RecoverReport fails { rpcbin.Fault } { rpcbin.not_made("system_recover")? }
+    fn system_recover() -> RecoverReport fails { rpcbin.Fault } { reflex.run.recover_all()? }
     fn system_agent_guide() -> str fails { rpcbin.Fault } {
         "---\nname: hero_reflex\ndescription: Hero Reflex — build, check and run typed flows of RPC calls across every Hero service and node.\n---\n\n$LOOP\n\n$TOOLS\n\n## Services on this node (hero_router's catalog)\n\n```text\n${services_menu()}\n```\n\n## Document cheat sheet\n\n```toml\n$FORMAT\n```\n\n## Repairs\n\nEach diagnostic's `fixes` are patches on the flow: apply them in order (`/steps/-` appends a step; values are OTOML value text), then call `check_document` again. `check_codes()` explains every code.\n"
     }

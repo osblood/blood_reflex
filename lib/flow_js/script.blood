@@ -1,0 +1,63 @@
+/// The whole of a JavaScript text, or one expression.
+namespace flow_js
+
+/// A JavaScript text that was read, with all that is wrong in it.
+priv struct Script {
+    stmts: Vec<Stmt>
+    comments: Vec<Comment>
+    faults: Vec<Fault>
+}
+
+/// All faults, in the order in which Oxc gives them.
+priv fn faults_of(mut p: Reader) -> Vec<Fault> {
+    if p.fatal is .Some(f) {
+        p.errs.truncate(p.kept)
+        if p.lex.is_empty() || !at(p, "EOF") { p.errs.push(f.clone()) }
+    }
+    for at_ in cover_order(p.covers) { p.errs.push(Fault { text: "Invalid assignment in object literal", at: at_ }) }
+    let out: Vec<Fault> = []
+    for f in p.lex { out.push(f.clone()) }
+    for f in p.errs { out.push(f.clone()) }
+    if !out.is_empty() && p.comments.len() > 0 {
+        let c = p.comments[0]
+        if p.src[c.start..c.end].contains("@flow") { return [Fault { text: "Flow is not supported", at: span(c.start, c.end) }] }
+    }
+    out
+}
+
+/// Oxc keeps these in a hash map, and reports them in the order of that map.
+priv fn cover_order(m: Map<u64, flow_lang.Span>) -> Vec<flow_lang.Span> {
+    if m.len() < 2 { return m.values() }
+    let size: u64 = 4
+    while m.len() > (if size == 4 { 3 } else { size / 8 * 7 }) { size *= 2 }
+    let slots: Vec<Option<flow_lang.Span>> = Vec.filled(size, .None)
+    for k in m.keys() {
+        let h = k.wrapping_mul(0xf1357aea2e62a9c5)
+        let i = ((h << 26) | (h >> 38)) & (size - 1)
+        while slots[i] is .Some(_) { i = (i + 1) & (size - 1) }
+        slots[i] = m.get_cloned(k)
+    }
+    let out: Vec<flow_lang.Span> = []
+    for s in slots { if s is .Some(x) { out.push(x) } }
+    out
+}
+
+priv fn read_script(text: str) -> Script {
+    let p = reader(text)
+    p.around.top = true
+    p.tok = next_token(mut p)
+    if at(p, "#!") { bump(mut p) }
+    let stmts = read_stmts(mut p, false)
+    let faults = faults_of(mut p)
+    Script { stmts, comments: p.comments.clone(), faults }
+}
+
+/// The text as one expression. None: it is not one.
+priv fn read_one(text: str) -> Option<Node> {
+    let p = reader(text)
+    p.tok = next_token(mut p)
+    let e = read_expr(mut p)
+    if !at(p, "EOF") { unexpected(mut p) }
+    let faults = faults_of(mut p)
+    if faults.is_empty() && p.fatal is .None { .Some(e) } else { .None }
+}

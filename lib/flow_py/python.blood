@@ -1,0 +1,231 @@
+/// An expression of a flow as Python writes it.
+namespace flow_py
+
+// How tight the operators of Python bind, the loosest first.
+priv const Y_COND: u8 = 1
+priv const Y_OR: u8 = 2
+priv const Y_AND: u8 = 3
+priv const Y_NOT: u8 = 4
+priv const Y_REL: u8 = 5
+priv const Y_ADD: u8 = 6
+priv const Y_MUL: u8 = 7
+priv const Y_UNARY: u8 = 8
+priv const Y_POST: u8 = 9
+priv const Y_WHOLE: u8 = 10
+
+/// How the names of the flow are written.
+priv struct Scope {
+    /// `err.<step>` is this name of an `except`.
+    priv errors: Map<str, str> = Map.new(),
+    /// `item` is this name.
+    priv item: Option<str> = .None,
+    /// The names of values. A function of Python with such a name cannot be called, so it is written as in CEL.
+    priv taken: Set<str> = Set.new(),
+    /// The blocks that are written in place: `<block>.<x>` is `x` for these.
+    priv blocks: Map<str, Set<str>> = Map.new(),
+    /// Steps with another name in the text: `<x>_next` is `x`.
+    priv alias: Map<str, str> = Map.new(),
+    /// `item.<x>` is `x`, in the test of a loop.
+    priv item_fields: bool = false,
+}
+
+/// The source of an expression, and the quotes that texts get: `'` inside an f-string.
+priv struct Look { priv src: str, priv quote: u8 = '"' }
+
+/// A text between quotes.
+priv fn py_text(s: str, quote: u8) -> str {
+    let q = if quote == '"' { "\"" } else { "'" }
+    let out = q.clone()
+    for c in s.chars() {
+        if c == '\\' { out.push("\\\\") }
+        else if c == quote.to_u32() {
+            out.push("\\")
+            out.push(q)
+        }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c < 32 { push_code(mut out, c.to_u64()) }
+        else { out.push_scalar(c) }
+    }
+    out.push(q)
+    out
+}
+
+/// `\x1b`
+priv fn push_code(mut out: str, c: u64) {
+    out.push("\\x")
+    out.push_hex_u64(c, 2)
+}
+
+/// A text between `"""`, in which the ends of lines stay.
+priv fn triple_text(s: str, in_fstring: bool) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '\\' { out.push("\\\\") }
+        else if c == '\r' { out.push("\\r") }
+        else if in_fstring && c == '{' { out.push("{{") }
+        else if in_fstring && c == '}' { out.push("}}") }
+        else if c < 32 && c != '\n' && c != '\t' { push_code(mut out, c.to_u64()) }
+        else { out.push_scalar(c) }
+    }
+    out = out.replace("\"\"\"", "\\\"\\\"\\\"")
+    if out.ends_with("\"") { "${out[..out.len() - 1]}\\\"" } else { out }
+}
+
+/// Does the text in the source at `at` have the end of a line in it, and not `\n`?
+priv fn has_lines(b: [u8], at: u64) -> bool {
+    let q = flow_lang.byte_at(b, at)
+    if !is_quote(q) { return false }
+    let i = at + 1
+    while i < b.len() {
+        if b[i] == '\n' { return true }
+        if b[i] == q { return false }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    false
+}
+
+/// The CEL `s` in Python. What cannot be read stays as it is.
+priv fn python(s: str, sc: Scope) -> str { python_shown(s, sc).s }
+
+priv fn python_shown(s: str, sc: Scope) -> Shown {
+    let n: Option<cel.Node> = try cel.parse(s, 64)
+    if n is .Some(x) { py(Look { src: s.clone() }, sc, x) } else { Shown { s: s.clone(), p: 0 } }
+}
+
+/// Is the function of Python with this name not hidden by a value?
+priv fn free(sc: Scope, name: str) -> bool { !sc.taken.contains(name) }
+
+priv fn py_whole(move s: str) -> Shown { Shown { s, p: Y_WHOLE } }
+
+priv fn py_post(move s: str) -> Shown { Shown { s, p: Y_POST } }
+
+/// The Python of a node without brackets around it.
+priv fn py_of(k: Look, sc: Scope, n: cel.Node) -> str { py(k, sc, n).s }
+
+/// The same as something that a `.` or `[` can follow.
+priv fn py_base(k: Look, sc: Scope, n: cel.Node) -> str { wrap(py(k, sc, n), Y_POST) }
+
+priv fn py_all(k: Look, sc: Scope, items: Vec<cel.Node>) -> str { listed([py_of(k, sc, x) for x in items]) }
+
+priv fn py(k: Look, sc: Scope, n: cel.Node) -> Shown {
+    match n.e {
+        .Lit { lit } => py_literal(k, lit, n.off),
+        .Ident { name } => {
+            if name == "item" && sc.item is .Some(v) { return py_whole(v.clone()) }
+            py_whole(sc.alias.get_cloned_str(name) ?? name.clone())
+        },
+        .Select { operand, field } => py_field(k, sc, operand.view(), field),
+        .Has { operand, field } => py_post("hasattr(${py_of(k, sc, operand.view())}, ${py_text(field, k.quote)})"),
+        .Index { operand, index } => {
+            let o = py_base(k, sc, operand.view())
+            if places_from_end(index.view(), operand.view()) is .Some(i) && i >= 2 { return py_post("$o[-$i]") }
+            // `xs[-1]` is the last item, so a number below zero gets brackets.
+            if below_zero(index.view()) is .Some(i) { return py_post("$o[($i)]") }
+            py_post("$o[${py_of(k, sc, index.view())}]")
+        },
+        .List { items } => py_whole("[${py_all(k, sc, items)}]"),
+        .Map { entries } => py_whole("{${listed(["${py_of(k, sc, e.key)}: ${py_of(k, sc, e.value)}" for e in entries])}}"),
+        .Unary { op, e } => {
+            if op == .Neg { return Shown { s: "-${wrap(py(k, sc, e.view()), Y_UNARY)}", p: Y_UNARY } }
+            if e.view().e is .Binary { op: inner, l, r } && inner == .In {
+                return Shown { s: "${wrap(py(k, sc, l.view()), Y_REL + 1)} not in ${wrap(py(k, sc, r.view()), Y_REL + 1)}", p: Y_REL }
+            }
+            Shown { s: "not ${wrap(py(k, sc, e.view()), Y_NOT)}", p: Y_NOT }
+        },
+        .Binary { op, l, r } => py_binary(k, sc, n, op, l.view(), r.view()),
+        .Cond { c, t, f } => {
+            let yes = wrap(py(k, sc, t.view()), Y_OR)
+            let when = wrap(py(k, sc, c.view()), Y_OR)
+            Shown { s: "$yes if $when else ${wrap(py(k, sc, f.view()), Y_COND)}", p: Y_COND }
+        },
+        .Comprehension { kind, range, bound, body } => py_loop(k, sc, kind, range.view(), bound, body.view()),
+        .Call { target, func, args } => {
+            let .Some(t) = target else { return py_function(k, sc, func, args) }
+            if func == "format" && py_fstring(k, sc, n) is .Some(s) { return py_whole(s) }
+            py_method(k, sc, t.view(), func, args)
+        },
+        .OptSelect { operand, field } => py_post("getattr(${py_of(k, sc, operand.view())}, ${py_text(field, k.quote)}, None)"),
+        .OptIndex { operand, index } => py_post("${py_base(k, sc, operand.view())}.get(${py_of(k, sc, index.view())})"),
+        .Bind { bound, init, body } => py_post("cel.bind($bound, ${py_of(k, sc, init.view())}, ${py_of(k, sc, body.view())})"),
+        .Comprehension2 { kind, range, var1, var2, filter, body } => py_loop2(k, sc, kind, range.view(), var1, var2, filter, body.view()),
+        .Fold { range, acc, bound, init, step } => {
+            let from_ = py_of(k, sc, init.view())
+            let next = py_of(k, sc, step.view())
+            if free(sc, "functools") { return py_post("functools.reduce(lambda $acc, $bound: $next, ${py_of(k, sc, range.view())}, $from_)") }
+            py_post("${py_base(k, sc, range.view())}.reduce($acc, $bound, $from_, $next)")
+        },
+    }
+}
+
+/// `x.field`
+priv fn py_field(k: Look, sc: Scope, on_: cel.Node, field: str) -> Shown {
+    if on_.e is .Ident { name } {
+        if name == "in" || (name == "item" && sc.item_fields) { return py_whole(field.clone()) }
+        if name == "err" && sc.errors.get_cloned_str(field) is .Some(v) { return py_whole(v) }
+        if sc.blocks.get_view_str(name) is .Some(b) && b.contains(field) { return py_whole(field.clone()) }
+    }
+    let o = py_base(k, sc, on_)
+    py_post(if is_py_name(field) { "$o.$field" } else { "$o[${py_text(field, k.quote)}]" })
+}
+
+priv fn py_literal(k: Look, l: cel.Lit, at: u64) -> Shown {
+    match l {
+        .Int { value } => Shown { s: "$value", p: if value < 0 { Y_UNARY } else { Y_WHOLE } },
+        .Double { value } => {
+            let s = ""
+            if value.abs() < 1000000000000000.0 && value.trunc() == value { s.push_f64(value, 1) } else { s.push_f64_shortest(value) }
+            Shown { s, p: if value < 0.0 { Y_UNARY } else { Y_WHOLE } }
+        },
+        .Str { value } => py_whole(if k.quote == '"' && has_lines(k.src, at) { "\"\"\"${triple_text(value, false)}\"\"\"" } else { py_text(value, k.quote) }),
+        .Bool { value } => py_whole(if value { "True" } else { "False" }),
+        .Null => py_whole("None"),
+    }
+}
+
+/// How Python writes an operator, how tight it binds, and whether the left side may have the same one.
+priv fn py_operator(op: cel.BinOp) -> (str, u8, bool) {
+    match op {
+        .Or => ("or", Y_OR, true),
+        .And => ("and", Y_AND, true),
+        .Eq => ("==", Y_REL, false),
+        .Ne => ("!=", Y_REL, false),
+        .Lt => ("<", Y_REL, false),
+        .Le => ("<=", Y_REL, false),
+        .Gt => (">", Y_REL, false),
+        .Ge => (">=", Y_REL, false),
+        .In => ("in", Y_REL, false),
+        .Add => ("+", Y_ADD, true),
+        .Sub => ("-", Y_ADD, true),
+        .Mul => ("*", Y_MUL, true),
+        .Div => ("/", Y_MUL, true),
+        .Rem => ("%", Y_MUL, true),
+    }
+}
+
+priv fn py_binary(k: Look, sc: Scope, n: cel.Node, op: cel.BinOp, l: cel.Node, r: cel.Node) -> Shown {
+    if op == .Add && py_fstring(k, sc, n) is .Some(s) { return py_whole(s) }
+    if (op == .Eq || op == .Ne) && is_null(r) { return Shown { s: "${wrap(py(k, sc, l), Y_REL + 1)} ${if op == .Eq { "is" } else { "is not" }} None", p: Y_REL } }
+    let o = py_operator(op)
+    let left = wrap(py(k, sc, l), if o.2 { o.1 } else { o.1 + 1 })
+    Shown { s: "$left ${o.0} ${wrap(py(k, sc, r), o.1 + 1)}", p: o.1 }
+}
+
+priv fn is_null(n: cel.Node) -> bool { n.e is .Lit { lit } && lit is .Null }
+
+priv fn below_zero(n: cel.Node) -> Option<i64> {
+    if n.e is .Lit { lit } && lit is .Int { value } && value < 0 { return .Some(value) }
+    .None
+}
+
+/// `size(of)`
+priv fn is_size_of(n: cel.Node, of: cel.Node) -> bool { n.e is .Call { target, func, args } && target is .None && func == "size" && args.len() == 1 && same_shape(args[0], of) }
+
+/// `k` of `size(of) - k`: a place counted from the end of `of`.
+priv fn places_from_end(n: cel.Node, of: cel.Node) -> Option<i64> {
+    let .Binary { op, l, r } = n.e else { return .None }
+    if op != .Sub || !is_size_of(l.view(), of) { return .None }
+    if r.view().e is .Lit { lit } && lit is .Int { value } && value >= 1 { return .Some(value) }
+    .None
+}

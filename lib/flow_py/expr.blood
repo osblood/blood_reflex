@@ -1,0 +1,225 @@
+/// An expression in Python becomes one in CEL.
+///
+/// Only what CEL can say too goes through, and all else is an error at its place. There are two ways to write a thing: as in
+/// Python (`len(xs)`, `xs[1:3]`, `[f(x) for x in xs]`), and as in CEL, written like a call of Python (`xs.flatten()`,
+/// `cel.bind(v, init, body)`).
+namespace flow_py
+
+/// An expression as text, in CEL or in Python, and how tight its outermost operator binds.
+priv struct Shown { priv s: str, priv p: u8 }
+
+/// An error in an expression.
+priv struct Fault { priv at: At, priv message: str }
+
+priv fn fault(n: Node, message: str) -> Fault { Fault { at: at_node(n), message: message.clone() } }
+
+/// A value that no operator can tear apart.
+priv const P_WHOLE: u8 = 9
+
+priv fn whole(s: str) -> Shown { Shown { s: s.clone(), p: P_WHOLE } }
+
+priv fn post(s: str) -> Shown { Shown { s: s.clone(), p: flow_lang.P_POST } }
+
+/// In brackets when it binds less tight than `least`.
+priv fn wrap(c: Shown, least: u8) -> str { if c.p < least { "(${c.s})" } else { c.s.clone() } }
+
+/// A text in CEL. `lines`: the end of a line stays one, else it is `\n`.
+priv fn cel_text(s: str, lines: bool) -> str {
+    let out = "'"
+    for c in s.chars() {
+        if c == '\\' { out.push("\\\\") }
+        else if c == '\'' { out.push("\\'") }
+        else if c == '\n' { out.push(if lines { "\n" } else { "\\n" }) }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push(if lines { "\t" } else { "\\t" }) }
+        else if c < 32 {
+            out.push("\\u")
+            out.push_hex_u64(c.to_u64(), 4)
+        } else { out.push_scalar(c) }
+    }
+    out.push("'")
+    out
+}
+
+/// `a.b.c` as its names. None: it is something else.
+priv fn dotted(e: Node) -> Option<Vec<str>> {
+    match e.e {
+        .Name { id } => .Some([id.clone()]),
+        .Attribute { of, name } => {
+            let v = dotted(of.view())?
+            v.push(name.clone())
+            .Some(v)
+        },
+        _ => .None,
+    }
+}
+
+/// The name that an expression is, "" for anything else.
+priv fn name_in(e: Node) -> str { if e.e is .Name { id } { id.clone() } else { "" } }
+
+/// The CEL of an expression.
+priv fn cel_of(n: Names, locals: Vec<str>, e: Node) -> str fails { Fault } { to_cel(n, locals, e)?.s }
+
+priv fn no_such(name: str) -> str { "pyflow has no '$name': no modules, builtins or system access; the only effects are catalog calls (svc.domain.method) and other Flows" }
+
+priv fn cel_name(n: Names, locals: Vec<str>, e: Node, name: str) -> Shown fails { Fault } {
+    if locals.contains(name) { return whole(name) }
+    if is_dunder(name) { fail fault(e, "'$name': dunder names do not exist in pyflow") }
+    match meaning(n, name) {
+        .Cel { text } => if text.contains(".") { post(text) } else { whole(text) },
+        .Bad { why } => fail fault(e, why),
+        .Unknown => fail fault(e, if among(name, NO_SUCH) { no_such(name) } else { "unknown name '$name': ${why_unknown(n)}" }),
+    }
+}
+
+priv fn cel_float(e: Node, value: f64, raw: str) -> str fails { Fault } {
+    if value - value != 0.0 { fail fault(e, "not a finite number") }
+    let plain = flow_lang.is_digit(raw.byte(0)) && raw.contains(".") && !raw.ends_with(".") && !raw.contains("_")
+    if plain { return raw.clone() }
+    let s = ""
+    s.push_f64_shortest(value)
+    s
+}
+
+priv fn to_cel(n: Names, locals: Vec<str>, e: Node) -> Shown fails { Fault } {
+    match e.e {
+        .None => whole("null"),
+        .Bool { value } => whole(if value { "true" } else { "false" }),
+        .Str { value, triple } => whole(cel_text(value, triple)),
+        .Int { value } => {
+            let v = std.num.parse_i64(value) catch { _ => fail fault(e, "integer out of range") }
+            whole("$v")
+        },
+        .Float { value, raw } => whole(cel_float(e, value, raw)?),
+        .Bytes => fail fault(e, "bytes are not a pyflow value"),
+        .Ellipsis => fail fault(e, "`...` is not a pyflow value"),
+        .Complex => fail fault(e, "this literal is not a pyflow value"),
+        .Joined { parts, triple } => cel_fstring(n, locals, parts, triple)?,
+        .Formatted { .. } => fail fault(e, "a formatted value belongs in an f-string"),
+        .Name { id } => cel_name(n, locals, e, id)?,
+        .List { items } => {
+            let out: Vec<str> = []
+            for x in items {
+                if x.e is .Starred { .. } { fail fault(x, "unpacking (*x) is not supported in pyflow") }
+                out.push(cel_of(n, locals, x)?)
+            }
+            whole("[${std.text.join(out, ", ")}]")
+        },
+        .Tuple { .. } => fail fault(e, "tuples are not pyflow values; use a list [a, b]"),
+        .Set { .. } => fail fault(e, "sets are not pyflow values; use a list [a, b]"),
+        .Dict { keys, values } => whole(cel_record(n, locals, keys, values)?),
+        .Attribute { of, name } => {
+            if is_dunder(name) { fail fault(e, "'$name' is not a field") }
+            post("${wrap(to_cel(n, locals, of.view())?, flow_lang.P_POST)}.$name")
+        },
+        .Subscript { of, index } => cel_subscript(n, locals, of.view(), index.view())?,
+        .Unary { op, of } => {
+            if op == "+" { fail fault(e, "unary + is not supported") }
+            if op == "~" { fail fault(e, "operator '~' is not supported") }
+            let v = wrap(to_cel(n, locals, of.view())?, flow_lang.P_UNARY)
+            Shown { s: "${if op == "not" { "!" } else { "-" }}$v", p: flow_lang.P_UNARY }
+        },
+        .Binary { op, left, right } => cel_binary(n, locals, e, op, left.view(), right.view())?,
+        .Logic { op, items } => {
+            let p = if op == "and" { flow_lang.P_AND } else { flow_lang.P_OR }
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(wrap(to_cel(n, locals, items[i])?, if i == 0 { p } else { p + 1 })) }
+            Shown { s: std.text.join(out, if op == "and" { " && " } else { " || " }), p }
+        },
+        .Compare { left, ops, others } => cel_compare(n, locals, left.view(), ops, others)?,
+        .IfElse { when, yes, no } => {
+            let t = wrap(to_cel(n, locals, when.view())?, flow_lang.P_COND + 1)
+            let y = wrap(to_cel(n, locals, yes.view())?, flow_lang.P_COND)
+            let z = wrap(to_cel(n, locals, no.view())?, flow_lang.P_COND)
+            Shown { s: "$t ? $y : $z", p: flow_lang.P_COND }
+        },
+        .Call { of, args, keywords } => cel_call(n, locals, e, of.view(), args, keywords)?,
+        .ListLoop { item, loops } => cel_loop(n, locals, e, item.view(), loops, .List)?,
+        .DictLoop { key, value, loops } => cel_dict_loop(n, locals, e, key.view(), value.view(), loops)?,
+        .Generator { .. } => fail fault(e, "a generator is usable as the one argument of any all sum min max list or join; elsewhere write a list comprehension [… for x in xs]"),
+        .Await { .. } => fail fault(e, "await belongs on its own statement: x = await …, or x = [await body(v=item) for item in xs]"),
+        .Lambda { .. } => fail fault(e, "no lambdas in pyflow except sorted(xs, key=lambda x: …) and functools.reduce(lambda acc, x: …, xs, init); use a comprehension [f(x) for x in xs]"),
+        .Named => fail fault(e, "assignment expressions (:=) are not supported; bind a name with cel.bind(v, init, body), or assign it in a helper"),
+        .Starred { .. } => fail fault(e, "unpacking (*x) is not supported in pyflow"),
+        .Yield => fail fault(e, "yield is not supported"),
+        .SetLoop => fail fault(e, "sets are not pyflow values: write list(set(xs)) for the distinct items"),
+        .Slice { .. } => fail fault(e, "a slice belongs in brackets: xs[a:b]"),
+    }
+}
+
+priv fn cel_binary(n: Names, locals: Vec<str>, e: Node, op: str, left: Node, right: Node) -> Shown fails { Fault } {
+    if op == "**" {
+        let l = cel_of(n, locals, left)?
+        let r = cel_of(n, locals, right)?
+        return whole("math.pow($l, $r)")
+    }
+    let p = match op {
+        "+" | "-" => flow_lang.P_ADD,
+        "*" | "/" | "//" | "%" => flow_lang.P_MUL,
+        _ => fail fault(e, "bit operators are not supported in pyflow"),
+    }
+    let l = wrap(to_cel(n, locals, left)?, p)
+    let r = wrap(to_cel(n, locals, right)?, p + 1)
+    Shown { s: "$l ${if op == "//" { "/" } else { op }} $r", p }
+}
+
+/// `-3` written as a number, without brackets around it, is 3 from the end.
+priv fn from_the_end(x: Node) -> Option<i64> {
+    if x.round { return .None }
+    let .Unary { op, of } = x.e else { return .None }
+    if op != "-" { return .None }
+    let .Int { value } = of.view().e else { return .None }
+    let k = std.num.parse_i64(value) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if k < 1 { .None } else { .Some(k) }
+}
+
+/// One side of a slice.
+priv fn cel_bound(n: Names, locals: Vec<str>, b: Option<Box<Node>>, list: str, missing: str) -> str fails { Fault } {
+    let .Some(x) = b else { return missing.clone() }
+    if from_the_end(x.view()) is .Some(k) { return "size($list) - $k" }
+    cel_of(n, locals, x.view())?
+}
+
+priv fn cel_subscript(n: Names, locals: Vec<str>, of: Node, index: Node) -> Shown fails { Fault } {
+    let list = to_cel(n, locals, of)?
+    let r = wrap(list, flow_lang.P_POST)
+    if index.e is .Slice { low, high, step } {
+        if step is .Some(st) {
+            if low is .None && high is .None && from_the_end(st.view()) == .Some(1) { return post("$r.reverse()") }
+            fail fault(st.view(), "slice steps are not supported (only xs[::-1], the reverse)")
+        }
+        let a = cel_bound(n, locals, low, list.s, "0")?
+        let b = cel_bound(n, locals, high, list.s, "size(${list.s})")?
+        return post("$r.slice($a, $b)")
+    }
+    if index.e is .Str { value, .. } && is_dunder(value) { fail fault(index, "'$value' is not a field") }
+    if from_the_end(index) is .Some(k) { return post(if k == 1 { "$r.last()" } else { "$r[size(${list.s}) - $k]" }) }
+    post("$r[${cel_of(n, locals, index)?}]")
+}
+
+/// One comparison. `a < b < c` is `a < b && b < c`.
+priv fn cel_compare(n: Names, locals: Vec<str>, left: Node, ops: Vec<str>, others: Vec<Node>) -> Shown fails { Fault } {
+    let out: Vec<Shown> = []
+    for i in 0..ops.len() {
+        out.push(if i == 0 { cel_compare_two(n, locals, left, ops[i], others[i])? } else { cel_compare_two(n, locals, others[i - 1], ops[i], others[i])? })
+    }
+    if out.len() == 1 { return out[0].clone() }
+    Shown { s: std.text.join([wrap(c, flow_lang.P_AND + 1) for c in out], " && "), p: flow_lang.P_AND }
+}
+
+priv fn cel_compare_two(n: Names, locals: Vec<str>, left: Node, op: str, right: Node) -> Shown fails { Fault } {
+    let is = op == "is" || op == "is not"
+    if is && !(right.e is .None) { fail fault(right, "`is` only compares with None: x is None / x is not None") }
+    let sign_ = match op {
+        "is" => "==",
+        "is not" => "!=",
+        "not in" => "in",
+        _ => op.clone(),
+    }
+    let l = wrap(to_cel(n, locals, left)?, flow_lang.P_REL)
+    let r = wrap(to_cel(n, locals, right)?, flow_lang.P_REL + 1)
+    if op == "not in" { Shown { s: "!($l in $r)", p: flow_lang.P_UNARY } } else { Shown { s: "$l $sign_ $r", p: flow_lang.P_REL } }
+}

@@ -1,0 +1,87 @@
+/// The events of a run while it goes on. The tasks of its calls write here too: that a call was sent has to be on the
+/// disk before it is sent, or a restart could not tell whether it may be sent again.
+namespace reflex.run
+
+/// The files of one run that are open, and the last number that was given.
+pub struct OpenRun { priv events: i32, priv seq: u64 }
+
+pub fn OpenRun.again(o: OpenRun) -> OpenRun { OpenRun { events: o.events, seq: o.seq } }
+
+/// Whether the disk has to have it before the run goes on.
+@derive(Copy, Eq)
+pub enum Flush { ByKind, Lazy }
+
+/// What a restart reads: what was sent and answered, and where a run began and ended. The rest comes to the disk with
+/// the next one of these, and never decides what is sent again.
+priv fn is_durable(k: EventKind) -> bool {
+    match k { .RunStarted => true, .DispatchIntent => true, .DispatchSent => true, .Response => true, .RunCancelRequested => true, .RunFinished => true, .Recovered => true, _ => false }
+}
+
+/// A call that only reads is sent again after a restart whatever was written, so it need not wait for the disk.
+pub fn flush_of(mutating: bool) -> Flush { if mutating { .ByKind } else { .Lazy } }
+
+pub fn topic_of(run: str) -> str { "0/$run" }
+
+pub shareable service Journal {
+    /// Gives the event its number and time, and writes it.
+    fn event(e: RunEvent, flush: Flush) -> RunEvent
+    fn log(level: LogLevel, step: str, message: str)
+}
+
+/// Opens the events of a run, new or from before a restart.
+pub fn open_run(run: str) -> OpenRun needs { std.sys.Fs, reflex.Folders } fails { reflex.FileTrouble } {
+    let dir = run_folder(run)
+    let old = read_events(run, 0)
+    let seq: u64 = if old.len() > 0 { old[old.len() - 1].seq } else { 0 }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let fd = std.sys.Fs.open("$dir/events.jsonl", .Append)?
+        OpenRun { events: std.os.into_raw(move fd), seq }
+    } catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
+}
+
+pub fn close_run_files(o: OpenRun) needs { std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(o.events)) }
+
+priv fn append(raw: i32, text: str, sync: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    // Only lent.
+    defer { let _ = std.os.into_raw(move fd) }
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n").view_of())?
+    if sync { std.sys.Fs.sync(fd, .Stable)? }
+}
+
+priv fn log_line(run: str, level: LogLevel, step: str, message: str) needs { std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_i64("at", reflex.now())
+    w.field_str("level", store.word(level))
+    w.field_str("message", message)
+    w.field_str("step_id", step)
+    w.end_object()
+    let text = w.finish()
+    let _ = try {
+        std.sys.Fs.make_dir_all(run_folder(run))?
+        let fd = std.sys.Fs.open("${run_folder(run)}/log.jsonl", .Append)?
+        let raw = std.os.into_raw(move fd)
+        defer { let _ = try std.sys.Fs.close(std.os.from_raw(raw)) }
+        append(raw, text, false)?
+    }
+}
+
+/// `open`: from [[open_run]]. Events are told on the bus in the order of their numbers.
+pub layer Journal.Of(run: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+    fn event(e: RunEvent, flush: Flush) -> RunEvent {
+        let x = e.clone()
+        x.run_sid = run.clone()
+        x.at = rpcbin.Time { secs: reflex.now() }
+        let sync = flush == Flush.ByKind && is_durable(x.kind)
+        let went: Result<u64, str> = open.with { mut o =>
+            x.seq = o.seq + 1
+            let text = event_text(x)
+            try { append(o.events, text, sync)?; o.seq = x.seq; rpcbin.Live.publish(topic_of(run), "run.event", text); Result.Ok(o.seq) } catch { std.sys.IoError { kind, .. } => Result.Err("$kind") }
+        }
+        if went is .Err(why) { log_line(run, .Error, x.step_id, "event store failed: $why"); x.seq = 0 }
+        x
+    }
+    fn log(level: LogLevel, step: str, message: str) { log_line(run, level, step, message) }
+}

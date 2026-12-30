@@ -1,0 +1,171 @@
+/// The types in a comment, and those of a flow: `Job[]` is `[Job]`, `?Job` is `Job?`, `Record<string, Job>` is `{string: Job}`, `boolean` is `bool` and `a.b.C` is `a/b/C`. Any other text stays as it is.
+namespace flow_js
+
+@derive(Eq)
+priv enum Ty {
+    Name { name: str },
+    List { of_: Box<Ty> },
+    Map { of_: Box<Ty> },
+    Perhaps { of_: Box<Ty> },
+}
+
+priv struct TyReader {
+    s: str
+    i: u64 = 0
+}
+
+priv fn here_is(p: TyReader, c: u8) -> bool { flow_lang.byte_at(p.s, p.i) == c }
+
+priv fn ty_space(mut p: TyReader) { while flow_lang.is_ascii_ws(flow_lang.byte_at(p.s, p.i)) { p.i += 1 } }
+
+priv fn ty_eat(mut p: TyReader, c: u8) -> bool {
+    ty_space(mut p)
+    if !here_is(p, c) { return false }
+    p.i += 1
+    true
+}
+
+priv fn perhaps(move t: Ty) -> Ty { .Perhaps { of_: Box.new(t) } }
+
+priv fn is_nothing(t: Ty) -> bool { if t is .Name { name } { name == "null" || name == "undefined" } else { false } }
+
+/// `A | null`
+priv fn js_union(mut p: TyReader) -> Option<Ty> {
+    let parts: Vec<Ty> = []
+    let nothing = false
+    while true {
+        let .Some(t) = js_prefix(mut p) else { return .None }
+        if is_nothing(t) { nothing = true } else { parts.push(t) }
+        if !ty_eat(mut p, '|') { break }
+    }
+    if parts.len() != 1 { return .None }
+    .Some(if nothing { perhaps(parts[0].clone()) } else { parts[0].clone() })
+}
+
+priv fn js_prefix(mut p: TyReader) -> Option<Ty> {
+    if ty_eat(mut p, '?') {
+        let .Some(t) = js_prefix(mut p) else { return .None }
+        return .Some(perhaps(t))
+    }
+    let _ = ty_eat(mut p, '!')
+    let .Some(t) = js_atom(mut p) else { return .None }
+    while true {
+        ty_space(mut p)
+        if flow_lang.stands(p.s, p.i, "[]") {
+            p.i += 2
+            t = .List { of_: Box.new(t) }
+        } else if here_is(p, '?') {
+            p.i += 1
+            t = perhaps(t)
+        } else { break }
+    }
+    .Some(t)
+}
+
+priv fn in_type_name(c: u8) -> bool { flow_lang.is_id(c) || c == '.' || c == '/' }
+
+priv fn js_atom(mut p: TyReader) -> Option<Ty> {
+    if ty_eat(mut p, '(') {
+        let t = js_union(mut p)
+        return if ty_eat(mut p, ')') { t } else { .None }
+    }
+    let start = p.i
+    while in_type_name(flow_lang.byte_at(p.s, p.i)) { p.i += 1 }
+    if start == p.i { return .None }
+    let name = p.s[start..p.i].clone()
+    if ty_eat(mut p, '<') {
+        let .Some(a) = js_union(mut p) else { return .None }
+        let b: Option<Ty> = .None
+        if ty_eat(mut p, ',') {
+            b = js_union(mut p)
+            if b is .None { return .None }
+        }
+        if !ty_eat(mut p, '>') { return .None }
+        if b is .Some(v) {
+            let key: Ty = .Name { name: "string" }
+            return if (name == "Record" || name == "Object" || name == "Map") && a == key { .Some(.Map { of_: Box.new(v.clone()) }) } else { .None }
+        }
+        return if name == "Array" { .Some(.List { of_: Box.new(a) }) } else { .None }
+    }
+    let known: str = match name { "boolean" => "bool", "integer" => "int", "float" => "number", _ => name.clone() }
+    .Some(.Name { name: known.replace(".", "/") })
+}
+
+priv fn flow_type(t: Ty) -> str {
+    match t {
+        .Name { name } => name.clone(),
+        .List { of_ } => "[${flow_type(of_.view())}]",
+        .Map { of_ } => "{string: ${flow_type(of_.view())}}",
+        .Perhaps { of_ } => "${flow_type(of_.view())}?",
+    }
+}
+
+/// The type of a comment as a flow has it.
+pub fn from_jsdoc(t: str) -> str {
+    let s = flow_lang.trimmed(t)
+    let p = TyReader { s: s.clone() }
+    let ty = js_union(mut p)
+    ty_space(mut p)
+    if ty is .Some(x) && p.i == s.len() { flow_type(x) } else { s }
+}
+
+/// A type of a flow at the cursor.
+priv fn flow_ty(mut p: TyReader) -> Option<Ty> {
+    p.i = flow_lang.after_space(p.s, p.i, p.s.len())
+    let t: Ty = .Name { name: "" }
+    if here_is(p, '[') || here_is(p, '{') {
+        let map = here_is(p, '{')
+        p.i += 1
+        if map {
+            p.i = flow_lang.after_space(p.s, p.i, p.s.len())
+            if !flow_lang.stands(p.s, p.i, "string") { return .None }
+            p.i = flow_lang.after_space(p.s, p.i + 6, p.s.len())
+            if !here_is(p, ':') { return .None }
+            p.i += 1
+        }
+        let .Some(inner) = flow_ty(mut p) else { return .None }
+        p.i = flow_lang.after_space(p.s, p.i, p.s.len())
+        if !here_is(p, if map { '}' } else { ']' }) { return .None }
+        p.i += 1
+        t = if map { .Map { of_: Box.new(inner) } } else { .List { of_: Box.new(inner) } }
+    } else {
+        let start = p.i
+        while in_type_name(flow_lang.byte_at(p.s, p.i)) { p.i += 1 }
+        if start == p.i { return .None }
+        t = .Name { name: p.s[start..p.i].clone() }
+    }
+    while here_is(p, '?') {
+        p.i += 1
+        t = perhaps(t)
+    }
+    .Some(t)
+}
+
+priv fn js_type(t: Ty) -> str {
+    match t {
+        .Name { name } => if name == "bool" { "boolean" } else { name.replace("/", ".") },
+        .List { of_ } => match of_.view() {
+            .Name { .. } | .List { .. } => "${js_type(of_.view())}[]",
+            _ => "Array<${js_type(of_.view())}>",
+        },
+        .Map { of_ } => "Record<string, ${js_type(of_.view())}>",
+        .Perhaps { of_ } => "?${js_type(of_.view())}",
+    }
+}
+
+/// The type of a flow as a comment has it.
+pub fn to_jsdoc(t: str) -> str {
+    let p = TyReader { s: t.clone() }
+    if flow_ty(mut p) is .Some(x) && flow_lang.is_blank(t, p.i, t.len()) { js_type(x) } else { t.clone() }
+}
+
+test "types go both ways" {
+    let pairs: Vec<(str, str)> = [("string", "string"), ("boolean", "bool"), ("Job[]", "[Job]"), ("Array<?Job>", "[Job?]"), ("?Job", "Job?"), ("Record<string, hero_proc.jobs.Job>", "{string: hero_proc/jobs/Job}"), ("int[][]", "[[int]]")]
+    for p in pairs {
+        let (js, flow) = p
+        assert from_jsdoc(js) == flow
+        assert to_jsdoc(flow) == js
+    }
+    assert from_jsdoc("Job | null") == "Job?"
+    assert from_jsdoc("Object<string, number>") == "{string: number}"
+}

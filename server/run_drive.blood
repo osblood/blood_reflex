@@ -1,0 +1,217 @@
+/// Runs a plan from its start to its end. One task drives it, and only calls are tasks of their own.
+namespace reflex.run
+
+/// So long a run sleeps at most before it looks whether it has to stop.
+priv const LOOK_NS: u64 = 50000000
+/// And when it waits for a place at a service that other runs call too.
+priv const CROWDED_NS: u64 = 5000000
+
+/// The rows of a run in the store.
+pub service Rows {
+    /// Gives the sid of each.
+    fn save_steps(rows: Vec<StepRun>) -> Result<Vec<str>, str>
+    /// Puts how a run goes in its row. What others wrote there meanwhile stays.
+    fn save_run(run: Run)
+}
+
+pub struct Start {
+    pub run: Run,
+    pub plan: reflex.compiler.CompiledPlan,
+    pub inputs: std.json.Value,
+    pub options: Options,
+    /// Of a run that goes on after a restart: how its steps had ended, and their rows.
+    pub restored: Map<str, Restored>,
+    pub rows: Vec<StepRun>,
+    pub resumed: bool = false,
+}
+
+priv fn sid_of(r: Run) -> str { r.sid.clone() ?? "" }
+
+/// Does all that can be done without waiting.
+priv fn Work.pump(mut w: Work, plans: Vec<Flat>) needs { Journal, std.sys.Fs, std.sys.Clock, reflex.Folders, reflex.Memory } {
+    while w.done is .None {
+        if w.ended.len() > 0 { for (g, i, out) in std.mem.take(mut w.ended) { w.settle(plans, g, i, out) }; continue }
+        if w.over.len() > 0 { for (g, end) in std.mem.take(mut w.over) { w.returned(plans, g, end) }; continue }
+        if w.begin.len() > 0 {
+            for (g, i) in std.mem.take(mut w.begin) {
+                if !w.graphs[g].alive || !w.graphs[g].running.contains(i) { continue }
+                if plans[w.graphs[g].plan].plan.steps[i].kind == "call" { w.begin_call(plans, g, i) } else { w.begin_body(plans, g, i) }
+            }
+            continue
+        }
+        if w.look.len() > 0 { for g in std.mem.take(mut w.look) { w.advance(plans, g) }; continue }
+        if !w.send_queued(plans) { return }
+    }
+}
+
+priv fn Work.save(mut w: Work) needs { Journal, Rows } {
+    if w.changed.is_empty() { return }
+    let which = std.mem.take(mut w.changed)
+    let rows: Vec<StepRun> = [w.rows[i].clone() for i in which]
+    match Rows.save_steps(rows) {
+        .Ok(sids) => for n in 0..which.len() { w.rows[which[n]].sid = .Some(sids[n].clone()) },
+        .Err(why) => Journal.log(.Error, "", "step store failed: $why"),
+    }
+}
+
+/// When there is something to do again, at the latest.
+priv fn Work.next_time(w: Work, now: u64) -> u64 {
+    let t = now + (if w.crowded { CROWDED_NS } else { LOOK_NS })
+    if w.deadline is .Some(d) && !w.timed_out && d < t { t = d }
+    for c in w.calls { if c.phase is .Resting { until } && until < t { t = until } }
+    for b in w.bodies {
+        if b.deadline is .Some(d) && d < t { t = d }
+        if b.rest is .Some(r) && r < t { t = r }
+    }
+    if t > now { t - now } else { 0 }
+}
+
+/// Time went by, and maybe somebody said stop.
+priv fn Work.tick(mut w: Work, plans: Vec<Flat>) needs { Journal, std.sys.Clock, reflex.Memory } {
+    let now = std.sys.Clock.now()
+    let cancels = reflex.Memory.cancels(w.run)
+    let late = match w.deadline { .Some(d) => now >= d, .None => false }
+    if cancels != w.cancels || late != w.timed_out {
+        w.cancels = cancels
+        w.timed_out = late
+        for g in 0..w.graphs.len() { if w.graphs[g].alive { w.look.push(g) } }
+    }
+    w.tick_calls(plans, now)
+    w.tick_bodies(plans, now)
+}
+
+/// The task of one call. It waits for nothing but the service.
+priv fn fly(flights: std.sync.Mutex<Map<u64, Flight>>, answers: std.sync.Channel<Heard>, id: u64) needs { Transport, Journal } {
+    let found = flights.with { mut m => m.remove(id) }
+    let .Some(x) = found else { return }
+    let got = match Transport.prepare(x.ask) {
+        .Ok(r) => {
+            if x.sent is .Some(e) { let _ = Journal.event(e, x.flush) }
+            Transport.send(x.ask, r)
+        },
+        .Err(g) => g,
+    }
+    let _ = std.sync.Channel.send(answers, Heard { id, got })
+}
+
+priv fn drive(mut w: Work, plans: Vec<Flat>, flights: std.sync.Mutex<Map<u64, Flight>>, answers: std.sync.Channel<Heard>)
+    needs { Transport, Journal, Rows, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+    scope {
+        let out = Vec.new_linear<(u64, std.tasks.Task<(), std.tasks.NoError>)>()
+        while true {
+            w.tick(plans)
+            w.pump(plans)
+            // Before a call goes out: what a restart finds is never behind what a service has seen.
+            w.save()
+            let gone = std.mem.take(mut w.drop)
+            let left = Vec.new_linear<(u64, std.tasks.Task<(), std.tasks.NoError>)>()
+            for p in move out {
+                let (id, t) = move p
+                if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else if gone.contains(id) { std.tasks.Task.cancel(move t) } else { left.push_linear((id, move t)) }
+            }
+            out = move left
+            if w.done is .Some(_) { break }
+            for (id, x) in std.mem.take(mut w.launch) {
+                flights.with { mut m => let _ = m.insert(id, x.clone()) }
+                out.push_linear((id, fork { fly(flights, answers, id) }))
+            }
+            match std.sync.Channel.recv_timeout(answers, w.next_time(std.sys.Clock.now())) { .Ok(h) => w.heard(plans, h), .Err(_) => () }
+            while std.sync.Channel.try_recv(answers) is .Ok(h) { w.heard(plans, h) }
+        }
+        for p in move out { let (_, t) = move p; std.tasks.Task.cancel(move t) }
+    }
+}
+
+/// Puts back what the run changed, the last one first. What it says goes into the error of the run: one that could not
+/// be put back is never hidden.
+priv fn Work.restore_all(mut w: Work) -> str needs { Transport, Journal } {
+    let said: Vec<str> = []
+    let all = std.mem.take(mut w.captured)
+    for n in 0..all.len() {
+        let x: view Captured = all[all.len() - 1 - n]
+        let inner = std.json.object()
+        inner.push(x.spec.restore_id_param, text_value(x.id))
+        inner.push(x.spec.restore_version_param, x.version)
+        let params = inner.finish()
+        if !x.spec.restore_wrap.is_empty() { let o = std.json.object(); o.push(x.spec.restore_wrap, params); params = o.finish() }
+        let ask = x.ask.clone()
+        ask.method = x.spec.restore_method.clone()
+        ask.params = params.encode()
+        ask.flow = w.run.clone()
+        let got = match Transport.prepare(ask) { .Ok(r) => Transport.send(ask, r), .Err(g) => g }
+        let what = "${ask.r#service}/${ask.domain}/${x.id} ${x.version.encode()}"
+        let ok = got is .Ok { .. }
+        let text = if ok { "restored $what" } else { "restore FAILED for $what: ${ask.method} failed: ${why_not(got)}" }
+        note(text)
+        Journal.log(if ok { .Info } else { .Error }, "", text)
+        said.push(text)
+    }
+    for u in std.mem.take(mut w.lost) { let text = "not restorable: $u"; note(text); said.push(text) }
+    std.text.join(said, "; ")
+}
+
+priv fn note(text: str) needs { Journal } { let e = blank_event(.Log); e.reason = text.clone(); let _ = Journal.event(e, .ByKind) }
+
+/// Runs it all. Gives the run as it ended, which is in the store by then.
+pub fn execute(s: Start) -> Run needs { Transport, Journal, Rows, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+    let run = s.run.clone()
+    let plans = flat(s.plan)
+    let w = Work.new(sid_of(run), s.options, s.restored, std.sys.Clock.now(), s.plan.limits.run_timeout_ms)
+    for r in s.rows { let _ = w.row_at.insert(key_of(r.iteration, r.step_id), w.rows.len()); w.rows.push(r.clone()) }
+    if !s.resumed {
+        run.status = .Running
+        run.started_at = rpcbin.Time { secs: reflex.now() }
+        Rows.save_run(run)
+        let e = blank_event(.RunStarted)
+        e.to_state = "running"
+        e.reason = "plan ${run.plan_hash}"
+        let _ = Journal.event(e, .ByKind)
+    }
+    w.open_graph(plans, 0, "", .None, s.inputs)
+    let none: Map<u64, Flight> = Map.new()
+    let flights = std.sync.Mutex.new(none)
+    let answers: std.sync.Channel<Heard> = std.sync.Channel.unbounded()
+    drive(mut w, plans, flights, answers)
+    std.sync.Channel.release(move answers)
+    let _ = std.sync.Mutex.into_inner(move flights)
+    w.finish(run, s.inputs)
+}
+
+priv fn Work.finish(mut w: Work, before: Run, inputs: std.json.Value) -> Run needs { Transport, Journal, Rows, std.sys.Fs, std.sys.Clock, reflex.Folders } {
+    let run = before.clone()
+    let end = w.done.clone() ?? GraphEnd.Cancelled
+    // A secret that went into a hidden field is hidden in the inputs and outputs of the run too.
+    let hide = secret_paths(inputs, w.secrets)
+    if hide.len() > 0 { run.inputs = w.keep(inputs, hide) }
+    let reason = ""
+    match end {
+        .Ok { value } => { run.status = .Succeeded; run.outputs = w.keep(value, secret_paths(value, w.secrets)); reason = "all steps done" },
+        .Failed { step, error } => { run.status = .Failed; run.failed_step = step.clone(); run.error = .Some(error.clone()); reason = "$step failed: ${error.message}" },
+        .Cancelled => {
+            let e = if w.timed_out { step_error(.Limit, "run timeout exceeded") } else { step_error(.Cancelled, "cancelled") }
+            run.status = if w.timed_out { .Failed } else { .Cancelled }
+            run.error = .Some(e)
+        },
+    }
+    let late = end is .Cancelled && w.timed_out
+    if w.any_unknown && !late { run.status = .Unknown }
+    if run.error is .Some(e) {
+        if (late || (end is .Failed { .. })) && !w.any_unknown {
+            let said = w.restore_all()
+            if !said.is_empty() { let x = e.clone(); x.message = "${x.message} ($said)"; run.error = .Some(x) }
+        }
+    }
+    if end is .Cancelled { reason = match run.error { .Some(e) => e.message.clone(), .None => "" } }
+    run.counts = w.counts()
+    let now = reflex.now()
+    run.finished_at = rpcbin.Time { secs: now }
+    if run.started_at.secs > 0 { run.duration_s = .Some(std.num.max(now - run.started_at.secs, 0).to_u64()) }
+    let e = blank_event(.RunFinished)
+    e.to_state = store.word(run.status)
+    e.reason = reason
+    e.error = run.error.clone()
+    e.duration_ms = (std.sys.Clock.now() - w.began) / 1000000
+    run.last_seq = Journal.event(e, .ByKind).seq
+    Rows.save_run(run)
+    run
+}

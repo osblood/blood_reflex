@@ -1,0 +1,130 @@
+/// What stays open between the calls of runs: connections to services, sessions at hero_router, and what each domain can
+/// be asked. All runs share it.
+namespace reflex.run
+
+/// So many connections to one socket wait for the next call.
+priv const MOST_IDLE: u64 = 16
+/// A service closes a connection that says nothing; ours is closed before that.
+priv const LINE_SECS: i64 = 20
+priv const MOST_SESSIONS: u64 = 10000
+
+@derive(Copy)
+priv struct Line { raw: i32, since: i64 }
+priv struct Pass { id: Vec<u8>, until: i64 }
+
+/// The interfaces, each under a name, lent out so that a large answer is read while others go on.
+linear struct Kinds { names: Map<str, u64>, all: Vec<std.sync.Shared<json_wire.Domain>> }
+
+pub linear struct Open {
+    pub lines: std.sync.Mutex<Map<str, Vec<Line>>>,
+    pub passes: std.sync.Mutex<Map<str, Pass>>,
+    pub kinds: std.sync.Mutex<Kinds>,
+}
+
+pub fn Open.new() -> Open {
+    let lines: Map<str, Vec<Line>> = Map.new()
+    let passes: Map<str, Pass> = Map.new()
+    let names: Map<str, u64> = Map.new()
+    Open { lines: std.sync.Mutex.new(lines), passes: std.sync.Mutex.new(passes), kinds: std.sync.Mutex.new(Kinds { names, all: Vec.new_linear<std.sync.Shared<json_wire.Domain>>() }) }
+}
+
+pub fn Open.close(move o: Open) needs { std.sys.Net } {
+    let Open { lines, passes, kinds } = move o
+    let left = std.sync.Mutex.into_inner(move lines)
+    for (_, ls) in left.entries() { for l in ls { std.sys.Net.close_quiet(std.os.from_raw(l.raw)) } }
+    let _ = std.sync.Mutex.into_inner(move passes)
+    let Kinds { names, all } = std.sync.Mutex.into_inner(move kinds)
+    let _ = names
+    for d in move all { std.sync.Shared.release(move d) }
+}
+
+/// A call as its service takes it.
+pub struct Packed { pub id: Vec<u8>, pub params: Vec<u8> }
+pub enum Unpackable { NoMethod, Bad { why: str } }
+
+pub shareable service Links {
+    fn take(path: str) -> Option<i32>
+    /// Not kept: there are enough.
+    fn give(path: str, raw: i32) -> bool
+    fn pass(who: str) -> Option<Vec<u8>>
+    fn keep_pass(who: str, id: Vec<u8>, until: i64)
+    fn drop_pass(who: str)
+    fn knows(kind: str) -> bool
+    fn learn(kind: str, d: json_wire.Domain)
+    fn pack(kind: str, method: str, params: str) -> Result<Packed, Unpackable>
+    fn show(kind: str, method: str, bytes: Vec<u8>) -> Result<str, str>
+}
+
+priv fn lent(kinds: std.sync.Mutex<Kinds>, kind: str) -> Option<std.sync.Shared<json_wire.Domain>> {
+    kinds.with { mut k => match k.names.lookup(kind) { .Some(i) => Option.Some(std.sync.Shared.share(k.all.view_linear()[i])), .None => Option.None } }
+}
+
+priv fn pack_in(d: json_wire.Domain, method: str, params: str) -> Result<Packed, Unpackable> {
+    let .Some(i) = d.method(method) else { return .Err(.NoMethod) }
+    let doc = std.json.Doc.parse(params) catch { _ => return .Err(.Bad { why: "params are not JSON" }) }
+    let bytes = d.pack_params(d.methods[i], .Some(doc.root())) catch { json_wire.BadValue { field, what } => return .Err(.Bad { why: json_wire.BadValue { field, what }.text() }) }
+    .Ok(Packed { id: d.methods[i].id.clone(), params: bytes })
+}
+
+priv fn show_in(d: json_wire.Domain, method: str, bytes: Vec<u8>) -> Result<str, str> {
+    let .Some(i) = d.method(method) else { return .Err("no method $method") }
+    let text = d.show_result(d.methods[i], bytes) catch { json_wire.BadValue { field, what } => return .Err(json_wire.BadValue { field, what }.text()) }
+    .Ok(text)
+}
+
+pub layer Links.Kept(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>): Links needs { std.sys.Net, std.sys.Clock } {
+    fn take(path: str) -> Option<i32> {
+        let now = reflex.now()
+        lines.with { mut m =>
+            let left = m.remove(path) ?? []
+            let found: Option<i32> = .None
+            while found is .None && left.try_pop() is .Some(l) {
+                if now < l.since + LINE_SECS { found = .Some(l.raw) } else { std.sys.Net.close_quiet(std.os.from_raw(l.raw)) }
+            }
+            if left.len() > 0 { let _ = m.insert(path.clone(), left) }
+            found
+        }
+    }
+    fn give(path: str, raw: i32) -> bool {
+        let now = reflex.now()
+        lines.with { mut m =>
+            let left = m.remove(path) ?? []
+            let room = left.len() < MOST_IDLE
+            if room { left.push(Line { raw, since: now }) }
+            let _ = m.insert(path.clone(), left)
+            room
+        }
+    }
+    fn pass(who: str) -> Option<Vec<u8>> {
+        let now = reflex.now()
+        passes.with { mut m => match m.get_view(who) { .Some(p) => if p.until > now + 5 { Option.Some(p.id.clone()) } else { Option.None }, .None => Option.None } }
+    }
+    fn keep_pass(who: str, id: Vec<u8>, until: i64) {
+        passes.with { mut m =>
+            if m.len() >= MOST_SESSIONS { m.clear() }
+            let _ = m.insert(who.clone(), Pass { id: id.clone(), until })
+        }
+    }
+    fn drop_pass(who: str) { passes.with { mut m => let _ = m.remove(who) } }
+    fn knows(kind: str) -> bool { kinds.with { mut k => k.names.contains(kind) } }
+    fn learn(kind: str, d: json_wire.Domain) {
+        let new = std.sync.Shared.new(d.clone())
+        let extra: Option<std.sync.Shared<json_wire.Domain>> = kinds.with { mut k =>
+            // Two calls can have read it at the same time.
+            if k.names.contains(kind) { Option.Some(move new) } else { let _ = k.names.insert(kind.clone(), k.all.len_linear()); k.all.push_linear(move new); Option.None }
+        }
+        match move extra { .Some(x) => std.sync.Shared.release(move x), .None => () }
+    }
+    fn pack(kind: str, method: str, params: str) -> Result<Packed, Unpackable> {
+        match lent(kinds, kind) {
+            .Some(d) => { let out = d.with { x => pack_in(x, method, params) }; std.sync.Shared.release(move d); out },
+            .None => .Err(.NoMethod),
+        }
+    }
+    fn show(kind: str, method: str, bytes: Vec<u8>) -> Result<str, str> {
+        match lent(kinds, kind) {
+            .Some(d) => { let out = d.with { x => show_in(x, method, bytes) }; std.sync.Shared.release(move d); out },
+            .None => .Err("no interface"),
+        }
+    }
+}

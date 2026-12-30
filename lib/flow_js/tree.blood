@@ -1,0 +1,218 @@
+/// What JavaScript text is made of: expressions, statements, patterns and functions.
+namespace flow_js
+
+priv enum Expr {
+    /// Could not be read.
+    Bad,
+    Name { name: str },
+    Num { value: f64, raw: str },
+    BigNum,
+    Text { value: str },
+    Bool { value: bool },
+    Null,
+    This,
+    Super,
+    Regex { pattern: str, flags: str },
+    Template { parts: Vec<Part>, values: Vec<Node> },
+    Tagged { tag: Box<Node>, quasi: Box<Node> },
+    Paren { e: Box<Node> },
+    Sequence { items: Vec<Node> },
+    Array { items: Vec<Node> },
+    /// `...x`, in a list, a record or the arguments of a call.
+    Spread { e: Box<Node> },
+    /// Nothing between two commas.
+    Hole,
+    Object { props: Vec<Prop> },
+    /// `a.b`
+    Field { of_: Box<Node>, name: str, name_at: flow_lang.Span, optional: bool },
+    /// `a.#b`
+    Hidden { of_: Box<Node> },
+    /// `a[b]`
+    Index { of_: Box<Node>, index: Box<Node>, optional: bool },
+    /// All of `a?.b.c`.
+    Chain { e: Box<Node> },
+    Unary { op: str, e: Box<Node> },
+    /// `a++`
+    Update { e: Box<Node> },
+    Binary { op: str, l: Box<Node>, r: Box<Node> },
+    /// `&&`, `||` and `??`
+    Logical { op: str, l: Box<Node>, r: Box<Node> },
+    Cond { c: Box<Node>, yes: Box<Node>, no: Box<Node> },
+    Call { callee: Box<Node>, args: Vec<Node>, optional: bool },
+    New { callee: Box<Node>, args: Vec<Node> },
+    Await { e: Box<Node> },
+    Yield { e: Option<Box<Node>> },
+    Assign { op: str, left: Box<Node>, right: Box<Node> },
+    Arrow { f: Box<Func> },
+    Function { f: Box<Func> },
+    Class,
+    /// `x as T`
+    Cast { e: Box<Node> },
+    /// `import(…)`, `import.meta`
+    Import,
+    /// `#x in y`
+    HiddenIn,
+    /// `new.target`
+    Target,
+}
+
+priv struct Node {
+    e: Expr = .Bad
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+/// Text in a template. `cooked`: none when an escape in it is wrong.
+priv struct Part {
+    cooked: Option<str>
+    at: flow_lang.Span
+}
+
+/// A property of a record. `spread`: `...value`.
+priv struct Prop {
+    key: Node = Node {}
+    value: Node = Node {}
+    /// `[key]: value`
+    computed: bool = false
+    shorthand: bool = false
+    /// `key() { }`, and with `get` or `set` before it.
+    method: bool = false
+    accessor: bool = false
+    spread: bool = false
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+priv struct Name {
+    text: str
+    at: flow_lang.Span
+}
+
+priv enum Shape {
+    Bad,
+    Name { name: str },
+    List { items: Vec<Option<Pattern>>, rest: Option<flow_lang.Span> },
+    Record { props: Vec<PatternProp>, rest: Option<flow_lang.Span> },
+    /// `left = right`
+    Default { left: Box<Pattern>, right: Box<Node> },
+}
+
+priv struct Pattern {
+    p: Shape = .Bad
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+priv struct PatternProp {
+    key: Node
+    value: Pattern
+    computed: bool
+    shorthand: bool
+    at: flow_lang.Span
+}
+
+priv struct Param {
+    pattern: Pattern
+    init: Option<Node>
+    at: flow_lang.Span
+}
+
+priv struct Params {
+    items: Vec<Param> = []
+    rest: Option<flow_lang.Span> = .None
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+priv struct Body {
+    stmts: Vec<Stmt>
+    at: flow_lang.Span
+}
+
+/// A function or an arrow. An arrow without `{ }` has a `value`.
+priv struct Func {
+    name: Option<Name> = .None
+    params: Params = Params {}
+    body: Option<Body> = .None
+    value: Option<Node> = .None
+    is_async: bool = false
+    generator: bool = false
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+priv struct Declarator {
+    pattern: Pattern
+    init: Option<Node>
+    at: flow_lang.Span
+}
+
+/// `const a = 1, b = 2`. `kind`: const, let, var, using or `await using`.
+priv struct Decl {
+    kind: str
+    items: Vec<Declarator>
+    at: flow_lang.Span
+}
+
+priv struct Handler {
+    param: Option<Pattern>
+    body: Body
+    at: flow_lang.Span
+}
+
+priv struct TryStmt {
+    block: Body
+    handler: Option<Handler>
+    finalizer: Option<Body>
+    at: flow_lang.Span
+}
+
+priv struct IfStmt {
+    c: Node
+    yes: Stmt
+    no: Option<Stmt>
+    at: flow_lang.Span
+}
+
+priv struct ForOf {
+    is_await: bool
+    /// The declaration before `of`, when it is one.
+    decl: Option<Decl>
+    list: Node
+    body: Stmt
+    at: flow_lang.Span
+}
+
+priv struct DoWhile {
+    body: Stmt
+    c: Node
+    at: flow_lang.Span
+}
+
+priv enum StmtKind {
+    Empty,
+    Block { body: Body },
+    Vars { decl: Decl },
+    Expr { e: Node },
+    If { i: Box<IfStmt> },
+    Label { label: Name, body: Box<Stmt> },
+    Try { t: Box<TryStmt> },
+    Return { e: Option<Node> },
+    DoWhile { d: Box<DoWhile> },
+    ForOf { f: Box<ForOf> },
+    /// The other loops: `for (;;)`, `for (x in y)` and `while`.
+    Loop,
+    Throw { e: Node },
+    Function { f: Func },
+    /// Everything that a flow has no use for.
+    Other,
+}
+
+priv struct Stmt {
+    s: StmtKind = .Empty
+    at: flow_lang.Span = flow_lang.Span {}
+}
+
+priv fn node(move e: Expr, at: flow_lang.Span) -> Node { Node { e, at } }
+
+priv fn is_name(n: Node, name: str) -> bool { if n.e is .Name { name: x } { x == name } else { false } }
+
+/// The name, when it is only that.
+priv fn name_of(n: Node) -> Option<str> { if n.e is .Name { name } { .Some(name.clone()) } else { .None } }
+
+priv fn plain_name(p: Pattern) -> Option<str> { if p.p is .Name { name } { .Some(name.clone()) } else { .None } }

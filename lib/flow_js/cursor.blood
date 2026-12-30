@@ -1,0 +1,171 @@
+/// The state of the JavaScript reader, and the steps from token to token. JavaScript is read as the parser Oxc does, with the same errors.
+namespace flow_js
+
+/// A word or sign. `kind` is how a message names it: `(`, `const`, `Identifier`.
+priv struct Token {
+    kind: str = "EOF"
+    start: u64 = 0
+    end: u64 = 0
+    /// The first token on its line.
+    nl: bool = false
+    /// Has `\u…` in a word.
+    esc: bool = false
+    class: u8 = 0
+    /// The value of a text, or of a word with an escape in it.
+    text: str = ""
+    /// A part of a template with a wrong escape in it.
+    bad: bool = false
+}
+
+priv struct Fault {
+    text: str
+    at: flow_lang.Span
+}
+
+/// Where JavaScript stands around the place that is read.
+@derive(Copy)
+priv struct Around {
+    /// `in` is an operator here.
+    in_: bool = true
+    await_: bool = false
+    yield_: bool = false
+    return_: bool = false
+    decorator: bool = false
+    top: bool = false
+    target: bool = false
+}
+
+priv struct Reader {
+    src: str
+    b: Vec<u8>
+    n: u64
+    pos: u64 = 0
+    tok: Token = Token {}
+    prev_end: u64 = 0
+    /// What the lexer found.
+    lex: Vec<Fault> = []
+    errs: Vec<Fault> = []
+    fatal: Option<Fault> = .None
+    kept: u64 = 0
+    comments: Vec<Comment> = []
+    /// `{ a = 1 }` outside a pattern: the start of the property, and the place to report.
+    covers: Map<u64, flow_lang.Span> = Map.new()
+    /// The comma behind a last `...x`, by the start of its list.
+    commas: Map<u64, flow_lang.Span> = Map.new()
+    not_arrow: Set<u64> = Set.new()
+    around: Around = Around {}
+}
+
+priv fn reader(src: str) -> Reader { Reader { src: src.clone(), b: std.bytes.of_str(src), n: src.len() } }
+
+priv fn span(a: u64, b: u64) -> flow_lang.Span { flow_lang.Span { start: a, end: b } }
+
+priv fn tok_span(p: Reader) -> flow_lang.Span { span(p.tok.start, p.tok.end) }
+
+/// From `start` to the end of the last token.
+priv fn since(p: Reader, start: u64) -> flow_lang.Span { span(start, if p.prev_end < start { start } else { p.prev_end }) }
+
+priv fn at(p: Reader, k: str) -> bool { p.tok.kind == k }
+
+priv fn over(p: Reader) -> bool { p.fatal is .Some(_) || at(p, "EOF") || at(p, "Unknown") }
+
+priv fn report(mut p: Reader, text: str, where_: flow_lang.Span) { p.errs.push(Fault { text: text.clone(), at: where_ }) }
+
+/// An error that ends the reading. Only the first one counts.
+priv fn stop(mut p: Reader, text: str, where_: flow_lang.Span) {
+    if p.fatal is .Some(_) { return }
+    p.pos = p.n
+    p.kept = p.errs.len()
+    p.fatal = .Some(Fault { text: text.clone(), at: where_ })
+}
+
+priv fn unexpected(mut p: Reader) {
+    if (at(p, "EOF") || at(p, "Unknown")) && !p.lex.is_empty() {
+        let last = p.lex[p.lex.len() - 1].clone()
+        p.lex.truncate(p.lex.len() - 1)
+        stop(mut p, last.text, last.at)
+        return
+    }
+    let s = p.tok.start
+    if p.tok.nl || s == 0 {
+        for m in ["<<<<<<<", "=======", ">>>>>>>", "|||||||"] {
+            if flow_lang.stands(p.b, s, m) {
+                stop(mut p, "Encountered diff marker", span(s, s + 7))
+                return
+            }
+        }
+    }
+    let here = tok_span(p)
+    stop(mut p, "Unexpected token", here)
+}
+
+/// On to the next token. `word`: the token is used as the keyword that it is.
+priv fn advance(mut p: Reader, word: bool) {
+    if word && p.tok.esc && is_keyword(p.tok) {
+        let here = tok_span(p)
+        report(mut p, "Keywords cannot contain escape characters", here)
+    }
+    p.prev_end = p.tok.end
+    p.tok = next_token(mut p)
+}
+
+priv fn bump(mut p: Reader) { advance(mut p, true) }
+
+priv fn eat(mut p: Reader, k: str) -> bool {
+    if !at(p, k) { return false }
+    advance(mut p, true)
+    true
+}
+
+priv fn expect(mut p: Reader, k: str) {
+    if !at(p, k) {
+        let here = tok_span(p)
+        let found = shown(p.tok.kind)
+        stop(mut p, "Expected `${shown(k)}` but found `$found`", here)
+    }
+    advance(mut p, true)
+}
+
+priv fn can_end(p: Reader) -> bool { p.tok.nl || at(p, ";") || at(p, "}") || at(p, "EOF") }
+
+/// The `;` behind a statement, that may be left out.
+priv fn statement_end(mut p: Reader) {
+    if eat(mut p, ";") || can_end(p) { return }
+    let e = p.prev_end
+    stop(mut p, "Expected a semicolon or an implicit semicolon after a statement, but found none", span(e, e))
+}
+
+/// A place to come back to.
+priv struct Mark {
+    pos: u64
+    tok: Token
+    prev_end: u64
+    errs: u64
+    lex: Vec<Fault>
+    fatal: Option<Fault>
+}
+
+priv fn mark(p: Reader) -> Mark {
+    Mark { pos: p.pos, tok: p.tok.clone(), prev_end: p.prev_end, errs: p.errs.len(), lex: p.lex.clone(), fatal: p.fatal.clone() }
+}
+
+priv fn back(mut p: Reader, m: Mark) {
+    p.pos = m.pos
+    p.tok = m.tok.clone()
+    p.prev_end = m.prev_end
+    p.errs.truncate(m.errs)
+    p.lex = m.lex.clone()
+    p.fatal = m.fatal.clone()
+}
+
+/// The token behind this one.
+priv fn peek(mut p: Reader) -> Token {
+    let pos = p.pos
+    let faults = p.lex.len()
+    let t = next_token(mut p)
+    p.pos = pos
+    p.lex.truncate(faults)
+    t
+}
+
+priv fn word_text(p: Reader, t: Token) -> str { if t.esc { t.text.clone() } else { p.src[t.start..t.end].clone() } }

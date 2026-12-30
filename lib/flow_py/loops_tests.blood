@@ -1,0 +1,207 @@
+/// Loops: one item at a time, and with the body in place. And helpers.
+namespace flow_py
+
+test "one item at a time" {
+    let d = flow("out = [await body(v=item) for item in x]")
+    let s = step(d, "out")
+    assert s.kind == .Foreach && s.concurrency == 1 && s.expr == "in.x" && s.body == "body" && arg(s, "v") == "item"
+    assert round_trip(d).contains("    out = [await body(v=item) for item in x]\n")
+    d = flow("for j in x:\n    await body(v=j)")
+    assert step(d, "body_each").kind == .Foreach && step(d, "body_each").concurrency == 1 && arg(step(d, "body_each"), "v") == "item"
+    assert round_trip(d).contains("    for item in x:\n        await body(v=item)\n")
+    d = flow("for i, j in enumerate(x):\n    await body(v=j, n=i)")
+    assert arg(step(d, "body_each"), "v") == "item" && arg(step(d, "body_each"), "n") == "index"
+    assert round_trip(d).contains("for index, item in enumerate(x):")
+}
+
+test "how many at once" {
+    let d = flow("# @parallel 1\nout = await asyncio.gather(*(body(v=item) for item in x))")
+    assert step(d, "out").concurrency == 1
+    assert round_trip(d).contains("out = [await body(v=item) for item in x]") && !print(d).contains("@parallel")
+    d = flow("# @parallel 4\nout = [await body(v=item) for item in x]")
+    assert step(d, "out").concurrency == 4 && is_same_again(d)
+}
+
+test "a loop has its place in the order" {
+    let d = flow("await svc.d.a()\nfor j in x:\n    await body(v=j)\nawait svc.d.b()")
+    assert after(d, "body_each") == "a" && after(d, "b") == "body_each"
+    assert round_trip(d).contains("for item in x:")
+    d = flow("for j in x:\n    await body(v=j)\nfor j in x:\n    await body(v=j)")
+    assert has_step(d, "body_each_2") && round_trip(d).contains("body_each_2 = [await body(v=item) for item in x]")
+    d = flow("r: list[int] = [await body(v=item) for item in x]\nif x:\n    y = [await body(v=item) for item in x]\nelse:\n    y = []")
+    assert step(d, "r").r#type == "[int]" && step(d, "y_then").concurrency == 1 && is_same_again(d)
+}
+
+priv const LOOPS: str = r####"async def restart_failed(service: str, reason: str):
+    jobs = await hero_proc.jobs.job_list(filter={"service": service})
+    failed = [j for j in jobs if j.status == "failed"]
+
+    statuses = []
+    for job in failed:
+        logs = await hero_proc.jobs.job_logs(sid=job.sid)
+        if logs.size() > 0:
+            await hero_proc.jobs.job_restart(sid=job.sid, reason=reason)
+        statuses.append(job.status)
+
+    run = await hero_proc.jobs.job_start(name=service)
+    # @max 20
+    # @delay 5s
+    while True:
+        run = await hero_proc.jobs.job_get(sid=run.sid)
+        if run.status != "running":
+            break
+    return {"statuses": statuses, "final": run.status}
+"####
+
+priv fn ids_of(steps: Vec<flow_lang.Step>) -> str {
+    let ids: Vec<str> = [s.id.clone() for s in steps]
+    ids.sort()
+    std.text.join(ids, " ")
+}
+
+test "the body of a for is a flow in place" {
+    let d = read(LOOPS)
+    let each = step(d, "statuses_each")
+    assert each.kind == .Foreach && each.body == "statuses_body" && each.expr == "failed" && each.concurrency == 1
+    assert each.args.len() == 2 && arg(each, "job") == "item" && arg(each, "reason") == "in.reason"
+    assert step(d, "statuses").kind == .Transform && step(d, "statuses").expr == "statuses_each.map(x, x.value)"
+    let s = sub_flow(d, "statuses_body")
+    assert s.inline && inputs_of(s) == "job reason" && outputs_of(s) == "value = in.job.status" && ids_of(s.steps) == "job_restart logs"
+    assert arg(step_in(s.steps, "logs"), "sid") == "in.job.sid" && arg(step_in(s.steps, "job_restart"), "reason") == "in.reason"
+    assert step_in(s.steps, "job_restart").guard == "logs.size() > 0"
+}
+
+test "the body of a while is a flow in place" {
+    let d = read(LOOPS)
+    let l = step(d, "run_loop")
+    assert l.kind == .Loop && l.body == "run_body" && l.args.len() == 1 && arg(l, "run") == "run" && l.until == "item.run.status != 'running'" && l.max_items == 20 && l.delay_ms == 5000
+    let s = sub_flow(d, "run_body")
+    assert inputs_of(s) == "run" && outputs_of(s) == "run = run_next" && ids_of(s.steps) == "run_next" && arg(s.steps[0], "sid") == "in.run.sid"
+    assert d.outputs[0].expr == "statuses" && d.outputs[1].expr == "run_loop.run.status"
+    assert ids_of(d.steps) == "failed jobs run run_loop statuses statuses_each" && subs_of(d).len() == 2
+    assert is_same_again(d)
+}
+
+test "the names of loops" {
+    // A body that begins with a loop is called after the step of that loop.
+    let d = flow("for g in x:\n    for m in g.members:\n        await svc.d.get(id=m.id)\n")
+    assert step(d, "get_each_each").body == "get_each_body"
+    let outer = sub_flow(d, "get_each_body")
+    assert outer.steps[0].id == "get_each" && outer.steps[0].body == "get_body" && is_same_again(d)
+    d = flow("for i, item in enumerate(x):\n    await svc.d.ping(n=1)\n")
+    assert inputs_of(sub_flow(d, "ping_body")) == "item i" && is_same_again(d)
+    assert arg(sub_flow(flow("for item in x:\n    await svc.d.ping(n=item.n)\n"), "ping_body").steps[0], "n") == "in.item.n"
+    // A made name is none that the text has.
+    assert has_step(flow("for j in x:\n    ping_each = await svc.d.ping(n=j)\n    ping_body = 1\n"), "ping_each_each")
+    d = flow("# @max 3\nwhile True:\n    x = await svc.d.next(x=x)\n    if x.done:\n        break\ny = x.v\n")
+    assert arg(step(d, "x_loop"), "x") == "in.x" && step(d, "y").expr == "x_loop.x.v"
+}
+
+test "every form of a loop comes back" {
+    let wrong: Vec<str> = []
+    for (name, body) in loops_written() {
+        let d = flow(body)
+        if d.name != "t" || !is_same_again(d) { wrong.push("$name: ${round_trip(d)}") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "loops of three kinds in one document" {
+    let d = read("import asyncio\n\nasync def main(xs: list[int]):\n    total = 0\n    while True:\n        total = total + 1\n        if total >= 3:\n            break\n    doubled = await asyncio.gather(*(body(x=item) for item in xs))\n    collected = []\n    for item in xs:\n        collected.append(item + 1)\n    return {\"total\": total, \"doubled\": doubled, \"collected\": collected}\n\nasync def body(x: int):\n    return {\"y\": x * 2}\n")
+    assert d.steps.any({ s => s.kind == .Loop }) && d.steps.any({ s => s.kind == .Foreach }) && subs_of(d).len() > 0
+}
+
+test "a helper is one expression" {
+    let wrong: Vec<str> = []
+    for (py, want) in helpers_read() {
+        let d = read("$py\n\n\nasync def t():\n    pass\n")
+        let got = if d.functions.len() > 0 { d.functions[0].body.clone() } else { d.name.clone() }
+        if got != want { wrong.push("$py\n  $got") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+priv const HELPERS: str = r####"import functools
+
+
+def double_it(v: int) -> int:
+    """Twice v."""
+    return v * 2
+
+
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += double_it(x)
+    return t
+
+
+def score(a: int, b: int) -> float:
+    t = a + b
+    return 0.0 if t == 0 else float(a) / float(t)
+
+
+async def t(xs: list[int]):
+    n = total(xs)
+    return {
+        "n": double_it(n),
+    }
+"####
+
+test "helpers are used, and written" {
+    let d = read(HELPERS)
+    assert d.functions.len() == 3 && d.functions[0].name == "double_it" && d.functions[0].description == "Twice v." && d.functions[0].result == "int"
+    assert d.functions[0].params[0].name == "v" && d.functions[0].params[0].r#type == "int" && d.functions[1].params[0].r#type == "[int]"
+    assert d.functions[1].body == "xs.reduce(t, x, 0, t + double_it(x))" && step(d, "n").expr == "total(in.xs)"
+    let t = round_trip(d)
+    assert t.contains("def score(a: int, b: int) -> float:\n    t = a + b\n    return 0.0 if t == 0 else float(a) / float(t)\n")
+    assert t.contains("    return functools.reduce(lambda t, x: t + double_it(x), xs, 0)\n") && t.starts_with("import functools\n\n\ndef double_it")
+}
+
+test "cel.bind in a helper" {
+    for body in ["cel.bind(t, a + 1, t * t)", "cel.bind(t, a + 1, t)", "cel.bind(t, a, cel.bind(u, t + 1, t))", "cel.bind(len, a, len)", "cel.bind(sum, a, math.sum([sum]))", "cel.bind(a, a + 1, a * 2)", "a > 1 ? cel.bind(t, a, t + 1) : 0"] {
+        let d = flow_lang.Flow { name: "t", functions: [flow_lang.FunctionDef { name: "h", params: [flow_lang.ParamDef { name: "a", r#type: "int" }], result: "int", body: body.clone() }] }
+        let back = read(print(d))
+        assert back.functions.len() == 1 && contains_as_in(back.functions[0].body) == contains_as_in(body) && print(back) == print(d)
+    }
+}
+
+priv const SUB_HELPERS: str = r####"def label(s: str) -> str:
+    return "job " + s
+
+
+async def report(sid):
+    j = await hero_proc.jobs.job_get(sid=sid)
+
+    one = await describe(sid=j.sid)
+
+    return {
+        "text": label(one.text),
+    }
+
+
+async def describe(sid):
+    def label(s: str) -> str:
+        return "[" + s + "]"
+
+    def shout(s: str) -> str:
+        return label(s).upper()
+
+    j = await hero_proc.jobs.job_get(sid=sid)
+
+    return {
+        "text": shout(j.status),
+    }
+"####
+
+test "a flow beside the first one has helpers of its own" {
+    let d = read(SUB_HELPERS)
+    let s = sub_flow(d, "describe")
+    assert d.functions.len() == 1 && s.functions.len() == 2 && s.functions[0].name == "label" && s.functions[1].name == "shout"
+    assert s.functions[0].body == "'[' + s + ']'" && s.functions[0].result == "string" && s.functions[1].body == "label(s).upperAscii()"
+    assert !s.steps.any({ x => x.kind == .Transform })
+    let back = read(print(d))
+    assert back.functions == d.functions && sub_flow(back, "describe").same(s) && print(d) == SUB_HELPERS
+    // The first one has none in its body.
+    assert errors_of(SUB_HELPERS.replace("async def report(sid):\n", "async def report(sid):\n    def inner(x):\n        return x\n\n")).contains("no function inside the Flow")
+}

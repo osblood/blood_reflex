@@ -1,0 +1,182 @@
+/// `try`: what is done when a step fails, or when the whole flow does.
+namespace flow_py
+
+priv const NO_ELSE: str = "no else on try in pyflow: put the code after the try"
+
+priv fn add_scope(mut lw: Lower, name: str, cel: str) {
+    let sc: Map<str, Bind> = Map.new()
+    if !name.is_empty() { sc.insert(name.clone(), .Local { cel: cel.clone() }) }
+    lw.f.names.scopes.push(sc)
+}
+
+priv fn drop_scope(mut lw: Lower) { lw.f.names.scopes.truncate(lw.f.names.scopes.len() - 1) }
+
+/// The place of the word `try`.
+priv fn at_try(s: Stmt) -> At { At { start: s.start, end: std.num.min(s.start + 3, s.end) } }
+
+priv fn at_handler(h: Handler) -> At { At { start: h.start, end: h.end } }
+
+priv fn lower_try(mut lw: Lower, s: Stmt) {
+    if is_fail_path(s) {
+        lower_inline_block(mut lw, s)
+        return
+    }
+    let .Try { body, handlers, no, .. } = s.s else { return }
+    if no.len() > 0 { err(mut lw, at_stmt(no[0]), "", NO_ELSE) }
+    if handlers.len() == 0 {
+        err(mut lw, at_stmt(s), "", "try needs `except Exception as e:`")
+        return
+    }
+    if handlers.len() > 1 {
+        err(mut lw, at_handler(handlers[1]), "", "one `except Exception as e:` per try")
+        return
+    }
+    let h = handlers[0].clone()
+    if h.kind is .Some(k) && !catches_all(h) { err(mut lw, at_node(k), "", "pyflow catches every failure: except Exception as e") }
+    // A name that gets a value in both goes on with the value of the one that ran.
+    let there = direct_assigns(h.body)
+    let common = direct_assigns(body).filter { n => there.contains(n) }
+    if common.len() > 0 {
+        lower_outcome(mut lw, s, body, h, common)
+        return
+    }
+    let first = lw.f.m.flow.steps.len()
+    let before = lw.f.m.frontier.clone()
+    lower_inside(mut lw, body)
+    let made = lw.f.m.flow.steps.len() - first
+    if made != 1 {
+        let why = if made > 1 { "a try around $made steps is the fail path: end the handler with raise: the fail path cleans up, the run still fails (a handler for one step holds exactly one step)" } else { "a try block holds exactly one step (found 0)" }
+        err(mut lw, At { start: body[0].start, end: body[body.len() - 1].end }, "", why)
+        return
+    }
+    let x = lw.f.m.flow.steps[first].id.clone()
+    let .Some(e) = h.name else {
+        err(mut lw, at_handler(h), "", "except Exception as e: name the error")
+        return
+    }
+    add_scope(mut lw, e, "err.$x")
+    lower_inside(mut lw, h.body)
+    drop_scope(mut lw)
+    // What comes behind runs when the step is done, whether it failed or not: after its handlers, and not after itself.
+    let last: Vec<str> = []
+    for k in first + 1..lw.f.m.flow.steps.len() {
+        let st = lw.f.m.flow.steps[k].clone()
+        last.push(st.id.clone())
+        if !flow_lang.step_exprs(st).any({ v => flow_lang.uses_err(v, x) }) {
+            let at = At { start: 0, end: 0 }
+            if lw.f.map.spans.get_cloned_str("/steps/$k") is .Some(p) { at = at_span(p) }
+            err(mut lw, at, "/steps/$k", "'${st.id}' is in except but does not use '$e': a handler runs only on failure, so it must read the error")
+        }
+    }
+    if last.len() == 0 { last.push(x) }
+    let all = before
+    for l in last { all.push(l.clone()) }
+    lw.f.m.frontier = last_ones(lw, all)
+}
+
+/// `try: x = …` / `except Exception: x = …`. The step of the `try` is `<x>_ok`, that of the `except` `<x>_failed`, and `x` joins them.
+priv fn lower_outcome(mut lw: Lower, s: Stmt, body: Vec<Stmt>, h: Handler, common: Vec<str>) {
+    if common.len() > 1 {
+        err(mut lw, at_stmt(s), "", "a try/except continues with one value; ${std.text.join(common, ", ")} are assigned in both")
+        return
+    }
+    let name = common[0].clone()
+    let one = "a try whose value goes on in except holds exactly `$name = …` (one step)"
+    if body.len() != 1 {
+        err(mut lw, at_stmt(s), "", one)
+        return
+    }
+    let place = at_stmt(body[0])
+    let d = doc_of(mut lw, place)
+    let given: Option<Node> = .None
+    if body[0].s is .Assign { value, .. } { given = .Some(value.clone()) }
+    if body[0].s is .Annotated { annotation, value, .. } && value is .Some(_) {
+        d.tags.push(Tag { name: "type", text: text_of(lw, annotation), at: annotation.start })
+        given = value.clone()
+    }
+    let .Some(value) = given else {
+        err(mut lw, place, "", one)
+        return
+    }
+    if !check_new_name(mut lw, name, place) { return }
+    let join_doc = leading(mut lw, s.start)
+    let before = lw.f.m.frontier.clone()
+    let ok = auto_id(lw, "${name}_ok")
+    lw.f.depth += 1
+    define(mut lw, ok, value, d, place, .None)
+    lw.f.depth -= 1
+    if !lw.f.m.ids.contains(ok) { return }
+    // Each step of the `except` runs only when that one failed.
+    let when = lw.f.when.clone()
+    lw.f.when.push("$ok.failed")
+    add_scope(mut lw, h.name ?? "", "err.$ok")
+    lw.f.m.frontier = before.clone()
+    lw.f.depth += 1
+    let failed = lower_failed(mut lw, name, h.body)
+    lw.f.depth -= 1
+    drop_scope(mut lw)
+    lw.f.when = when
+    let .Some(other) = failed else { return }
+    let j = flow_lang.Step { id: name.clone(), kind: .Join, branch: ok.clone(), arms: [flow_lang.Arm { name: "ok", expr: ok }, flow_lang.Arm { name: "failed", expr: other }] }
+    let _ = push_step(mut lw, j, join_doc, at_try(s), false)
+    bind(mut lw, name, .Step { id: name.clone() })
+    let all = before
+    all.push(name.clone())
+    lw.f.m.frontier = last_ones(lw, all)
+}
+
+/// The statements of the `except`. Gives the value of `name` in it.
+priv fn lower_failed(mut lw: Lower, name: str, body: Vec<Stmt>) -> Option<str> {
+    let failed: Option<str> = .None
+    let k: u64 = 0
+    while k < body.len() {
+        let s = body[k].clone()
+        let given: Option<Node> = .None
+        if s.s is .Assign { targets, value } && targets.len() == 1 && name_in(targets[0]) == name { given = .Some(value.clone()) }
+        if s.s is .Annotated { target, value, .. } && name_in(target) == name { given = value.clone() }
+        if given is .Some(v) {
+            if failed is .Some(_) { err(mut lw, at_stmt(s), "", "'$name' is assigned twice in except") }
+            else if is_await(v) || is_seq_loop(v) {
+                let id = auto_id(lw, "${name}_failed")
+                let d = doc_of(mut lw, at_stmt(s))
+                define(mut lw, id, v, d, at_stmt(s), .None)
+                if lw.f.m.ids.contains(id) { failed = .Some(id) }
+            } else if cel_or_told(mut lw, v, "") is .Some(c) { failed = .Some(c) }
+        } else {
+            let next: Option<Stmt> = if k + 1 < body.len() { .Some(body[k + 1].clone()) } else { .None }
+            if lower_stmt(mut lw, s, next) { k += 1 }
+        }
+        k += 1
+    }
+    failed
+}
+
+/// `try:` around all, `except Exception:` that ends in `raise`, and `finally:`.
+priv fn lower_fail_path(mut lw: Lower, s: Stmt) {
+    let .Try { body, handlers, no, finally, .. } = s.s else { return }
+    if no.len() > 0 { err(mut lw, at_stmt(no[0]), "", NO_ELSE) }
+    if handlers.len() > 1 { err(mut lw, at_handler(handlers[1]), "", "the fail path has one `except Exception:`") }
+    lower_block(mut lw, body)
+    // The steps that clean up run after all others, so each of these blocks begins an order of its own.
+    let after = lw.f.m.frontier.clone()
+    add_scope(mut lw, "err", "err")
+    if handlers.len() > 0 {
+        let h = handlers[0].clone()
+        if h.kind is .Some(k) && !catches_all(h) { err(mut lw, at_node(k), "", "the fail path catches every failure: except Exception:") }
+        if h.name is .Some(e) { err(mut lw, at_handler(h), "", "the fail path binds no error (`except Exception:`, not `as $e`): a run can fail in several places; a cleanup step reads err.<step>") }
+        let steps = h.body.clone()
+        if steps[steps.len() - 1].s is .Raise { value, cause } && value is .None && cause is .None { steps.truncate(steps.len() - 1) }
+        else { err(mut lw, at_handler(h), "", "end the handler with raise: the fail path cleans up, the run still fails") }
+        lw.f.phase = .Some(.Fail)
+        lw.f.m.frontier = []
+        lower_inside(mut lw, steps)
+    }
+    if finally.len() > 0 {
+        lw.f.phase = .Some(.Finally)
+        lw.f.m.frontier = []
+        lower_inside(mut lw, finally)
+    }
+    lw.f.phase = .None
+    drop_scope(mut lw)
+    lw.f.m.frontier = after
+}

@@ -1,0 +1,147 @@
+/// The text at the top of a function: a description, the inputs below `Args:`, and tags.
+namespace flow_py
+
+/// `name (type): description`
+priv struct ArgDoc { priv name: str, priv r#type: str, priv description: str }
+
+priv struct Header { priv doc: Doc, priv args: Vec<ArgDoc> }
+
+/// `\\`, `\"` and `\'` are one character. Any other `\` stays.
+priv fn unescape(s: str, raw: bool) -> str {
+    if raw { return s.clone() }
+    let out = ""
+    let slash = false
+    for c in s.chars() {
+        if slash {
+            if c != '\\' && c != '"' && c != '\'' { out.push("\\") }
+            out.push_scalar(c)
+            slash = false
+        } else if c == '\\' { slash = true } else { out.push_scalar(c) }
+    }
+    if slash { out.push("\\") }
+    out
+}
+
+priv fn indent_of(l: str) -> u64 { flow_lang.after_space(l, 0, l.len()) }
+
+/// The lines of the text without the indentation that they share.
+priv fn clean_lines(inner: str, at: u64) -> Vec<Line> {
+    let all: Vec<Line> = []
+    let off = at
+    for l in inner.split("\n") {
+        let e = l.len()
+        while e > 0 && l.byte(e - 1) == '\r' { e -= 1 }
+        all.push(Line { at: off, text: l[..e].clone() })
+        off += l.len() + 1
+    }
+    let common: Option<u64> = .None
+    for i in 1..std.num.max(all.len(), 1) {
+        if blank(all[i].text) { continue }
+        let n = indent_of(all[i].text)
+        if common is .Some(c) { common = .Some(std.num.min(c, n)) } else { common = .Some(n) }
+    }
+    let out: Vec<Line> = []
+    for i in 0..all.len() {
+        let l = all[i].clone()
+        let cut = if i == 0 { indent_of(l.text) } else { std.num.min(common ?? 0, indent_of(l.text)) }
+        out.push(Line { at: l.at + cut, text: l.text[cut..].clone() })
+    }
+    out
+}
+
+/// `name: text` or `name (type): text`
+priv fn arg_entry(t: str) -> Option<ArgDoc> {
+    let .Some(colon) = first_of(t, ":") else { return .None }
+    let head = t[..colon].clone()
+    let name = flow_lang.trimmed(head)
+    let ty = ""
+    if first_of(head, "(") is .Some(k) {
+        name = flow_lang.trimmed(head[..k].clone())
+        ty = no_end_space(head[k + 1..].clone())
+        while ty.ends_with(")") { ty = ty[..ty.len() - 1].clone() }
+        ty = flow_lang.trimmed(ty)
+    }
+    if !is_py_name(name) { return .None }
+    .Some(ArgDoc { name, r#type: ty, description: flow_lang.trimmed(t[colon + 1..].clone()) })
+}
+
+/// `lit`: the whole literal with its quotes, which begins at `start`.
+priv fn docstring(lit: str, start: u64) -> Header {
+    let b: [u8] = lit
+    let q: u64 = 0
+    while q < b.len() && !is_quote(b[q]) { q += 1 }
+    if q == b.len() { q = 0 }
+    let raw = lit[..q].contains("r") || lit[..q].contains("R")
+    let n: u64 = if flow_lang.stands(b, q, "\"\"\"") || flow_lang.stands(b, q, "'''") { 3 } else { 1 }
+    let from_ = q + n
+    let to = if lit.len() >= n { lit.len() - n } else { 0 }
+    let inner = if from_ <= to { lit[from_..to].clone() } else { "" }
+    let h = Header { doc: Doc { span: .Some(At { start, end: start + lit.len() }) }, args: [] }
+    let rest: Vec<Line> = []
+    let in_args = false
+    let entry_indent: Option<u64> = .None
+    for l in clean_lines(inner, start + from_) {
+        let t = flow_lang.trimmed(l.text)
+        let ind = indent_of(l.text)
+        if ind == 0 && (t == "Args:" || t == "Arguments:" || t == "Parameters:") {
+            in_args = true
+            entry_indent = .None
+            continue
+        }
+        if in_args {
+            if t.is_empty() { continue }
+            let tagged = t.starts_with("@")
+            if entry_indent is .Some(e) && ind > e && !tagged {
+                let k = h.args.len() - 1
+                if !h.args[k].description.is_empty() { h.args[k].description.push(" ") }
+                h.args[k].description.push(unescape(t, raw))
+                continue
+            }
+            let fits = !tagged && (if entry_indent is .Some(e) { ind == e } else { true })
+            if fits {
+                if arg_entry(t) is .Some(a) {
+                    entry_indent = .Some(ind)
+                    h.args.push(ArgDoc { name: a.name, r#type: a.r#type, description: unescape(a.description, raw) })
+                    continue
+                }
+            }
+            in_args = false
+        }
+        rest.push(Line { at: l.at, text: unescape(l.text, raw) })
+    }
+    let lines = fold(rest, mut h.doc)
+    h.doc.description = join_lines(lines)
+    h
+}
+
+priv fn doc_escape(s: str) -> str { s.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"") }
+
+/// The text at the top of a function. "" when there is nothing to tell.
+priv fn show_docstring(description: str, args: Vec<(str, str)>, tags: Vec<(str, str)>, indent: str) -> str {
+    if description.is_empty() && args.len() == 0 && tags.len() == 0 { return "" }
+    let d = doc_escape(description)
+    if args.len() == 0 && tags.len() == 0 && !d.contains("\n") && !d.ends_with("\"") { return "$indent\"\"\"$d\"\"\"\n" }
+    // The parts have an empty line between them. Without a description they begin on the next line.
+    let lines: Vec<str> = if d.is_empty() { [""] } else { d.split("\n") }
+    if args.len() > 0 {
+        if !d.is_empty() { lines.push("") }
+        lines.push("Args:")
+        for a in args {
+            let t = doc_escape(a.1.replace("\n", " "))
+            lines.push(if t.is_empty() { "    ${a.0}:" } else { "    ${a.0}: $t" })
+        }
+    }
+    if tags.len() > 0 {
+        if !d.is_empty() || args.len() > 0 { lines.push("") }
+        for g in tags {
+            let t = doc_escape(g.1)
+            lines.push(if t.is_empty() { "@${g.0}" } else { "@${g.0} $t" })
+        }
+    }
+    let out = "$indent\"\"\"${lines[0]}"
+    // Rust leaves this end of a line out when the description itself begins with an empty line.
+    if d.is_empty() || !lines[0].is_empty() { out.push("\n") }
+    for i in 1..lines.len() { out.push(if lines[i].is_empty() { "\n" } else { "$indent${lines[i]}\n" }) }
+    out.push("$indent\"\"\"\n")
+    out
+}

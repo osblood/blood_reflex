@@ -1,0 +1,289 @@
+/// What JavaScript says of values, and what the expressions of a flow become in it.
+namespace flow_js
+
+/// Every function of CEL, and every form of an expression.
+priv fn cel_forms() -> Vec<str> {
+    [
+        "size(in.xs)",
+        "in.xs.size()",
+        "int(in.s)",
+        "double(in.n)",
+        "string(in.n)",
+        "in.s.contains('a')",
+        "contains(in.s, 'a')",
+        "in.xs.contains(3)",
+        "in.s.startsWith('a') && in.s.endsWith('b')",
+        "in.s.matches('^a+$$')",
+        "in.s.matches('a/b')",
+        "in.s.matches('*x')",
+        "in.s.matches(in.s)",
+        "text('json', in.s)",
+        "text('md', in.s)",
+        "text('json', '{\"a\": ' + string(in.n) + '}')",
+        "'a' in in.m && 3 in in.xs",
+        "has(in.m.a) && !has(in.m.b)",
+        "in.s[0]",
+        "in.b ? (in.c ? 1 : 2) : 3",
+        "-(-in.n)",
+        "-in.n - -1",
+        "{1: 'a', in.s: 2, 'k': in.n}",
+        "1e20 + 2.5e-7 + 3.0",
+        "in.s.lowerAscii() + in.s.upperAscii() + in.s.trim()",
+        "in.s.split(',')",
+        "in.words.join(', ')",
+        "in.words.join()",
+        "in.s.charAt(1)",
+        "in.s.indexOf('o')",
+        "in.s.indexOf('o', 2)",
+        "in.s.lastIndexOf('o')",
+        "in.s.replace('a', 'b')",
+        "in.s.replace('a', 'b', 1)",
+        "in.s.replace('a', 'b', in.n)",
+        "in.s.substring(1)",
+        "in.s.substring(1, 3)",
+        "'%s: %d'.format([in.s, in.n])",
+        "'%.2f'.format([in.x])",
+        "'%.2f'.format([1.5])",
+        "'%.10f'.format([in.x + 1.0])",
+        "'Total: ' + string('%.2f'.format([in.x]))",
+        "in.s.reverse()",
+        "in.s.count('l')",
+        "in.xs.slice(1, 3)",
+        "in.xs.slice(1, size(in.xs))",
+        "in.xs.slice(in.n, in.xs.size())",
+        "in.nested.flatten()",
+        "in.xs.distinct()",
+        "in.xs.distinct().reverse().join('')",
+        "in.xs.reverse()",
+        "in.xs.sort()",
+        "in.xs.first()",
+        "in.xs.last()",
+        "lists.range(3)",
+        "lists.range(2, 5)",
+        "in.xs.count(3)",
+        "count(in.xs, 3)",
+        "in.m[?'a'].orValue(0)",
+        "in.m[?'a'].hasValue()",
+        "!in.m[?'z'].hasValue()",
+        "in.m.?a.orValue(1)",
+        "in.m.a.orValue(1)",
+        "in.m['a'].orValue(1)",
+        "in.xs.last().orValue(-1)",
+        "in.xs.first().hasValue()",
+        "in.m.?a.?b",
+        "in.m.?a.b",
+        "has(in.m.?a.b)",
+        "in.m.a.hasValue()",
+        "size(in.xs).hasValue()",
+        "in.m[?'a'].orValue(in.m[?'b'].orValue(0))",
+        "in.m[?'a'].orValue(0) + 1",
+        "-in.m[?'a'].orValue(0)",
+        "in.b || in.m.?c.orValue(false)",
+        "in.m.?a.orValue('').trim()",
+        "timestamp('2026-10-10T12:00:00Z')",
+        "timestamp(0)",
+        "duration('1h30m')",
+        "in.t + duration('1h') > in.t - in.d",
+        "in.t - timestamp('2026-01-01T00:00:00Z')",
+        "-in.d",
+        "in.t.getFullYear() + in.t.getMonth() + in.t.getDate() + in.t.getDayOfMonth()",
+        "in.t.getDayOfWeek() + in.t.getDayOfYear() + in.t.getHours('+02:00')",
+        "in.t.getMinutes() + in.t.getSeconds() + in.t.getMilliseconds() + in.d.getHours()",
+        "int(in.t)",
+        "string(in.d)",
+        "math.greatest(in.xs)",
+        "math.greatest(in.n, 7, 2)",
+        "math.least(in.xs)",
+        "math.least(1, 2)",
+        "math.abs(-3) + math.sign(-4)",
+        "math.ceil(in.x) + math.floor(in.x) + math.round(in.x) + math.trunc(-2.7)",
+        "math.sqrt(16.0)",
+        "math.pow(2, 10)",
+        "math.pow(in.x, 2.0) * 3.0",
+        "math.sum(in.xs)",
+        "math.sum(in.jobs.map(j, j.pid))",
+        "sets.contains(in.xs, [1, 2])",
+        "sets.intersects(in.xs, [7])",
+        "sets.equivalent([1], in.xs)",
+        "in.jobs.filter(j, j.status == 'failed').map(j, j.sid)",
+        "in.xs.map(x, x > 1, x * 10)",
+        "in.xs.map(x, {'a': x})",
+        "in.xs.map(x, x)",
+        "in.xs.all(x, x > 0) && in.xs.exists(x, x > 2)",
+        "in.xs.exists_one(x, x == 2)",
+        "in.xs.existsOne(i, v, v == 2)",
+        "in.xs.all(i, v, v > i)",
+        "in.xs.exists(i, v, i == 2)",
+        "in.jobs.sortBy(j, j.pid)",
+        "in.jobs.sortBy(j, j.name).map(j, j.sid)",
+        "in.xs.transformList(i, v, i * v)",
+        "in.xs.transformList(i, v, i > 1, v)",
+        "in.m.transformMap(k, v, v * 10)",
+        "in.m.transformMap(k, v, v > 1, v)",
+        "in.jobs.transformMapEntry(i, j, {string(j.pid): j.status})",
+        "in.jobs.transformMapEntry(i, j, j.pid > 1, {j.sid: i})",
+        "in.jobs.transformMapEntry(i, j, in.m)",
+        "in.m.transformMapEntry(k, v, {v: k})",
+        "in.m.map(k, k)",
+        "in.m.filter(k, k != 'a')",
+        "in.m.transformList(k, v, v)",
+        "cel.bind(k, in.n * 2, k + k)",
+        "cel.bind(item, in.n, item + 1)",
+        "in.xs.reduce(acc, v, 0, acc + v)",
+        "in.jobs.reduce(acc, j, {}, acc)",
+        "in.jobs.reduce(acc, j, 0, j.status == 'failed' ? acc + 1 : acc)",
+        "double_it(in.n) + total(in.xs)",
+    ]
+}
+
+/// An expression, and how it is printed.
+priv fn js_of_cel() -> Vec<(str, str)> {
+    [
+        ("math.greatest(in.xs)", "Math.max(...xs)"),
+        ("math.least(in.a, in.b)", "Math.min(a, b)"),
+        ("math.pow(in.x, 2.0)", "Math.pow(x, 2.0)"),
+        ("math.sum(in.xs)", "math.sum(xs)"),
+        ("in.xs.slice(1, size(in.xs))", "xs.slice(1)"),
+        ("in.s.replace('a', 'b')", "s.replaceAll('a', 'b')"),
+        ("in.s.replace('a', 'b', 1)", "s.replace('a', 'b')"),
+        ("in.xs.reverse()", "xs.toReversed()"),
+        ("in.xs.sort()", "xs.toSorted()"),
+        ("in.xs.first()", "xs.at(0)"),
+        ("in.xs.last().orValue(0)", "xs.at(-1) ?? 0"),
+        ("in.nested.flatten()", "nested.flat()"),
+        ("in.xs.distinct()", "[...new Set(xs)]"),
+        ("in.row.merge({'n': 1})", "row.merge({ n: 1 })"),
+        ("in.m[?'a'].orValue(0)", "m['a'] ?? 0"),
+        ("in.m.?a.?b.orValue(0)", "m?.a?.b ?? 0"),
+        ("in.jobs.map(j, j.?name.orValue(''))", "jobs.map(j => j.name ?? '')"),
+        ("in.m.?a.hasValue()", "m?.a !== undefined"),
+        ("in.xs.reduce(acc, x, 0, acc + x)", "xs.reduce((acc, x) => acc + x, 0)"),
+        ("in.xs.transformList(i, x, x * i)", "xs.map((x, i) => x * i)"),
+        ("in.xs.transformList(i, x, i > 0, x)", "xs.flatMap((x, i) => i > 0 ? [x] : [])"),
+        ("in.xs.all(i, x, x > i)", "xs.every((x, i) => x > i)"),
+        ("in.xs.exists_one(x, x > 1)", "xs.existsOne(x => x > 1)"),
+        ("in.jobs.sortBy(j, j.pid)", "jobs.sortBy(j => j.pid)"),
+        ("in.m.transformMap(k, v, v * 2)", "Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v * 2]))"),
+        ("in.jobs.transformMapEntry(i, j, {j.sid: j})", "Object.fromEntries(jobs.map((j, i) => [j.sid, j]))"),
+        ("'%.2f'.format([in.x])", "x.toFixed(2)"),
+        ("'Avg ' + string('%.2f'.format([in.x]))", "`Avg $${x.toFixed(2)}`"),
+        ("timestamp('2026-01-01T00:00:00Z')", "timestamp('2026-01-01T00:00:00Z')"),
+        ("in.t.getHours()", "t.getHours()"),
+        ("cel.bind(k, in.n, k * k)", "cel.bind(k, n, k * k)"),
+        ("lists.range(in.n)", "lists.range(n)"),
+        ("sets.contains(in.xs, [1])", "sets.contains(xs, [1])"),
+    ]
+}
+
+/// JavaScript as people write it, and what it means.
+priv fn cel_of_js() -> Vec<(str, str)> {
+    [
+        ("Math.max(a, b)", "math.greatest(in.a, in.b)"),
+        ("Math.max(...xs)", "math.greatest(in.xs)"),
+        ("Math.abs(a) + Math.floor(x)", "math.abs(in.a) + math.floor(in.x)"),
+        ("x ** 2.0", "math.pow(in.x, 2.0)"),
+        ("xs.slice(1)", "in.xs.slice(1, size(in.xs))"),
+        ("s.replaceAll('a', 'b')", "in.s.replace('a', 'b')"),
+        ("s.replace('a', 'b')", "in.s.replace('a', 'b', 1)"),
+        ("[...s].reverse().join('')", "in.s.reverse()"),
+        ("xs.toReversed()", "in.xs.reverse()"),
+        ("xs.at(-1)", "in.xs.last()"),
+        ("xs.at(0)", "in.xs.first()"),
+        ("xs.flat()", "in.xs.flatten()"),
+        ("[...new Set(xs)]", "in.xs.distinct()"),
+        ("Object.keys(m)", "in.m.map(k, k)"),
+        ("Object.values(m)", "in.m.transformList(k, v, v)"),
+        ("Object.entries(m).map(([k, v]) => k + v)", "in.m.transformList(k, v, k + v)"),
+        ("Object.entries(m).filter(([k, v]) => v > 1).map(([k, v]) => k)", "in.m.transformList(k, v, v > 1, k)"),
+        ("Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v * 2]))", "in.m.transformMap(k, v, v * 2)"),
+        ("Object.fromEntries(xs.map(x => [x.sid, x]))", "in.xs.transformMapEntry(i, x, {x.sid: x})"),
+        ("m.a ?? 0", "in.m.?a.orValue(0)"),
+        ("m['a'] ?? 0", "in.m[?'a'].orValue(0)"),
+        ("m?.a?.b", "in.m.?a.?b"),
+        ("xs.at(-1) !== undefined", "in.xs.last().hasValue()"),
+        ("Array.from({ length: n }, (_, i) => i)", "lists.range(in.n)"),
+        ("xs.reduce((acc, x) => acc + x, 0)", "in.xs.reduce(acc, x, 0, acc + x)"),
+        ("xs.map((x, i) => x * i)", "in.xs.transformList(i, x, x * i)"),
+        ("xs.flatMap(x => x > 1 ? [x] : [])", "in.xs.filter(x, x > 1).map(x, x)"),
+        ("x.toFixed(2)", "'%.2f'.format([in.x])"),
+        ("`$${x.toFixed(1)} s`", "string('%.1f'.format([in.x])) + ' s'"),
+        ("parseFloat(s)", "double(in.s)"),
+        ("t.getHours('+02:00')", "in.t.getHours('+02:00')"),
+        ("duration('1h') + duration('30m')", "duration('1h') + duration('30m')"),
+        ("xs.size()", "in.xs.size()"),
+    ]
+}
+
+/// What a flow cannot say, and a part of the answer.
+priv fn not_supported() -> Vec<(str, str)> {
+    [
+        ("xs.at(2)", "xs.at(0) is first()"),
+        ("s.replace(/a/, 'b')", "not a regex"),
+        ("xs.sort((p, q) => p - q)", "sortBy"),
+        ("xs.toSorted((p, q) => p - q)", "sortBy"),
+        ("Math.random()", "Math.random is not supported"),
+        ("Object.assign(m, {})", "Object.keys"),
+        ("xs.push(1)", "jsflow methods:"),
+        ("xs.find(x => x > 1)", "jsflow methods:"),
+        ("xs.reduce((acc, x) => acc + x)", "xs.reduce((acc, x) => step, init)"),
+        ("x.toFixed(n)", "toFixed takes a whole number"),
+        ("Object.entries(m)", "Object.entries(m) is usable"),
+        ("[...xs, 1]", "spread is not supported"),
+        ("[...xs]", "spread is only"),
+        ("xs.flatMap(x => [x, x])", "flatMap is only"),
+        ("Array.from(xs)", "Array.from is only"),
+        ("math.nope(1)", "is not a CEL function"),
+        ("m?.trim()", "a method on an optional value"),
+        ("1 + frobnicate(1)", "builtins:"),
+    ]
+}
+
+priv fn forms_flow(forms: Vec<str>) -> flow_lang.Flow {
+    let d = flow_lang.Flow { name: "forms" }
+    d.functions = [
+        flow_lang.FunctionDef { name: "double_it", params: [flow_lang.ParamDef { name: "v", r#type: "int" }], result: "int", body: "v * 2", description: "Twice v." },
+        flow_lang.FunctionDef { name: "total", params: [flow_lang.ParamDef { name: "vs", r#type: "[int]" }], result: "int", body: "vs.reduce(acc, v, 0, acc + double_it(v))" },
+    ]
+    for i in 0..forms.len() { d.steps.push(flow_lang.Step { id: "t$i", kind: .Transform, expr: forms[i].clone() }) }
+    d
+}
+
+test "every form of an expression comes back" {
+    let wrong: Vec<str> = []
+    for f in cel_forms() {
+        if !((try cel.parse(f, 64)) is .Ok(_)) { wrong.push(f.clone()) }
+        if !(is_same_again(forms_flow([f.clone()]))) { wrong.push(f.clone()) }
+    }
+    assert is_same_again(forms_flow(cel_forms()))
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "expressions as JavaScript" {
+    let wrong: Vec<str> = []
+    for (e, js_) in js_of_cel() {
+        let d = forms_flow([e.clone()])
+        d.functions = []
+        let t = print(d)
+        if !(t.contains("const t0 = $js_;")) { wrong.push(t.clone()) }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "JavaScript as expressions" {
+    let wrong: Vec<str> = []
+    for (js_, want) in cel_of_js() {
+        let d = read("async function t({ a, b, x, n, s, t, xs, m }) {\nconst v = $js_;\n}\n")
+        if !((try cel.parse(want, 64)) is .Ok(_)) { wrong.push(want.clone()) }
+        if d.steps.len() != 1 || cel_shape(d.steps[0].expr) != cel_shape(want) { wrong.push(js_.clone()) }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "an answer says what does work" {
+    let wrong: Vec<str> = []
+    for (js_, why) in not_supported() {
+        let m = errors_of("async function t({ x, n, s, xs, m }) {\nconst v = $js_;\n}\n")
+        if !(m.contains(why) && !m.starts_with("accepted")) { wrong.push("$js_: $m") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}

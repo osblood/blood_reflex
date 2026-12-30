@@ -1,0 +1,8 @@
+/// The Python view of a flow: reads and writes a flow as Python text, and colours it. Python itself never runs. A library without effects.
+Package {
+    name: "flow_py"
+    deps: [
+        Dep { name: "cel", source: .Path { path: "../cel" } }
+        Dep { name: "flow_lang", source: .Path { path: "../flow_lang" } }
+    ]
+}

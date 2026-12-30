@@ -1,0 +1,95 @@
+/// Calls in an expression as JavaScript.
+namespace flow_js
+
+priv fn arg_text(mut j: Js, args: Vec<cel.Node>, k: u64) -> str { if args.get_cloned(k) is .Some(n) { say_text(mut j, n) } else { "" } }
+
+/// `f(…)`
+priv fn say_call(mut j: Js, func: str, args: Vec<cel.Node>) -> Cel {
+    let n = args.len()
+    if n == 1 {
+        let to: str = match func { "string" => "String", "int" => "parseInt", "double" => "Number", _ => "" }
+        if !to.is_empty() { return post("$to(${arg_text(mut j, args, 0)})") }
+        if func == "size" { return post("${on(mut j, args[0])}.length") }
+    }
+    if func == "text" && n == 2 && say_tagged(mut j, args) is .Some(s) { return post(s) }
+    if (func == "math.greatest" || func == "math.least") && n >= 1 {
+        let m = if func == "math.greatest" { "max" } else { "min" }
+        return post("Math.$m(${if n == 1 { "..." } else { "" }}${say_all(mut j, args)})")
+    }
+    let name = func.clone()
+    match func {
+        "math.abs" | "math.ceil" | "math.floor" | "math.round" | "math.trunc" | "math.sign" | "math.sqrt" => if n == 1 { name = "Math.${func[5..]}" },
+        "math.pow" => if n == 2 { name = "Math.pow" },
+        _ => {},
+    }
+    post("$name(${say_all(mut j, args)})")
+}
+
+/// `text('json', …)` as json`…`.
+priv fn say_tagged(mut j: Js, args: Vec<cel.Node>) -> Option<str> {
+    let tag = text_of(args[0]) ?? ""
+    if tag == "md" || tag.is_empty() { return .None }
+    for c in std.bytes.of_str(tag) { if !(flow_lang.is_low(c) || flow_lang.is_digit(c) || c == '_') { return .None } }
+    if text_of(args[1]) is .Some(s) { return .Some("$tag`${raw_text(s)}`") }
+    if say_template(mut j, args[1]) is .Some(t) { .Some("$tag$t") } else { .None }
+}
+
+/// `a.?f` or `m[?k]` in front of `?? d`: there `a.f` and `m[k]` mean the same. None: that would not be read back.
+priv fn plain_default(mut j: Js, t: cel.Node) -> Option<str> {
+    match t.e {
+        .OptSelect { operand, field } => {
+            if field == "length" { return .None }
+            let o = on(mut j, operand.view())
+            if o.contains("?.") { .None } else { .Some("$o.$field") }
+        },
+        .OptIndex { operand, index } => {
+            let o = on(mut j, operand.view())
+            if o.contains("?.") { .None } else { .Some("$o[${say_text(mut j, index.view())}]") }
+        },
+        _ => .None,
+    }
+}
+
+/// `x` of `size(x)`.
+priv fn sized(n: cel.Node) -> Option<cel.Node> {
+    if n.e is .Call { target, func, args } && target is .None && func == "size" && args.len() == 1 { return .Some(args[0].clone()) }
+    .None
+}
+
+/// `t.f(…)`
+priv fn say_method(mut j: Js, t: cel.Node, func: str, args: Vec<cel.Node>) -> Cel {
+    let r = on(mut j, t)
+    match args.len() {
+        0 => match func {
+            "lowerAscii" => return post("$r.toLowerCase()"),
+            "upperAscii" => return post("$r.toUpperCase()"),
+            "first" => return post("$r.at(0)"),
+            "last" => return post("$r.at(-1)"),
+            "flatten" => return post("$r.flat()"),
+            "reverse" => return post("$r.toReversed()"),
+            "sort" => return post("$r.toSorted()"),
+            "distinct" => return cel_of("[...new Set(${say_text(mut j, t)})]", 9),
+            "hasValue" => if !is_member(t) { return cel_of("${say_part(mut j, t, flow_lang.P_REL + 1)} !== undefined", flow_lang.P_REL) },
+            _ => {},
+        },
+        1 => match func {
+            "contains" => return post("$r.includes(${arg_text(mut j, args, 0)})"),
+            "matches" => if text_of(args[0]) is .Some(p) && regex_ok(p) { return post("/$p/.test(${say_text(mut j, t)})") },
+            "format" => if text_of(t) is .Some(f) && fixed_digits(f) is .Some(d) && args[0].e is .List { items } && items.len() == 1 { return post("${on(mut j, items[0])}.toFixed($d)") },
+            "orValue" => {
+                let left = plain_default(mut j, t)
+                if left is .None && !is_member(t) { left = .Some(say_part(mut j, t, flow_lang.P_REL)) }
+                if left is .Some(l) { return cel_of("$l ?? ${say_part(mut j, args[0], flow_lang.P_REL)}", flow_lang.P_COND) }
+            },
+            _ => {},
+        },
+        2 => match func {
+            "replace" => return post("$r.replaceAll(${say_all(mut j, args)})"),
+            "slice" => if sized(args[1]) is .Some(x) && shape(x) == shape(t) { return post("$r.slice(${arg_text(mut j, args, 0)})") },
+            _ => {},
+        },
+        3 => if func == "replace" && args[2].e is .Lit { lit } && lit is .Int { value } && value == 1 { return post("$r.replace(${say_all(mut j, args.slice(0, 2))})") },
+        _ => {},
+    }
+    post("$r.$func(${say_all(mut j, args)})")
+}

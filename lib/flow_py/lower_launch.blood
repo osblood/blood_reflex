@@ -1,0 +1,113 @@
+/// Calls: which method or flow is called, with which arguments.
+namespace flow_py
+
+/// A call of a method, of a flow, or of a flow for each item. None: it is an expression.
+priv fn launch_of(n: Names, e: Node) -> Option<flow_lang.Launch> fails { Fault } {
+    let .Call { of, args, keywords } = e.e else { return .None }
+    let .Some(path) = dotted(of.view()) else { return .None }
+    let root = path[0].clone()
+    let bound = bind_of(n, root) is .Some(_)
+    if path.len() == 1 && !bound && (among(root, PY_FUNCS) || among(root, CEL_GLOBALS) || n.helpers.contains(root)) { return .None }
+    if !bound && among(root, NO_SUCH) { fail fault(e, no_such(root)) }
+    if path.any({ p => is_dunder(p) }) { fail fault(e, "dunder names do not exist in pyflow") }
+    if bound { return .None }
+    if root == "asyncio" {
+        let known = path.len() == 2 && (path[1] == "gather" || path[1] == "create_task")
+        if known && path[1] == "gather" && args.len() == 1 && keywords.len() == 0 && args[0].e is .Starred { of: all } { return .Some(foreach(n, e, all.view())?) }
+        if known { return .None }
+        fail fault(e, "pyflow has asyncio.gather and asyncio.create_task only")
+    }
+    if path.len() == 3 {
+        let call = std.text.join([unkeyword(p) for p in path], "/")
+        return .Some(flow_lang.Launch { kind: .Call { call }, args: call_args(n, args, keywords)?, span: span_of(e) })
+    }
+    if path.len() == 1 && !among(root, BUILTINS) && root != "re" {
+        return .Some(flow_lang.Launch { kind: .Flow { body: root }, args: call_args(n, args, keywords)?, span: span_of(e) })
+    }
+    .None
+}
+
+priv fn span_of(e: Node) -> flow_lang.Span { flow_lang.Span { start: e.start, end: e.end } }
+
+priv const FILTER_FIRST: str = "no `if` in a foreach: filter the list first (xs = [x for x in all if …])"
+
+/// `asyncio.gather(*(body(x=item) for item in xs))`
+priv fn foreach(n: Names, all: Node, x: Node) -> flow_lang.Launch fails { Fault } {
+    let shape = "for each item: asyncio.gather(*(body(x=item) for item in xs)) — the body is an `async def` beside the main one in this document"
+    match x.e {
+        .Generator { item, loops } | .ListLoop { item, loops } => {
+            if loops.len() != 1 { fail fault(x, shape) }
+            if loops[0].ifs.len() > 0 { fail fault(x, FILTER_FIRST) }
+            if loops[0].is_async { fail fault(x, shape) }
+            if !(item.view().e is .Call { .. }) { fail fault(item.view(), shape) }
+            foreach_of(n, loops[0].target, loops[0].iter, item.view(), span_of(all), false, shape)?
+        },
+        _ => fail fault(x, shape),
+    }
+}
+
+/// `[await body(x=item) for item in xs]`
+priv fn seq_foreach(n: Names, x: Node) -> flow_lang.Launch fails { Fault } {
+    let shape = "a sequential foreach is [await body(x=item) for item in xs] — the body is an `async def` beside the main one in this document"
+    let .ListLoop { item, loops } = x.e else { fail fault(x, shape) }
+    if loops.len() != 1 { fail fault(x, shape) }
+    if loops[0].ifs.len() > 0 { fail fault(x, FILTER_FIRST) }
+    if loops[0].is_async { fail fault(x, shape) }
+    let .Await { of } = item.view().e else { fail fault(x, shape) }
+    if !(of.view().e is .Call { .. }) { fail fault(of.view(), shape) }
+    foreach_of(n, loops[0].target, loops[0].iter, of.view(), span_of(x), true, shape)?
+}
+
+/// The two names and the list of `for i, x in enumerate(xs)`.
+priv fn enumerated(target: Node, iter: Node, shape: str) -> (str, str, Node) fails { Fault } {
+    let .Tuple { items } = target.e else { fail fault(target, shape) }
+    if items.len() != 2 || name_in(items[0]).is_empty() || name_in(items[1]).is_empty() { fail fault(target, shape) }
+    let .Call { of, args, keywords } = iter.e else { fail fault(iter, shape) }
+    if name_in(of.view()) != "enumerate" || args.len() != 1 || keywords.len() > 0 { fail fault(iter, shape) }
+    (name_in(items[0]), name_in(items[1]), args[0].clone())
+}
+
+/// `body` called for each item. `seq`: one after the other.
+priv fn foreach_of(n: Names, target: Node, iter: Node, call: Node, span: flow_lang.Span, seq: bool, shape: str) -> flow_lang.Launch fails { Fault } {
+    let inner = n.clone()
+    let vars: Map<str, Bind> = Map.new()
+    let source = iter.clone()
+    let one = name_in(target)
+    if one.is_empty() {
+        let e = enumerated(target, iter, shape)?
+        vars.insert(e.0, .Local { cel: "index" })
+        vars.insert(e.1, .Local { cel: "item" })
+        source = e.2
+    } else { vars.insert(one, .Local { cel: "item" }) }
+    let list = cel_of(n, [], source)?
+    let .Call { of, args, keywords } = call.e else { fail fault(call, shape) }
+    let body = name_in(of.view())
+    if body.is_empty() { fail fault(of.view(), shape) }
+    inner.scopes.push(vars)
+    flow_lang.Launch { kind: .Foreach { list, body, seq }, args: call_args(inner, args, keywords)?, span }
+}
+
+priv fn add_given(mut out: Vec<flow_lang.LaunchArg>, g: Given) fails { Fault } {
+    if out.any({ a => a.name == g.name }) { fail Fault { at: g.at, message: "'${g.name}' is given twice" } }
+    out.push(flow_lang.LaunchArg { name: g.name.clone(), expr: g.cel.clone(), span: flow_lang.Span { start: g.at.start, end: g.at.end } })
+}
+
+/// `f(a=1, **{"from": x})`, or `f({"a": 1})`
+priv fn call_args(n: Names, args: Vec<Node>, keywords: Vec<Keyword>) -> Vec<flow_lang.LaunchArg> fails { Fault } {
+    let out: Vec<flow_lang.LaunchArg> = []
+    if args.len() > 0 {
+        if args.len() == 1 && args[0].e is .Dict { keys, values } {
+            for g in named_values(n, [], keys, values)? { add_given(mut out, g)? }
+        } else { fail fault(args[0], "a call takes named arguments: f(name=value)") }
+    }
+    for k in keywords {
+        let place = At { start: k.start, end: k.end }
+        if k.name is .Some(name) {
+            if is_dunder(name) { fail Fault { at: place, message: "dunder names do not exist in pyflow" } }
+            add_given(mut out, Given { name: name.clone(), cel: cel_of(n, [], k.value)?, at: place })?
+        } else if k.value.e is .Dict { keys, values } {
+            for g in named_values(n, [], keys, values)? { add_given(mut out, g)? }
+        } else { fail fault(k.value, "unpacking (**x) is only for a dict literal of names: **{\"from\": x}") }
+    }
+    out
+}

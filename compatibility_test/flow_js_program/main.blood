@@ -1,0 +1,43 @@
+/// One task as JSON on each line in, and one answer as JSON on each line out, as `flow_convert` gives it.
+namespace flow_js_program
+
+/// A text to read, or a flow that is to be written as JavaScript.
+@derive(std.Json)
+struct Task { r#from: str = "", text: str = "", flow: Option<flow_lang.Flow> = .None }
+
+@derive(std.Json)
+struct Answer { content: str = "", errors: Vec<str> = [] }
+
+/// JavaScript becomes hflow, and hflow becomes JavaScript.
+fn answer(t: Task) -> Answer {
+    if t.flow is .Some(f) { return Answer { content: flow_js.print(f) } }
+    if t.r#from == "jsflow" {
+        let p = flow_js.parse(t.text) catch { flow_lang.Refused { errors } => return Answer { errors: lines(t.text, errors) } }
+        return Answer { content: flow_lang.print(p.flow) }
+    }
+    let p = flow_lang.parse(t.text) catch { flow_lang.Refused { errors } => return Answer { errors: lines(t.text, errors) } }
+    Answer { content: flow_js.print(p.flow) }
+}
+
+fn lines(text: str, errors: Vec<flow_lang.LangError>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in errors {
+        let at = flow_lang.line_col(text, e.span.start)
+        out.push("${if e.path.is_empty() { "/" } else { e.path.clone() }}: ${e.message} @${at.0}:${at.1}")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let all = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = ""
+        for l in all.lines() {
+            if l.is_empty() { continue }
+            let t: Task = std.json.decode(l)?
+            out.push(std.json.encode(answer(t)))
+            out.push("\n")
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}

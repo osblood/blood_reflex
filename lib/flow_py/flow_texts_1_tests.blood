@@ -1,0 +1,714 @@
+/// Flows as hflow, and the Python that the Rust service prints for each. From the tests of the Rust crates for hflow and jsflow. Part 1 of 3.
+namespace flow_py
+
+/// The name, the hflow, and the Python.
+priv fn flow_texts_1() -> Vec<(str, str, str)> {
+    [
+        (r##"01_otoml_f6287e98.tomlflow"##, r##"flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart
+"##, r##"import asyncio
+
+
+async def restart_failed_jobs(service: str):
+    """
+    @title Restart the failed jobs of a service
+    @folder ops/processes
+    """
+    list = await hero_proc.jobs.job_list(filter={"service": service})
+
+    failed = [j for j in list if j.status == "failed"]
+
+    # @max 50
+    # @parallel 4
+    # @mode collect
+    restart = await asyncio.gather(*(restart_one(job=item) for item in failed))
+
+    return {
+        "results": restart,
+    }
+"##),
+        (r##"compile_014f2a17.tomlflow"##, r##"flow poll_job
+
+input job: hero_proc/jobs/Job
+input tries: int = 0
+
+now = hero_proc.jobs.job_get(sid=job.sid)
+
+output job = now
+output tries = tries + 1
+"##, r##"async def poll_job(job: hero_proc.jobs.Job, tries: int = 0):
+    now = await hero_proc.jobs.job_get(sid=job.sid)
+
+    return {
+        "job": now,
+        "tries": tries + 1,
+    }
+"##),
+        (r##"compile_0bd11faf.tomlflow"##, r##"flow
+
+input name: string
+
+lookup = hero_proc.jobs.process_find(name=name)
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'no pid: ' + err.pid.message
+"##, r##"async def unnamed(name: str):
+    lookup = await hero_proc.jobs.process_find(name=name)
+
+    try:
+        # @validate ProcessId
+        pid = lookup.pid
+    except Exception as e:
+        notify = "no pid: " + e.message
+
+    # @after
+    stop = await hero_proc.jobs.process_stop(pid=pid)
+"##),
+        (r##"compile_16fdab68.tomlflow"##, r##"flow
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##, r##"async def unnamed(name: str):
+    find_process = await hero_proc.jobs.process_find(name=name)
+
+    stop_process = await hero_proc.jobs.process_stop(pid=find_process.pid)
+"##),
+        (r##"compile_3a8a69b6.tomlflow"##, r##"flow
+
+input job_sid: string
+
+a = hero_proc.jobs.job_stop(id=job_sid)
+"##, r##"async def unnamed(job_sid: str):
+    a = await hero_proc.jobs.job_stop(id=job_sid)
+"##),
+        (r##"compile_52248cfd.tomlflow"##, r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+"##, r##"async def unnamed(items: list[str]):
+    # @branch size
+    if len(items) > 1000:  # @arm large
+        bulk = await x.import_.bulk_import(items=items)
+    else:  # @arm small
+        one = await x.import_.import_(items=items)
+"##),
+        (r##"compile_79bb2ee4.tomlflow"##, r##"flow
+
+input sid
+input n = 5
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+twice = n * 2
+"##, r##"async def unnamed(sid, n = 5):
+    twice = n * 2
+
+    job = await hero_proc.jobs.job_get(sid=sid)
+"##),
+        (r##"compile_95f8ef64.tomlflow"##, r##"flow
+
+input p: string
+
+prio = hero_proc.jobs.job_set_priority(priority=1, sid='j1')
+"##, r##"async def unnamed(p: str):
+    prio = await hero_proc.jobs.job_set_priority(priority=1, sid="j1")
+"##),
+        (r##"compile_bb5f89a7.tomlflow"##, r##"flow
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"import asyncio
+
+
+async def unnamed(svc: str):
+    logs, stats = await asyncio.gather(
+        hero_proc.logs.log_tail(filter={"service": svc, "limit": 100}),
+        hero_proc.system.system_stats(),
+    )
+
+    report = {"lines": len(logs), "cpu": stats.cpu_percent}
+"##),
+        (r##"compile_bd7100bd.tomlflow"##, r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+"##, r##"async def unnamed(job_sid: str):
+    job = await hero_proc.jobs.job_get(sid=job_sid)
+
+    stop = await hero_proc.jobs.job_stop(sid=job.sid)
+"##),
+        (r##"compile_c20008e2.tomlflow"##, r##"flow
+
+input service: string
+
+logs = hero_proc.logs.log_tail(filter={service=service, limit=size(servce)})
+"##, r##"async def unnamed(service: str, servce):
+    logs = await hero_proc.logs.log_tail(filter={"service": service, "limit": len(servce)})
+"##),
+        (r##"compile_f391fed6.tomlflow"##, r##"flow
+
+input spare?: string
+
+n = 1
+"##, r##"async def unnamed(spare: str | None = None):
+    n = 1
+"##),
+        (r##"exec_0a08ce72.tomlflow"##, r##"flow
+
+input items: [string]
+
+size = branch
+    large: size(items) > 2
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+
+output count = done
+"##, r##"async def unnamed(items: list[str]):
+    # @branch size
+    if len(items) > 2:  # @arm large
+        bulk = await x.import_.bulk_import(items=items)
+        done = bulk
+    else:  # @arm small
+        one = await x.import_.import_(items=items)
+        done = one
+
+    return {
+        "count": done,
+    }
+"##),
+        (r##"exec_1e1c44af.tomlflow"##, r##"flow
+
+start = hero_proc.jobs.job_get(sid='j1')
+
+settle = loop poll_job(job=start) until item.job.status == 'succeeded'
+    max 5
+    delay 5ms
+
+output tries = settle.tries
+"##, r##"async def unnamed():
+    start = await hero_proc.jobs.job_get(sid="j1")
+
+    # @max 5
+    # @delay 5ms
+    settle = {"job": start}
+    while True:
+        settle = await poll_job(**settle)
+        if settle.job.status == "succeeded":
+            break
+
+    return {
+        "tries": settle.tries,
+    }
+"##),
+        (r##"exec_656859f6.tomlflow"##, r##"flow
+
+input job_sid: string
+
+job = hero_proc.jobs.job_get(sid=job_sid)
+
+stop = hero_proc.jobs.job_stop(sid=job.sid)
+
+output status = stop.status
+"##, r##"async def unnamed(job_sid: str):
+    job = await hero_proc.jobs.job_get(sid=job_sid)
+
+    stop = await hero_proc.jobs.job_stop(sid=job.sid)
+
+    return {
+        "status": stop.status,
+    }
+"##),
+        (r##"exec_90bf7f29.tomlflow"##, r##"flow
+
+input sid: string
+
+job = hero_proc.jobs.job_get(sid=sid)
+
+again = restart_one(job=job)
+
+output status = again.job.status
+"##, r##"async def unnamed(sid: str):
+    job = await hero_proc.jobs.job_get(sid=sid)
+
+    again = await restart_one(job=job)
+
+    return {
+        "status": again.job.status,
+    }
+"##),
+        (r##"exec_a09fee3f.tomlflow"##, r##"flow
+
+lookup = hero_proc.jobs.process_find(name='nginx')
+
+pid = validate lookup.pid as ProcessId
+
+stop = hero_proc.jobs.process_stop(pid=pid)
+
+notify = 'not stopped: ' + err.pid.message
+
+output note = notify
+"##, r##"async def unnamed():
+    lookup = await hero_proc.jobs.process_find(name="nginx")
+
+    try:
+        # @validate ProcessId
+        pid = lookup.pid
+    except Exception as e:
+        notify = "not stopped: " + e.message
+
+    # @after
+    stop = await hero_proc.jobs.process_stop(pid=pid)
+
+    return {
+        "note": notify,
+    }
+"##),
+        (r##"exec_ba2136c9.tomlflow"##, r##"flow
+
+logs = hero_proc.logs.log_tail(filter={service='x'})
+
+stats = hero_proc.system.system_stats()
+
+output report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"import asyncio
+
+
+async def unnamed():
+    logs, stats = await asyncio.gather(
+        hero_proc.logs.log_tail(filter={"service": "x"}),
+        hero_proc.system.system_stats(),
+    )
+
+    return {
+        "report": {"lines": len(logs), "cpu": stats.cpu_percent},
+    }
+"##),
+        (r##"helpers_functions.tomlflow"##, r##"flow helpers_functions "Flow helpers"
+
+input jobs: [hero_proc/jobs/Job]
+
+# How many jobs failed.
+fn failed_count(jobs: [hero_proc/jobs/Job]) -> int = jobs.filter(j, j.status == 'failed').size()
+fn twice(jobs: [hero_proc/jobs/Job]) -> int = failed_count(jobs) * 2
+
+n = twice(jobs) + math.sum([1, 2])
+
+output n
+"##, r##"def failed_count(jobs: list[hero_proc.jobs.Job]) -> int:
+    """How many jobs failed."""
+    return [j for j in jobs if j.status == "failed"].size()
+
+
+def twice(jobs: list[hero_proc.jobs.Job]) -> int:
+    return failed_count(jobs) * 2
+
+
+async def helpers_functions(jobs: list[hero_proc.jobs.Job]):
+    """
+    @title Flow helpers
+    """
+    n = twice(jobs) + sum([1, 2])
+
+    return {
+        "n": n,
+    }
+"##),
+        (r##"live_flows_06e5c1a0.tomlflow"##, r##"# Write a key in hero_db, read it back, prove the value, delete it.
+flow live_db_round_trip
+
+input key: string
+input value: string
+
+put = hero_db.kvs.redis_set(req={key=key, value=value, db=0})
+
+got = hero_db.kvs.redis_get(req={key=key, db=0})
+    expect got.value == value
+    after put
+
+gone = hero_db.kvs.redis_del(req={key=key, db=0})
+    after got
+
+output value = got.value
+output deleted = gone
+"##, r##"async def live_db_round_trip(key: str, value: str):
+    """Write a key in hero_db, read it back, prove the value, delete it."""
+    put = await hero_db.kvs.redis_set(req={"key": key, "value": value, "db": 0})
+
+    # @expect got.value == value
+    got = await hero_db.kvs.redis_get(req={"key": key, "db": 0})
+
+    gone = await hero_db.kvs.redis_del(req={"key": key, "db": 0})
+
+    return {
+        "value": got.value,
+        "deleted": gone,
+    }
+"##),
+        (r##"live_flows_0b751d50.tomlflow"##, r##"# Start a hero_proc job, poll it until it finished, read its output, clean up.
+flow live_job_poll
+
+input name: string
+
+created = hero_proc.jobs.job_create(req={})
+
+job = hero_proc.jobs.job_get(sid=created)
+    expect job.status == 'succeeded' or job.status == 'failed'
+    retry 40 every 250ms
+
+logs = hero_proc.jobs.job_logs(req={sid=created, lines=50})
+    after job
+
+said = logs.exists(l, l.line.contains('hello from hero_reflex'))
+
+cleanup = hero_proc.jobs.job_delete(sid=created)
+    guard said and job.status == 'succeeded'
+    after logs
+
+output status = job.status
+output said
+"##, r##"async def live_job_poll(name: str):
+    """Start a hero_proc job, poll it until it finished, read its output, clean up."""
+    created = await hero_proc.jobs.job_create(req={})
+
+    # @expect job.status == "succeeded" or job.status == "failed"
+    # @retry 40 every 250ms
+    job = await hero_proc.jobs.job_get(sid=created)
+
+    logs = await hero_proc.jobs.job_logs(req={"sid": created, "lines": 50})
+
+    said = any("hello from hero_reflex" in l.line for l in logs)
+
+    # @guard said and job.status == "succeeded"
+    # @after logs
+    cleanup = await hero_proc.jobs.job_delete(sid=created)
+
+    return {
+        "status": job.status,
+        "said": said,
+    }
+"##),
+        (r##"live_flows_5f923c66.tomlflow"##, r##"# A hero_proc job id travels through hero_db and back into hero_proc.
+flow live_cross_service
+
+input name: string
+input key: string
+
+created = hero_proc.jobs.job_create(req={})
+
+stored = hero_db.kvs.redis_set(req={key=key, value=created, db=0})
+
+fetched = hero_db.kvs.redis_get(req={key=key, db=0})
+    after stored
+
+job = hero_proc.jobs.job_get(sid=fetched.value)
+    expect job.status == 'succeeded'
+    retry 40 every 250ms
+
+unstore = hero_db.kvs.redis_del(req={key=key, db=0})
+    after job
+
+unjob = hero_proc.jobs.job_delete(sid=created)
+    after job
+
+output same_job = has(job.sid) and job.sid == fetched.value
+"##, r##"import asyncio
+
+
+async def live_cross_service(name: str, key: str):
+    """A hero_proc job id travels through hero_db and back into hero_proc."""
+    created = await hero_proc.jobs.job_create(req={})
+
+    stored = await hero_db.kvs.redis_set(req={"key": key, "value": created, "db": 0})
+
+    fetched = await hero_db.kvs.redis_get(req={"key": key, "db": 0})
+
+    # @expect job.status == "succeeded"
+    # @retry 40 every 250ms
+    job = await hero_proc.jobs.job_get(sid=fetched.value)
+
+    unstore, unjob = await asyncio.gather(
+        hero_db.kvs.redis_del(req={"key": key, "db": 0}),
+        hero_proc.jobs.job_delete(sid=created),
+    )
+
+    return {
+        "same_job": hasattr(job, "sid") and job.sid == fetched.value,
+    }
+"##),
+        (r##"live_flows_b0bb1201.tomlflow"##, r##"# A failing call whose failure another step handles: the run still succeeds.
+flow live_error_handled
+
+missing = hero_proc.jobs.job_get(sid='hero_reflex_live_no_such_job')
+
+explain = 'job_get failed: ' + err.missing.message
+
+output why = explain
+"##, r##"async def live_error_handled():
+    """A failing call whose failure another step handles: the run still succeeds."""
+    try:
+        missing = await hero_proc.jobs.job_get(sid="hero_reflex_live_no_such_job")
+    except Exception as e:
+        explain = "job_get failed: " + e.message
+
+    return {
+        "why": explain,
+    }
+"##),
+        (r##"live_flows_cb6b1d91.tomlflow"##, r##"# Ask hero_router what hero_db serves; only use the kvs API if it is there.
+flow live_router_surfaces
+
+input key: string
+
+surf = hero_router.router.surfaces(name='hero_db')
+
+exists = hero_db.kvs.redis_exists(req={key=key, db=0})
+    guard surf.api and surf.domains.exists(d, d == 'kvs')
+
+admin_only = hero_router.router.status()
+    guard surf.admin0
+
+output domains = size(surf.domains)
+output exists
+"##, r##"import asyncio
+
+
+async def live_router_surfaces(key: str):
+    """Ask hero_router what hero_db serves; only use the kvs API if it is there."""
+    surf = await hero_router.router.surfaces(name="hero_db")
+
+    exists, admin_only = await asyncio.gather(
+        # @guard surf.api and any(d == "kvs" for d in surf.domains)
+        hero_db.kvs.redis_exists(req={"key": key, "db": 0}),
+        # @guard surf.admin0
+        hero_router.router.status(),
+    )
+
+    return {
+        "domains": len(surf.domains),
+        "exists": exists,
+    }
+"##),
+        (r##"loop_af7abacc.tomlflow"##, r##"flow x
+
+input name: string
+
+find_process = hero_proc.jobs.process_find(name=name)
+
+stop_process = hero_proc.jobs.process_stop(pid=find_process.pid)
+"##, r##"async def x(name: str):
+    find_process = await hero_proc.jobs.process_find(name=name)
+
+    stop_process = await hero_proc.jobs.process_stop(pid=find_process.pid)
+"##),
+        (r##"restart_failed_jobs.tomlflow"##, r##"# Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted, e.g. hero_proc
+
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed = list.filter(j, j.status == 'failed')
+
+restart = each failed -> restart_one(job=item)
+    max 50
+    parallel 4
+    mode collect
+
+output results = restart  # Per-job restart outcome, in list order
+"##, r##"import asyncio
+
+
+async def restart_failed_jobs(service: str):
+    """Lists a service's jobs, keeps the failed ones and restarts each, collecting per-job outcomes.
+
+    Args:
+        service: Service whose jobs are restarted, e.g. hero_proc
+
+    @title Restart the failed jobs of a service
+    @folder ops/processes
+    """
+    list = await hero_proc.jobs.job_list(filter={"service": service})
+
+    failed = [j for j in list if j.status == "failed"]
+
+    # @max 50
+    # @parallel 4
+    # @mode collect
+    restart = await asyncio.gather(*(restart_one(job=item) for item in failed))
+
+    return {
+        # Per-job restart outcome, in list order
+        "results": restart,
+    }
+"##),
+        (r##"restart_one.tomlflow"##, r##"# Body of restart_failed_jobs: retries a single job.
+flow restart_one "Retry one failed job"
+folder ops/processes
+
+input job: hero_proc/jobs/Job
+
+retry = hero_proc.jobs.job_retry(sid=job.sid)
+
+output job = retry
+"##, r##"async def restart_one(job: hero_proc.jobs.Job):
+    """Body of restart_failed_jobs: retries a single job.
+
+    @title Retry one failed job
+    @folder ops/processes
+    """
+    retry = await hero_proc.jobs.job_retry(sid=job.sid)
+
+    return {
+        "job": retry,
+    }
+"##),
+        (r##"branch_join.hflow"##, r##"flow branch_join
+
+input count: int
+input items: [string]
+
+size = branch
+    large: count > 1000
+    small: else
+
+bulk = x.import.bulk_import(items=items)
+    when size.large
+
+one = x.import.import(items=items)
+    when size.small
+
+done = join size
+    large: bulk
+    small: one
+"##, r##"async def branch_join(count: int, items: list[str]):
+    # @branch size
+    if count > 1000:  # @arm large
+        bulk = await x.import_.bulk_import(items=items)
+        done = bulk
+    else:  # @arm small
+        one = await x.import_.import_(items=items)
+        done = one
+"##),
+        (r##"fanout.hflow"##, r##"flow fanout
+
+input svc: string
+
+logs = hero_proc.logs.log_tail(filter={service=svc, limit=100})
+
+stats = hero_proc.system.system_stats()
+
+report = {lines=size(logs), cpu=stats.cpu_percent}
+"##, r##"import asyncio
+
+
+async def fanout(svc: str):
+    logs, stats = await asyncio.gather(
+        hero_proc.logs.log_tail(filter={"service": svc, "limit": 100}),
+        hero_proc.system.system_stats(),
+    )
+
+    report = {"lines": len(logs), "cpu": stats.cpu_percent}
+"##),
+        (r##"flagship.hflow"##, r##"# Lists a service's jobs, keeps the failed ones and restarts each,
+# collecting per-job outcomes.
+flow restart_failed_jobs "Restart the failed jobs of a service"
+folder ops/processes
+
+input service: string  # Service whose jobs are restarted, e.g. hero_proc
+
+# every job of the service
+list = hero_proc.jobs.job_list(filter={service=service})
+
+failed: [Job] = list.filter(j, j.status == 'failed')
+
+route = branch
+    none: size(failed) == 0
+    some: else
+
+restarted = each failed -> restart_one(job=item)
+    when route.some
+    max 50
+    parallel 4
+    mode collect
+
+output results = restarted  # Per-job restart outcome, in list order
+"##, r##"import asyncio
+
+
+async def restart_failed_jobs(service: str):
+    """Lists a service's jobs, keeps the failed ones and restarts each,
+    collecting per-job outcomes.
+
+    Args:
+        service: Service whose jobs are restarted, e.g. hero_proc
+
+    @title Restart the failed jobs of a service
+    @folder ops/processes
+    """
+    # every job of the service
+    list = await hero_proc.jobs.job_list(filter={"service": service})
+
+    failed: list[Job] = [j for j in list if j.status == "failed"]
+
+    # @branch route
+    if len(failed) == 0:  # @arm none
+        pass
+    else:  # @arm some
+        # @max 50
+        # @parallel 4
+        # @mode collect
+        restarted = await asyncio.gather(*(restart_one(job=item) for item in failed))
+
+    return {
+        # Per-job restart outcome, in list order
+        "results": restarted,
+    }
+"##),
+    ]
+}

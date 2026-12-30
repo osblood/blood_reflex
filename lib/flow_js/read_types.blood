@@ -1,0 +1,59 @@
+/// The types of TypeScript that people write by mistake: `x as T`. They are read, so that the error can say what is wrong, and forgotten.
+namespace flow_js
+
+/// `A | B`, `A & B`
+priv fn read_type(mut p: Reader) {
+    let _ = eat(mut p, "|")
+    read_type_part(mut p)
+    while (at(p, "|") || at(p, "&") || at(p, "extends")) && p.fatal is .None {
+        bump(mut p)
+        read_type_part(mut p)
+    }
+}
+
+priv fn read_type_part(mut p: Reader) {
+    match p.tok.kind.clone() {
+        "{" => read_type_group(mut p, "}"),
+        "[" => read_type_group(mut p, "]"),
+        "(" => {
+            read_type_group(mut p, ")")
+            if eat(mut p, "=>") { read_type(mut p) }
+        },
+        "-" | "keyof" | "typeof" | "unique" | "readonly" => {
+            bump(mut p)
+            read_type_part(mut p)
+        },
+        _ => if is_literal(p.tok) || is_word(p.tok) { type_name(mut p) } else { unexpected(mut p) },
+    }
+    while at(p, "[") && !p.tok.nl && p.fatal is .None { read_type_group(mut p, "]") }
+}
+
+priv fn type_name(mut p: Reader) {
+    bump(mut p)
+    while eat(mut p, ".") { let _ = read_word(mut p) }
+    if at(p, "<") { skip_generics(mut p) }
+}
+
+/// All up to the sign that closes, with what is open in it.
+priv fn read_type_group(mut p: Reader, close: str) {
+    bump(mut p)
+    while !at(p, close) && !over(p) {
+        match p.tok.kind.clone() {
+            "{" => read_type_group(mut p, "}"),
+            "[" => read_type_group(mut p, "]"),
+            "(" => read_type_group(mut p, ")"),
+            _ => bump(mut p),
+        }
+    }
+    expect(mut p, close)
+}
+
+/// `<A, B>`
+priv fn skip_generics(mut p: Reader) {
+    bump(mut p)
+    while !at(p, ">") && !over(p) {
+        read_type(mut p)
+        if !eat(mut p, ",") { break }
+    }
+    expect(mut p, ">")
+}

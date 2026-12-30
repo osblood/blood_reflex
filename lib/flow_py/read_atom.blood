@@ -1,0 +1,230 @@
+/// Reads what stands on its own: names, numbers, strings, and what is between brackets. And the arguments of a call.
+namespace flow_py
+
+priv fn read_atom(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    let t = r.t[r.i].clone()
+    match t.kind {
+        .Str => return read_strings(mut r, false)?,
+        .Name => {
+            take(mut r)?
+            return node(.Name { id: t.text }, at, r)
+        },
+        .Int => {
+            take(mut r)?
+            return node(.Int { value: t.text }, at, r)
+        },
+        .Float => {
+            take(mut r)?
+            return node(.Float { value: float_of(t.text), raw: t.prefix }, at, r)
+        },
+        .Complex => {
+            take(mut r)?
+            return node(.Complex, at, r)
+        },
+        .Sign => {},
+        _ => fail unexpected(r),
+    }
+    match t.text {
+        "(" => read_round(mut r)?,
+        "[" => read_square(mut r)?,
+        "{" => read_curly(mut r)?,
+        "True" | "False" => {
+            take(mut r)?
+            node(.Bool { value: t.text == "True" }, at, r)
+        },
+        "None" => {
+            take(mut r)?
+            node(.None, at, r)
+        },
+        "..." => {
+            take(mut r)?
+            node(.Ellipsis, at, r)
+        },
+        _ => fail unexpected(r),
+    }
+}
+
+/// A number that is too large is without end, as in Rust.
+priv fn float_of(s: str) -> f64 { std.num.parse_f64(s) ?? 1.0 / 0.0 }
+
+/// `(…)`: one value, a tuple or a generator.
+priv fn read_round(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "(")?
+    if eat(mut r, ")")? { return node(.Tuple { items: [] }, at, r) }
+    if on(r, "yield") {
+        let y = read_yield(mut r)?
+        need(mut r, ")")?
+        return y
+    }
+    let first_at = start(r)
+    if eat(mut r, "**")? {
+        let _ = read_binary(mut r, 1)?
+        need(mut r, ")")?
+        value_ends(r)?
+        fail wrong(first_at, "cannot use double starred expression here")
+    }
+    let is_round = r.t[r.i].after_round
+    let first = read_starred_or_named(mut r)?
+    if at_loop(r) && !(first.e is .Starred { .. }) {
+        let loops = read_loops(mut r)?
+        need(mut r, ")")?
+        return node(.Generator { item: Box.new(first), loops }, at, r)
+    }
+    if eat(mut r, ")")? {
+        if first.e is .Starred { .. } {
+            value_ends(r)?
+            fail wrong(first.start, "cannot use starred expression here")
+        }
+        first.round = first.round || is_round
+        return first
+    }
+    let items = read_more(mut r, move first)?
+    need(mut r, ")")?
+    node(.Tuple { items }, at, r)
+}
+
+/// The values behind the first one: `, b, c` and maybe one more comma.
+priv fn read_more(mut r: Reader, move first: Node) -> Vec<Node> fails { NotPython } {
+    let items: Vec<Node> = []
+    items.push(first)
+    while eat(mut r, ",")? && value_starts(r) { items.push(read_starred_or_named(mut r)?) }
+    items
+}
+
+priv fn read_square(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "[")?
+    if eat(mut r, "]")? { return node(.List { items: [] }, at, r) }
+    let first = read_starred_or_named(mut r)?
+    // Rust lets a `*x` through here.
+    if at_loop(r) {
+        let loops = read_loops(mut r)?
+        need(mut r, "]")?
+        return node(.ListLoop { item: Box.new(first), loops }, at, r)
+    }
+    let items = read_more(mut r, move first)?
+    need(mut r, "]")?
+    node(.List { items }, at, r)
+}
+
+/// `{…}`: a dict or a set, or a loop that makes one.
+priv fn read_curly(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "{")?
+    let keys: Vec<Option<Node>> = []
+    let values: Vec<Node> = []
+    if eat(mut r, "}")? { return node(.Dict { keys, values }, at, r) }
+    if eat(mut r, "**")? {
+        keys.push(.None)
+        values.push(read_binary(mut r, 1)?)
+    } else {
+        let first = read_starred_or_named(mut r)?
+        if !on(r, ":") || first.e is .Starred { .. } || first.e is .Named {
+            if at_loop(r) && !(first.e is .Starred { .. }) {
+                let _ = read_loops(mut r)?
+                need(mut r, "}")?
+                return node(.SetLoop, at, r)
+            }
+            let items = read_more(mut r, move first)?
+            need(mut r, "}")?
+            return node(.Set { items }, at, r)
+        }
+        need(mut r, ":")?
+        let v = read_value(mut r)?
+        if at_loop(r) {
+            let loops = read_loops(mut r)?
+            need(mut r, "}")?
+            return node(.DictLoop { key: Box.new(first), value: Box.new(v), loops }, at, r)
+        }
+        keys.push(.Some(first))
+        values.push(v)
+    }
+    while eat(mut r, ",")? && !on(r, "}") {
+        if eat(mut r, "**")? {
+            keys.push(.None)
+            values.push(read_binary(mut r, 1)?)
+        } else {
+            keys.push(.Some(read_value(mut r)?))
+            need(mut r, ":")?
+            values.push(read_value(mut r)?)
+        }
+    }
+    need(mut r, "}")?
+    node(.Dict { keys, values }, at, r)
+}
+
+priv fn at_loop(r: Reader) -> bool { on(r, "for") || on(r, "async") }
+
+/// The loops of a comprehension.
+priv fn read_loops(mut r: Reader) -> Vec<Loop> fails { NotPython } {
+    let out: Vec<Loop> = []
+    while at_loop(r) {
+        let is_async = eat(mut r, "async")?
+        need(mut r, "for")?
+        let target = read_targets(mut r)?
+        need(mut r, "in")?
+        let iter = read_or(mut r)?
+        let ifs: Vec<Node> = []
+        while eat(mut r, "if")? { ifs.push(read_or(mut r)?) }
+        out.push(Loop { target, iter, ifs, is_async })
+    }
+    out
+}
+
+/// Every `yield` is refused later, so what it gives does not matter.
+priv fn read_yield(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    need(mut r, "yield")?
+    if eat(mut r, "from")? { let _ = read_value(mut r)? } else if value_starts(r) { let _ = read_values(mut r)? }
+    node(.Yield, at, r)
+}
+
+priv struct Arguments { priv args: Vec<Node>, priv keywords: Vec<Keyword> }
+
+/// The arguments of a call, up to the `)`.
+priv fn read_arguments(mut r: Reader) -> Arguments fails { NotPython } {
+    let out = Arguments { args: [], keywords: [] }
+    // The first fault in the order of the arguments. It is told when the `)` is there.
+    let fault: Option<NotPython> = .None
+    let unpacked = false
+    while !on(r, ")") {
+        let at = start(r)
+        if kind(r) == .Name && next_on(r, "=") {
+            let name = need_name(mut r)?
+            take(mut r)?
+            let value = read_value(mut r)?
+            if fault is .None && out.keywords.any({ k => k.name == .Some(name.clone()) }) { fault = .Some(wrong(at, "keyword argument repeated: $name")) }
+            out.keywords.push(Keyword { name: .Some(name), value, start: at, end: end(r) })
+        } else if eat(mut r, "**")? {
+            let value = read_value(mut r)?
+            unpacked = true
+            out.keywords.push(Keyword { name: .None, value, start: at, end: end(r) })
+        } else {
+            let v = read_argument(mut r)?
+            if fault is .None {
+                if out.keywords.len() > 0 && !(v.e is .Starred { .. }) { fault = .Some(wrong(v.start, "positional argument follows keyword argument")) }
+                else if unpacked { fault = .Some(wrong(v.start, "iterable argument unpacking follows keyword argument unpacking")) }
+            }
+            out.args.push(v)
+        }
+        if !eat(mut r, ",")? { break }
+    }
+    if !on(r, ")") { fail unexpected(r) }
+    if fault is .Some(f) { fail f }
+    out
+}
+
+/// A value, `*x`, or a generator without brackets of its own.
+priv fn read_argument(mut r: Reader) -> Node fails { NotPython } {
+    let at = start(r)
+    if eat(mut r, "*")? {
+        let v = read_value(mut r)?
+        return node(.Starred { of: Box.new(v) }, at, r)
+    }
+    let v = read_named(mut r)?
+    if !at_loop(r) { return v }
+    let loops = read_loops(mut r)?
+    node(.Generator { item: Box.new(v), loops }, at, r)
+}
