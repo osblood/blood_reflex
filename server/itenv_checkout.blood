@@ -1,0 +1,97 @@
+/// The checkout as Git sees it: what is written down with a save, and the guards that keep a run from replacing newer
+/// documents. Every question goes to hero_system_sal: there is no Git in this program.
+namespace reflex.itenv
+
+/// Only changes in these make a commit "+dirty".
+priv const DOC_PATHS: [str; 3] = ["flows", "scripts", "config.toml"]
+
+priv const SAL: str = "hero_system_sal"
+
+/// One question to Git. `.None` when hero_system_sal cannot be asked, or says no.
+priv fn git<P: rpcbin.Wire, R: rpcbin.Wire>(method: str, p: P) -> Option<R> needs { Line } {
+    try ask_here<P, R>(SAL, "git", method, reflex.sal_git.GitCalls.Rpc.methods(SAL), p)
+}
+
+/// The checkout as hero_system_sal names it. `.None` outside Git.
+priv fn place_of(dir: str) -> Option<reflex.sal_git.GitAt> needs { std.sys.Fs } {
+    let path = std.sys.Fs.resolve(dir) catch { _ => return .None }
+    let at = path.clone()
+    while true {
+        if reflex.has_file(std.path.join(at, ".git")) { return .Some(reflex.sal_git.GitAt { path }) }
+        at = std.path.parent(at) catch { _ => return .None }
+        if at.is_empty() { return .None }
+    }
+    .None
+}
+
+priv fn revision(at: reflex.sal_git.GitAt, rev: str) -> Option<reflex.sal_git.GitRev> needs { Line } {
+    git<reflex.sal_git.GitRevReq, reflex.sal_git.GitRev>("rev_parse", reflex.sal_git.GitRevReq { at: at.clone(), rev: rev.clone() })
+}
+
+priv fn sha_of(at: reflex.sal_git.GitAt, rev: str) -> Option<str> needs { Line } { if revision(at, rev) is .Some(r) { r.sha.clone() } else { .None } }
+
+priv fn clean(dir: str) -> Option<bool> needs { Line, std.sys.Fs } {
+    let .Some(at) = place_of(dir) else { return .None }
+    let s = git<reflex.sal_git.GitStatusReq, reflex.sal_git.GitStatus>("status", reflex.sal_git.GitStatusReq { at, paths: .Some(DOC_PATHS.to_vec()) })
+    if s is .Some(s) { .Some(s.clean) } else { .None }
+}
+
+/// The name of the repo: that of its origin, or of the folder.
+pub fn repo_of(dir: str) -> str needs { Line, std.sys.Fs } {
+    let from_ = dir.clone()
+    if place_of(dir) is .Some(at) {
+        if git<reflex.sal_git.GitAt, reflex.sal_git.GitProbe>("repo_probe", at) is .Some(p) { if p.origin_url is .Some(u) { if !u.is_empty() { from_ = u.clone() } } }
+    }
+    repo_in(from_)
+}
+
+pub fn repo_in(address: str) -> str {
+    let s = address.clone()
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    let parts = s.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if last.ends_with(".git") { last[0..last.len() - 4].clone() } else { last }
+}
+
+/// Its HEAD, with "+dirty" when its documents have changes that are in no commit; "none" outside Git.
+pub fn commit_of(dir: str) -> str needs { Line, std.sys.Fs } {
+    let .Some(at) = place_of(dir) else { return "none" }
+    let .Some(head) = sha_of(at, "HEAD") else { return "none" }
+    if clean(dir) == Option.Some(false) { "$head+dirty" } else { head }
+}
+
+/// Whether HEAD holds `commit`.
+pub fn holds(dir: str, commit: str) -> bool needs { Line, std.sys.Fs } {
+    let .Some(at) = place_of(dir) else { return false }
+    git<reflex.sal_git.GitAncestorReq, bool>("is_ancestor", reflex.sal_git.GitAncestorReq { at, ancestor: commit.clone(), descendant: "HEAD" }) ?? false
+}
+
+/// The checkout must hold all that the default branch of its origin has: otherwise its documents replace newer ones.
+pub fn fresh(dir: str) needs { Line, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let .Some(at) = place_of(dir) else { return }
+    if git<reflex.sal_git.GitFetchReq, reflex.sal_git.GitFetchResult>("fetch", reflex.sal_git.GitFetchReq { at: at.clone(), remote: .Some("origin") }) is .None {
+        std.sys.Stdio.eprintln("hreflex: could not fetch $dir's origin: not compared with it (the newer-document guard still applies)")
+        return
+    }
+    let base = "origin/main"
+    if git<reflex.sal_git.GitSymbolicRefReq, reflex.sal_git.GitMaybe>("symbolic_ref", reflex.sal_git.GitSymbolicRefReq { at: at.clone(), name: "refs/remotes/origin/HEAD" }) is .Some(r) {
+        if r.value is .Some(v) { if v.starts_with("refs/remotes/") && v.len() > 13 { base = v[13..].clone() } }
+    }
+    if sha_of(at, base) is .None { std.sys.Stdio.eprintln("hreflex: $dir has no $base: not compared with it"); return }
+    if holds(dir, base) { return }
+    let n = git<reflex.sal_git.GitRangeReq, u32>("rev_count", reflex.sal_git.GitRangeReq { at: at.clone(), range: "HEAD..$base" })
+    let behind = if n is .Some(n) { "$n" } else { "" }
+    fail Stop { text: "$dir is $behind commit(s) behind $base: pull it first (git -C $dir pull), or its documents replace newer ones in your hero_reflex" }
+}
+
+/// `--committed`: a clean commit that is pushed, so others can fetch what runs.
+pub fn committed(dir: str) needs { Line, std.sys.Fs } fails { Stop } {
+    if clean(dir) == Option.Some(false) { fail Stop { text: "$dir has uncommitted changes (git -C $dir status -- flows scripts config.toml): --committed runs only committed text" } }
+    let short = ""
+    if place_of(dir) is .Some(at) {
+        let ask = reflex.sal_git.GitBranchListReq { at: at.clone(), kind: .Some(.Remote), contains: .Some("HEAD") }
+        if git<reflex.sal_git.GitBranchListReq, Vec<reflex.sal_git.GitBranch>>("branch_list", ask) is .Some(b) { if b.len() > 0 { return } }
+        if revision(at, "HEAD") is .Some(r) { short = r.short.clone() ?? "" }
+    }
+    fail Stop { text: "$dir: HEAD $short is not pushed: --committed runs only a commit others can fetch" }
+}

@@ -1,0 +1,202 @@
+/// The commands `run` and `lib`: one runner and one flow library for every itenv repo, which is a folder with `config.toml`
+/// and `flows/*.hflow`. All goes to hero_reflex over the sockets of this Hero, or to the router of `[router] url`.
+namespace reflex.itenv
+
+priv const RUN_USAGE: str = "usage: hreflex run [--open] [--depth N] [--committed] [--vault <vid|name>] <flows/x.hflow> [key=value …] | --check"
+priv const LIB_USAGE: str = "usage: hreflex lib save [--vault <vid|name>] | list"
+
+pub struct Options { pub open: bool = false, pub depth: u64 = 1, pub committed: bool = false, pub check: bool = false, pub vault: str = "", pub rest: Vec<str> = [] }
+
+/// `args`: what comes after `run`.
+pub fn options(args: Vec<str>) -> Options fails { Stop } {
+    let o = Options {}
+    let at: u64 = 0
+    while at < args.len() {
+        match args[at] {
+            "--open" => o.open = true,
+            "--committed" => o.committed = true,
+            "--check" => o.check = true,
+            "--depth" => {
+                at += 1
+                let n: Option<u64> = if at < args.len() { try std.text.parse_u64(args[at]) } else { .None }
+                let .Some(n) = n else { fail Stop { text: "--depth N" } }
+                o.depth = n
+            }
+            "--vault" => {
+                at += 1
+                if at >= args.len() { fail Stop { text: "--vault <vid|name>" } }
+                o.vault = args[at].clone()
+            }
+            _ => { o.rest = args[at..].to_vec(); return o }
+        }
+        at += 1
+    }
+    o
+}
+
+/// `url` in the section `[router]`; "" when there is none.
+pub fn router_of(config: str) -> str {
+    let t: Option<toml.Value> = try toml.parse(config)
+    if t is .Some(t) { if t.get_table("router") is .Some(r) { return r.get_str("url") ?? "" } }
+    ""
+}
+
+/// Whether `theirs`, the inputs of a run, are what `ours` asks for. It may hold more; a secret comes back hidden and does not
+/// count as another one.
+pub fn same_inputs(ours: std.json.Value, theirs: std.json.Value) -> bool {
+    if !ours.is_object() || !theirs.is_object() { return ours == theirs }
+    let .Object { keys, values } = ours else { return false }
+    for i in 0..keys.len() {
+        let .Some(x) = theirs.get_view(keys.get(i)) else { return false }
+        if x != values.get(i) && x.as_str() != Option.Some("<redacted>") { return false }
+    }
+    true
+}
+
+priv fn json_of(text: str) -> std.json.Value { let v: Option<std.json.Value> = try std.json.Value.parse(text); if v is .Some(v) { flow_types.canonical(v) } else { .Null } }
+
+/// The number of a vault, from its number or its name.
+priv fn vault_id(key: str) -> u32 needs { Line } fails { Stop } {
+    let n: Option<u64> = try std.text.parse_u64(key)
+    if n is .Some(n) { if n <= 4294967295 { return n.to_u32() } }
+    let v: reflex.router_itenv.Vault = ask<str, reflex.router_itenv.Vault>("hero_router", "vault", "vault_get", reflex.router_itenv.VaultCalls.Rpc.methods("hero_router"), key, "{\"key\":${std.json.encode(key)}}") catch {
+        Stop { text } => fail Stop { text: "vault '$key': $text" }
+    }
+    v.vid.to_u32()
+}
+
+/// Where a browser finds the router of this Hero; "" when it does not say.
+priv fn origin_here() -> str needs { Line } {
+    let info: Option<reflex.router_itenv.RouterInfo> = try ask0<reflex.router_itenv.RouterInfo>("hero_router", "router", "router_info", reflex.router_itenv.RouterCalls.Rpc.methods("hero_router"))
+    if info is .Some(i) { web_origin(i.tcp_listeners) } else { "" }
+}
+
+/// Does one command in the checkout `dir`.
+priv fn within(dir: str, config: str, vault: str, job: Job) -> u8
+    needs { Web, reflex.Router, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Stop }
+{
+    let name = reflex.flow_command.service_name()
+    let origin = router_of(config)
+    while origin.ends_with("/") { origin = origin[0..origin.len() - 1].clone() }
+    let key = std.text.trim(vault).clone()
+    if key.is_empty() { key = std.text.trim(std.sys.Env.var("HERO_VAULT") ?? "").clone() }
+    let at = origin.clone()
+    let vid: Option<u32> = .None
+    // First without a vault: that must be asked too.
+    provide { Line.To(name, origin, "", .None) } {
+        defer Line.end()
+        if at.is_empty() { at = origin_here() }
+        if !key.is_empty() { vid = .Some(vault_id(key)?) }
+    }
+    provide { Line.To(name, origin, at, vid) } {
+        defer Line.end()
+        match job {
+            .Run { o } => if run(dir, config, o)? { 0 } else { 1 },
+            .Check => { tell(save_all(dir)?); 0 },
+            .Library => { tell(save_docs(dir, library_docs())?); 0 },
+        }
+    }
+}
+
+priv enum Job { Run { o: Options }, Check, Library }
+
+priv fn tell(saved: Vec<SavedDoc>) needs { std.sys.Stdio } { for s in saved { say("${s.doc.label}: valid, saved as flow ${s.sid}") } }
+
+/// The inputs that a run was started with.
+priv fn inputs_of(r: reflex.run.Run, sid: str) -> std.json.Value needs { Line } fails { Stop } {
+    if r.inputs.ref.is_empty() { return json_of("{}") }
+    json_of(ask_run<reflex.run.PayloadArgs, reflex.run.PayloadChunk>("run_payload", reflex.run.PayloadArgs { run_sid: sid.clone(), ref: r.inputs.ref.clone() })?.data)
+}
+
+/// Checks, saves, runs one of `flows/*.hflow`, and follows it. Whether the run succeeded.
+priv fn run(dir: str, config: str, o: Options) -> bool needs { Line, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop } {
+    let doc = o.rest[0].clone()
+    let args = o.rest[1..].to_vec()
+    let file = std.path.join(dir, doc)
+    if !is_file(file) { fail Stop { text: RUN_USAGE } }
+    if o.committed { committed(dir)? }
+
+    // One run at a time: one of this document that still goes on is followed. Nothing is saved then, because a save checks
+    // every document again that calls it, and the run uses those.
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$doc: $kind" }, _ => fail Stop { text: "$doc: stream did not contain valid UTF-8" } }
+    let name = name_of(text)
+    // Without a name any run would fit.
+    let busy: Vec<reflex.run.Run> = if name.is_empty() { [] } else {
+        ask_run<reflex.run.RunQuery, Vec<reflex.run.Run>>("run_query", reflex.run.RunQuery { flow_name: name.clone(), status: [.Running, .Queued], since: reflex.at(0), limit: 5 })?
+    }
+    if busy.len() > 0 {
+        let sid = busy[0].sid.clone() ?? ""
+        let url = "${Line.ui()}flow/run/$sid"
+        let ours = json_of(toml.encode_json(build(dir, config, declared_by(busy[0].flow_sid)?, args)?, false))
+        if !same_inputs(ours, inputs_of(busy[0], sid)?) {
+            fail Stop { text: "$name is already running as run $sid with other inputs: wait for it to end or stop it, then run again   (watch it: $url)" }
+        }
+        say("hreflex: $name is already running as run $sid: following it instead of starting another   (watch it: $url)")
+        if o.open { open_page(url) }
+        return follow(sid, o.depth, FOLLOW_TRIES)?
+    }
+
+    let saved = save_all(dir)?
+    let want = std.sys.Fs.resolve(file) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$kind" } }
+    let flow: Option<str> = .None
+    for s in saved { if flow is .None && s.doc.path == Option.Some(want.clone()) { flow = .Some(s.sid.clone()) } }
+    let .Some(flow) = flow else { fail Stop { text: "$doc: not one of flows/*.hflow (write it as flows/<name>.hflow)" } }
+    let inputs = toml_text(build(dir, config, declared_by(flow)?, args)?)
+    let label = std.sys.Env.var("FLOW_LABEL") ?? ""
+    if label.is_empty() { label = label_of(doc, commit_of(dir)) }
+    let r = ask_run<reflex.run.RunFlowArgs, reflex.run.RunFlowResult>("run_flow", reflex.run.RunFlowArgs { flow_sid: flow, inputs, label })?
+    if !r.started { fail Stop { text: "run refused: ${std.text.join(r.errors, "; ")}" } }
+    let url = "${Line.ui()}flow/run/${r.run_sid}"
+    say("hreflex: $doc → run ${r.run_sid}   (watch it: $url; Ctrl-C stops watching, the run goes on)")
+    if o.open { open_page(url) }
+    follow(r.run_sid, o.depth, FOLLOW_TRIES)?
+}
+
+/// What a run is called when `FLOW_LABEL` says nothing: the document, and the commit it is from.
+pub fn label_of(doc: str, commit: str) -> str {
+    let name = std.path.file_name(doc) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let stem = if dot > 0 { name[0..dot].clone() } else { name }
+    let dirty = commit.ends_with("+dirty")
+    let c = if dirty { commit[0..commit.len() - 6].clone() } else { commit.clone() }
+    "$stem @${c[0..std.num.min(c.len(), 12)]}${if dirty { "+dirty" } else { "" }}"
+}
+
+priv fn list() needs { std.sys.Stdio } {
+    for d in library_docs() {
+        let name = d.name.clone()
+        while name.len() < 22 { name = "$name " }
+        say("$name sha256:${d.hash}  ${d.label[22..]}")
+    }
+}
+
+priv fn begin(args: Vec<str>) -> u8
+    needs { Web, reflex.Router, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Stop }
+{
+    let dir = std.sys.Fs.resolve(".") catch { std.sys.IoError { kind, .. } => fail Stop { text: "$kind" } }
+    let at = std.path.join(dir, "config.toml")
+    if args[0] == "run" {
+        let o = options(args[1..].to_vec())?
+        if !o.check && o.rest.is_empty() { fail Stop { text: RUN_USAGE } }
+        let config = reflex.read_file(at) catch { reflex.FileTrouble { text } => fail Stop { text: "$dir has no config.toml: $text" } }
+        return within(dir, config, o.vault, if o.check { .Check } else { .Run { o: o.clone() } })?
+    }
+    if args.len() > 1 && args[1] == "list" { list(); return 0 }
+    if args.len() < 2 || args[1] != "save" { fail Stop { text: LIB_USAGE } }
+    let vault = ""
+    if args.len() > 2 {
+        if args[2] != "--vault" { fail Stop { text: "usage: hreflex lib save [--vault <vid|name>]" } }
+        if args.len() < 4 { fail Stop { text: "--vault <vid|name>" } }
+        vault = args[3].clone()
+    }
+    within(dir, reflex.read_file(at) ?? "", vault, .Library)?
+}
+
+/// `args`: from the word `run` or `lib` on. The exit code: 0 when all went well and the run succeeded.
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    // The address is the one in config.toml: often a router on this machine or on the overlay network, over plain HTTP.
+    let any = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { reflex.Router.At(rpcbin.router()), http.DnsLookup, http.ClientFetch(any) } { provide { Web.Http } {
+        begin(args) catch { Stop { text } => { std.sys.Stdio.eprintln("hreflex: $text"); 1 } }
+    } }
+}

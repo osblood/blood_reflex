@@ -1,0 +1,110 @@
+/// Follows a run until it ends: a line for each step as it starts and ends, then what came out.
+namespace reflex.itenv
+
+/// So many reads of the events may fail one after the other, 2 seconds apart, before it stops.
+pub const FOLLOW_TRIES: u32 = 30
+
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
+
+priv fn run_rows<P: rpcbin.Wire, R: rpcbin.Wire + std.Json>(method: str, p: P, json: str) -> R needs { Line } fails { Stop } {
+    let name = Line.reflex()
+    ask<P, R>(name, "run", method, reflex.run.RunRows.Rpc.methods(name), p, json)?
+}
+
+pub fn ask_run<P: rpcbin.Wire + std.Json, R: rpcbin.Wire + std.Json>(method: str, p: P) -> R needs { Line } fails { Stop } {
+    let name = Line.reflex()
+    ask<P, R>(name, "run", method, reflex.run.RunApi.Rpc.methods(name), p, "{\"req\":${std.json.encode(p)}}")?
+}
+
+/// Whether the run succeeded. `depth`: 1 is the steps of the document itself, 2 also those of the flows they run.
+/// Who stops this only stops looking: the run goes on.
+pub fn follow(run: str, depth: u64, tries: u32) -> bool needs { Line, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let seq: u64 = 0
+    let failed: u32 = 0
+    while true {
+        let got: Result<reflex.run.EventPage, Stop> = try ask_run<reflex.run.EventsQuery, reflex.run.EventPage>("run_events", reflex.run.EventsQuery { run_sid: run.clone(), after_seq: seq, limit: 500 })
+        match got {
+            .Err(e) => {
+                failed += 1
+                if failed >= tries { fail Stop { text: "stopped following run $run after $failed failed reads (${e.text}); the run itself may go on: ${Line.ui()}flow/run/$run" } }
+                std.sys.Stdio.eprintln("hreflex: ${e.text}")
+                std.sys.Clock.sleep(std.time.seconds(2))
+            }
+            .Ok(page) => {
+                failed = 0
+                for line in step_lines(page.events, depth) { say(line) }
+                seq = page.next_seq
+                if page.done { return outcome(run)? }
+                std.sys.Clock.sleep(std.time.seconds(1))
+            }
+        }
+    }
+    false
+}
+
+priv fn outcome(run: str) -> bool needs { Line, std.sys.Stdio } fails { Stop } {
+    let r: reflex.run.Run = run_rows<str, reflex.run.Run>("run_get", run, "{\"sid\":${std.json.encode(run)}}")?
+    let status = store.word(r.status)
+    if status == "succeeded" {
+        say("hreflex: run $run succeeded")
+        say(r.outputs.preview)
+        return true
+    }
+    std.sys.Stdio.eprintln("hreflex: run $run $status at step ${r.failed_step}:")
+    let message = if r.error is .Some(e) { e.message.clone() } else { "" }
+    let lines = failure_text(message).split("\n")
+    for i in 0..lines.len() { if i + 1 < lines.len() || !lines[i].is_empty() { std.sys.Stdio.eprintln("  ${lines[i]}") } }
+    std.sys.Stdio.eprintln("hreflex: details: ${Line.ui()}run/$run")
+    false
+}
+
+priv const SHOWN: [str; 5] = ["running", "succeeded", "failed", "skipped", "cancelled"]
+
+/// The lines of one page of events. A step of a flow that the step `services` runs is `services/db`; an iteration of an each
+/// or a loop, `x[3]`, is none. A value that is worked out in place shows only when it fails.
+pub fn step_lines(events: Vec<reflex.run.RunEvent>, depth: u64) -> Vec<str> {
+    let calc: Set<str> = Set.new()
+    for e in events { if e.reason == "evaluating" { let _ = calc.insert("${e.iteration}/${e.step_id}") } }
+    let out: Vec<str> = []
+    for e in events {
+        let level = if e.iteration.is_empty() { 1u64 } else { e.iteration.split("/").len() + 1 }
+        if e.kind != .StepState || e.iteration.contains("[") || level > depth { continue }
+        if e.to_state != "failed" && calc.contains("${e.iteration}/${e.step_id}") { continue }
+        if !SHOWN.any({ s => s == e.to_state }) { continue }
+        let before = if e.iteration.is_empty() { "" } else { "${e.iteration}/" }
+        let why = if e.to_state == "skipped" { "  (${e.reason})" } else { "" }
+        out.push("${clock(e.at.secs)}  $before${e.step_id}  ${e.to_state}$why")
+    }
+    out
+}
+
+/// `HH:MM:SS` in UTC. A time in milliseconds is read as one.
+pub fn clock(at: i64) -> str {
+    let secs = std.num.max(at, 0)
+    if secs > 100000000000 { secs = secs / 1000 }
+    let rem = secs % 86400
+    "${two(rem / 3600)}:${two(rem % 3600 / 60)}:${two(rem % 60)}"
+}
+
+/// A failure of god_run carries the last lines of its job in "int('<text>') is not an integer": that text, or the whole message.
+pub fn failure_text(message: str) -> str {
+    let end = message.rfind("') is not an integer") catch { _ => return message.clone() }
+    let start = message[0..end].rfind("int('") catch { _ => return message.clone() }
+    message[start + 5..end].clone()
+}
+
+/// Opens a page in a browser when there is one, and says why when not.
+pub fn open_page(url: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if std.sys.Env.var("NO_OPEN") == Option.Some("1") { say("hreflex: not opening a browser (NO_OPEN=1)"); return }
+    if !(std.sys.Env.var("SSH_CONNECTION") ?? "").is_empty() { say("hreflex: not opening a browser (an ssh session): open $url"); return }
+    if (std.sys.Env.var("DISPLAY") ?? "").is_empty() && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() {
+        say("hreflex: no browser to open here (no macOS open, no display): open $url")
+        return
+    }
+    let o = std.sys.Process.run_status(std.sys.Command { args: [url.clone()], ..std.sys.command("xdg-open") }) catch {
+        std.sys.IoError { kind, .. } => { say("hreflex: could not open a browser (xdg-open: $kind): open $url"); return }
+    }
+    if o.status == (std.sys.Exit.Code { code: 0 }) { say("hreflex: opened in your browser"); return }
+    let why = std.text.trim("${o.stdout}${o.stderr}").clone()
+    say("hreflex: could not open a browser (${if why.is_empty() { "xdg-open failed" } else { why }}): open $url")
+}

@@ -1,0 +1,171 @@
+/// The inputs of a run: what the document declares, out of `config.toml`, as TOML text.
+///
+/// A section by its name (`owners`) is the whole table, `<section>_<key>` (`vm_name`) one value, `repo` the path of the checkout
+/// and `run_token` the name of this run. `key=value` arguments win. A value `"lab:NAME"` is a secret of hero_router, and
+/// `"file:<path>"` the text of a file of the checkout, or for a folder a JSON object of its text files.
+namespace reflex.itenv
+
+priv fn sorted(entries: Vec<toml.Entry>) -> Vec<toml.Entry> {
+    let out = [e.clone() for e in entries]
+    out.sort_by(|a, b| std.text.cmp(a.key, b.key))
+    out
+}
+
+priv fn put(mut out: Vec<toml.Entry>, key: str, value: toml.Value) {
+    for i in 0..out.len() { if out[i].key == key { out[i] = toml.Entry { key: key.clone(), value: value.clone() }; return } }
+    out.push(toml.Entry { key: key.clone(), value: value.clone() })
+}
+
+priv fn has(entries: Vec<toml.Entry>, key: str) -> bool { entries.any { e => e.key == key } }
+
+/// `declared`: name and type of each input, as written. `args`: `key=value` each. One without `=` is both.
+pub fn build(checkout: str, config: str, declared: Map<str, str>, args: Vec<str>) -> toml.Value needs { Line, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop } {
+    let c = toml.parse(config) catch { e => fail Stop { text: "config.toml is not valid TOML: ${e.msg} (line ${e.line}, column ${e.col})" } }
+    let out: Vec<toml.Entry> = []
+    if declared.contains("repo") { put(mut out, "repo", .Str { v: checkout.clone() }) }
+    if declared.contains("run_token") { put(mut out, "run_token", .Str { v: run_token() }) }
+    for kv in args {
+        let at = kv.find("=") ?? kv.len()
+        let (k, v) = (kv[0..at].clone(), if at < kv.len() { kv[at + 1..].clone() } else { kv.clone() })
+        put(mut out, k, argument(k, v, declared.get_cloned(k) ?? "")?)
+    }
+    let sections: Vec<toml.Entry> = if c is .Table { entries } { sorted(entries) } else { [] }
+    for s in sections {
+        let .Table { entries } = s.value else { continue }
+        if declared.contains(s.key) {
+            if !has(out, s.key) { put(mut out, s.key, resolve(checkout, s.key, s.value)?) }
+            continue
+        }
+        for e in sorted(entries) {
+            let name = "${s.key}_${e.key}"
+            if declared.contains(name) && !has(out, name) { put(mut out, name, resolve(checkout, e.key, e.value)?) }
+        }
+    }
+    .Table { entries: out }
+}
+
+/// An input that is a bool, a number, a list or a map takes `v` as TOML writes it; any other takes the word.
+pub fn argument(k: str, v: str, declared: str) -> toml.Value fails { Stop } {
+    let ty = std.text.trim(declared).clone()
+    if !written_as_a_value(ty) { return .Str { v: v.clone() } }
+    let read: Option<toml.Value> = try toml.parse("v = $v")
+    if read is .Some(t) { if t.get("v") is .Some(x) { return x } }
+    fail Stop { text: "$k=$v: the input $k is a $ty, and `$v` is not one" }
+}
+
+priv const VALUE_TYPES: [str; 16] = ["bool", "boolean", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "number", "float", "double", "f32", "f64"]
+priv fn written_as_a_value(ty: str) -> bool { ty.starts_with("[") || ty.starts_with("{") || VALUE_TYPES.any { t => t == ty } }
+
+/// `key` names the value in an error.
+priv fn resolve(checkout: str, key: str, v: toml.Value) -> toml.Value needs { Line, std.sys.Fs } fails { Stop } {
+    match v {
+        .Str { v: s } => {
+            if s.starts_with("lab:") { return .Str { v: secret(key, s[4..].clone())? } }
+            if s.starts_with("file:") { return .Str { v: file_text(checkout, s[5..].clone())? } }
+            .Str { v: s.clone() }
+        }
+        .Array { items } => { let all: Vec<toml.Value> = []; for x in items { all.push(resolve(checkout, key, x)?) }; .Array { items: all } }
+        .Table { entries } => { let all: Vec<toml.Entry> = []; for e in sorted(entries) { all.push(toml.Entry { key: e.key.clone(), value: resolve(checkout, e.key, e.value)? }) }; .Table { entries: all } }
+        other => other.clone(),
+    }
+}
+
+/// A secret of hero_router on this Hero. Its value is never in an error.
+priv fn secret(key: str, name: str) -> str needs { Line } fails { Stop } {
+    let filter = reflex.router_itenv.SecretFilter { key: .Some(name.clone()) }
+    let rows = ask_here<reflex.router_itenv.SecretFilter, Vec<reflex.router_itenv.Secret>>("hero_router", "secrets", "secret_query", reflex.router_itenv.SecretsCalls.Rpc.methods("hero_router"), filter) catch {
+        Stop { text } => fail Stop { text: "$key = \"lab:$name\": hero_router secret $name: $text" }
+    }
+    for s in rows { if s.key == name && !s.value.is_empty() { return s.value.clone() } }
+    fail Stop { text: "$key = \"lab:$name\", but your lab secrets have no $name" }
+}
+
+/// What is at a path, also behind a link.
+priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { _ => return .None }
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
+    if s is .Some(s) { .Some(s.kind) } else { .None }
+}
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { kind_at(path) == Option.Some(std.sys.FileKind.File) }
+
+/// The text of a file, or the text files of a folder as one JSON object.
+pub fn file_text(checkout: str, path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let rel = if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    if rel.starts_with("/") || rel.split("/").any({ p => p == ".." }) { fail Stop { text: "file:$path must stay inside $checkout" } }
+    let full = std.path.join(checkout, rel)
+    let kind = kind_at(full)
+    if kind == Option.Some(std.sys.FileKind.File) { return std.text.from_utf8_lossy(read(full)?) }
+    if kind != Option.Some(std.sys.FileKind.Dir) { fail Stop { text: "file:$path: no such file or directory in $checkout" } }
+    let files: Vec<str> = []
+    walk(full, "", mut files)?
+    files.sort()
+    let out: Vec<str> = []
+    for f in files {
+        let read_as: Option<str> = try std.text.from_utf8(read(std.path.join(full, f))?)
+        // Only text: a font does not fit in an environment.
+        let .Some(text) = read_as else { continue }
+        if text.contains("\0") || std.bytes.of_str(text).all({ b => b == '\n' }) { continue }
+        out.push("${std.json.encode(f)}:${std.json.encode(text)}")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } { std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$path: $kind" } } }
+
+/// Every file below `dir` whose name does not begin with a dot. Links are not followed.
+priv fn walk(dir: str, below: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    for e in std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$dir: $kind" } } {
+        if e.kind == .Dir { walk(std.path.join(dir, e.name), "$below${e.name}/", mut out)? } else if e.kind == .File && !e.name.starts_with(".") { out.push("$below${e.name}") }
+    }
+}
+
+/// The name of this run, for the lease on its box: flows/lib/box_lease.hflow.
+priv fn run_token() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let name = std.sys.Env.hostname() ?? ""
+    let host = (name.split(".")[0]).clone()
+    let ns = std.sys.Clock.wall().ns.to_u64()
+    let nonce = ((ns % 1000000000) ^ (std.sys.Process.pid().to_u64() << 20)) % 1000000000
+    "${std.sys.Env.var("USER") ?? "someone"}@${if host.is_empty() { "localhost" } else { host }} ${iso_utc((ns / 1000000000).to_i64())} $nonce"
+}
+
+pub fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `YYYY-MM-DDTHH:MM:SSZ`
+pub fn iso_utc(secs: i64) -> str {
+    let d = std.time.civil_from_days(secs / 86400)
+    let rem = secs % 86400
+    "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())}T${two(rem / 3600)}:${two(rem % 3600 / 60)}:${two(rem % 60)}Z"
+}
+
+// Writing TOML.
+
+priv fn key_text(k: str) -> str { if toml.is_valid_bare_key(k) { k.clone() } else { toml.format_toml_string(k) } }
+
+/// A value on one line.
+priv fn inline(v: toml.Value) -> str {
+    match v {
+        .Str { v } => toml.format_toml_string(v),
+        .Int { v } => "$v",
+        .Float { v } => { let s = "$v"; if s.contains(".") || s.contains("e") || s.contains("n") { s } else { "$s.0" } },
+        .Bool { v } => "$v",
+        .DateTime { raw, .. } => raw.clone(),
+        .Array { items } => "[${std.text.join([inline(x) for x in items], ", ")}]",
+        .Table { entries } => "{${std.text.join([("${key_text(e.key)} = ${inline(e.value)}") for e in sorted(entries)], ", ")}}",
+    }
+}
+
+/// A table as TOML text: its single values first, then a section for each table in it.
+pub fn toml_text(v: toml.Value) -> str { let out: Vec<str> = []; write_table(v, "", mut out); std.text.join(out, "") }
+
+priv fn write_table(v: toml.Value, at: str, mut out: Vec<str>) {
+    let .Table { entries } = v else { return }
+    let all = sorted(entries)
+    for e in all { if !(e.value is .Table { .. }) { out.push("${key_text(e.key)} = ${inline(e.value)}\n") } }
+    for e in all {
+        if e.value is .Table { .. } {
+            let name = if at.is_empty() { key_text(e.key) } else { "$at.${key_text(e.key)}" }
+            out.push("\n[$name]\n")
+            write_table(e.value, name, mut out)
+        }
+    }
+}

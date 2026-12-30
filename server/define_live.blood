@@ -107,19 +107,24 @@ priv fn tag(req: FlowTagArgs) -> u32 needs { sql.Db, store.Place, std.sys.Clock,
     changed
 }
 
-pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.cache.Held, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } {
-    fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } {
-        let places: Option<flow_lang.SourceMap> = .None
-        let f: Flow = try {
-            if is_script(req.format) { let r = read_script(req.format, req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { parse_document(req.format, req.content)? }
-        } catch { Misshapen { lines } => return FlowImportResult { flow_sid: "", errors: lines } }
-        let wrong = syntax_errors(f, req.content, places)
-        if !wrong.is_empty() { return FlowImportResult { flow_sid: "", errors: wrong } }
-        let saved = change(.Import { flow: f, overwrite: req.overwrite, sealed: false, note: req.note.clone() }) catch {
-            rpcbin.Fault { status, code, text, data } => { if code == -32602 { return FlowImportResult { flow_sid: "", errors: [text] } }; fail rpcbin.Fault { status, code, text, data } }
-        }
-        FlowImportResult { flow_sid: saved.sid, revision: saved.revision }
+/// Stores a flow from its text. `sealed`: it is sealed from now on, whatever the text says.
+pub fn import_flow(req: FlowImportArgs, sealed: bool) -> FlowImportResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let places: Option<flow_lang.SourceMap> = .None
+    let f: Flow = try {
+        if is_script(req.format) { let r = read_script(req.format, req.content)?; places = .Some(r.places.clone()); r.flow.clone() } else { parse_document(req.format, req.content)? }
+    } catch { Misshapen { lines } => return FlowImportResult { flow_sid: "", errors: lines } }
+    let wrong = syntax_errors(f, req.content, places)
+    if !wrong.is_empty() { return FlowImportResult { flow_sid: "", errors: wrong } }
+    let saved = change(.Import { flow: f, overwrite: req.overwrite, sealed, note: req.note.clone() }) catch {
+        rpcbin.Fault { status, code, text, data } => { if code == -32602 { return FlowImportResult { flow_sid: "", errors: [text] } }; fail rpcbin.Fault { status, code, text, data } }
     }
+    FlowImportResult { flow_sid: saved.sid, revision: saved.revision }
+}
+
+pub layer DefineApi.Live: DefineApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.cache.Held, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } {
+    fn flow_import(req: FlowImportArgs) -> FlowImportResult fails { rpcbin.Fault } { import_flow(req, false)? }
     fn flow_export(req: FlowExportArgs) -> str fails { rpcbin.Fault } {
         let now = flow_anywhere(req.flow_sid)?
         let f = document_of(now)

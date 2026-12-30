@@ -1,12 +1,84 @@
 /// What the domain `coordinator` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace reflex.coordinator
 
-pub layer CoordinatorApi.Live: CoordinatorApi {
-    fn coord_run(req: CoordRunArgs) -> CoordRunResult fails { rpcbin.Fault } { rpcbin.not_made("coord_run")? }
-    fn coord_start(req: CoordRunArgs) -> CoordSession fails { rpcbin.Fault } { rpcbin.not_made("coord_start")? }
-    fn coord_plan(req: CoordRunArgs) -> CoordPlan fails { rpcbin.Fault } { rpcbin.not_made("coord_plan")? }
-    fn coord_approve(req: CoordApproveArgs) -> CoordRunResult fails { rpcbin.Fault } { rpcbin.not_made("coord_approve")? }
-    fn coord_cancel(req: CoordCancelArgs) -> CoordSession fails { rpcbin.Fault } { rpcbin.not_made("coord_cancel")? }
-    fn coord_events(req: CoordEventsArgs) -> std.Vec<CoordEvent> fails { rpcbin.Fault } { rpcbin.not_made("coord_events")? }
-    fn coord_follow(session_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("coord_follow")? }
+/// Events that `coord_events` gives when nobody says how many.
+priv const PAGE: u64 = 200
+
+priv fn session_of(sid: str) -> CoordSession needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let s: Option<CoordSession> = try store.get<CoordSession>(sid)
+    match s { .Some(x) => x.clone(), .None => fail reflex.missing("session $sid not found") }
+}
+
+/// The row of a new session, so that who follows it has its id at once.
+priv fn begin(req: CoordRunArgs, trace: str) -> CoordSession needs { sql.Db, store.Place, std.sys.Clock, Sessions } fails { rpcbin.Fault } {
+    if std.text.trim(req.prompt).is_empty() { fail store.refused("prompt must not be empty") }
+    let s = CoordSession { prompt: req.prompt.clone(), mode: req.mode ?? .Run, strategy: .Direct, status: .Planning, active_tier: .Default, escalation_reason: .None, plan_sid: "", trace_id: trace.clone() }
+    let sid = store.set<CoordSession>(s)?
+    Sessions.begin(sid)
+    s.sid = .Some(sid)
+    s
+}
+
+pub layer CoordinatorApi.Live: CoordinatorApi
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.trace.Trace, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, reflex.notify.Notices, Sessions }
+{
+    fn coord_run(req: CoordRunArgs) -> CoordRunResult fails { rpcbin.Fault } {
+        let s = begin(req, "")?
+        whole(req, s.sid ?? "", Sessions.trace())
+    }
+    fn coord_start(req: CoordRunArgs) -> CoordSession fails { rpcbin.Fault } {
+        let trace: str = if std.text.trim(req.prompt).is_empty() { "" } else { Sessions.trace() }
+        let s = begin(req, trace)?
+        Sessions.queue(Job.Go { req: req.clone(), sid: s.sid.clone() ?? "", trace, who: rpcbin.Caller.who() })
+        s
+    }
+    fn coord_plan(req: CoordRunArgs) -> CoordPlan fails { rpcbin.Fault } {
+        let q = req.clone()
+        q.mode = .Some(.Plan)
+        q.require_approval = .Some(false)
+        let s = begin(q, "")?
+        let r = whole(q, s.sid ?? "", Sessions.trace())
+        match r.plan { .Some(p) => p.clone(), .None => fail rpcbin.Fault { status: 1, code: -32603, text: "coord_plan produced no plan: ${r.session.error}" } }
+    }
+    fn coord_approve(req: CoordApproveArgs) -> CoordRunResult fails { rpcbin.Fault } {
+        let sid = req.session_sid
+        let s = session_of(sid)?
+        if s.status != .AwaitingApproval { fail store.refused("session $sid is in status ${camel(store.word(s.status))}, not awaiting_approval") }
+        let found: Option<CoordPlan> = try store.get<CoordPlan>(s.plan_sid)
+        let .Some(plan) = found else { fail reflex.missing("plan ${s.plan_sid} not found") }
+        // After a restart only the row is left of what was asked.
+        let asked: CoordRunArgs = Sessions.take(sid) ?? CoordRunArgs { prompt: s.prompt.clone(), mode: .Some(s.mode) }
+        reflex.notify.Notices.plan_answered(sid, person_of(rpcbin.Caller.who()))
+        if !req.approve {
+            s.status = .Cancelled
+            s.error = if req.feedback.is_empty() { "rejected at approval gate" } else { "rejected at approval gate: ${req.feedback}" }
+            s.sid = .Some(store.set<CoordSession>(s)?)
+            return CoordRunResult { session: s, plan: .Some(plan) }
+        }
+        Sessions.begin(sid)
+        let sealed = (asked.contract_only ?? false) || s.contract_only
+        let r = provide { reflex.trace.Asking.For(asking("", sealed)) } { provide { Host.Live(sealed) } { resume(asked, s, plan, sid) } }
+        Sessions.end(sid)
+        r
+    }
+    fn coord_cancel(req: CoordCancelArgs) -> CoordSession fails { rpcbin.Fault } {
+        Sessions.cancel(req.session_sid)
+        let s = session_of(req.session_sid)?
+        if s.status == .AwaitingApproval { reflex.notify.Notices.plan_answered(req.session_sid, person_of(rpcbin.Caller.who())) }
+        if s.status == .Done || s.status == .Failed || s.status == .Cancelled { return s }
+        s.status = .Cancelled
+        s.error = if req.reason.is_empty() { "cancelled" } else { req.reason.clone() }
+        s.sid = .Some(store.set<CoordSession>(s)?)
+        s
+    }
+    fn coord_events(req: CoordEventsArgs) -> std.Vec<CoordEvent> fails { rpcbin.Fault } {
+        let most: u64 = if req.limit == 0 { PAGE } else { req.limit.to_u64() }
+        let all = [e.clone() for e in Sessions.events(req.session_sid) if e.seq > req.after_seq]
+        if all.len() > most { all[0..most].to_vec() } else { all }
+    }
+    fn coord_follow(session_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let s = session_of(session_sid)?
+        if s.status == .Done || s.status == .Partial || s.status == .Failed || s.status == .Cancelled { Sessions.queue(Job.Followed { sid: session_sid.clone(), status: s.status }) }
+        rpcbin.Follow { topic: session_sid.clone() }
+    }
 }

@@ -1,0 +1,139 @@
+# hero_proc on one box at its channel's release, replaced IN PLACE: nothing it
+# supervises stops (hero_proc `system.upgrade`, docs/flows.md "hero_proc").
+#
+# Run from a node that has the box as a router remote: the calling step's
+# placement decides which (no node = your own Hero, for god_supernode itself;
+# `node god_supernode` for the boxes the supernode owns: the providers' hero
+# boxes, the NotMOS capacity machines, the Heroes). On the box, one job:
+# the release into its root's bin (`lab build --download --install --from-repo lhumina_code/hero_proc`),
+# and, when the daemon is another build, `hero_proc --upgrade` (the one-program
+# binary, #738; `hero_proc_server` only for a release from before it) started
+# detached so the job reports first. Then the box's /health.json `commit` is
+# read through the router until it is that build. The wanted build is read
+# from that binary, never from a hero_proc_server the install left in place.
+#
+# A box still on the old two-binary daemon (`hero_proc_server ...`): the
+# install leaves that file as it is, and the daemon re-execs that path, so
+# `hero_proc --upgrade` first points hero_proc_server at hero_proc, then
+# system.upgrade re-execs it in place, every process kept. A release that
+# cannot do that swap, or a daemon running from outside its root's bin, is
+# refused in words with nothing touched; a daemon that had to be rebooted
+# (PID 1 / systemd unit, no system.upgrade) is reported as RESTARTED.
+#
+# --upgrade replaces the daemon in place and keeps every process (VMs on a
+# NotMOS machine, everything on a Hero). A daemon from before system.upgrade
+# is replaced once from outside (taken over: still nothing stops) or, when it
+# is PID 1 of a container or a systemd unit, rebooted (its services restart,
+# its store kept). A box already at the release changes nothing.
+flow proc_current "hero_proc on one box to its release, in place"
+folder god_supernode
+
+input name: string       # the box: a router remote of the node this runs on
+input dry: string = ''   # '1' = look only: say what would be done, change nothing
+
+run = god_run(cmd="""sh
+    set -u
+    # this Hero's router: its own (~/hero, as herolib has it), else /hero's
+    R=${PATH_SOCKETS:-${HOME:-}/hero/var/sockets}/local/hero_router/rpc.sock
+    [ -S "$R" ] || R=/hero/var/sockets/local/hero_router/rpc.sock
+    rj() { curl -s -m 90 --unix-socket "$R" "http://x/$NAME/hero_proc/api/jobs/rpc" -H 'Content-Type: application/json' \
+      --data-binary "$(jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+    commit() { curl -s -m 20 --unix-socket "$R" "http://x/$NAME/hero_proc/api/health.json" | jq -r '.commit // empty' 2>/dev/null; }
+    # one job on the box, its last lines
+    boxjob() {
+      local s st i
+      s=$(rj job_create "$(jq -cn --arg n "$1" --arg s "$2" '{req:{spec:{name:$n,description:"itenv: hero_proc to its release",script:$s,interpreter:"sh",env:{},dir:"",timeout_ms:900000,tags:["god"],depends_on:[],health_checks:[],is_process:false,log_level_max:0,singleton:false,stop_signal:"",stop_timeout_ms:0,tty:false},inputs:"",retry:1}}')" | jq -r '.result // empty')
+      [ -n "$s" ] || { echo "job_create refused on $NAME"; return 1; }
+      for i in $(seq 300); do
+        st=$(rj job_get "$(jq -cn --arg s "$s" '{sid:$s}')" | jq -r '.result.status // empty')
+        case "$st" in succeeded|failed|cancelled|inactive) break ;; esac
+        sleep 3
+      done
+      # a finished job's last lines can reach the log store a moment after it ends
+      for i in 1 2 3 4 5; do
+        L=$(rj job_logs "$(jq -cn --arg s "$s" '{req:{sid:$s,lines:40}}')" | jq -r '.result[]?.line')
+        [ -n "$L" ] && break
+        sleep 2
+      done
+      printf '%s\n' "$L"
+      [ "$st" = succeeded ]
+    }
+    # a bus reply can be lost once (lhumina, 2026-10-28): asked again before giving up
+    for i in 1 2 3 4 5; do BEFORE=$(commit); [ -n "$BEFORE" ] && break; sleep 5; done
+    [ -n "$BEFORE" ] || { echo "$NAME: its hero_proc does not answer through this router"; exit 1; }
+    if [ "$DRY" = 1 ]; then echo "$NAME: hero_proc $BEFORE (dry: brought to its release otherwise)"; exit 0; fi
+    # read, not $(cat <<…): macOS's bash 3.2 (this runs on your own Hero for
+    # god_supernode) cannot parse a `case` inside a command substitution
+    IFS= read -r -d '' UP <<'UPGRADE' || true
+    set -u
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero),
+    # else /hero; the account's lab (~/.local/bin, where lab installs itself; an
+    # old stack can leave a stale one in its bin) and its binaries before the system's
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }
+    PATH="${HOME:+$HOME/.local/bin:}$ROOT/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"; export PATH
+    OLD=$ROOT/bin/hero_proc_server
+    S=${PATH_SOCKETS:-$ROOT/var/sockets}/local/hero_proc/rpc.sock
+    # the release into $ROOT/bin, by repo: no registry needed (a NotMOS machine has none for hero_proc)
+    # a release that cannot be taken now (still publishing) leaves what runs: the next run takes it
+    cd "$ROOT" && if ! LAB_DOWNLOAD_SETTLE_SECS=30 lab build --download --install --from-repo lhumina_code/hero_proc >/dev/null 2>&1; then echo "KEPT its release is not ready"; exit 0; fi
+    # the binary the release installed: the one-program hero_proc (#738, its
+    # daemon is `hero_proc --server`); hero_proc_server only for a release from
+    # before it. The install never replaces a hero_proc_server already there,
+    # so on a box from before #738 that file is still the OLD daemon's binary:
+    # its build is not the release's and must never be read as it.
+    if timeout 10 "$ROOT/bin/hero_proc" --info 2>/dev/null | jq -e '[.. | objects | .server_args? // empty | select(length > 0)] | length > 0' >/dev/null 2>&1; then B=$ROOT/bin/hero_proc; else B=$OLD; fi
+    # hero_proc_server as the old two-binary daemon left it: a real file, not
+    # the link `hero_proc --upgrade` makes nor the shim lab writes
+    LEGACY=
+    if [ "$B" != "$OLD" ] && [ -f "$OLD" ] && [ ! -L "$OLD" ] && [ "$(head -c 2 "$OLD")" != '#!' ]; then LEGACY=1; fi
+    # the build's commit: --info's build.sha (the one-program hero_proc, #738,
+    # whose --version names no commit), else the old "(commit)" stamp of --version
+    WANT=$("$B" --info 2>/dev/null | jq -r '.build.sha // empty' 2>/dev/null | cut -c1-12)
+    [ -n "$WANT" ] || WANT=$("$B" --version 2>/dev/null | sed -n 's/.*(\([0-9a-f]\{7,\}\)).*/\1/p')
+    [ -n "$WANT" ] || { echo "FAILED no build stamp: $("$B" --version 2>&1 | head -1)"; exit 1; }
+    echo "WANT $WANT"
+    HAVE=$(curl -s -m 10 --unix-socket "$S" http://x/health.json | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p')
+    case "$HAVE" in "$WANT"*) echo "CURRENT $HAVE"; exit 0 ;; esac
+    # the one-program hero_proc (#738) lists its daemon options under --server --help
+    { "$B" --help; "$B" --server --help; } 2>&1 | grep -q -- '--upgrade' || { echo "FAILED $B has no --upgrade: the release predates it"; exit 1; }
+    # The running daemon re-execs ITS OWN path on system.upgrade. One started
+    # from the old two-binary hero_proc_server re-execs that file, so it only
+    # becomes the release when that name runs hero_proc: `hero_proc --upgrade`
+    # (hero_proc e4286086) swaps it for a link to hero_proc first, and the
+    # re-exec'd image adds --server itself. Every process stays: same PID,
+    # pipes handed over. A release without that swap would re-exec the old
+    # bytes and never arrive: refused here, nothing touched.
+    DP=$(ps -eo pid=,args= 2>/dev/null | awk '{n=$2; sub(".*/","",n); if ($0 !~ / --(upgrade|takeover)/ && (n=="hero_proc_server" || (n=="hero_proc" && $0 ~ / --server/))) {print $2; exit}}')
+    case "$DP" in /*) [ "$(dirname "$(readlink -f "$DP")")" = "$(cd "$ROOT/bin" && pwd -P)" ] || { echo "FAILED the daemon runs $DP, not from $ROOT/bin where the release is: --upgrade would re-exec its old binary; nothing touched"; exit 1; } ;; esac
+    # LC_ALL=C: busybox grep in a UTF-8 locale finds nothing in a binary
+    if [ -n "$LEGACY" ]; then
+      LC_ALL=C grep -aq 're-execs that path' "$B" || { echo "FAILED $OLD is the old two-binary daemon's binary and this release's hero_proc --upgrade cannot point it at hero_proc: the daemon would re-exec its old bytes; nothing touched, every process still runs"; exit 1; }
+      echo "OLD the daemon is the old two-binary $OLD (build $HAVE): hero_proc --upgrade points that name at hero_proc, then the daemon re-execs it in place"
+    fi
+    L=${PATH_VAR:-$ROOT/var}/hero_proc_upgrade.log
+    echo "UPGRADING $HAVE -> $WANT (log $L)"
+    if command -v setsid >/dev/null 2>&1; then D=setsid; else D=nohup; fi
+    $D sh -c "sleep 2; exec '$B' --upgrade" >>"$L" 2>&1 </dev/null &
+    UPGRADE
+    OUT=$(boxjob "itenv: hero_proc current" "$UP") || { echo "$OUT" | sed "s/^/$NAME: /"; exit 1; }
+    if grep -q '^KEPT' <<<"$OUT"; then echo "$NAME: hero_proc $BEFORE stays: its release is not ready"; exit 0; fi
+    WANT=$(sed -n 's/^WANT //p' <<<"$OUT" | head -1)
+    if grep -q '^CURRENT' <<<"$OUT"; then echo "$NAME: hero_proc $BEFORE is its release"; exit 0; fi
+    [ -n "$WANT" ] || { echo "$NAME: the job on the box named no build (its log: $OUT)"; exit 1; }
+    sed -n "s|^OLD |$NAME: |p" <<<"$OUT"
+    echo "$NAME: hero_proc ${BEFORE:0:12} -> $WANT, in place"
+    for i in $(seq 100); do
+      sleep 3
+      C=$(commit)
+      case "$C" in "$WANT"*) break ;; esac
+    done
+    case "$C" in "$WANT"*) ;; *) echo "$NAME: hero_proc still answers as ${C:-nothing} 5 min later"; exit 1 ;; esac
+    # what --upgrade did (kept / taken over / rebooted), from its log on the box
+    UL=$(boxjob "itenv: hero_proc upgrade log" 'R=${PATH_ROOT:-}; [ -n "$R" ] || { R=${HOME:-}/hero; [ -d "$R/var" ] || R=/hero; }; tail -n 3 "${PATH_VAR:-$R/var}/hero_proc_upgrade.log" 2>/dev/null')
+    printf '%s\n' "$UL" | sed "s/^/$NAME: /"
+    # a daemon from before system.upgrade that is PID 1 or a systemd unit cannot be kept: said, not hidden
+    if tail -n 1 <<<"$UL" | grep -q '(rebooted)'; then echo "$NAME: its services were RESTARTED by the new build (system.reboot), not kept; its store is kept"; fi
+    echo "$NAME: hero_proc is $C"
+    """, env={'NAME': name, 'DRY': dry})
+
+output log = run.log

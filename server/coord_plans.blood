@@ -1,0 +1,97 @@
+/// Makes the plan of a session with a model, and splits a task that was too much for one flow.
+namespace reflex.coordinator
+
+/// `PlanInputWire { .. }`, as the Rust service shows it to the model.
+priv fn wires(all: Vec<PlanInputWire>) -> str {
+    "[${std.text.join(["PlanInputWire { name: ${std.text.fmt_quoted(w.name)}, from_task: ${std.text.fmt_quoted(w.from_task)}, from_output: ${std.text.fmt_quoted(w.from_output)}, literal_cel: ${std.text.fmt_quoted(w.literal_cel)} }" for w in all], ", ")}]"
+}
+
+/// The goal, what went wrong before, and what there is on this machine.
+priv fn plan_question(l: Loop, feedback: Option<str>, errors: Vec<str>, index: str, detail: str) -> str {
+    let out = "Goal: ${l.req.prompt}\nprefer_static: ${l.req.prefer_static ?? true}\n"
+    if l.req.context is .Some(c) { if !c.is_empty() { out.push("Caller context:\n$c\n") } }
+    if feedback is .Some(f) { out.push("\nReplan feedback from prior attempt:\n$f\n") }
+    if !errors.is_empty() { out.push("\nPrevious plan had deterministic validation errors — FIX ALL OF THEM:\n- ${std.text.join(errors, "\n- ")}\n") }
+    out.push("\n$index\n$detail")
+    out
+}
+
+/// Takes the plan when it is right; else what is wrong with it.
+priv fn take_plan(mut l: Loop, p: Proposal, revision: u32, known: Vec<str>, iter: u32, a: Answer, ms: u32) -> Vec<str> needs { Host, std.sys.Clock } {
+    let plan = match plan_of(l.sid, revision, p, l.tiers.now, l.budgets.substeps, l.fences, .Some(known.clone())) {
+        .Ok(x) => x.clone(),
+        .Err(e) => { l.note(iter, "plan", 0, .None, a, ms, "Plan validation rejected: ${std.text.join(e, "; ")}"); return e.clone() },
+    }
+    let how = camel(store.word(plan.strategy))
+    l.note(iter, "plan", 0, .None, a, ms, "Plan rev $revision ($how, ${plan.tasks.len()} tasks, ${plan.waves.len()} waves)")
+    l.session.strategy = plan.strategy
+    l.tell("plan", "", "Created plan rev $revision ($how): ${plan.tasks.len()} tasks in ${plan.waves.len()} waves",
+        [("revision", "$revision"), ("strategy", std.json.encode(how)), ("task_count", "${plan.tasks.len()}"), ("wave_count", "${plan.waves.len()}")])
+    l.plan = .Some(plan)
+    l.save()
+    []
+}
+
+/// Without it the plan is made with less.
+priv fn more_detail(l: Loop, q: DetailAsk) -> Detail needs { Host } { match Host.detail(q, l.fences) { .Ok(d) => d.clone(), .Err(_) => Detail {} } }
+
+/// Puts a plan in `l`. `feedback`: why the one before was not good.
+priv fn make_plan(mut l: Loop, feedback: Option<str>, iter: u32) needs { Host, std.sys.Clock } fails { Stop } {
+    l.session.status = .Planning
+    l.save()
+    let index = match Host.index(l.fences) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+    l.tell("discover", "", "Discovered ${index.services.len()} service(s) & ${index.skills.len()} embedded skill(s) — calling ${camel(store.word(l.session.active_tier))} planner",
+        [("services", "${index.services.len()}"), ("skills", "${index.skills.len()}")])
+    let known = [s.name.clone() for s in index.services]
+    let head = index_text(index)
+    let detail = more_detail(l, DetailAsk { query: l.req.prompt.clone() })
+    let revision: u32 = match l.plan { .Some(p) => p.revision + 1, .None => 1 }
+    let asked: u32 = 0
+    let errors: Vec<str> = []
+    for attempt in 1..5 {
+        l.guard(iter) catch { Stop { text, .. } => fail failed(text) }
+        let began = std.sys.Clock.now()
+        let a = match Host.think(Question { tier: l.tiers.now, purpose: "plan_rev${revision}_try$attempt", system: PROMPT_PLAN, user: plan_question(l, feedback, errors, head, detail_text(detail)), schema_name: "coord_plan", schema: SCHEMA_PLAN, max_tokens: 4096 }) {
+            .Ok(x) => x.clone(),
+            .Err(e) => fail failed(e),
+        }
+        let ms = ms_since(began)
+        match read_plan(a.text) {
+            .Ok(.More { ask }) => {
+                l.note(iter, "plan", 0, .None, a, ms, "Level 2 capability expansion for services=${listed(ask.services)} skills=${listed(ask.skills)}")
+                if asked < MOST_DETAILS { asked += 1; detail.add(more_detail(l, ask)); continue }
+                errors = ["max Level 2 capability expansions reached; emit kind=\"plan\" now"]
+            },
+            .Ok(.Plan { plan }) => { errors = take_plan(mut l, plan, revision, known, iter, a, ms); if errors.is_empty() { return () } },
+            .Err(e) => { l.note(iter, "plan", 0, .None, a, ms, "Planner parse error: $e"); errors = [e.clone()] },
+        }
+        if l.tiers.bad_plan() is .Some(why) { l.tell_escalation(why, "E1: Plan validation failed on L1") }
+    }
+    fail failed("planner failed to produce a valid plan: ${std.text.join(errors, "; ")}")
+}
+
+/// Puts smaller tasks in place of one that could not be written. What waited for it waits for the last of them.
+priv fn split_task(mut l: Loop, id: str, error: str, iter: u32) -> bool needs { Host, std.sys.Clock } {
+    let .Some(p) = l.plan.clone() else { return false }
+    let found: Option<PlanTask> = .None
+    for t in p.tasks { if t.id == id && found is .None { found = .Some(t.clone()) } }
+    let .Some(old) = found else { return false }
+    if old.decompose_depth >= l.budgets.depth { return false }
+    let began = std.sys.Clock.now()
+    let user = "Task '$id' failed compilation with:\n$error\nOriginal prompt: ${old.prompt}\nInputs: ${wires(old.inputs)}\nExpected outputs: ${listed(old.expected_outputs)}"
+    let a = match Host.think(Question { tier: l.tiers.now, purpose: "split_task_$id", system: PROMPT_SPLIT, user, schema_name: "split_task", schema: SCHEMA_SPLIT, max_tokens: 4096 }) { .Ok(x) => x.clone(), .Err(_) => return false }
+    l.note(iter, "plan", 0, .None, a, ms_since(began), "Split complex task '$id'")
+    let parts = read_split(a.text)
+    if parts.len() < 2 { return false }
+    let last = parts[parts.len() - 1].id.clone()
+    let tasks = [t.clone() for t in p.tasks if t.id != id]
+    for x in parts { tasks.push(task_of(x, old.decompose_depth + 1)) }
+    for i in 0..tasks.len() {
+        for k in 0..tasks[i].depends_on.len() { if tasks[i].depends_on[k] == id { tasks[i].depends_on[k] = last.clone() } }
+        for k in 0..tasks[i].inputs.len() { if tasks[i].inputs[k].from_task == id { tasks[i].inputs[k].from_task = last.clone() } }
+    }
+    match waves_of(tasks, l.budgets.substeps, l.fences, .None) {
+        .Ok(w) => { let q = p.clone(); q.tasks = tasks; q.waves = w.clone(); l.plan = .Some(q); l.save(); true },
+        .Err(_) => false,
+    }
+}

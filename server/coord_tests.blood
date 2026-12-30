@@ -1,0 +1,178 @@
+/// The parts of the Coordinator that need no model: budgets, plans, the flow over all tasks, and what is wrong with a run.
+namespace reflex.coordinator
+
+priv fn wants(id: str, after: Vec<str>) -> PlanTask { PlanTask { id: id.clone(), prompt: "do $id", depends_on: after.clone(), status: .Pending } }
+priv fn proposes(id: str, after: Vec<str>) -> ProposedTask { ProposedTask { id: id.clone(), prompt: "do $id", depends_on: after.clone() } }
+priv fn waves_in(r: Result<Vec<PlanWave>, Vec<str>>) -> Vec<Vec<str>> { match r { .Ok(w) => [x.task_ids.clone() for x in w], .Err(_) => [] } }
+priv fn why_not(r: Result<Vec<PlanWave>, Vec<str>>) -> str { match r { .Ok(_) => "", .Err(e) => e[0].clone() } }
+priv fn free_of() -> CoordFences { CoordFences {} }
+
+test "a budget that is left out is the usual one, and 0 switches off" {
+    let none = budgets_of(.None)
+    assert none.replans == 2 && none.depth == 2 && none.iters == 6 && none.substeps == 16 && none.compose == 4 && none.exec == 8 && none.cost_usd == 1.0 && none.deadline_s == 900
+    let off = budgets_of(.Some(CoordBudgets { max_replans: .Some(0), max_decompose_depth: .Some(0) }))
+    assert off.replans == 0 && off.depth == 0 && off.iters == 6
+}
+
+test "when the stronger model takes over" {
+    let t = Tiers.new(.Default)
+    assert t.bad_top() is .None && t.bad_top() == .Some(.CompilerExhausted) && t.now == .Pro && t.ever
+    t.relax(false)
+    assert t.now == .Default && t.ever
+    assert t.judged(true, 0.6, false) == .Some(.QualityLowConfidence) && t.now == .Pro && t.judged(false, 0.1, true) is .None
+    t.relax(true)
+    assert t.now == .Pro
+    let u = Tiers.new(.Default)
+    assert u.stalled() is .None
+    u.went_on()
+    assert u.stalled() is .None && u.stalled() == .Some(.LoopStall)
+    let p = Tiers.new(.Pro)
+    assert p.why == .CallerOverride && p.ever && p.bad_plan() is .None
+}
+
+test "words" {
+    assert camel("static_dag") == "StaticDag" && camel("none") == "None" && listed(["a", "b\""]) == "[\"a\", \"b\\\"\"]" && listed([]) == "[]"
+    assert first("añb", 2) == "añ" && first("ab", 5) == "ab" && brief("  a \n b  ", 9) == "a b" && brief("abcdef", 4) == "abc…"
+    assert unfenced("```json\n{}\n```") == "{}" && unfenced("```\n{}\n```") == "{}" && unfenced(" {} ") == "{}" && unfenced("```") == "```"
+    assert object_of([("b", "1"), ("a", "\"x\"")]) == "{\"a\":\"x\",\"b\":1}"
+}
+
+test "the keys of an object that is cut" {
+    let full = "{\"test_a\": 1, \"test_b\": \"xxxxxxxxxx\", \"test_c\": [1, 2]}"
+    assert top_keys(full) == ["test_a", "test_b", "test_c"] && top_keys(full[..30]) == ["test_a", "test_b"] && top_keys("[1, 2]").is_empty() && top_keys("").is_empty()
+}
+
+test "what is told of the machine stays small" {
+    let services = [ServiceEntry { name: "hero_service_$i", description: "A long description ".repeat(15), domains: ["alpha", "beta", "gamma"] } for i in 0..80]
+    let t = index_text(Index { may_change: false, services })
+    assert t.len() <= ROOM_INDEX + 64 && t.contains("mutating_allowed: false (READ-ONLY ONLY)\n") && t.ends_with("- ... (truncated to 8 KB budget)\n")
+    assert index_text(Index {}) == "# Level 1 Capability Index\nmutating_allowed: true\nservices: (none available within caller fences)\n"
+    assert index_text(Index { services: [ServiceEntry { name: "a", domains: ["x", "y"] }], skills: [SkillEntry { name: "s", category: "c", description: "d" }] }) == "# Level 1 Capability Index\nmutating_allowed: true\nservices:\n- a [domains: x, y]\navailable_skills:\n- s (c): d\n"
+    let d = Detail { domains: [DomainEntry { r#service: "hero_forge", domain: "actions", purpose: "CI runs", methods: ["list_runs"] }], flows: [FlowEntry { name: "build_report", title: "Build Report", services: ["hero_forge"], inputs: ["org"] }] }
+    assert detail_text(d) == "# Level 2 Focused Capability Detail\n## Domains & Key Methods\n- hero_forge.actions: CI runs | methods: [list_runs]\n## Reusable Verified CheckedFlows\n- build_report (mutating=false, services=[hero_forge], inputs=[org]): Build Report\n"
+    d.add(d.clone())
+    assert d.domains.len() == 1 && d.flows.len() == 1
+    assert detail_text(Detail {}).ends_with("request NeedCapabilityDetail if needed)\n")
+    assert detail_text(Detail { skills: [SkillText { name: "s", body: "x".repeat(2400) } for _ in 0..9] }).ends_with("- ... (skills truncated to 16 KB budget)\n")
+}
+
+test "tasks in waves" {
+    let b2 = wants("b2", [])
+    b2.inputs = [PlanInputWire { name: "x", from_task: "a3", from_output: "out" }]
+    let all: Vec<PlanTask> = [wants("c_final", ["b1", "b2"]), wants("a1", []), wants("a3", []), wants("a2", []), wants("b1", ["a1", "a2"]), b2]
+    assert waves_in(waves_of(all, 16, free_of(), .None)) == [["a1", "a2", "a3"], ["b1", "b2"], ["c_final"]]
+}
+
+test "plans that are not right" {
+    let f = free_of()
+    assert why_not(waves_of([], 16, f, .None)) == "plan contains zero tasks"
+    assert why_not(waves_of([wants("a", ["b"]), wants("b", ["a"])], 16, f, .None)) == "plan DAG contains a dependency cycle involving: a -> b"
+    assert why_not(waves_of([wants("t1", ["t3"]), wants("t2", ["t1"]), wants("t3", ["t2"])], 16, f, .None)).contains("cycle")
+    for id in ["in", "err", "item", "index", "UpperCase", "1starts_digit", "has-dash", ""] { assert why_not(waves_of([wants(id, [])], 16, f, .None)).starts_with("invalid task id '$id'") }
+    assert why_not(waves_of([wants("t$i", []) for i in 0..5], 4, f, .None)) == "plan has 5 tasks, exceeding max_substeps=4"
+    assert why_not(waves_of([wants("a", ["a"])], 4, f, .None)) == "task 'a' cannot depend on itself" && why_not(waves_of([wants("a", ["z"])], 4, f, .None)) == "task 'a' depends_on unknown task 'z'"
+    let t = wants("t1", [])
+    t.mutating = true
+    t.target_services = ["my_metal"]
+    assert why_not(waves_of([t.clone()], 4, CoordFences { allow_mutating: .Some(false) }, .None)) == "task 't1' is mutating but caller fence allow_mutating=false"
+    assert why_not(waves_of([t.clone()], 4, CoordFences { allow_services: .Some(["hero_forge"]) }, .None)) == "task 't1' targets service 'my_metal' outside allow_services fence"
+    assert why_not(waves_of([t.clone()], 4, f, .Some(["hero_forge"]))) == "task 't1' targets unknown or offline service 'my_metal'" && why_not(waves_of([t.clone()], 4, f, .Some([]))) == ""
+}
+
+test "what a planner answers" {
+    match read_plan("```json\n{\"kind\":\"need_detail\",\"services\":[\"a\"]}\n```") { .Ok(.More { ask }) => { assert ask.services == ["a"] && ask.query == "" }, _ => { assert false } }
+    match read_plan("{\"strategy\":\"hybrid\",\"other\":1,\"tasks\":[{\"id\":\"a\",\"prompt\":\"p\",\"inputs\":[{\"name\":\"x\"}]}]}") { .Ok(.Plan { plan }) => { assert plan.strategy == .Hybrid && plan.tasks[0].inputs[0].name == "x" }, _ => { assert false } }
+    let error = fn_error("sorry")
+    assert error == "invalid planner JSON: expected value at line 1 column 1" && fn_error("") == "invalid planner JSON: EOF while parsing a value at line 1 column 0"
+    assert fn_error("{\"kind\":\"plan\",\"a\":1}") == "planner JSON missing expected fields (`kind` or `strategy`/`tasks`): {\"a\":1,\"kind\":\"plan\"}"
+    // A task without its text is no task.
+    assert fn_error("{\"kind\":\"plan\",\"strategy\":\"direct\",\"tasks\":[{\"id\":\"a\"}]}").starts_with("planner JSON missing")
+    assert read_split("{\"tasks\":[{\"id\":\"a\",\"prompt\":\"p\"}]}").len() == 1 && read_split("no").is_empty()
+}
+priv fn fn_error(t: str) -> str { match read_plan(t) { .Ok(_) => "", .Err(e) => e.clone() } }
+
+test "names of flows" {
+    assert flow_name_of("My Flow!", "x") == "my_flow" && flow_name_of("2 things", "x") == "coord_2_things" && flow_name_of("", "x") == "x" && flow_name_of("__in__", "x") == "x" && flow_name_of("é a", "x") == "a"
+}
+
+test "a gate makes a plan hybrid, and bad outputs are left out" {
+    let t = proposes("research", [])
+    t.needs_llm_gate = true
+    let p = Proposal { strategy: .StaticDag, tasks: [t], final_outputs: [PlanFinalOutput { name: "total", cel: "a.b" }, PlanFinalOutput { name: "Total", cel: "a" }, PlanFinalOutput { name: "x", cel: " " }] }
+    match plan_of("s1", 1, p, .Default, 16, free_of(), .None) { .Ok(x) => { assert x.strategy == .Hybrid && x.waves[0].has_gate && x.final_outputs.len() == 1 && x.top_flow_name == "coord_plan_flow" }, .Err(_) => { assert false } }
+}
+
+priv fn steps_of_text(flow: str) -> (u64, u64) {
+    let f: Option<reflex.define.Flow> = try reflex.define.parse_document(.Hflow, flow)
+    match f { .Some(x) => (x.steps.len(), (x.subflows ?? []).len()), .None => { dbg(flow.clone()); (0, 0) } }
+}
+
+test "one flow over all tasks" {
+    let r = proposes("rep", ["ci", "deps"])
+    r.inputs = [PlanInputWire { name: "failing", from_task: "ci", from_output: "failing" }, PlanInputWire { name: "all", from_task: "deps" }, PlanInputWire { name: "n", literal_cel: "3" }, PlanInputWire { name: "e" }]
+    let p = Proposal { strategy: .StaticDag, rationale: "Say \"hi\"\nand more", top_flow_name: "coord_audit_report", tasks: [proposes("ci", []), proposes("deps", []), r] }
+    let .Ok(plan) = plan_of("cs01", 1, p, .Default, 16, free_of(), .None) else { assert false; return }
+    let flows: Map<str, TaskFlow> = Map.new()
+    let _ = flows.insert("ci", TaskFlow { name: "fetch_ci", source: "flow fetch_ci\nfolder tmp\nx = 'ok'\noutput failing = x\n" })
+    let _ = flows.insert("deps", TaskFlow { name: "audit_deps", source: "flow audit_deps\ny = 'clean'\noutput outdated = y\n" })
+    assert top_flow(plan, flows) is .Err(e) && e == "missing compiled substep for task 'rep'"
+    let _ = flows.insert("rep", TaskFlow { name: "build_report", stored: true })
+    let .Ok(t) = top_flow(plan, flows) else { assert false; return }
+    let want = "# Synthesized by hero_reflex_coordinator (revision 1)\nflow coord_audit_report \"Say 'hi'\"\nfolder coordinator\non_failure fail_fast\n\n# Wave 0 (parallel: ci, deps)\nci = fetch_ci()\ndeps = audit_deps()\n\n# Wave 1\nrep = build_report(failing=ci.failing, all=deps, n=3, e='')\n\noutput rep = rep\n\nflow fetch_ci\nx = 'ok'\noutput failing = x\n\nflow audit_deps\ny = 'clean'\noutput outdated = y\n"
+    if t != want { dbg(t.clone()) }
+    assert t == want && steps_of_text(t) == (3, 2)
+}
+
+test "the outputs that a goal names are those of the flow" {
+    let plan = CoordPlan { session_sid: "s", strategy: .StaticDag, tier: .Default, top_flow_name: "two_counts", tasks: [wants("a_count", []), wants("b_count", [])], waves: [PlanWave { task_ids: ["a_count", "b_count"] }], final_outputs: [PlanFinalOutput { name: "a_count", cel: "a_count.count" }, PlanFinalOutput { name: "total", cel: " a_count.count + b_count.count " }] }
+    let flows: Map<str, TaskFlow> = Map.new()
+    for id in ["a_count", "b_count"] { let _ = flows.insert(id.clone(), TaskFlow { name: id.clone(), source: "flow $id\nx = a.b()\noutput count = x\n" }) }
+    let .Ok(t) = top_flow(plan, flows) else { assert false; return }
+    assert t.contains("\noutput b_count = b_count\noutput a_count = a_count.count\noutput total = a_count.count + b_count.count\n") && !t.contains("output a_count = a_count\n")
+}
+
+test "flows with the same names" {
+    let .Ok(plan) = plan_of("s1", 1, Proposal { strategy: .StaticDag, top_flow_name: "coord_dedup", tasks: [proposes("first", []), proposes("second", ["first"])] }, .Default, 16, free_of(), .None) else { assert false; return }
+    let flows: Map<str, TaskFlow> = Map.new()
+    for id in ["first", "second"] { let _ = flows.insert(id.clone(), TaskFlow { name: "worker", source: "flow worker\nx = wait_run(v='ok')\noutput res = x.v\n\nflow wait_run\ninput v: string\noutput v = v\n" }) }
+    let .Ok(t) = top_flow(plan, flows) else { assert false; return }
+    assert t.contains("second = second_worker()\n    after first\n") && t.contains("\nflow second_wait_run\n") && t.contains("x = second_wait_run(v='ok')") && steps_of_text(t).0 == 2
+}
+
+test "outputs that a goal names" {
+    assert named_outputs("Count two things. Final outputs, named exactly: reflex_opened, agent_closed, total.") == ["reflex_opened", "agent_closed", "total"]
+    assert named_outputs("Return outputs: `opened_count` and `closed_count`") == ["opened_count", "closed_count"]
+    for t in ["The output should cover this: the open issues, grouped by author.", "List the services: hero_proc, hero_db", "", "É output", "output:"] { assert named_outputs(t).is_empty() }
+}
+
+test "what is wrong with a run" {
+    let r = RanTop { status: "succeeded", outputs: "{\"a\":1,\"c\":null}" }
+    assert run_fault(r, ["a"]) is .None && run_fault(r, []) is .None
+    assert run_fault(r, ["a", "b", "c"]) == .Some("Layer 2 failed: status=succeeded, partial=false, failed_steps=[], missing_outputs=[\"b\", \"c\"]")
+    assert run_fault(RanTop { status: "failed", partial: true, failed_steps: ["x"] }, []) == .Some("Layer 2 failed: status=failed, partial=true, failed_steps=[\"x\"], missing_outputs=[]")
+}
+
+test "a verdict" {
+    let .Ok(v) = read_verdict("{\"action\":\"pass\",\"ok\":true,\"confidence\":7}", .Pro, "m") else { assert false; return }
+    assert v.0.action == .Pass && v.0.ok && v.1 == 1.0 && v.0.model == "m"
+    let .Ok(w) = read_verdict("{\"action\":\"replan\"}", .Pro, "m") else { assert false; return }
+    assert !w.0.ok && w.1 == 0.5
+    assert read_verdict("{\"action\":\"dance\"}", .Pro, "m") is .Err(e) && e.starts_with("invalid QualityVerdict JSON: ")
+}
+
+priv fn may(t: PlanTask, f: CoordFences) -> Option<bool> needs { std.sys.Clock } {
+    let s = CoordSession { mode: .Run, strategy: .Direct, status: .Planning, active_tier: .Default, escalation_reason: .None, plan_sid: "", trace_id: "" }
+    ask_for(t, .Compile, Loop.of(CoordRunArgs { fences: .Some(f.clone()) }, s, "s"), "").allow_mutating
+}
+
+test "a task changes something only when the plan and the caller say so" {
+    provide { std.sys.Clock.Live } {
+        let (reads, changes) = (wants("t", []), wants("t", []))
+        changes.mutating = true
+        assert may(reads, free_of()) == .Some(false) && may(changes, free_of()) == .Some(true)
+        assert may(changes, CoordFences { allow_mutating: .Some(false) }) == .Some(false) && may(reads, CoordFences { allow_mutating: .Some(true) }) == .Some(false)
+        let q = ask_for(PlanTask { id: "t", prompt: "p", status: .Pending, expected_outputs: ["a", "b"], inputs: [PlanInputWire { name: "x" }], checked_flow_hint: "h" }, .Run, Loop.of(CoordRunArgs { contract_only: .Some(true), use_cache: .Some(false) }, CoordSession { mode: .Run, strategy: .Direct, status: .Planning, active_tier: .Default, escalation_reason: .None, plan_sid: "", trace_id: "" }, "s"), "more")
+        assert q.context == .Some("Expected flow outputs: a, b\nExpected flow inputs: x\nPreferred verified CheckedFlow if applicable: h\nmore")
+        assert q.cache == .Some(.Off) && q.checked == .Some(false) && q.runs_next == .Some(true) && q.contract_only == .Some(true) && q.corrections == 1 && q.deadline_s == .Some(900) && q.reread == .Some(false)
+    }
+}

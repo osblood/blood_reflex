@@ -1,0 +1,40 @@
+/// The flow library that every itenv checkout calls by name. Other services call these flows too, so a name never changes.
+namespace reflex.itenv
+
+/// What went wrong, for who runs the command.
+pub struct Stop { pub text: str }
+
+/// One document of the library: its file name, and its text as it is there.
+pub struct LibDoc { pub file: str, pub text: str }
+
+/// The first 16 hex digits of the SHA-256 of a text: how a save remembers what it was made from.
+pub fn sha16(bytes: [u8]) -> str { rpcbin.hex(std.crypto.sha256(bytes).to_vec())[0..16].clone() }
+
+/// The name on the first line `flow <name>`; "" when there is none.
+pub fn name_of(text: str) -> str {
+    for line in text.split("\n") {
+        if !line.starts_with("flow ") { continue }
+        let b = std.bytes.of_str(line[5..])
+        let end: u64 = 0
+        while end < b.len() && ((b[end] >= 'a' && b[end] <= 'z') || (b[end] >= '0' && b[end] <= '9') || b[end] == '_') { end += 1 }
+        if end > 0 && b[0] >= 'a' && b[0] <= 'z' { return line[5..5 + end].clone() }
+    }
+    ""
+}
+
+/// The flows that a document runs by name and does not define itself, in the order of their names. `.None`: it cannot be read.
+pub fn calls_of(text: str) -> Option<Vec<str>> {
+    let read: Option<flow_lang.Parsed> = try flow_lang.parse(text)
+    let .Some(p) = read else { return .None }
+    let own: Set<str> = Set.new()
+    let _ = own.insert(p.flow.name.clone())
+    let called: Set<str> = Set.new()
+    for s in p.flow.steps { if !s.body.is_empty() { let _ = called.insert(s.body.clone()) } }
+    if p.flow.subflows is .Some(subs) {
+        for f in subs {
+            let _ = own.insert(f.name.clone())
+            for s in f.steps { if !s.body.is_empty() { let _ = called.insert(s.body.clone()) } }
+        }
+    }
+    .Some([n.clone() for n in flow_lang.sorted(called) if !own.contains(n)])
+}

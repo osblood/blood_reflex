@@ -84,4 +84,6 @@ with running():
         check("the second comes from the cache", r["cache"]["layer"] != "miss", r["cache"])
     r = ask({"checked": False, "contract_only": True})
     check("a sealed ask tells no value", r.get("outcome") and not r["outcome"]["outputs_json"] and r.get("output_schema"), r)
+    kept = [f for f in call(NAME, "define", "flow_list_full", {}) if f["sid"] == r["flow_sid"]] if r.get("flow_sid") else []
+    check("and its flow stays sealed", kept and kept[0].get("sealed"), (r.get("flow_sid"), [f.get("sealed") for f in kept]))
 sys.exit(bad > 0)

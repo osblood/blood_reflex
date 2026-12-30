@@ -1,0 +1,79 @@
+/// The judge of what a session gave. What has changed something is never done a second time.
+namespace reflex.coordinator
+
+/// The start of what came out, as the judge reads it.
+priv fn shown_outputs(l: Loop) -> str needs { Host } {
+    if !l.session.final_outputs_json.is_empty() { return first(l.session.final_outputs_json, 16384) }
+    if l.session.payload_ref.is_empty() { return "{}" }
+    match Host.read(l.session.payload_ref, 16384) { .Ok(t) => t.clone(), .Err(_) => "" }
+}
+
+/// True when it is good, false when it is to be done again.
+priv fn judge_outputs(mut l: Loop, iter: u32) -> bool needs { Host, std.sys.Clock } fails { Stop } {
+    if l.sealed() { l.tell("quality", "", "contract only: no semantic quality gate on the outputs", []); return true }
+    l.session.status = .Verifying
+    l.save()
+    let criteria: Vec<str> = match l.plan { .Some(p) => p.acceptance_criteria.clone(), .None => [] }
+    let shown = shown_outputs(l)
+    // A value that the judge works out himself is not one that the run gave.
+    let keys = top_keys(if l.session.final_outputs_json.is_empty() { shown } else { l.session.final_outputs_json })
+    let user = "Original prompt: ${l.req.prompt}\nAcceptance criteria: ${listed(criteria)}\nOutput keys present: ${listed(keys)}\nOutputs (bounded <= 16 KiB):\n$shown"
+    for pass in 0..2 {
+        let began = std.sys.Clock.now()
+        let tier = l.tiers.now
+        let a = match Host.think(Question { tier, purpose: "quality_gate_$pass", system: PROMPT_JUDGE, user: user.clone(), schema_name: "quality_verdict", schema: SCHEMA_VERDICT, max_tokens: 2048 }) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+        let (v, sure) = match read_verdict(a.text, tier, a.model) { .Ok(x) => (x.0.clone(), x.1), .Err(e) => fail failed(e) }
+        l.note(iter, "verify", 0, .Some(v.clone()), a, ms_since(began), v.summary)
+        l.session.final_verdict = .Some(v.clone())
+        let action = camel(store.word(v.action))
+        l.tell("verdict", v.failed_task_id, "Quality verdict: $action (ok=${v.ok}, conf=${std.text.fmt_f64_fixed(sure, 2)})",
+            [("action", std.json.encode(action)), ("ok", "${v.ok}"), ("confidence", std.json.encode(sure)), ("failed_task_id", std.json.encode(v.failed_task_id))])
+        if l.tiers.judged(v.ok, sure, v.action == .EscalatePro) is .Some(why) {
+            l.tell_escalation(why, "E4: Quality Gate escalated to L2 Pro")
+            if pass == 0 { continue }
+        }
+        return act_on(mut l, v, iter)?
+    }
+    fail failed("quality gate did not converge")
+}
+
+priv fn act_on(mut l: Loop, v: QualityVerdict, iter: u32) -> bool needs { Host, std.sys.Clock } fails { Stop } {
+    match v.action {
+        .Pass => if v.ok {
+            if l.session.mode == .Show && !l.session.top_run_sid.is_empty() {
+                if Host.page(l.session.top_run_sid, l.req.prompt) is .Ok(p) { l.page_md = p.0.clone(); l.page_html = p.1.clone() }
+            }
+            return true
+        },
+        .Fail => {},
+        .ReviseStep => { revise(mut l, v)?; return false },
+        .Replan => {
+            if l.session.changed { fail Stop { status: .Partial, text: "mutation-safety circuit breaker: cannot replan after mutating calls" } }
+            plan_again(mut l, v.feedback, iter, "max_replans exhausted: ${v.feedback}")?
+            return false
+        },
+        .EscalatePro => fail failed("Pro quality judge could not approve: ${v.summary}"),
+    }
+    fail failed(if v.feedback.is_empty() { v.summary } else { v.feedback })
+}
+
+/// Sends a task back to be written again, with what the judge says.
+priv fn revise(mut l: Loop, v: QualityVerdict) needs { Host, std.sys.Clock } fails { Stop } {
+    let gone = "quality revision exhausted: ${v.feedback}"
+    let .Some(p) = l.plan.clone() else { fail failed(gone) }
+    let at: Option<u64> = .None
+    for i in 0..p.tasks.len() { if p.tasks[i].id == v.failed_task_id && at is .None { at = .Some(i) } }
+    let .Some(i) = at else { fail failed(gone) }
+    let t = p.tasks[i].clone()
+    if t.changed { fail Stop { status: .Partial, text: "mutation-safety circuit breaker: cannot revise task '${t.id}' because changed=true" } }
+    let times = (l.revised.lookup(t.id) ?? 0) + 1
+    let _ = l.revised.insert(t.id.clone(), times)
+    if times > 2 { fail failed(gone) }
+    let _ = l.flows.remove(t.id)
+    t.status = .Revising
+    t.prompt = "${t.prompt}\n\nQuality feedback to fix: ${v.feedback}"
+    let q = p.clone()
+    q.tasks[i] = t
+    l.plan = .Some(q)
+    l.save()
+}

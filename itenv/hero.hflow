@@ -1,0 +1,55 @@
+# Acting on a Hero god_supernode owns, from god_supernode (docs/orgs.md).
+#
+# A Hero is a remote of the supernode's router under its slug. Its owner is the
+# supernode's router key, so a call the supernode makes through its own router
+# socket to /<slug>/… is the owner's: it may run jobs and write secrets there.
+# hero_reflex on your own Hero cannot reach a remote of a remote, so each of these
+# is a job on the supernode (the calling step's placement: `node god_supernode`)
+# that makes the call — as flows/lib/proc.hflow does for the Heroes' hero_proc.
+#
+#   hero_run          a bash script as a job ON the Hero; fails unless it succeeds
+#   hero_secret_put   one key given to the Hero (flows/lib/hero_secret.hflow)
+flow hero_run "Run a command on a Hero the supernode owns"
+folder god_supernode
+
+input hero: string                 # the Hero's slug: a remote of the supernode's router
+input cmd: string                  # the bash script, run as root on the Hero
+input env: {string: string} = {}   # its environment (values never go through a shell)
+input timeout_min: int = 25        # how long the job on the Hero may take (god_run's own job allows 30)
+
+# The script, its environment and the slug travel as the supernode job's own
+# environment; the supernode job hands them to the Hero's hero_proc as JSON.
+vars = (env.map(k, k) + ['HR_SLUG', 'HR_CMD', 'HR_KEYS', 'HR_TIMEOUT']).transformMapEntry(i, k, {k: k == 'HR_SLUG' ? hero : k == 'HR_CMD' ? cmd : k == 'HR_KEYS' ? env.map(e, e).join(' ') : k == 'HR_TIMEOUT' ? string(timeout_min) : env[?k].orValue('')})
+
+run = god_run(cmd="""sh
+    set -u
+    # this Hero's router: its own (~/hero, as herolib has it), else /hero's
+    R=${PATH_SOCKETS:-${HOME:-}/hero/var/sockets}/local/hero_router/rpc.sock
+    [ -S "$R" ] || R=/hero/var/sockets/local/hero_router/rpc.sock
+    rj() { curl -s -m 90 --unix-socket "$R" "http://x/$HR_SLUG/hero_proc/api/jobs/rpc" -H 'Content-Type: application/json' \
+      --data-binary "$(jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+    ENVJ=$(jq -cn --arg keys "$HR_KEYS" '[$keys | split(" ")[] | select(. != "") | {(.): env[.]}] | add // {}')
+    SPEC=$(jq -cn --arg s "$HR_CMD" --argjson e "$ENVJ" --argjson t "$((HR_TIMEOUT * 60000))" \
+      '{req:{spec:{name:"itenv: org step",description:"itenv (docs/orgs.md): a step run by god_supernode",script:$s,interpreter:"bash",env:$e,dir:"",timeout_ms:$t,tags:["god","org"],depends_on:[],health_checks:[],is_process:false,log_level_max:0,singleton:false,stop_signal:"",stop_timeout_ms:0,tty:false},inputs:"",retry:1}}')
+    # submitted once: a lost reply would start a second job
+    C=$(rj job_create "$SPEC")
+    S=$(jq -r '.result // empty' <<<"$C")
+    [ -n "$S" ] || { echo "$HR_SLUG: job_create refused: $(head -c 300 <<<"$C")"; exit 1; }
+    ST=""
+    for i in $(seq $((HR_TIMEOUT * 20 + 20))); do
+      ST=$(rj job_get "$(jq -cn --arg s "$S" '{sid:$s}')" | jq -r '.result.status // empty')
+      case "$ST" in succeeded|failed|cancelled|inactive) break ;; esac
+      sleep 3
+    done
+    # a finished job's last lines can reach the log store a moment after it ends
+    L=""
+    for i in 1 2 3 4 5; do
+      L=$(rj job_logs "$(jq -cn --arg s "$S" '{req:{sid:$s,lines:60}}')" | jq -r '.result[]?.line')
+      [ -n "$L" ] && break
+      sleep 2
+    done
+    printf '%s\n' "$L"
+    [ "$ST" = succeeded ] || { echo "$HR_SLUG: job $S ${ST:-did not finish}"; exit 1; }
+    """, env=vars)
+
+output log = run.log

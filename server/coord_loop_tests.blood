@@ -1,0 +1,226 @@
+/// Whole sessions of the Coordinator with a made-up host: its models say what the test wrote down.
+namespace reflex.coordinator
+
+priv struct Stage {
+    answers: Vec<str> = [],
+    /// What an ask with these words comes to, the first that fits.
+    asks: Vec<(str, reflex.compose.AskResult)> = [],
+    checks: Vec<Checked> = [],
+    ran: RanTop = RanTop {},
+    stop: bool = false,
+    events: Vec<CoordEvent> = [],
+    asked: Vec<Question> = [],
+    details: u64 = 0,
+    flow: str = "",
+    saved: Vec<CoordSessionStatus> = [],
+}
+
+priv layer Host.Made(s: std.sync.Mutex<Stage>): Host {
+    fn index(f: CoordFences) -> Result<Index, str> {
+        let all = ["hero_forge", "hero_code", "hero_proc"]
+        .Ok(Index { may_change: f.allow_mutating ?? true, services: [ServiceEntry { name: n.clone(), description: "d", domains: ["x"] } for n in all] })
+    }
+    fn detail(q: DetailAsk, f: CoordFences) -> Result<Detail, str> { s.with { mut x => x.details += 1 }; .Err("none") }
+    fn think(q: Question) -> Result<Answer, str> {
+        s.with { mut x =>
+            x.asked.push(q.clone())
+            if x.answers.is_empty() { Result.Err("no answer left for ${q.purpose}") } else { let t = x.answers[0].clone(); x.answers = x.answers[1..].to_vec(); Result.Ok(Answer { text: t, model: if q.tier == .Pro { "pro" } else { "small" }, cost_usd: 0.001 }) }
+        }
+    }
+    fn compose(q: reflex.compose.AskArgs) -> Result<reflex.compose.AskResult, str> {
+        s.with { mut x => for a in x.asks { if q.request.contains(a.0) { return Result.Ok(a.1.clone()) } }; Result.Err("no ask for this") }
+    }
+    fn check(flow: str) -> Result<Checked, str> {
+        s.with { mut x =>
+            x.flow = flow.clone()
+            if !x.checks.is_empty() { let c = x.checks[0].clone(); x.checks = x.checks[1..].to_vec(); return Result.Ok(c) }
+            let f: Result<reflex.define.Flow, reflex.define.Misshapen> = try reflex.define.parse_document(.Hflow, flow)
+            match f { .Ok(y) => Result.Ok(Checked { valid: true, name: y.name.clone() }), .Err(e) => Result.Ok(Checked { valid: false, errors: e.lines.clone() }) }
+        }
+    }
+    fn run(q: TopRun) -> Result<RanTop, str> { s.with { mut x => x.flow = q.flow.clone(); Result.Ok(x.ran.clone()) } }
+    fn read(payload: str, most: u64) -> Result<str, str> { .Ok("{}") }
+    fn page(run_sid: str, request: str) -> Result<(str, str), str> { .Ok(("# Audit Report\nAll clear.", "<h1>Audit Report</h1>")) }
+    fn save_session(sid: str, c: CoordSession) -> Result<str, str> { s.with { mut x => x.saved.push(c.status) }; .Ok(if sid.is_empty() { "cs01" } else { sid.clone() }) }
+    fn save_plan(sid: str, p: CoordPlan) -> Result<str, str> { .Ok(if sid.is_empty() { "cp01" } else { sid.clone() }) }
+    fn tell(e: CoordEvent) { s.with { mut x => x.events.push(e.clone()) } }
+    fn is_cancelled(session: str) -> bool { s.with { mut x => x.stop } }
+}
+
+priv fn wrote(flow: str) -> reflex.compose.AskResult { reflex.compose.AskResult { status: .Done, flow: flow.clone(), flow_sid: "", run_sid: "" } }
+priv fn gave(run: str, outputs: str, changed: bool) -> reflex.compose.AskResult { reflex.compose.AskResult { status: .Done, flow_sid: "", run_sid: run.clone(), outcome: .Some(reflex.compose.AskOutcome { run_status: "succeeded", outputs_json: outputs.clone(), changed }) } }
+priv fn went_wrong(error: str) -> reflex.compose.AskResult { reflex.compose.AskResult { status: .Failed, error: error.clone(), flow_sid: "", run_sid: "" } }
+priv fn ran(outputs: str) -> RanTop { RanTop { flow_sid: "fl01", run_sid: "rn01", status: "succeeded", outputs: outputs.clone() } }
+priv const GOOD: str = "{\"action\":\"pass\",\"ok\":true,\"confidence\":0.94,\"summary\":\"fine\"}"
+priv fn plan_with(tasks: str) -> str { "{\"kind\":\"plan\",\"strategy\":\"static_dag\",\"top_flow_name\":\"coord_test\",\"tasks\":[$tasks]}" }
+
+priv fn play_in(s: std.sync.Mutex<Stage>, q: CoordRunArgs) -> CoordRunResult needs { std.sys.Clock, std.tasks.Tasks } { provide { Host.Made(s) } { work(q, "cs01", "coord-1") } }
+
+/// The result, and the host as it is after it.
+priv fn play(stage: Stage, q: CoordRunArgs) -> (CoordRunResult, Stage) needs { std.sys.Clock, std.tasks.Tasks } {
+    let s = std.sync.Mutex.new(stage.clone())
+    let r = play_in(s, q)
+    (r, std.sync.Mutex.into_inner(move s))
+}
+priv fn goal(prompt: str) -> CoordRunArgs { CoordRunArgs { prompt: prompt.clone() } }
+
+test "tasks as one flow, with more detail first and a page at the end" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let tasks = "{\"id\":\"ci\",\"prompt\":\"List failing CI runs\",\"target_services\":[\"hero_forge\"]},{\"id\":\"deps\",\"prompt\":\"Audit cargo\"},{\"id\":\"rep\",\"prompt\":\"Combine\",\"depends_on\":[\"ci\",\"deps\"],\"inputs\":[{\"name\":\"failing\",\"from_task\":\"ci\",\"from_output\":\"failing\"},{\"name\":\"outdated\",\"from_task\":\"deps\",\"from_output\":\"outdated\"}]}"
+        let q = goal("Audit CI and cargo deps and summarize")
+        q.mode = .Some(.Show)
+        let (r, s) = play(Stage {
+            answers: ["{\"kind\":\"need_detail\",\"services\":[\"hero_forge\"],\"query\":\"ci\"}", plan_with(tasks), GOOD], ran: ran("{\"rep\":{\"markdown\":\"# Audit OK\"}}"),
+            asks: [("CI runs", wrote("flow fetch_ci\nx = 'none'\noutput failing = x\n")), ("cargo", wrote("flow audit_deps\ny = 'none'\noutput outdated = y\n")), ("", wrote("flow build_rep\ninput failing: string\ninput outdated: string\noutput markdown = failing + outdated\n"))],
+        }, q)
+        if r.session.status != .Done { dbg(r.session.error.clone()) }
+        assert r.session.status == .Done && r.session.strategy == .StaticDag && !r.session.escalated && r.session.top_flow_sid == "fl01" && r.session.top_run_sid == "rn01" && r.page_md.contains("Audit Report") && s.details == 2
+        assert s.flow.contains("ci = fetch_ci()") && s.flow.contains("rep = build_rep(failing=ci.failing, outdated=deps.outdated)")
+        assert r.session.iterations.len() == 3 && r.session.iterations[0].note == "Level 2 capability expansion for services=[\"hero_forge\"] skills=[]" && r.session.iterations[1].note == "Plan rev 1 (StaticDag, 3 tasks, 2 waves)"
+        let .Some(p) = r.plan else { assert false; return }
+        assert p.sid == .Some("cp01") && r.session.plan_sid == "cp01" && p.tasks[0].status == .Succeeded && p.tasks[0].flow_name == "fetch_ci" && p.top_flow_sid == "fl01"
+        for i in 0..s.events.len() { assert s.events[i].seq == i + 1 }
+        assert s.events[0].message == "Discovered 3 service(s) & 0 embedded skill(s) — calling Default planner" && s.events[0].detail_json == "{\"services\":3,\"skills\":0}"
+        let last = s.events[s.events.len() - 1].clone()
+        assert last.kind == "done" && last.message == "Coordinator finished: Done" && last.detail_json.contains("\"status\":\"Done\",\"top_flow_sid\":\"fl01\",\"top_run_sid\":\"rn01\",\"total_cost_usd\":0.003")
+        assert s.asked[0].user == "Goal: Audit CI and cargo deps and summarize\nprefer_static: true\n\n${index_text(Index { services: [ServiceEntry { name: n.clone(), description: "d", domains: ["x"] } for n in ["hero_forge", "hero_code", "hero_proc"]] })}\n${detail_text(Detail {})}"
+        assert s.asked[2].user.contains("\nOutput keys present: [\"rep\"]\nOutputs (bounded <= 16 KiB):\n{\"rep\"")
+    }
+}
+
+test "two bad plans bring the stronger model" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let bad = plan_with("{\"id\":\"a\",\"prompt\":\"a\",\"depends_on\":[\"b\"]},{\"id\":\"b\",\"prompt\":\"b\",\"depends_on\":[\"a\"]}")
+        let (r, s) = play(Stage { answers: [bad.clone(), bad.clone(), plan_with("{\"id\":\"a\",\"prompt\":\"step a\"}"), GOOD], asks: [("", wrote("flow step_a\nx = 'ok'\noutput a = x\n"))], ran: ran("{\"a\":{\"a\":\"ok\"}}") }, goal("Complex workflow"))
+        assert r.session.status == .Done && r.session.escalated && r.session.active_tier == .Pro && r.session.escalation_reason == .PlanInvalid
+        assert s.asked[1].tier == .Default && s.asked[2].tier == .Pro && s.asked[2].purpose == "plan_rev1_try3" && s.asked[1].user.contains("FIX ALL OF THEM:\n- plan DAG contains a dependency cycle involving: a -> b\n")
+    }
+}
+
+test "waves, and what is left as one flow" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let plan = "{\"kind\":\"plan\",\"strategy\":\"adaptive_waves\",\"tasks\":[{\"id\":\"research\",\"prompt\":\"Find broken services\",\"needs_llm_gate\":true},{\"id\":\"remediate\",\"prompt\":\"Restart\",\"depends_on\":[\"research\"]}]}"
+        let (r, s) = play(Stage {
+            answers: [plan.clone(), "{\"action\":\"switch_to_static_suffix\",\"remaining_tasks\":[{\"id\":\"restart_svc\",\"prompt\":\"Restart hero_indexer\"}]}", GOOD],
+            asks: [("Find", gave("rn_w", "{\"broken\":[\"hero_indexer\"]}", false)), ("", wrote("flow restart_svc\nx = 'restarted'\noutput restart_svc = x\n"))], ran: ran("{\"restart_svc\":{\"restart_svc\":\"restarted\"}}"),
+        }, goal("Find broken services and fix them"))
+        if r.session.status != .Done { dbg(r.session.error.clone()) }
+        assert r.session.status == .Done && r.session.top_flow_sid == "fl01" && r.session.strategy == .StaticDag
+        assert s.asked[1].user == "Original goal: Find broken services and fix them\nCompleted Wave 0 outputs:\n\nOutput of task `research`:\n{\"broken\":[\"hero_indexer\"]}\n\nRemaining waves: 1"
+    }
+}
+
+test "waves to the end, and one that fails after a change" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let plan = "{\"kind\":\"plan\",\"strategy\":\"hybrid\",\"tasks\":[{\"id\":\"b\",\"prompt\":\"Bb\",\"depends_on\":[\"a\"]},{\"id\":\"a\",\"prompt\":\"Aa\",\"mutating\":true,\"needs_llm_gate\":true}]}"
+        let (r, _) = play(Stage { answers: [plan.clone(), "no JSON at all", GOOD], asks: [("Aa", gave("r1", "{\"n\": 1}", false)), ("Bb", gave("r2", "text", false))] }, goal("Go"))
+        assert r.session.status == .Done && r.session.final_outputs_json == "{\"a\":{\"n\":1},\"b\":\"text\"}" && r.session.top_run_sid == ""
+        let (x, _) = play(Stage { answers: [plan.clone(), "{\"action\":\"continue_next_wave\"}"], asks: [("Aa", gave("r1", "{}", true)), ("Bb", went_wrong("no"))] }, goal("Go"))
+        assert x.session.status == .Partial && x.session.changed && x.session.error == "mutation-safety circuit breaker: wave failed after mutating call"
+        let (y, _) = play(Stage { answers: [plan.clone(), "{\"action\":\"abort\",\"reason\":\"too risky\"}"], asks: [("", gave("r1", "{}", false))] }, goal("Go"))
+        assert y.session.status == .Failed && y.session.error == "too risky"
+        let (z, _) = play(Stage { answers: [plan.clone(), "{\"action\":\"goal_satisfied\",\"final_summary\":\"all is well\"}", GOOD], asks: [("", gave("r1", "{}", false))] }, goal("Go"))
+        assert z.session.status == .Done && z.session.final_outputs_json == "{\"summary\":\"all is well\"}"
+    }
+}
+
+test "what changed something is not done again" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let r = ran("{\"mutate_step\":{\"x\":1}}")
+        r.changed = true
+        let again = "{\"action\":\"revise_step\",\"ok\":false,\"confidence\":0.9,\"summary\":\"title\",\"failed_task_id\":\"mutate_step\",\"feedback\":\"Rewrite\"}"
+        let s = Stage { answers: [plan_with("{\"id\":\"mutate_step\",\"prompt\":\"Create issue\",\"mutating\":true}"), again], asks: [("", wrote("flow create_issue\nx = 'created'\noutput mutate_step = x\n"))], ran: r }
+        let (a, _) = play(s, goal("Create an issue"))
+        assert a.session.status == .Partial && a.session.changed && a.session.error == "mutation-safety circuit breaker: cannot revise task 'mutate_step' because changed=true"
+        // An output that is missing.
+        s.ran.outputs = "{}"
+        let (b, _) = play(s, goal("Create an issue"))
+        assert b.session.status == .Partial && b.session.error == "mutation-safety circuit breaker: Layer 2 failed: status=succeeded, partial=false, failed_steps=[], missing_outputs=[\"mutate_step\"] (changed=true; automatic retry blocked)"
+    }
+}
+
+test "the compiler refuses twice" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let fixed = "{\"hflow\":\"flow coord_e2\\nt1 = sub_t1()\\noutput t1 = t1\\nflow sub_t1\\noutput x = 'ok'\\n\"}"
+        let no = Checked { valid: false, errors: ["TYPE_MISMATCH /steps/0"] }
+        let (r, s) = play(Stage { answers: [plan_with("{\"id\":\"t1\",\"prompt\":\"do t1\"}"), fixed.clone(), fixed.clone(), GOOD], asks: [("", wrote("flow sub_t1\noutput x = '1'\n"))], checks: [no.clone(), no.clone(), Checked { valid: true, name: "coord_e2" }], ran: ran("{\"t1\":{\"x\":\"ok\"}}") }, goal("Test E2"))
+        assert r.session.status == .Done && r.session.escalation_reason == .CompilerExhausted && s.asked[1].tier == .Default && s.asked[2].tier == .Pro && s.flow.starts_with("flow coord_e2\n")
+        assert s.asked[1].user.ends_with("\n```\n\nCompiler diagnostics:\n- TYPE_MISMATCH /steps/0")
+    }
+}
+
+test "a task is sent back and then good" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let again = "{\"action\":\"revise_step\",\"ok\":false,\"confidence\":0.88,\"summary\":\"brief\",\"failed_task_id\":\"summarize\",\"feedback\":\"Include counts\"}"
+        let s = Stage { answers: [plan_with("{\"id\":\"summarize\",\"prompt\":\"Summarize logs\"}"), again, GOOD], asks: [("", wrote("flow summarize\noutput msg = 'x'\n"))], ran: ran("{\"summarize\":{\"msg\":\"x\"}}") }
+        let (r, _) = play(s, goal("Summarize logs"))
+        let .Some(p) = r.plan else { assert false; return }
+        assert r.session.status == .Done && (match r.session.final_verdict { .Some(v) => v.action == .Pass, .None => false }) && p.tasks[0].prompt == "Summarize logs\n\nQuality feedback to fix: Include counts"
+        // No plan again when that is not allowed.
+        let q = goal("Summarize logs")
+        q.budgets = .Some(CoordBudgets { max_replans: .Some(0) })
+        s.answers = [s.answers[0].clone(), "{\"action\":\"replan\",\"confidence\":0.9,\"feedback\":\"other\"}"]
+        assert play(s, q).0.session.error == "max_replans exhausted: other"
+    }
+}
+
+test "one ask for all, and a session that is told to stop" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let direct = "{\"kind\":\"plan\",\"strategy\":\"direct\"}"
+        let (r, _) = play(Stage { answers: [direct.clone()], asks: [("", gave("rn_direct", "{\"pong\":true}", false))] }, goal("Ping"))
+        assert r.session.status == .Done && r.session.strategy == .Direct && r.session.top_run_sid == "rn_direct" && r.session.final_outputs_json == "{\"pong\":true}"
+        let (s, _) = play(Stage { stop: true }, goal("Should cancel"))
+        assert s.session.status == .Failed && s.session.error == "cancelled by caller"
+        // Contract only: nothing of what it gave comes back.
+        let q = goal("Ping")
+        q.contract_only = .Some(true)
+        assert play(Stage { answers: [direct.clone()], asks: [("", gave("rn_direct", "{\"pong\":true}", false))] }, q).0.session.final_outputs_json == ""
+    }
+}
+
+// A sealed host gives no outputs and no place where they are, and the outputs of the last wave are asked for all the same: a session
+// with tasks fails although its run did well. Rust does this too (static_dag.rs:371, coordinator.rs:582), so it is kept.
+test "contract only runs waves as one flow, and misses its outputs as in Rust" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let q = goal("Go")
+        q.contract_only = .Some(true)
+        q.budgets = .Some(CoordBudgets { max_replans: .Some(0) })
+        let (r, s) = play(Stage { answers: ["{\"kind\":\"plan\",\"strategy\":\"hybrid\",\"tasks\":[{\"id\":\"a\",\"prompt\":\"Aa\",\"needs_llm_gate\":true}]}"], asks: [("", wrote("flow a\noutput x = '1'\n"))], ran: RanTop { flow_sid: "f", run_sid: "r", status: "succeeded" } }, q)
+        assert r.session.status == .Failed && r.session.error.ends_with("missing_outputs=[\"a\"]") && r.session.final_outputs_json == "" && r.session.strategy == .StaticDag && s.asked.len() == 1 && r.session.payload_ref == "" && r.session.contract_only
+        let told = [e.message.clone() for e in s.events]
+        assert told.contains("contract only: strategy Hybrid runs as static_dag")
+    }
+}
+
+test "a task that is too much is split" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let parts = "{\"tasks\":[{\"id\":\"part_a\",\"prompt\":\"A\"},{\"id\":\"part_b\",\"prompt\":\"B\",\"depends_on\":[\"part_a\"]}]}"
+        let (r, s) = play(Stage {
+            answers: [plan_with("{\"id\":\"mega_task\",\"prompt\":\"Do 5 domains\"},{\"id\":\"final_rep\",\"prompt\":\"Sum\",\"depends_on\":[\"mega_task\"]}"), parts, GOOD],
+            asks: [("5 domains", went_wrong("too many domains in one draft")), ("", wrote("flow ok_sub\noutput out = 'ok'\n"))], ran: ran("{\"final_rep\":{\"out\":\"ok\"}}"),
+        }, goal("Complex split goal"))
+        if r.session.status != .Done { dbg(r.session.error.clone()) }
+        let .Some(p) = r.plan else { assert false; return }
+        assert r.session.status == .Done && p.tasks.len() == 3 && p.tasks[0].id == "final_rep" && p.tasks[0].depends_on == ["part_b"] && p.tasks[1].decompose_depth == 1
+        assert s.asked[1].user == "Task 'mega_task' failed compilation with:\ntoo many domains in one draft\nOriginal prompt: Do 5 domains\nInputs: []\nExpected outputs: []"
+    }
+}
+
+priv fn resumed_in(s: std.sync.Mutex<Stage>, q: CoordRunArgs, r: CoordRunResult) -> CoordRunResult needs { std.sys.Clock, std.tasks.Tasks } { provide { Host.Made(s) } { match r.plan { .Some(p) => resume(q, r.session, p, "cs01"), .None => r.clone() } } }
+
+test "a plan waits for a person, and goes on" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let q = goal("Run with approval")
+        q.require_approval = .Some(true)
+        let (r, s) = play(Stage { answers: [plan_with("{\"id\":\"t1\",\"prompt\":\"step\"}"), GOOD], asks: [("", wrote("flow sub_t1\noutput t1 = 'ok'\n"))], ran: ran("{\"t1\":{\"t1\":\"ok\"}}") }, q)
+        assert r.session.status == .AwaitingApproval && s.events[s.events.len() - 1].message == "Plan ready; awaiting human approval" && s.events[s.events.len() - 1].detail_json == "{\"plan_sid\":\"cp01\"}"
+        let m = std.sync.Mutex.new(s.clone())
+        let done = resumed_in(m, q, r)
+        let _ = std.sync.Mutex.into_inner(move m)
+        assert done.session.status == .Done && done.session.top_run_sid == "rn01"
+        // The money is gone before anything runs.
+        q.require_approval = .None
+        q.budgets = .Some(CoordBudgets { max_cost_usd: 0.0005 })
+        assert play(Stage { answers: [plan_with("{\"id\":\"t1\",\"prompt\":\"step\"}")] }, q).0.session.error == "cost budget ($$0.0010 >= $$0.0005) exceeded"
+    }
+}

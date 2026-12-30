@@ -1,0 +1,45 @@
+# Runs one bash command as a one-shot hero_proc job and waits for it to finish.
+# Where it runs is where it is placed: `node god_supernode` on the step that runs
+# it means the box's hero_proc, no node means your own. It never fails on the
+# command's own exit: its outputs say how the job ended, and `god_run`
+# turn anything but succeeded into a failure.
+flow god_job "Run a command as a hero_proc job"
+folder god_supernode
+
+input cmd: string                  # the bash script
+input env: {string: string} = {}   # environment for the script (values never go through a shell)
+input dir: string = ''             # working directory ('' = hero_proc's default)
+
+# Submitted once and never retried: a lost reply would start a second job.
+created = hero_proc.jobs.job_create(req={spec={name='god ' + cmd.substring(0, math.least([size(cmd), 48])), description='god: ' + cmd, script=cmd, interpreter='bash', env=env, dir=dir, timeout_ms=1800000, tags=['god'], depends_on=[], health_checks=[], is_process=false, log_level_max=0, singleton=false, stop_signal='', stop_timeout_ms=0, tty=false}, inputs='', retry=1})
+    label "Create the job"
+    no retry
+
+# Read every 3 s until it reaches a final state, for up to 30 min (a
+# `retry` on job_get would stop after 20 attempts: hero_reflex caps retries).
+done = loop poll(sid=created, status='') until item.status in ['succeeded', 'failed', 'cancelled', 'inactive']
+    label "Wait for the job"
+    max 600
+    delay 3s
+
+# its last lines
+logs = hero_proc.jobs.job_logs(req={sid=created, lines=40})
+    label "Its last lines"
+    after done
+
+output sid = created
+output status = done.status
+output log = logs.map(l, l.?line.orValue('')).join('\n')
+
+
+# One look at the job. Reading is safe to repeat, so a lost reply (the
+# router's 504 "no reply over mycelium") is retried.
+flow poll "Read a job's status"
+
+input sid: string
+input status: string   # the loop state: the status seen last
+
+job = hero_proc.jobs.job_get(sid=sid)
+    retry 20 every 3s
+
+output status = string(job.status)

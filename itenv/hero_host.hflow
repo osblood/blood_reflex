@@ -1,0 +1,56 @@
+# A public name a Hero's router answers to, from god_supernode (its owner):
+# hero_router refuses a TCP request whose Host it does not know (its guard
+# against DNS rebinding), so a gateway's web name forwarded to a Hero is
+# refused until the Hero lists it in ROUTER_ALLOWED_HOSTS (comma-separated),
+# a setting in its hero_router that the router reads live. Only the Hero itself
+# may set it, so the script runs on the Hero (hero_run). Added, or taken out
+# with remove = true (only that name; every other name stays). Read before
+# written: a name already there (or already gone) changes nothing.
+flow hero_host "A public name a Hero's router answers to"
+folder god_supernode
+
+input hero: string             # the Hero's slug (a remote of the supernode's router)
+input host: string             # the name, e.g. market.example.com
+input remove: bool = false     # true = take it out
+
+name = host.trim().lowerAscii()
+valid = name.matches('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') ? name : string(int(host + ': not a public host name (labels of [a-z0-9-], a domain)'))
+
+run = hero_run(hero=hero, cmd="""sh
+    set -u
+    # this Hero's own router: under ~/hero, else under /hero
+    R=${PATH_SOCKETS:-${HOME:-}/hero/var/sockets}/local/hero_router/rpc.sock
+    [ -S "$R" ] || R=/hero/var/sockets/local/hero_router/rpc.sock
+    sc() { curl -s -m 60 --unix-socket "$R" http://x/api/secrets/rpc -H 'Content-Type: application/json' \
+      --data-binary "$(jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+    K=ROUTER_ALLOWED_HOSTS
+    G=$(sc secret_get_by_key "$(jq -cn --arg k "$K" '{key:$k}')")
+    # an answer that is no JSON-RPC reply (the Hero refused or did not
+    # answer) is not an empty list: stop, so a remove never reports
+    # "not listed" and an add never replaces the whole list with one name
+    jq -e 'has("result") or has("error")' >/dev/null 2>&1 <<<"$G" \
+      || { echo "$K: unreadable on $HR_SLUG: $(head -c 120 <<<"$G")"; exit 1; }
+    if jq -e 'has("error")' >/dev/null <<<"$G" && ! jq -r '.error.message // ""' <<<"$G" | grep -qi 'not found'; then
+      echo "$K: refused on $HR_SLUG: $(jq -r '.error.message // ""' <<<"$G" | head -c 200)"; exit 1
+    fi
+    HAVE=$(jq -r '.result.value // empty' <<<"$G")
+    LIST=$(tr ',' '\n' <<<"$HAVE" | sed 's/^ *//; s/ *$//; s/\.$//' | tr 'A-Z' 'a-z' | grep -v '^$' || true)
+    if [ "$HR_REMOVE" = true ]; then
+      grep -qx "$HR_HOST" <<<"$LIST" || { echo "$HR_HOST: not listed on $HR_SLUG"; exit 0; }
+      WANT=$(grep -vx "$HR_HOST" <<<"$LIST" | paste -sd, -); WHAT="taken out"
+    else
+      grep -qx "$HR_HOST" <<<"$LIST" && { echo "$HR_HOST: listed on $HR_SLUG already"; exit 0; }
+      WANT=$(printf '%s\n%s\n' "$LIST" "$HR_HOST" | grep -v '^$' | paste -sd, -); WHAT="added"
+    fi
+    if [ -z "$WANT" ]; then
+      D=$(sc secret_delete "$(jq -cn --arg k "$K" '{sid:$k}')")
+      jq -e '.result' >/dev/null 2>&1 <<<"$D" || { echo "$K: secret_delete refused on $HR_SLUG: $(jq -c '.error // .' <<<"$D" | head -c 200)"; exit 1; }
+    else
+      W=$(sc secret_set "$(jq -cn --arg k "$K" --arg v "$WANT" '{data:{key:$k,value:$v,description:"the public names this Hero answers to (gateway web names; hero_reflex_itenv lib hero_host)",tags:["itenv","org"]}}')")
+      jq -e '.result' >/dev/null 2>&1 <<<"$W" || { echo "$K: secret_set refused on $HR_SLUG: $(jq -c '.error // .' <<<"$W" | head -c 200)"; exit 1; }
+    fi
+    echo "$HR_HOST: $WHAT on $HR_SLUG ($K now: ${WANT:-none})"
+    """, env={'HR_SLUG': hero, 'HR_HOST': valid, 'HR_REMOVE': remove ? 'true' : 'false'})
+
+output host = valid
+output log = run.log

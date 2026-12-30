@@ -1,0 +1,195 @@
+/// The tests of the Rust runner for itenv checkouts, and more of what it says.
+namespace reflex.itenv
+
+/// hero_router with one secret, and nothing else.
+priv layer Line.Fake: Line {
+    fn call(r#service: str, method: str, id: Vec<u8>, params: Vec<u8>, in_vault: bool) -> Vec<u8> fails { Stop } {
+        if method != "secret_query" { fail Stop { text: "$method: nobody is there" } }
+        rpcbin.pack<Vec<reflex.router_itenv.Secret>>([reflex.router_itenv.Secret { key: "TEST_TOKEN", value: "s3cret" }, reflex.router_itenv.Secret { key: "TEST_EMPTY" }])
+    }
+    fn post(r#service: str, domain: str, method: str, params: str) -> str fails { Stop } { fail Stop { text: "no" } }
+    fn is_http() -> bool { false }
+    fn reflex() -> str { "hero_reflex" }
+    fn ui() -> str { "http://x/" }
+    fn end() { () }
+}
+
+priv const CONFIG: str = "[vm]\nname = \"test_vm\"\n\n[vm.disk]\nsize = 20\n\n[node2]\nname = \"test_node2\"\n\n[owners]\nnames = [\n    \"test_a\",\n    \"test_b\",\n]\n\n[secret]\ntoken = \"lab:TEST_TOKEN\"\nnone = \"lab:TEST_EMPTY\"\n\n[files]\none = \"file:doc.txt\"\nall = [\"file:site/\"]\nout = \"file:../x\"\ngone = \"file:nope\"\n"
+
+/// The inputs as text, or the error.
+priv fn inputs(declared: Vec<(str, str)>, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let d: Map<str, str> = Map.new()
+    for (k, t) in declared { d.insert(k.clone(), t.clone()) }
+    provide { Line.Fake, std.sys.Env.Empty, std.sys.Process.Test } {
+        try { toml_text(build("/co", CONFIG, d, args)?) } catch { Stop { text } => "! $text" }
+    }
+}
+priv fn named(name: str) -> str needs { std.sys.Fs, std.sys.Clock } { inputs([(name.clone(), "string")], []) }
+
+test "itenv: an argument takes the type its input declares" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let declared: Vec<(str, str)> = [("look", "bool"), ("rounds", "u64"), ("share", "float"), ("names", "[string]"), ("reports", "{string: string}"), ("only", "string")]
+        let got = inputs(declared, ["look=false", "rounds=3", "share=0.5", "names=[\"test_a\",\"test_b\"]", "reports={\"test_org/test_repo\"=\"test_drop\"}", "only=false", "other=7", "word"])
+        assert got == "look = false\nnames = [\"test_a\", \"test_b\"]\nonly = \"false\"\nother = \"7\"\nrounds = 3\nshare = 0.5\nword = \"word\"\n\n[reports]\n\"test_org/test_repo\" = \"test_drop\"\n"
+        assert inputs([("look", "bool")], ["look=nope"]) == "! look=nope: the input look is a bool, and `nope` is not one"
+        // A whole float stays a float.
+        assert inputs([("share", "float")], ["share=3.0"]) == "share = 3.0\n"
+    }
+}
+
+test "itenv: sections of any name, a dotted one, and values over several lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let got = inputs([("vm_name", "string"), ("node2_name", "string"), ("owners", "string")], [])
+        assert got == "node2_name = \"test_node2\"\nvm_name = \"test_vm\"\n\n[owners]\nnames = [\"test_a\", \"test_b\"]\n"
+        let vm = named("vm")
+        assert vm == "\n[vm]\nname = \"test_vm\"\n\n[vm.disk]\nsize = 20\n"
+        assert toml.parse(vm)?.get_table("vm") is .Some(_)
+        assert inputs([("vm_name", "string")], ["vm_name=test_other"]) == "vm_name = \"test_other\"\n"
+        assert named("repo") == "repo = \"/co\"\n"
+        assert named("run_token").starts_with("run_token = \"someone@localhost 20") && named("run_token").contains("Z ")
+    }
+}
+
+test "itenv: a value out of a file, a folder or the secrets" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for d in ["/co/site/in", "/co/site/.git"] { std.sys.Fs.make_dir_all(d)? }
+        for (p, t) in [("/co/doc.txt", "one\n"), ("/co/site/b.txt", "\"b\""), ("/co/site/in/a.txt", "a"), ("/co/site/.hidden", "h"), ("/co/site/.git/c", "c"), ("/co/site/empty", "\n\n")] { std.sys.Fs.write(p, std.bytes.of_str(t))? }
+        std.sys.Fs.write("/co/site/font", [255, 254])?
+        assert named("files_one") == "files_one = \"one\\n\"\n"
+        let all = toml.parse(named("files_all"))?.get_array("files_all") ?? []
+        assert all.len() == 1 && toml.encode_json(all[0], false) == std.json.encode("{\".git/c\":\"c\",\"b.txt\":\"\\\"b\\\"\",\"in/a.txt\":\"a\"}")
+        assert named("files_out") == "! file:../x must stay inside /co"
+        assert named("files_gone") == "! file:nope: no such file or directory in /co"
+        assert named("secret_token") == "secret_token = \"s3cret\"\n"
+        assert named("secret_none") == "! none = \"lab:TEST_EMPTY\", but your lab secrets have no TEST_EMPTY"
+    }
+}
+
+test "itenv: times" {
+    assert iso_utc(0) == "1970-01-01T00:00:00Z"
+    assert iso_utc(1798070399) == "2026-12-23T23:59:59Z"
+    assert clock(1798070399) == "23:59:59" && clock(1798070399000) == "23:59:59" && clock(61) == "00:01:01"
+}
+
+test "itenv: each document of the library comes after the flows it calls" {
+    let saved: Set<str> = Set.new()
+    for d in library_docs() {
+        let .Some(calls) = calls_of(d.text) else { assert false; return }
+        for c in calls { assert saved.contains(c) }
+        assert !d.name.is_empty() && saved.insert(d.name.clone())
+    }
+    assert saved.len() == 21
+}
+
+priv fn calls(text: str) -> str { if calls_of(text) is .Some(c) { std.text.join(c, " ") } else { "?" } }
+
+test "itenv: what a document calls" {
+    assert calls("flow test_doc \"a doc\"\n\nr = god_run(cmd='true')\n") == "god_run"
+    assert calls("flow test_each \"each\"\ninput l: [string]\n\nx = each l -> hero_run(hero=item, cmd='true')\n") == "hero_run"
+    assert calls("flow test_loop \"loop\"\n\nx = loop hero_health(hero='a') until item.x == 1\n    max 3\n") == "hero_health"
+    assert calls("flow test_main \"main\"\n\nx = test_sub(a='1')\n\n\nflow test_sub \"sub\"\ninput a: string\n\nr = god_run(cmd=a)\n") == "god_run"
+    assert calls("flow (") == "?"
+    assert name_of("# x\nflow a_1 \"t\"") == "a_1" && name_of("flow 1a") == "" && name_of("flow (\nflow b") == "b"
+    assert sha16(std.bytes.of_str("abc")) == "ba7816bf8f01cfea"
+}
+
+priv fn own(text: str) -> Doc { let n = name_of(text); Doc { label: "flows/$n.hflow", path: .Some("/co/flows/$n.hflow"), text: text.clone(), name: n, hash: "" } }
+priv fn names(docs: Vec<Doc>) -> str { std.text.join([d.name.clone() for d in needed(docs)], " ") }
+priv fn kept(texts: Vec<str>) -> str { let docs = library_docs(); for t in texts { docs.push(own(t)) }; names(docs) }
+
+priv const ORG: str = "flow test_org \"an org's run\"\n\nr = hero_run(hero='a', cmd='true')\n"
+
+test "itenv: a run saves the library that its checkout calls, and no more" {
+    assert kept([ORG]) == "god_job god_run hero_run test_org"
+    assert kept(["flow test_box \"the box\"\n\nr = hero_router_release(hero='a', broker='my_compute_broker')\n"]) == "god_job god_run hero_run hero_health hero_router_current hero_router_release test_box"
+    assert kept(["flow test_a \"a\"\n\nr = test_b(x='1')\n", "flow test_b \"b\"\ninput x: string\n\nout = x\n"]) == "test_a test_b"
+    // One that cannot be read keeps them all, whether it is of the checkout or of the library.
+    assert kept(["flow test_broken \"broken\"\n\nr = hero_run(\n"]).split(" ").len() == 22
+    let docs = library_docs()
+    for i in 0..docs.len() { if docs[i].name == "hero_run" { docs[i].text = "flow hero_run (\n" } }
+    docs.push(own(ORG))
+    assert names(docs).split(" ").len() == 22
+}
+
+test "itenv: the documents of a checkout, in the order they are saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("/co/flows/lib")?
+        let mine = "flow hero_run \"the checkout's own\"\ninput hero: string\n\nout = hero\n"
+        for (p, t) in [("lib/z_run.hflow", "flow z \"z\"\n"), ("lib/a.hflow", "flow a \"a\"\n"), ("lib/run.hflow", "flow own_run \"r\"\n"), ("lib/job.hflow", "flow own_job \"j\"\n"), ("lib/hero.hflow", mine.clone()), ("org.hflow", "flow test_org \"o\"\n\nr = hero_run(hero='a')\n"), ("note.txt", "x")] {
+            std.sys.Fs.write("/co/flows/$p", std.bytes.of_str(t))?
+        }
+        let docs = all_docs("/co")?
+        assert docs.len() == 26 && docs[2].label == "flows/lib/hero.hflow" && docs[2].text == mine
+        assert std.text.join([d.label.clone() for d in docs[21..]], " ") == "flows/lib/job.hflow flows/lib/run.hflow flows/lib/a.hflow flows/lib/z_run.hflow flows/org.hflow"
+        assert names(docs) == "hero_run own_job own_run a z test_org"
+    }
+}
+
+test "itenv: the router is read from its section" {
+    assert router_of("[router]\nurl = \"https://test.example\"\n\n[node2]\nurl = \"x\"\n") == "https://test.example"
+    assert router_of("[node2]\nurl = \"x\"\n") == ""
+    assert router_of("[router]\n  url   =   \"http://h:1\"\n") == "http://h:1"
+    assert router_of("[router]\nurl = \"\"\n") == ""
+}
+
+test "itenv: a run that goes on is followed only for the same inputs" {
+    let theirs = json_of("{\"slug\":\"a\",\"region\":\"eu\",\"n\":3}")
+    assert same_inputs(json_of("{\"slug\":\"a\",\"n\":3}"), theirs) && same_inputs(json_of("{}"), theirs)
+    assert !same_inputs(json_of("{\"slug\":\"b\"}"), theirs) && !same_inputs(json_of("{\"owner\":\"x\"}"), theirs)
+    assert same_inputs(json_of("{\"slug\":\"a\",\"token\":\"s3cret\"}"), json_of("{\"slug\":\"a\",\"token\":\"<redacted>\"}"))
+}
+
+priv fn wrong(args: Vec<str>) -> str { try { let _ = options(args)?; "" } catch { Stop { text } => text } }
+
+test "itenv: the words after run" {
+    let o = options(["--open", "--depth", "2", "--vault", "v", "--committed", "flows/x.hflow", "--check", "a=b"])?
+    assert o.open && o.depth == 2 && o.vault == "v" && o.committed && !o.check && o.rest == ["flows/x.hflow", "--check", "a=b"]
+    assert options(["--check"])?.check && options([])?.depth == 1
+    assert wrong(["--depth"]) == "--depth N" && wrong(["--depth", "x"]) == "--depth N" && wrong(["--vault"]) == "--vault <vid|name>"
+}
+
+test "itenv: labels, repos and notes" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    assert label_of("flows/x.hflow", sha) == "x @0123456789ab" && label_of("flows/x.hflow", "$sha+dirty") == "x @0123456789ab+dirty" && label_of("x", "none") == "x @none"
+    assert repo_in("https://h/a/itenv_x.git") == "itenv_x" && repo_in("/home/u/itenv_y/") == "itenv_y"
+    assert made_from("co hero_reflex run sha256:aa repo:itenv_x commit:$sha+dirty") == Option.Some(("itenv_x", sha))
+    assert made_from("co hero_reflex_itenv v0.1.0 sha256:aa") is .None && made_from("repo:x commit:0123") is .None
+}
+
+priv fn event(iteration: str, step: str, to: str, reason: str) -> reflex.run.RunEvent {
+    reflex.run.RunEvent { run_sid: "r", at: reflex.at(61), kind: .StepState, step_id: step.clone(), iteration: iteration.clone(), to_state: to.clone(), reason: reason.clone(), method_id: "", payload: reflex.run.PayloadRef {} }
+}
+
+test "itenv: a line for each step" {
+    let sent = event("", "a", "running", "")
+    sent.kind = .Response
+    let all: Vec<reflex.run.RunEvent> = [event("", "a", "running", ""), sent, event("", "a", "ready", ""), event("", "v", "running", "evaluating"), event("", "v", "succeeded", ""), event("", "v", "failed", ""), event("a", "db", "succeeded", ""), event("a[3]", "x", "failed", ""), event("", "b", "skipped", "guard")]
+    assert std.text.join(step_lines(all, 1), "\n") == "00:01:01  a  running\n00:01:01  v  failed\n00:01:01  b  skipped  (guard)"
+    assert step_lines(all, 2).contains("00:01:01  a/db  succeeded") && step_lines(all, 2).len() == 4
+    assert failure_text("step x: int('job failed\nlast') is not an integer") == "job failed\nlast" && failure_text("other") == "other"
+}
+
+test "itenv: following stops when the run cannot be read" {
+    provide { Line.Fake, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        let said = try { let _ = follow("test_no_such_run", 1, 2)?; "" } catch { Stop { text } => text }
+        assert said == "stopped following run test_no_such_run after 2 failed reads (run_events: nobody is there); the run itself may go on: http://x/flow/run/test_no_such_run"
+    }
+}
+
+priv fn heard(status: u16, body: str) -> str { try { result_in(status, std.bytes.of_str(body), "s", "m", "u")? } catch { Stop { text } => "! $text" } }
+
+test "itenv: what an answer over HTTP says, and where the router is" {
+    assert heard(200, "{\"result\":[1]}") == "[1]" && heard(200, "{}") == "null" && heard(200, "{\"error\":null,\"result\":2}") == "2"
+    assert heard(500, "{\"error\":{\"code\":1,\"message\":\"no\"}}") == "! m: no" && heard(200, "{\"error\":7}") == "! m: 7"
+    assert heard(404, "not here") == "! m: s at u answered HTTP 404: not here"
+    assert heard(502, "é".repeat(300)) == "! m: s at u answered HTTP 502: ${"é".repeat(200)}"
+    assert web_origin(["10.0.0.1:1", "[::]:2", "127.0.0.1:3"]) == "http://127.0.0.1:3" && web_origin(["[::]:2"]) == "http://127.0.0.1:2" && web_origin(["[::1]:4"]) == "http://[::1]:4" && web_origin(["10.0.0.1:1"]) == ""
+}
+
+test "itenv: the ids of the calls to other services" {
+    for (domain, method, id) in reflex.sal_git.IDS { assert rpcbin.hex(id_of(reflex.sal_git.GitCalls.Rpc.methods("hero_system_sal"), domain, method)?) == id }
+    let all = reflex.router_itenv.SecretsCalls.Rpc.methods("hero_router")
+    for m in reflex.router_itenv.VaultCalls.Rpc.methods("hero_router") { all.push(m.clone()) }
+    for m in reflex.router_itenv.RouterCalls.Rpc.methods("hero_router") { all.push(m.clone()) }
+    for (domain, method, id) in reflex.router_itenv.IDS { assert rpcbin.hex(id_of(all, domain, method)?) == id }
+}

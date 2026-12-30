@@ -1,0 +1,62 @@
+/// What the Coordinator needs of this service: what there is to work with, its models, asks, checks and runs, and its rows.
+/// Tests give made-up ones.
+namespace reflex.coordinator
+
+/// One question to the model that thinks now. `schema`: the JSON schema of the answer.
+pub struct Question { pub tier: CoordTier, pub purpose: str, pub system: str, pub user: str, pub schema_name: str, pub schema: str, pub max_tokens: u32 }
+pub struct Answer { pub text: str, pub model: str, pub cost_usd: f64 = 0.0 }
+
+/// What the compiler says of a flow. `name` is "" for one that is not kept.
+pub struct Checked { pub valid: bool, pub errors: Vec<str> = [], pub name: str = "" }
+
+pub struct TopRun { pub flow: str, pub session: str, pub may_change: bool = true, pub wait_s: u32 = 0 }
+pub struct RanTop {
+    pub flow_sid: str = "",
+    pub run_sid: str = "",
+    pub status: str = "",
+    pub error: str = "",
+    pub outputs: str = "",
+    /// `<run>:<ref>`
+    pub payload: str = "",
+    pub partial: bool = false,
+    pub changed: bool = false,
+    pub failed_steps: Vec<str> = [],
+}
+
+pub service Host {
+    fn index(f: CoordFences) -> Result<Index, str>
+    fn detail(q: DetailAsk, f: CoordFences) -> Result<Detail, str>
+    fn think(q: Question) -> Result<Answer, str>
+    /// One task as an ask of its own.
+    fn compose(q: reflex.compose.AskArgs) -> Result<reflex.compose.AskResult, str>
+    fn check(flow: str) -> Result<Checked, str>
+    /// Keeps the flow, starts it and waits.
+    fn run(q: TopRun) -> Result<RanTop, str>
+    /// The first characters of what a run gave.
+    fn read(payload: str, most: u64) -> Result<str, str>
+    /// Markdown and HTML.
+    fn page(run_sid: str, request: str) -> Result<(str, str), str>
+    /// Gives the id. "" makes a new row.
+    fn save_session(sid: str, s: CoordSession) -> Result<str, str>
+    fn save_plan(sid: str, p: CoordPlan) -> Result<str, str>
+    fn tell(e: CoordEvent)
+    /// Whether someone told this session to stop.
+    fn is_cancelled(session: str) -> bool
+}
+
+/// A task as an ask, within the limits of who called. It may only change something when the plan says so and the caller lets it.
+pub fn ask_for(t: PlanTask, mode: reflex.compose.AskMode, l: Loop, more: str) -> reflex.compose.AskArgs {
+    let f = l.fences
+    let told: Vec<str> = []
+    if !t.expected_outputs.is_empty() { told.push("Expected flow outputs: ${std.text.join(t.expected_outputs, ", ")}") }
+    if !t.inputs.is_empty() { told.push("Expected flow inputs: ${std.text.join([i.name.clone() for i in t.inputs], ", ")}") }
+    if !t.checked_flow_hint.is_empty() { told.push("Preferred verified CheckedFlow if applicable: ${t.checked_flow_hint}") }
+    if !more.is_empty() { told.push(more.clone()) }
+    let cached = l.req.use_cache ?? true
+    reflex.compose.AskArgs {
+        persona: f.persona.clone(), request: t.prompt.clone(), expect: std.text.join(t.acceptance_criteria, "; "), mode, corrections: 1, profile: f.profile.clone(), cache: .Some(if cached { .Use } else { .Off }),
+        allow_mutating: .Some(t.mutating && (f.allow_mutating ?? true)), allow_services: f.allow_services.clone(), allow_methods: f.allow_methods.clone(), runs_next: .Some(mode != .Compile),
+        context: if told.is_empty() { .None } else { .Some(std.text.join(told, "\n")) }, question: .Some(t.prompt.clone()), checked: .Some(cached), deadline_s: .Some(l.budgets.deadline_s), reread: .Some(false),
+        contract_only: if l.sealed() { .Some(true) } else { .None },
+    }
+}

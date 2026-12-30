@@ -1,0 +1,200 @@
+/// A session of the Coordinator: a goal becomes a plan, the plan one flow over all its tasks or waves of asks, and what comes
+/// out is judged. What is not good is done again, until it is or until the budget is gone.
+namespace reflex.coordinator
+
+/// Why a session ends here.
+pub struct Stop { pub status: CoordSessionStatus, pub text: str }
+priv fn failed(text: str) -> Stop { Stop { status: .Failed, text: text.clone() } }
+
+pub struct Loop {
+    pub req: CoordRunArgs,
+    pub fences: CoordFences,
+    pub budgets: Budgets,
+    pub tiers: Tiers,
+    /// The caller wants the stronger model.
+    pub forced: bool = false,
+    pub waits: bool = false,
+    pub began: u64 = 0,
+    pub seq: u64 = 0,
+    pub sid: str,
+    pub plan_sid: str = "",
+    pub session: CoordSession,
+    pub plan: Option<CoordPlan> = .None,
+    /// The flows of the tasks that are written, by task.
+    pub flows: Map<str, TaskFlow>,
+    pub replans: u32 = 0,
+    /// How often a task was sent back by the judge.
+    pub revised: Map<str, u32>,
+    pub page_md: str = "",
+    pub page_html: str = "",
+}
+
+/// Contract only: no value of a run reaches a model or the caller. So one flow, no judge, and all of it sealed.
+pub fn Loop.sealed(l: Loop) -> bool { l.req.contract_only ?? false }
+
+/// A session at its begin: mode and tier are its own, the rest comes from the request.
+pub fn Loop.of(req: CoordRunArgs, s: CoordSession, sid: str) -> Loop needs { std.sys.Clock } {
+    Loop {
+        req: req.clone(), fences: req.fences.clone() ?? CoordFences {}, budgets: budgets_of(req.budgets), tiers: Tiers.new(s.active_tier), forced: s.active_tier == .Pro, waits: req.require_approval ?? false,
+        began: std.sys.Clock.now(), sid: sid.clone(), session: s.clone(), flows: Map.new(), revised: Map.new(),
+    }
+}
+
+priv fn ms_since(t: u64) -> u32 needs { std.sys.Clock } { ((std.sys.Clock.now() - t) / 1000000).to_u32() }
+
+/// `detail`: the fields of the event, each with its JSON.
+pub fn Loop.tell(mut l: Loop, kind: str, task: str, message: str, detail: Vec<(str, str)>) needs { Host, std.sys.Clock } {
+    l.seq += 1
+    Host.tell(CoordEvent { seq: l.seq, at_ms: (std.sys.Clock.wall().ns / 1000000).to_u64(), session_sid: l.sid.clone(), kind: kind.clone(), tier: l.tiers.now, task_id: task.clone(), message: message.clone(), detail_json: object_of(detail) })
+}
+
+/// Brings the rows up to date. When that goes wrong the work goes on.
+pub fn Loop.save(mut l: Loop) needs { Host, std.sys.Clock } {
+    l.session.active_tier = l.tiers.now
+    l.session.escalated = l.tiers.ever
+    l.session.escalation_reason = l.tiers.why
+    l.session.elapsed_ms = ms_since(l.began)
+    if l.plan is .Some(p) {
+        if Host.save_plan(l.plan_sid, p) is .Ok(sid) {
+            let q = p.clone()
+            q.sid = .Some(sid.clone())
+            l.plan = .Some(q)
+            l.plan_sid = sid.clone()
+            l.session.plan_sid = sid.clone()
+        }
+    }
+    if Host.save_session(l.sid, l.session) is .Ok(sid) { l.sid = sid.clone(); l.session.sid = .Some(sid.clone()) }
+}
+
+pub fn Loop.has_results(l: Loop) -> bool {
+    if l.plan is .Some(p) { for t in p.tasks { if t.status == .Succeeded { return true } } }
+    false
+}
+
+/// Whether it may go on.
+pub fn Loop.guard(l: Loop, iter: u32) needs { Host, std.sys.Clock } fails { Stop } {
+    if Host.is_cancelled(l.sid) { fail Stop { status: .Cancelled, text: "cancelled by caller" } }
+    if std.sys.Clock.now() - l.began >= l.budgets.deadline_s.to_u64() * 1000000000 { fail failed("deadline of ${l.budgets.deadline_s}s exceeded") }
+    let status: CoordSessionStatus = if l.has_results() { .Partial } else { .Failed }
+    if iter > l.budgets.iters { fail Stop { status, text: "max_loop_iters (${l.budgets.iters}) reached without convergence" } }
+    let (now, most) = (std.text.fmt_f64_fixed(l.session.total_cost_usd, 4), std.text.fmt_f64_fixed(l.budgets.cost_usd, 4))
+    if l.session.total_cost_usd >= l.budgets.cost_usd { fail Stop { status, text: "cost budget ($$$now >= $$$most) exceeded" } }
+}
+
+/// The stronger model took over.
+pub fn Loop.tell_escalation(mut l: Loop, why: EscalationReason, note: str) needs { Host, std.sys.Clock } {
+    l.tell("escalate", "", "Escalated to reflex_coordinator_pro: $note", [("reason", std.json.encode(camel(store.word(why))))])
+}
+
+/// Notes a step of the work, and what it cost.
+pub fn Loop.note(mut l: Loop, iter: u32, phase: str, wave: u64, verdict: Option<QualityVerdict>, a: Answer, ms: u32, note: str) {
+    l.session.total_cost_usd += a.cost_usd
+    l.session.iterations.push(CoordIteration {
+        iter, phase: phase.clone(), tier: l.tiers.now, model: a.model.clone(), escalation_reason: l.tiers.why, plan_revision: match l.plan { .Some(p) => p.revision, .None => 0 }, wave_index: wave.to_u32(),
+        verdict: verdict.clone(), cost_usd: a.cost_usd, elapsed_ms: ms, note: note.clone(),
+    })
+}
+
+/// Changes one task of the plan.
+pub fn Loop.set_task(mut l: Loop, id: str, status: TaskStatus, error: Option<str>) {
+    let .Some(p) = l.plan.clone() else { return () }
+    for i in 0..p.tasks.len() { if p.tasks[i].id == id { p.tasks[i].status = status; if error is .Some(e) { p.tasks[i].error = e.clone() } } }
+    l.plan = .Some(p)
+}
+
+pub fn Loop.result(l: Loop) -> CoordRunResult { CoordRunResult { session: l.session.clone(), plan: l.plan.clone(), page_md: l.page_md.clone(), page_html: l.page_html.clone() } }
+
+/// The end of a session. One with an error is told as an error.
+pub fn Loop.finish(mut l: Loop, status: CoordSessionStatus, error: Option<str>) -> CoordRunResult needs { Host, std.sys.Clock } {
+    if l.sealed() { l.session.final_outputs_json = ""; l.session.payload_ref = ""; l.page_md = ""; l.page_html = "" }
+    l.session.status = status
+    l.session.error = error.clone() ?? ""
+    l.save()
+    let name = camel(store.word(status))
+    let detail: Vec<(str, str)> = [("status", std.json.encode(name)), ("total_cost_usd", std.json.encode(l.session.total_cost_usd)), ("elapsed_ms", "${l.session.elapsed_ms}")]
+    match error {
+        .Some(e) => l.tell("error", "", e, detail),
+        .None => {
+            detail.push(("top_flow_sid", std.json.encode(l.session.top_flow_sid)))
+            detail.push(("top_run_sid", std.json.encode(l.session.top_run_sid)))
+            l.tell("done", "", "Coordinator finished: $name", detail)
+        },
+    }
+    l.result()
+}
+
+/// A whole session from a goal.
+pub fn work(req: CoordRunArgs, sid: str, trace: str) -> CoordRunResult needs { Host, std.sys.Clock, std.tasks.Tasks } {
+    let asked: CoordTier = req.tier ?? .Default
+    let tiers = Tiers.new(asked)
+    let l = Loop.of(req, CoordSession {
+        sid: .Some(sid.clone()), prompt: req.prompt.clone(), mode: req.mode ?? .Run, strategy: .StaticDag, status: .Planning, active_tier: asked, escalated: tiers.ever, escalation_reason: tiers.why, plan_sid: "", trace_id: trace.clone(),
+        contract_only: req.contract_only ?? false,
+    }, sid)
+    l.save()
+    make_plan(mut l, .None, 1) catch { Stop { text, .. } => return l.finish(.Failed, .Some(text)) }
+    if l.session.mode == .Plan { return l.finish(.Done, .None) }
+    if l.waits {
+        l.session.status = .AwaitingApproval
+        l.save()
+        l.tell("plan", "", "Plan ready; awaiting human approval", [("plan_sid", std.json.encode(l.plan_sid))])
+        return l.result()
+    }
+    go_on(mut l)
+}
+
+/// Goes on with a plan that a person agreed to.
+pub fn resume(req: CoordRunArgs, s: CoordSession, p: CoordPlan, sid: str) -> CoordRunResult needs { Host, std.sys.Clock, std.tasks.Tasks } {
+    let q = req.clone()
+    if s.contract_only { q.contract_only = .Some(true) }
+    let l = Loop.of(q, s, sid)
+    l.session.status = .Compiling
+    l.plan_sid = s.plan_sid.clone()
+    l.plan = .Some(p.clone())
+    go_on(mut l)
+}
+
+/// Rounds until the plan is done.
+priv fn go_on(mut l: Loop) -> CoordRunResult needs { Host, std.sys.Clock, std.tasks.Tasks } {
+    let iter = l.session.iterations.len().to_u32() + 1
+    loop {
+        let done: bool = try { l.guard(iter)?; one_round(mut l, iter)? } catch { Stop { status, text } => return l.finish(status, .Some(text)) }
+        if done { return l.finish(.Done, .None) }
+        iter += 1
+    }
+}
+
+/// True when all is done and good, false when it has to be done again.
+priv fn one_round(mut l: Loop, iter: u32) -> bool needs { Host, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let how: CoordStrategy = match l.plan { .Some(p) => p.strategy, .None => .Direct }
+    // Between waves a model reads what they gave.
+    if l.sealed() && (how == .AdaptiveWaves || how == .Hybrid) {
+        let name = camel(store.word(how))
+        l.tell("plan", "", "contract only: strategy $name runs as static_dag", [("from", std.json.encode(name)), ("to", "\"StaticDag\"")])
+        how = .StaticDag
+        if l.plan.clone() is .Some(p) { let q = p.clone(); q.strategy = how; l.plan = .Some(q) }
+    }
+    l.session.strategy = how
+    match how {
+        .Direct => { run_direct(mut l, iter)?; true },
+        .StaticDag => run_as_one(mut l, iter)?,
+        _ => run_waves(mut l, iter)?,
+    }
+}
+
+/// The goal as one ask.
+priv fn run_direct(mut l: Loop, iter: u32) needs { Host, std.sys.Clock } fails { Stop } {
+    l.session.status = .Running
+    l.save()
+    let mode: reflex.compose.AskMode = match l.session.mode { .Run => .Run, .Show => .Show, _ => .Compile }
+    let q = ask_for(PlanTask { id: "direct", prompt: l.req.prompt.clone(), mutating: l.fences.allow_mutating ?? true, status: .Pending }, mode, l, l.req.context ?? "")
+    q.runs_next = .Some(l.session.mode != .Compile)
+    let began = std.sys.Clock.now()
+    let r = match Host.compose(q) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+    l.note(iter, "execute", 0, .None, Answer { text: "", model: "compose_ask", cost_usd: r.cost_usd }, ms_since(began), "Direct compose_ask status=${camel(store.word(r.status))}")
+    l.session.top_flow_sid = r.flow_sid.clone()
+    l.session.top_run_sid = r.run_sid.clone()
+    if r.outcome is .Some(o) { l.session.final_outputs_json = o.outputs_json.clone(); l.session.changed = o.changed }
+    if r.page is .Some(p) { l.page_md = p.markdown.clone(); l.page_html = p.html.clone() }
+    if r.status != .Done { fail failed(r.error) }
+}

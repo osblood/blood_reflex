@@ -1,0 +1,67 @@
+# The Hero's hero_router at its channel's release, by repo (no registry: a Hero
+# without a forge token has none). A router hero_proc does not run would keep
+# the socket and make every start of the new one exit, so a stray is stopped
+# first (hero_health) and once more if the commit does not move.
+flow hero_router_release "A Hero's hero_router at its release"
+folder god_supernode
+node god_supernode
+
+input hero: string   # the org Hero's slug
+input broker: string = 'my_broker_compute'   # the broker service on god_supernode that holds the Hero's order: my_broker_compute or my_compute_broker
+
+health = hero_health(hero=hero, repair='yes', strict='no')
+
+# Its owners (the box that rented it: its order's owner) are in its ADMINS
+# before the router moves: a router reads ADMINS at every start (hero_router
+# 13_acl, "the boot owners can always reach their box"), and a newer one may
+# carry over no other admin, so without them the Hero would refuse this box
+# after the restart. A Hero is its slice's order `hero-<slug>` at the box's
+# compute broker, the service `broker` (heroes: hero_order). A metal
+# provider's box (croatia_kristof, idoladc) is no rented Hero: it has no such
+# order, and its router keeps the ADMINS it has. Any other failure still stops
+# the move (the router step reads it as REC_ERR).
+rec = hero_router_order(broker=broker, name='hero-' + hero.replace('_', '-'))
+    node god_supernode
+rec_failed = err.rec.message
+none_such = rec_failed.contains('no order') || rec_failed.contains('not found') || rec_failed.contains('NotFound')
+owners = join rec
+    ok: string(rec.order.state) == 'active' ? rec.order.?owner.orValue('') : ''
+    failed: ''
+rec_err = join rec
+    ok: ''
+    failed: none_such ? '' : rec_failed
+
+router = hero_router_current(hero=hero, owners=owners, rec_err=rec_err)
+    after health, owners
+    node god_supernode
+
+output log = router.log
+
+
+# The order of that name at `broker`. hflow names a call's service in the text
+# only, so `broker` picks one of the brokers written here: my_broker_compute
+# (the cloud broker) or my_compute_broker (the broker god_supernode ran before
+# it).
+flow hero_router_order "A Hero's order at the broker"
+
+input broker: string   # my_broker_compute or my_compute_broker
+input name: string     # the order's name
+
+known = broker == 'my_broker_compute' || broker == 'my_compute_broker' ? broker : string(int('no compute broker ' + broker + ' here: my_broker_compute or my_compute_broker'))
+
+at = branch
+    cloud: known == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_get(req={name=name})
+    when at.cloud
+    retry 5 every 3s
+old = my_compute_broker.orders.order_get(req={name=name})
+    when at.old
+    retry 5 every 3s
+
+order = join at
+    cloud: cloud
+    old: old
+
+output order = order

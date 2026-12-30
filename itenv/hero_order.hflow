@@ -1,0 +1,154 @@
+# A slice for a Hero at the compute broker this step is placed on (`broker`:
+# the service that holds the order there): the `hero` preset (Ubuntu +
+# hero_image's bootstrap), its owners in ADMINS (they are its router's ADMINS
+# from the first boot), its slug as HERO_LABEL, the given SSH keys let in. One
+# order per Hero, named `hero-<slug>` (`_` as `-`: a VM name is [a-z0-9-]): an
+# active order of that name is taken as it is, so running this again orders
+# nothing. Then read until its VM is ready, with the overlay address it is
+# reached at. The Hero's own record is that order plus the owner's router row
+# (hero_join); nothing else keeps it (my_hero is retired).
+#
+# hflow names a call's service in the text only, so `broker` picks one of the
+# brokers written here: my_broker_compute (the cloud broker) or
+# my_compute_broker (the broker god_supernode ran before it). Both must be on
+# the node this is placed on for it to check; placed by no caller, that is
+# god_supernode (so any Hero can save the library).
+flow hero_order "A slice for a Hero, ordered once, until its VM is ready"
+folder heroes
+node god_supernode
+
+input slug: string                 # the Hero's name: its remote name on the owner's router
+input owner: string                # the router key the Hero belongs to (the order's owner, first in ADMINS)
+input broker: string = 'my_broker_compute'   # the broker service that holds the order: my_broker_compute or my_compute_broker
+input owners: [string] = []        # more keys that own it (in its ADMINS, so its ADMINS)
+input cores: u32 = 2               # vCPUs
+input mem_mb: u32 = 0              # 0 = the broker's default for the cores
+input disk_gb: u32 = 0             # 0 = the broker's default
+input customer: string = ''        # the key the slice is billed to ('' = the owner)
+input contract: string = ''        # a contract it is billed under ('' = none)
+input provider: string = ''        # a compute provider ('' = whichever sells it)
+input ssh_keys: [string] = []      # public SSH lines let in as `hero` (hero_ssh_key: the owner box's own)
+input note: string = ''            # what it is for, on the order
+
+name = 'hero-' + slug.replace('_', '-')
+all_owners = ([owner] + owners.filter(k, k != owner && k.matches('^[0-9a-f]{64}$'))).join(',')
+
+prior = hero_order_get(broker=broker, name=name)
+    label "An order of this name already?"
+
+have = join prior
+    ok: string(prior.order.state)
+    failed: 'none'
+
+active = branch
+    yes: have == 'active'
+    no: else
+
+fresh = hero_order_place(broker=broker, req={name=name, customer=customer != '' ? customer : owner, owner=owner, contract=contract, provider=provider, units=0, cpu=cores, mem_mb=mem_mb, disk_gb=disk_gb, preset='hero', ssh_keys=ssh_keys, note=note != '' ? note : 'heroes: ' + slug, env={ADMINS=all_owners, HERO_LABEL=slug}})
+    label "Rent a slice"
+    when active.no
+    timeout 180s
+
+order = join active
+    yes: prior.order
+    no: fresh.order
+
+placed = string(order.state) == 'active' ? order.?provider.orValue('') : string(int('the broker placed no order ' + name + ': ' + order.?message.orValue('')))
+    label "Order placed"
+
+vm = loop hero_order_look(broker=broker, name=name, phase='', overlay='') until item.phase == 'ready' && item.overlay != ''
+    label "Boot the slice"
+    after placed
+    max 120
+    delay 15s
+
+output name = name
+output provider = placed
+output slice = order.?slice.orValue('')
+output overlay = vm.overlay
+output contract = order.?contract.orValue('')
+
+
+# The order of that name at `broker`, one attempt: a failure is the answer (no
+# such order).
+flow hero_order_get "An order at the broker"
+
+input broker: string   # my_broker_compute or my_compute_broker
+input name: string     # the order's name
+
+known = broker == 'my_broker_compute' || broker == 'my_compute_broker' ? broker : string(int('no compute broker ' + broker + ' here: my_broker_compute or my_compute_broker'))
+
+at = branch
+    cloud: known == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_get(req={name=name})
+    when at.cloud
+    no retry
+old = my_compute_broker.orders.order_get(req={name=name})
+    when at.old
+    no retry
+
+order = join at
+    cloud: cloud
+    old: old
+
+output order = order
+
+
+# One order placed at `broker`, one attempt.
+flow hero_order_place "Place an order at the broker"
+
+input broker: string                      # my_broker_compute or my_compute_broker
+input req: my_broker_compute/orders/OrderPlace   # the order
+
+known = broker == 'my_broker_compute' || broker == 'my_compute_broker' ? broker : string(int('no compute broker ' + broker + ' here: my_broker_compute or my_compute_broker'))
+
+at = branch
+    cloud: known == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_place(req=req)
+    when at.cloud
+    timeout 180s
+    no retry
+old = my_compute_broker.orders.order_place(req=req)
+    when at.old
+    timeout 180s
+    no retry
+
+order = join at
+    cloud: cloud
+    old: old
+
+output order = order
+
+
+# One read of the order at `broker`: its VM's phase and overlay address. Fails
+# when the order is over (released, failed): nothing will boot.
+flow hero_order_look "Read a Hero's slice"
+
+input broker: string
+input name: string
+input phase: string
+input overlay: string
+
+at = branch
+    cloud: broker == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_get(req={name=name})
+    when at.cloud
+    retry 10 every 5s
+old = my_compute_broker.orders.order_get(req={name=name})
+    when at.old
+    retry 10 every 5s
+
+o = join at
+    cloud: cloud
+    old: old
+
+live = string(o.state) == 'active' ? o.?vm_phase.orValue('') : string(int('the order ' + name + ' is ' + string(o.state) + ': ' + o.?message.orValue('')))
+
+output phase = live
+output overlay = o.?overlay.orValue('')

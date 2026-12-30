@@ -1,0 +1,76 @@
+/// Whether what a run gave is what was asked for: first what can be seen without a model, then the verdict of one.
+namespace reflex.coordinator
+
+/// What is wrong with a run, seen from its outside; nothing when it is right.
+pub fn run_fault(r: RanTop, wanted: Vec<str>) -> Option<str> {
+    let missing: Vec<str> = []
+    if !wanted.is_empty() {
+        let v: std.json.Value = std.json.decode<std.json.Value>(r.outputs) catch { _ => std.json.Value.Null }
+        for k in wanted {
+            let there = match v.get_view(k) { .Some(x) => match x { .Null => false, _ => true }, .None => false }
+            if !there { missing.push(k.clone()) }
+        }
+    }
+    if r.status == "succeeded" && !r.partial && r.failed_steps.is_empty() && missing.is_empty() { return .None }
+    .Some("Layer 2 failed: status=${r.status}, partial=${r.partial}, failed_steps=${listed(r.failed_steps)}, missing_outputs=${listed(missing)}")
+}
+
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || std.text.is_ascii_digit(s.byte(0)) { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !std.text.is_ascii_alnum(b) && b != '_' { return false } }
+    true
+}
+
+/// The outputs that a goal names: a sentence about outputs with only names after its colon. A list with any other words in
+/// it names nothing. A judge once passed a run whose `total` he had only worked out himself.
+pub fn named_outputs(goal: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in goal.replace(";", "\n").split("\n") {
+        for s in part.split(". ") {
+            let .Some(a) = reflex.compiler.cut(std.text.ascii_lower_str(s), "output") else { continue }
+            let rest = s[a.0.len()..].clone()
+            let .Some(b) = reflex.compiler.cut(rest, ":") else { continue }
+            let names: Vec<str> = []
+            for x in no_dots(std.text.trim(b.1)).split(",") {
+                for y in x.split(" and ") { let n = std.text.trim(bare(std.text.trim(y))); if !n.is_empty() { names.push(n) } }
+            }
+            let all = !names.is_empty()
+            for n in names { if !is_name(n) { all = false } }
+            if all { for n in names { if !out.contains(n) { out.push(n.clone()) } } }
+        }
+    }
+    out
+}
+
+priv fn no_dots(s: str) -> str { let z = s.len(); while z > 0 && s.byte(z - 1) == '.' { z -= 1 }; s[0..z].clone() }
+/// Without quotes around it.
+priv fn bare(s: str) -> str {
+    let (a, z) = (0u64, s.len())
+    while a < z && is_quote(s.byte(a)) { a += 1 }
+    while z > a && is_quote(s.byte(z - 1)) { z -= 1 }
+    s[a..z].clone()
+}
+priv fn is_quote(b: u8) -> bool { b == '`' || b == '"' || b == 39 }
+
+@derive(std.Json)
+priv struct RawVerdict {
+    action: QualityAction,
+    ok: bool = false,
+    confidence: f64 = 0.5,
+    summary: str = "",
+    failed_task_id: str = "",
+    feedback: str = "",
+    criteria_met: Vec<str> = [],
+    criteria_missed: Vec<str> = [],
+}
+
+/// The verdict, and how sure it is as the model wrote it.
+pub fn read_verdict(raw: str, tier: CoordTier, model: str) -> Result<(QualityVerdict, f64), str> {
+    let t = unfenced(raw)
+    let v: RawVerdict = std.json.decode<RawVerdict>(t) catch { b => return .Err("invalid QualityVerdict JSON: ${json_error(b, t)}") }
+    let sure = if v.confidence < 0.0 { 0.0 } else if v.confidence > 1.0 { 1.0 } else { v.confidence }
+    .Ok((QualityVerdict {
+        action: v.action, ok: v.ok, confidence: sure.to_f32(), tier, model: model.clone(), summary: v.summary.clone(), failed_task_id: v.failed_task_id.clone(), feedback: v.feedback.clone(),
+        criteria_met: v.criteria_met.clone(), criteria_missed: v.criteria_missed.clone(),
+    }, sure))
+}

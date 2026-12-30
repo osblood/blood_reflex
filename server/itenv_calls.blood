@@ -1,0 +1,205 @@
+/// The calls of the commands `run` and `lib`: over the sockets of this Hero, or over HTTP to the router that `config.toml` names.
+namespace reflex.itenv
+
+/// How long one call may take.
+pub const CALL_SECS: u64 = 120
+/// As whom the services see us.
+priv const CALLER: str = "hero_reflex_itenv"
+
+pub shareable service Line {
+    /// A call over a socket of this Hero, to the method with this id. `in_vault`: in the vault of this run.
+    fn call(r#service: str, method: str, id: Vec<u8>, params: Vec<u8>, in_vault: bool) -> Vec<u8> fails { Stop }
+    /// A call over HTTP; `params` and the answer are JSON.
+    fn post(r#service: str, domain: str, method: str, params: str) -> str fails { Stop }
+    fn is_http() -> bool
+    /// The name that the service hero_reflex runs under.
+    fn reflex() -> str
+    /// The pages of that service, with a `/` at the end.
+    fn ui() -> str
+    /// Closes the sessions.
+    fn end()
+}
+
+/// Sends one JSON-RPC body. The status and the text of the answer; what went wrong is said by `NoAnswer`.
+pub shareable service Web { fn send(url: str, body: str, vault: Option<u32>, secs: u64) -> (u16, Vec<u8>) fails { NoAnswer } }
+pub enum NoAnswer { Down { why: str }, Late, TooBig, Other { why: str } }
+
+priv fn id_of(methods: Vec<rpcbin.Method>, domain: str, method: str) -> Vec<u8> fails { Stop } {
+    for m in methods { if m.full.ends_with("/$domain/$method") { return m.id.clone() } }
+    fail Stop { text: "$method: $domain has no such method" }
+}
+
+priv fn answer_of<R: rpcbin.Wire>(r#service: str, method: str, bytes: Vec<u8>) -> R fails { Stop } {
+    rpcbin.unpack<R>(bytes.clone()) catch { rpcbin.Malformed { what } => fail Stop { text: "$method: ${r#service}: unpack reply failed: $what" } }
+}
+
+/// A call to a service of this Hero, also when `config.toml` names a router.
+pub fn ask_here<P: rpcbin.Wire, R: rpcbin.Wire>(r#service: str, domain: str, method: str, methods: Vec<rpcbin.Method>, p: P) -> R needs { Line } fails { Stop } {
+    answer_of<R>(r#service, method, Line.call(r#service, method, id_of(methods, domain, method)?, rpcbin.pack_param<P>(p), false)?)?
+}
+
+/// A call to the service this command is for. `json`: the params of the same call as JSON, for HTTP.
+pub fn ask<P: rpcbin.Wire, R: rpcbin.Wire + std.Json>(r#service: str, domain: str, method: str, methods: Vec<rpcbin.Method>, p: P, json: str) -> R needs { Line } fails { Stop } {
+    if !Line.is_http() { return answer_of<R>(r#service, method, Line.call(r#service, method, id_of(methods, domain, method)?, rpcbin.pack_param<P>(p), true)?)? }
+    let text = Line.post(r#service, domain, method, json)?
+    std.json.decode<R>(text) catch { std.json.Bad { .. } => fail Stop { text: "$method: ${r#service}: unpack reply failed: ${head(text)}" } }
+}
+
+/// [[ask]] for a method without params.
+pub fn ask0<R: rpcbin.Wire + std.Json>(r#service: str, domain: str, method: str, methods: Vec<rpcbin.Method>) -> R needs { Line } fails { Stop } {
+    if !Line.is_http() { return answer_of<R>(r#service, method, Line.call(r#service, method, id_of(methods, domain, method)?, [], true)?)? }
+    let text = Line.post(r#service, domain, method, "{}")?
+    std.json.decode<R>(text) catch { std.json.Bad { .. } => fail Stop { text: "$method: ${r#service}: unpack reply failed: ${head(text)}" } }
+}
+
+/// The first 200 characters, for an error.
+priv fn head(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let end: u64 = 0
+    let n: u64 = 0
+    while end < b.len() && n < 200 {
+        end += 1
+        while end < b.len() && b[end] >= 128 && b[end] < 192 { end += 1 }
+        n += 1
+    }
+    text[0..end].clone()
+}
+
+/// Why a call has no answer.
+priv enum Missed { Late, NotReached { why: str }, Odd { why: str }, Refused { why: str } }
+
+priv fn why_not(m: Missed, r#service: str, method: str) -> Stop {
+    Stop { text: match m {
+        .Refused { why } => "$method: $why",
+        .Late => "$method: ${r#service} gave no answer within $CALL_SECS s",
+        .NotReached { why } => "${r#service} did not answer (lab service ${r#service} --start): $why",
+        .Odd { why } => "$method: ${r#service}: $why",
+    } }
+}
+
+/// What a reply that is not ok means. The statuses are those of binary RPC, in their order.
+priv const STATUS_WORDS: [str; 16] = ["ok", "rpc_error", "bad_frame", "no_session", "not_allowed", "restart_session", "bad_params", "busy", "service_down", "timeout", "running", "done_before", "parts", "ended", "unknown_method", "does_not_fit"]
+priv fn refused(r: rpcbin.Reply) -> Missed {
+    let body: Option<rpcbin.ErrorBody> = try rpcbin.unpack<rpcbin.ErrorBody>(r.result.clone())
+    let why = if body is .Some(b) { b.text.clone() } else { "" }
+    let n = r.status.to_u64()
+    if why.is_empty() { why = if n < STATUS_WORDS.len() { STATUS_WORDS[n].clone() } else { "status $n" } }
+    match n {
+        1 => .Refused { why }, 4 => .Refused { why }, 6 => .Refused { why }, 14 => .Refused { why }, 15 => .Refused { why },
+        9 => .Late, 2 => .Odd { why }, _ => .NotReached { why },
+    }
+}
+
+priv fn open_session(vid: u64) -> Vec<u8> needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    let want = rpcbin.LocalSession { r#service: CALLER, vid }
+    let opened = provide { rpcbin.Sessions.Remote(reflex.Router.peer()) } { rpcbin.Sessions.session_open_local(want)? }
+    opened.rpc_session.bytes
+}
+
+/// One exchange on a connection of its own.
+priv fn exchange_at(path: str, body: Vec<u8>) -> Result<rpcbin.Reply, Missed> needs { std.sys.Net, std.tasks.Tasks } {
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { std.sys.IoError { kind, .. } => return .Err(.NotReached { why: "$path: $kind" }) } }
+    defer std.sys.Net.close_quiet(move fd)
+    let said = try { with_timeout(std.time.millis((CALL_SECS * 1000).to_i64())) { rpcbin.send_message(fd, body)?; rpcbin.read_message(fd, rpcbin.MAX_ANSWER + 2)? } } catch {
+        std.tasks.Timeout { .. } => return .Err(.Late),
+        std.sys.IoError { kind, .. } => return .Err(.NotReached { why: "$path closed before it answered: $kind" }),
+    }
+    let .Some(m) = said else { return .Err(.NotReached { why: "$path closed before it answered: early eof" }) }
+    if m.len() < 2 || m[0] != rpcbin.KIND_REPLY { return .Err(.Odd { why: "$path gave an answer that is not of this protocol" }) }
+    .Ok(rpcbin.Reply { status: m[1], result: m.slice(2, m.len()) })
+}
+
+/// A service that hero_router knows may still be starting. `.Some`: why it is not there.
+priv fn not_there(r#service: str, path: str) -> Option<str> needs { reflex.Router, std.sys.Net, std.sys.Fs } {
+    if reflex.has_file(path) { return .None }
+    let none = "binary socket missing: $path (service '${r#service}' on 'local' is not running)"
+    let peer = reflex.open_at("hero_router") catch { _ => return .Some(none) }
+    let out: Option<str> = provide { reflex.router_catalog.CatalogCalls.Remote(peer) } {
+        let known: Option<reflex.router_catalog.CatalogService> = try reflex.router_catalog.CatalogCalls.catalog_service_get(reflex.router_catalog.ServiceRef { location: "local", r#service: r#service.clone() })
+        let waits = if known is .Some(k) { !k.live } else { false }
+        if !waits { .Some(none) } else {
+            try { let _ = reflex.router_catalog.CatalogCalls.catalog_service_wait(reflex.router_catalog.ServiceWaitArgs { location: "local", r#service: r#service.clone(), timeout_ms: 120000 })?; .None }
+            catch { rpcbin.Fault { code, text, .. } => .Some("${r#service} is declared on local but did not come up within 120 s (RPC error $code: $text)") }
+        }
+    }
+    reflex.close_at(peer)
+    out
+}
+
+priv fn session_in(open: view std.sync.Mutex<Map<u64, Vec<u8>>>, vid: u64) -> Vec<u8> needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    let known = open.with { mut m => m.get_cloned(vid) }
+    if known is .Some(k) { return k }
+    let new = open_session(vid)?
+    let keep = new.clone()
+    open.with { mut m => let _ = m.insert(vid, keep.clone()) }
+    new
+}
+
+priv fn call_here(open: view std.sync.Mutex<Map<u64, Vec<u8>>>, r#service: str, method: str, id: Vec<u8>, params: Vec<u8>, vid: u64) -> Vec<u8>
+    needs { reflex.Router, std.sys.Net, std.sys.Fs, std.tasks.Tasks } fails { Stop }
+{
+    let path = reflex.Router.peer().path.replace("/hero_router/", "/${r#service}/")
+    if not_there(r#service, path) is .Some(why) { fail why_not(.NotReached { why }, r#service, method) }
+    for last in [false, true] {
+        let session = session_in(open, vid) catch { rpcbin.Fault { text, .. } => fail why_not(.NotReached { why: "hero_router binary session open failed: $text" }, r#service, method) }
+        let m = rpcbin.call_head(rpcbin.KIND_CALL, session, id)
+        m.append_copy(params)
+        let reply = match exchange_at(path, m) { .Ok(r) => r, .Err(g) => fail why_not(g, r#service, method) }
+        if reply.status == 0 { return reply.result }
+        // The session is over, as after a restart of hero_router: the call was not done.
+        if !last && (reply.status == 3 || reply.status == 5) { open.with { mut m => let _ = m.remove(vid) }; continue }
+        fail why_not(refused(reply), r#service, method)
+    }
+    fail Stop { text: "$method: session could not be established after retry" }
+}
+
+/// What a JSON-RPC answer says.
+pub fn result_in(status: u16, bytes: Vec<u8>, r#service: str, method: str, url: str) -> str fails { Stop } {
+    let text = std.text.from_utf8(bytes.clone()) catch { _ => fail Stop { text: "$method: the reply is not UTF-8 text" } }
+    let v = std.json.Value.parse(text) catch { _ => fail Stop { text: "$method: ${r#service} at $url answered HTTP $status: ${head(text)}" } }
+    if v.get_view("error") is .Some(e) {
+        if !e.is_null() && e.as_bool() != Option.Some(false) {
+            let said: Option<str> = if e.get_view("message") is .Some(m) { m.as_str() } else { .None }
+            fail Stop { text: "$method: ${said ?? e.encode()}" }
+        }
+    }
+    if v.get_view("result") is .Some(r) { r.encode() } else { "null" }
+}
+
+/// `origin`: of the router that `config.toml` names; "": this Hero. `at`: where a browser finds the router. `vault`: of this run.
+pub layer Line.To(name: str, origin: str, at: str, vault: Option<u32>): Line needs { reflex.Router, Web, std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
+    let open: std.sync.Mutex<Map<u64, Vec<u8>>> = std.sync.Mutex.new(Map.new())
+    fn call(r#service: str, method: str, id: Vec<u8>, params: Vec<u8>, in_vault: bool) -> Vec<u8> fails { Stop } {
+        call_here(open, r#service, method, id, params, if in_vault { (vault ?? 0).to_u64() } else { 0 })?
+    }
+    fn post(r#service: str, domain: str, method: str, params: str) -> str fails { Stop } {
+        let url = "$origin/local/${r#service}/api/$domain/rpc"
+        let (status, bytes) = Web.send(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params}", vault, CALL_SECS) catch {
+            NoAnswer.Down { why } => fail Stop { text: "${r#service} at $url did not answer (lab service ${r#service} --start): $why" },
+            NoAnswer.Late => fail Stop { text: "$method: ${r#service} at $url gave no answer within $CALL_SECS s" },
+            NoAnswer.TooBig => fail Stop { text: "$method: the reply is over 256 MB" },
+            NoAnswer.Other { why } => fail Stop { text: "$method: ${r#service} at $url: $why" },
+        }
+        result_in(status, bytes, r#service, method, url)?
+    }
+    fn is_http() -> bool { !origin.is_empty() }
+    fn reflex() -> str { name.clone() }
+    fn ui() -> str { "$at/local/$name/ui/" }
+    fn end() {
+        let all = open.with { mut m => let v = [s.clone() for s in m.values_view()]; m.clear(); v }
+        for s in all { let _ = provide { rpcbin.Sessions.Remote(reflex.Router.peer()) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: s.clone() }) ?? false } }
+    }
+}
+
+/// Where a browser finds the router of this Hero: on the loopback address, at the port it really has. "" when it is on none.
+pub fn web_origin(listeners: Vec<str>) -> str {
+    let six = ""
+    for a in listeners {
+        let at = a.rfind(":") catch { _ => continue }
+        let (ip, port) = (a[0..at].clone(), a[at + 1..].clone())
+        if ip == "0.0.0.0" || ip.starts_with("127.") { return "http://127.0.0.1:$port" }
+        if six.is_empty() && ip == "[::]" { six = "http://127.0.0.1:$port" }
+        if six.is_empty() && ip == "[::1]" { six = "http://$a" }
+    }
+    six
+}

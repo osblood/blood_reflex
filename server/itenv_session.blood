@@ -1,0 +1,181 @@
+/// Checks and saves the documents of a checkout into hero_reflex. The note of a save holds the hash of the text it was made
+/// from, so a document that did not change is left as it is, and the repo and commit: a flow saved from a commit that this
+/// checkout does not hold is not replaced. `FLOW_REPLACE="<name> ..."` replaces it anyway.
+namespace reflex.itenv
+
+/// `path`: the real path of the file; `.None` for a document of the library.
+pub struct Doc { pub label: str, pub path: Option<str>, pub text: str, pub name: str, pub hash: str }
+
+pub struct SavedDoc { pub doc: Doc, pub sid: str }
+
+pub fn library_docs() -> Vec<Doc> {
+    [Doc { label: "hero_reflex_itenv/lib/${d.file}", path: .None, text: d.text.clone(), name: name_of(d.text), hash: sha16(std.bytes.of_str(d.text)) } for d in LIBRARY]
+}
+
+/// Every document of the checkout, and those of the library that they call, directly or through each other. When one cannot be
+/// read here all are kept: its own check then says what is wrong.
+pub fn needed(docs: Vec<Doc>) -> Vec<Doc> {
+    let want: Set<str> = Set.new()
+    for d in docs {
+        if d.path is .None { continue }
+        let .Some(calls) = calls_of(d.text) else { return docs.clone() }
+        for c in calls { let _ = want.insert(c.clone()) }
+    }
+    let more = true
+    while more {
+        more = false
+        for d in docs {
+            if d.path is .Some(_) || !want.contains(d.name) { continue }
+            let .Some(calls) = calls_of(d.text) else { return docs.clone() }
+            for c in calls { if want.insert(c.clone()) { more = true } }
+        }
+    }
+    [d.clone() for d in docs if d.path is .Some(_) || want.contains(d.name)]
+}
+
+/// `<dir>/*.hflow`, by file name.
+priv fn hflows(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { _ => return [] }
+    let names = [e.name.clone() for e in all if e.name.ends_with(".hflow") && e.name.len() > 6]
+    names.sort()
+    let out: Vec<str> = []
+    for n in names { let p = std.path.join(dir, n); if is_file(p) { out.push(p) } }
+    out
+}
+
+priv fn file_doc(checkout: str, path: str) -> Doc needs { std.sys.Fs } fails { Stop } {
+    let inside = if checkout.ends_with("/") { checkout.clone() } else { "$checkout/" }
+    let label = if path.starts_with(inside) { path[inside.len()..].clone() } else { path.clone() }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$label: $kind" } }
+    let hash = sha16(bytes)
+    let text = std.text.from_utf8(bytes) catch { _ => fail Stop { text: "$label: not UTF-8 text" } }
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail Stop { text: "$kind" } }
+    Doc { label, path: .Some(real), name: name_of(text), text, hash }
+}
+
+/// In the order of saving: the library, the checkout's own `flows/lib/` (one with the name of a library flow takes its place),
+/// then `flows/*.hflow`.
+pub fn all_docs(checkout: str) -> Vec<Doc> needs { std.sys.Fs } fails { Stop } {
+    let docs = library_docs()
+    let files = hflows(std.path.join(checkout, "flows/lib"))
+    // The runners of jobs first, as in the library.
+    let first: Vec<str> = []
+    for name in ["job.hflow", "run.hflow"] { for p in files { if p.ends_with("/$name") { first.push(p.clone()) } } }
+    for p in files { if !first.contains(p) { first.push(p.clone()) } }
+    let own: Vec<Doc> = []
+    for p in first {
+        let doc = file_doc(checkout, p)?
+        let at: Option<u64> = .None
+        for i in 0..docs.len() { if at is .None && docs[i].path is .None && docs[i].name == doc.name { at = .Some(i) } }
+        match at { .Some(i) => { docs[i] = doc }, .None => own.push(doc) }
+    }
+    for d in own { docs.push(d.clone()) }
+    for p in hflows(std.path.join(checkout, "flows")) { docs.push(file_doc(checkout, p)?) }
+    docs
+}
+
+// What hero_reflex is asked.
+
+priv fn define<P: rpcbin.Wire, R: rpcbin.Wire + std.Json>(method: str, p: P, json: str) -> R needs { Line } fails { Stop } {
+    let name = Line.reflex()
+    ask<P, R>(name, "define", method, reflex.define.DefineRows.Rpc.methods(name), p, json)?
+}
+
+/// The inputs that a flow declares: name, and type as written.
+pub fn declared_by(sid: str) -> Map<str, str> needs { Line } fails { Stop } {
+    let f = define<str, reflex.define.Flow>("flow_get", sid, "{\"sid\":${std.json.encode(sid)}}")?
+    let out: Map<str, str> = Map.new()
+    for i in f.inputs { out.insert(i.name.clone(), i.r#type.clone()) }
+    out
+}
+
+/// The note of the last save of a flow; "" when it has none.
+priv fn last_note(sid: str) -> str needs { Line } fails { Stop } {
+    let filter = reflex.define.FlowRevisionFindParams { flow_sid: .Some(rpcbin.TextFilter { op: .Eq, value: .Some(.One { text: sid.clone() }) }) }
+    let req = reflex.define.FlowRevisionPageReq { filter: .Some(filter), order: .Some(.SidDesc), limit: .Some(1) }
+    let json = "{\"req\":{\"filter\":{\"flow_sid\":{\"op\":\"eq\",\"value\":${std.json.encode(sid)}}},\"order\":\"sid_desc\",\"limit\":1}}"
+    let page = define<Option<reflex.define.FlowRevisionPageReq>, reflex.define.FlowRevisionPageResult>("flow_revision_page_full", .Some(req), json)?
+    if page.items.len() > 0 { page.items[0].note.clone() } else { "" }
+}
+
+/// The repo and the commit in the note of a save; `.None` when it holds none.
+pub fn made_from(note: str) -> Option<(str, str)> {
+    let words = note.split(" ")
+    for i in 0..words.len() {
+        let at = words[i].find("repo:") ?? words[i].len()
+        if at + 5 >= words[i].len() || i + 1 >= words.len() || !words[i + 1].starts_with("commit:") { continue }
+        let hex = std.bytes.of_str(words[i + 1][7..])
+        if hex.len() < 40 || !hex[0..40].to_vec().all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }) { continue }
+        return .Some((words[i][at + 5..].clone(), words[i + 1][7..47].clone()))
+    }
+    .None
+}
+
+/// Refuses to replace a flow that was saved from a commit of this repo that the checkout does not hold.
+priv fn not_newer(checkout: str, doc: Doc, note: str) needs { Line, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let .Some((from_, commit)) = made_from(note) else { return }
+    if from_ != repo_of(checkout) || holds(checkout, commit) { return }
+    let short = commit[0..12].clone()
+    if flow_lang.words(std.sys.Env.var("FLOW_REPLACE") ?? "").contains(doc.name) {
+        std.sys.Stdio.eprintln("hreflex: ${doc.name}: replacing the revision saved from $short (FLOW_REPLACE)")
+        return
+    }
+    fail Stop { text: "${doc.label}: your hero_reflex holds Flow ${doc.name} saved from $from_ $short (${note.split(" ")[0]}), a commit $checkout does not have: pull or merge it first; FLOW_REPLACE=\"${doc.name}\" if that version is abandoned" }
+}
+
+/// Says the errors and warnings of a document; whether it is valid.
+priv fn check(doc: Doc) -> bool needs { Line, std.sys.Stdio } fails { Stop } {
+    let name = Line.reflex()
+    let args = reflex.check.CheckDocumentArgs { format: .Hflow, content: doc.text.clone(), save: false }
+    let json = "{\"req\":{\"format\":\"hflow\",\"content\":${std.json.encode(doc.text)},\"save\":false}}"
+    let r: reflex.check.CheckResult = ask<reflex.check.CheckDocumentArgs, reflex.check.CheckResult>(name, "check", "check_document", reflex.check.CheckApi.Rpc.methods(name), args, json)?
+    for d in r.diagnostics {
+        let severity = store.word(d.severity)
+        if severity != "info" { std.sys.Stdio.eprintln("${doc.label}:${d.line}: $severity ${store.word(d.code)} [${d.step}] ${d.message}") }
+    }
+    r.valid
+}
+
+/// Saves a document as a new revision of its flow; the id of that flow.
+priv fn save(checkout: str, doc: Doc) -> str needs { Line, std.sys.Fs } fails { Stop } {
+    let base = std.path.file_name(checkout) ?? ""
+    let note = if doc.path is .None { "$base hero_reflex_itenv v${reflex.VERSION} sha256:${doc.hash}" } else { "$base hero_reflex run sha256:${doc.hash} repo:${repo_of(checkout)} commit:${commit_of(checkout)}" }
+    let args = reflex.define.FlowImportArgs { format: .Hflow, content: doc.text.clone(), overwrite: true, note }
+    let json = "{\"req\":${std.json.encode(args)}}"
+    let name = Line.reflex()
+    let r: reflex.define.FlowImportResult = ask<reflex.define.FlowImportArgs, reflex.define.FlowImportResult>(name, "define", "flow_import", reflex.define.DefineApi.Rpc.methods(name), args, json)?
+    if r.errors.len() > 0 { fail Stop { text: "${doc.label}: ${std.text.join(r.errors, "; ")}" } }
+    r.flow_sid
+}
+
+/// Checks and saves each document that changed; each with the id of its flow.
+pub fn save_docs(checkout: str, docs: Vec<Doc>) -> Vec<SavedDoc> needs { Line, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let have: Vec<reflex.define.Flow> = define_all()?
+    let sids: Map<str, str> = Map.new()
+    for f in have { if !sids.contains(f.name) { sids.insert(f.name.clone(), f.sid.clone() ?? "") } }
+    let out: Vec<SavedDoc> = []
+    let seen: Set<str> = Set.new()
+    for doc in docs {
+        if !seen.insert(doc.label.clone()) { continue }
+        if !doc.name.is_empty() && sids.get_cloned(doc.name) is .Some(sid) {
+            let note = last_note(sid)?
+            if note.contains("sha256:${doc.hash}") { out.push(SavedDoc { doc: doc.clone(), sid }); continue }
+            if doc.path is .Some(_) { not_newer(checkout, doc, note)? }
+        }
+        if !check(doc)? { fail Stop { text: "${doc.label} does not check" } }
+        let sid = save(checkout, doc)?
+        out.push(SavedDoc { doc: doc.clone(), sid })
+    }
+    out
+}
+
+/// The documents that this checkout needs, saved. First it must not be behind its origin.
+pub fn save_all(checkout: str) -> Vec<SavedDoc> needs { Line, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    fresh(checkout)?
+    save_docs(checkout, needed(all_docs(checkout)?))?
+}
+
+priv fn define_all() -> Vec<reflex.define.Flow> needs { Line } fails { Stop } {
+    let name = Line.reflex()
+    ask0<Vec<reflex.define.Flow>>(name, "define", "flow_list_full", reflex.define.DefineRows.Rpc.methods(name))?
+}

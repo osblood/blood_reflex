@@ -1,0 +1,19 @@
+# Runs one bash command as a hero_proc job (god_job) and fails unless the job
+# succeeded; the failure carries the job's last lines. Placed like god_job.
+flow god_run "Run a command, fail unless it succeeds"
+folder god_supernode
+
+input cmd: string
+input env: {string: string} = {}
+input dir: string = ''
+
+job = god_job(cmd=cmd, env=env, dir=dir)
+    label "Job"
+
+# A job that did not succeed fails here: hflow has no "fail" step, so the
+# failure is a conversion that cannot succeed, and its message is the job's
+# status and last lines.
+ok = job.status == 'succeeded' ? 0 : int('job ' + job.sid + ' ' + job.status + ':\n' + job.log)
+    label "Job result"
+
+output log = job.log

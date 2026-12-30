@@ -1,0 +1,119 @@
+# A Hero this box just rented (hero_order), named on this box's router: its
+# router key read over SSH with this box's own hero_proc key (hero_ssh_key, in
+# the order's ssh_keys), then a `remoting` row under its slug. Naming it grants
+# it nothing here; the Hero lets this box in because this box's key is in its
+# ADMINS. Placed on the box that owns it (its router, its hero_proc, its
+# overlay route). A row of that name with another key (the Hero made again)
+# is replaced; a row with the key already is kept.
+flow hero_join "A rented Hero named on this box's router"
+folder heroes
+
+input slug: string                 # the name it gets here
+input overlay: string              # its overlay address (hero_order `overlay`)
+input ssh_key: string = 'heroes'   # this box's hero_proc key let into it
+input description: string = ''     # what it is, on its row
+
+# a Hero made again at an address an older one had has a new host key
+forget_host = hero_proc.ssh.ssh_known_host_delete(host='[' + overlay + ']:22')
+    label "Forget an older host key"
+    no retry
+
+forgot = join forget_host
+    ok: true
+    failed: false
+
+read = loop hero_join_key(overlay=overlay, ssh_key=ssh_key, key='', note='') until item.key != ''
+    label "Read its router key over SSH"
+    after forgot
+    max 60
+    delay 10s
+
+key = read.key
+
+rows = hero_router.remoting.remote_router_list_full()
+    after read
+
+elsewhere = rows.filter(r, r.?pubkey.orValue('') == key && r.?name.orValue('') != slug)
+unique = size(elsewhere) == 0 ? key : string(int('its key is this router\'s remote ' + elsewhere.map(r, r.?name.orValue('')).join(', ') + ' already: one key has one name'))
+
+same = rows.filter(r, r.?pubkey.orValue('') == key && r.?name.orValue('') == slug)
+stale = rows.filter(r, r.?name.orValue('') == slug && r.?pubkey.orValue('') != key)
+
+gone = each stale -> hero_row_delete(row=item)
+    label "Remove an older Hero's row"
+    after unique
+    mode collect
+
+named = branch
+    yes: size(same) > 0
+    no: else
+
+set = hero_router.remoting.remote_router_set(data={pubkey=key, name=slug, ui_source_local=true, description=description, note='heroes: rented by this box (hero_reflex_itenv lib hero_join)'})
+    label "Name it on this router"
+    when named.no
+    after gone
+    no retry
+
+row = join named
+    yes: key
+    no: set
+
+state = hero_router.remoting.access_refresh(pubkey=key)
+    label "It answers"
+    after row
+    retry 6 every 10s
+
+answers = state.?reachable.orValue(false) ? key : string(int(slug + ' is named, but its router does not answer through this one: ' + state.?error.orValue('')))
+
+output key = answers
+output role = string(state.?granted.?role.orValue('stranger'))
+
+
+# One try at a new Hero's router key over SSH: '' while it does not answer
+# (still booting, sshd or its router not up yet).
+flow hero_join_key "Read a new Hero's router key over SSH, once"
+
+input overlay: string
+input ssh_key: string
+input key: string    # the loop state
+input note: string   # the loop state
+
+job = hero_proc.ssh.ssh_exec(req={host=overlay, user='hero', ssh_key=ssh_key, name='heroes: router key', timeout_ms=60000, script="sudo -n curl -s -m 10 --unix-socket /hero/var/sockets/local/hero_router/rpc.sock http://x/api/mycelium/rpc -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_status\",\"params\":{}}' | grep -o '\"node_pubkey\":\"[0-9a-f]*\"' | grep -o '[0-9a-f]\\{64\\}'"})
+    label "Ask it over SSH"
+    no retry
+
+end = loop hero_join_job(sid=job, status='') until item.status in ['succeeded', 'failed', 'cancelled', 'inactive']
+    max 40
+    delay 3s
+
+log = hero_proc.jobs.job_logs(req={sid=job, lines=10})
+    after end
+    retry 5 every 2s
+
+seen = log.map(l, l.?line.orValue('').trim()).filter(x, x.matches('^[0-9a-f]{64}$'))
+
+output key = size(seen) > 0 ? seen[size(seen) - 1] : ''
+output note = end.status
+
+
+# One look at a job of this box's hero_proc.
+flow hero_join_job "Read a job's status"
+
+input sid: string
+input status: string   # the loop state
+
+j = hero_proc.jobs.job_get(sid=sid)
+    retry 20 every 3s
+
+output status = string(j.status)
+
+
+# One row of this router's remotes, removed.
+flow hero_row_delete "Remove a remote row"
+
+input row: hero_router/remoting/RemoteRouter
+
+sid = validate row.sid as string
+d = hero_router.remoting.remote_router_delete(sid=sid)
+
+output removed = d

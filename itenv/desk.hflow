@@ -1,0 +1,182 @@
+# A Hero's desktop: its hero_ui desk and brand, from seed data (docs/desktop.md).
+#
+# The seed is an itenv repo's desk/ directory, handed over as one JSON object
+# of its text files (config.toml `[desk] seed = "file:desk"`, scripts/flow.sh):
+#
+#   desk.toml       the desk: its name and words, one [[app]] per app (what
+#                   the window opens: <service> = its ui, <service>/<surface>
+#                   = another surface, e.g. my_metal/admin_ui)
+#   branding.json   the Brand and Theme records ({brand, theme}); a *_url or
+#                   font_url naming a file of the seed (granite_mark.svg)
+#                   becomes a data: URL, so the brand needs no files on the box
+#   *.svg, *.css    the files branding.json names
+#
+# A job on the Hero (hero_run; `hero = 'local'` is the box the step is placed
+# on, through its own router) first brings hero_ui to its channel's release
+# (`lab build --download --install --from-repo`, restarted when its binary was
+# replaced: a Hero's deployment file leaves a running service as it is), then
+# turns the seed into hero_ui corpora,
+# <its root>/var/hero_ui/desk/{ui,branding}/<Type>/<sid>.otoml, and converges each
+# domain on its corpus with hero_ui's own `apply` (over its socket): a record
+# unchanged is not written, one changed is updated, and, the corpora being
+# snapshots of Space/SpacePage and Brand/Theme, a row the seed no longer
+# declares is removed. A second run changes nothing (`0 changed`).
+flow desk "A Hero's desktop: its hero_ui desk and brand, applied from its itenv seed"
+folder god_supernode
+
+input hero: string = 'local'   # a Hero's slug (a remote of the supernode's router); 'local' = the box the step is placed on
+input seed: string             # the itenv's desk/ as {"<file>": "<text>"} (config.toml [desk] seed = "file:desk")
+
+applied = hero_run(hero=hero, env={'SEED': seed}, timeout_min=10, cmd="""sh
+    set -eu
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero),
+    # else /hero; the account's lab (~/.local/bin, where lab installs itself; an
+    # old stack can leave a stale one in its bin) and its binaries before the system's
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }
+    PATH="${HOME:+$HOME/.local/bin:}$ROOT/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"; export PATH
+    S=${PATH_SOCKETS:-$ROOT/var/sockets}/local/hero_ui/rpc.sock
+    D=$ROOT/var/hero_ui/desk
+    rpc() {   # rpc <domain> <method> <params>: the result, or fail with the error
+        r=$(curl -s -m 60 --unix-socket "$S" -H 'Content-Type: application/json' "http://x/api/$1/rpc" \
+            --data-binary "$(jq -cn --arg m "$2" --argjson p "$3" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')")
+        jq -e 'has("result")' >/dev/null 2>&1 <<<"$r" || { echo "hero_ui $1.$2: ${r:-no answer}" | head -c 600; echo; return 1; }
+        jq -c '.result' <<<"$r"
+    }
+    # the shell at its channel's release, by repo (no registry needed): its
+    # server and its pages; a server left on the replaced binary is restarted
+    cd "$ROOT" && if ! LAB_DOWNLOAD_SETTLE_SECS=30 lab build --download --install --from-repo lhumina_code/hero_ui_components >/dev/null 2>&1; then
+      echo "hero_ui: its release is not ready, what is installed stays"; fi
+    for p in $(pgrep -f 'bin/hero_ui --server' 2>/dev/null); do
+      case "$(readlink "/proc/$p/exe" 2>/dev/null)" in
+        *" (deleted)")
+          # the same bytes reinstalled (lab writes a new file every time): left running
+          [ "$(md5sum "/proc/$p/exe" 2>/dev/null | cut -c1-32)" = "$(md5sum "$ROOT/bin/hero_ui" 2>/dev/null | cut -c1-32)" ] && continue
+          echo "hero_ui: a new release, restarted"; hero_proc service restart hero_ui >/dev/null 2>&1 || echo "hero_ui: restart refused"; break ;;
+      esac
+    done
+    echo "hero_ui: $("$ROOT/bin/hero_ui" --version 2>/dev/null | head -1)"
+    for i in $(seq 40); do rpc ui ui_ping '{}' >/dev/null 2>&1 && break; sleep 3; done
+    rpc ui ui_ping '{}' >/dev/null || { echo "hero_ui does not answer on $S"; exit 1; }
+
+    # the seed into corpora: desk.toml -> Space/SpacePage, branding.json -> Brand/Theme
+    python3 - "$D" <<'PY'
+    import base64, hashlib, json, mimetypes, os, re, shutil, sys, tomllib
+
+    out = sys.argv[1]
+    seed = json.loads(os.environ["SEED"])
+    if "desk.toml" not in seed:
+        sys.exit("the seed has no desk.toml (files: " + ", ".join(sorted(seed)) + ")")
+    desk = tomllib.loads(seed["desk.toml"])
+    version = hashlib.sha256(json.dumps(seed, sort_keys=True).encode()).hexdigest()[:16]
+
+    def sid(key):
+        # a stable SmartId (6 lowercase base-36 characters) per record key, so a
+        # record keeps its sid from run to run and apply sees it unchanged
+        n = int(hashlib.sha256(key.encode()).hexdigest(), 16)
+        a = "0123456789abcdefghijklmnopqrstuvwxyz"
+        s = ""
+        for _ in range(6):
+            s += a[n % 36]
+            n //= 36
+        return s
+
+    def key(k):
+        return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
+
+    def val(v):
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, int):
+            return str(v)
+        if isinstance(v, float):
+            return repr(v)
+        if isinstance(v, str):
+            return json.dumps(v, ensure_ascii=False)
+        if isinstance(v, dict):
+            return "{ " + ", ".join(key(k) + " = " + val(x) for k, x in v.items()) + " }" if v else "{}"
+        if isinstance(v, list):
+            return "[" + ", ".join(val(x) for x in v) + "]"
+        raise SystemExit("cannot write " + repr(v))
+
+    def record(domain, typ, s, fields):
+        d = os.path.join(out, domain, typ)
+        os.makedirs(d, exist_ok=True)
+        body = "O:\nsid = " + json.dumps(s) + "\n" + "".join(key(k) + " = " + val(v) + "\n" for k, v in fields.items())
+        with open(os.path.join(d, s + ".otoml"), "w") as f:
+            f.write(body)
+
+    def pane(component, area="", outlet=True):
+        return {"component": component, "area": area, "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0, "z": 0, "outlet": outlet, "title": ""}
+
+    shutil.rmtree(out, ignore_errors=True)
+    for domain in ("ui", "branding"):
+        os.makedirs(os.path.join(out, domain), exist_ok=True)
+        with open(os.path.join(out, domain, "MANIFEST.toml"), "w") as f:
+            f.write('# the desk seed (itenv desk/), written by flows/lib/desk.hflow: the whole\n'
+                    '# world for the types it carries, so a row it no longer declares is removed\n'
+                    'kind = "snapshot"\nid = "itenv/desk/' + domain + '"\nversion = "' + version + '"\n')
+
+    # ── the desk: its home row, its words, one row per app ──
+    d = desk.get("desk", {})
+    brand = json.loads(seed["branding.json"]) if "branding.json" in seed else {}
+    name = brand.get("brand", {}).get("name", "") or d.get("title", "Desk")
+    home = d.get("path", "desk")
+    record("ui", "Space", sid("space:" + home), {
+        "path": home, "layout": "grid", "areas": "work\ndock", "cols": "minmax(0, 1fr)", "rows": "minmax(0, 1fr) auto",
+        "panes": [pane("directory", "work", True), pane("dock", "dock", False)],
+        "title": d.get("title", "Desk"), "description": d.get("description", name + ": the desktop, and the dock along the bottom."),
+        "icon": d.get("icon", "layers"), "kind": "home", "order": 0, "auth": "",
+    })
+    record("ui", "SpacePage", sid("page:shell"), {
+        "name": "shell", "title": name,
+        "content": {"directory.title": d.get("heading", name), "directory.lead": d.get("lead", "")},
+        "lang": "en",
+    })
+    paths = [home]
+    for i, app in enumerate(desk.get("app", []), start=1):
+        path, opens = app.get("path", "").strip("/"), app.get("open", "").strip("/")
+        if not path or not opens or "/" in path:
+            raise SystemExit("desk.toml [[app]] " + str(i) + ": `path` (one segment) and `open` are required")
+        if path in paths:
+            raise SystemExit("desk.toml: path " + path + " declared twice")
+        paths.append(path)
+        record("ui", "Space", sid("space:" + path), {
+            "path": path, "layout": "single", "areas": "", "cols": "", "rows": "",
+            "panes": [pane("frame:" + opens)],
+            "title": app.get("title", path), "description": app.get("description", ""),
+            "icon": app.get("icon", ""), "kind": "app", "order": int(app.get("order", i)), "auth": "",
+        })
+
+    # ── the brand: a field naming a seed file becomes a data: URL ──
+    def inline(v):
+        if isinstance(v, str) and v in seed:
+            mime = mimetypes.guess_type(v)[0] or ("image/svg+xml" if v.endswith(".svg") else "text/plain")
+            return "data:" + mime + ";base64," + base64.b64encode(seed[v].encode()).decode()
+        return v
+    if brand.get("brand"):
+        b = {k: (inline(v) if k.endswith("_url") else v) for k, v in brand["brand"].items()}
+        record("branding", "Brand", "0001", b)
+    if brand.get("theme"):
+        t = dict(brand["theme"])
+        if "font_url" in t:
+            t["font_url"] = inline(t["font_url"])
+        record("branding", "Theme", "0001", t)
+    print("SEED " + version + ": " + str(len(paths)) + " desk rows (" + ", ".join(paths) + "), brand " + (name or "none"))
+    PY
+
+    # each domain converged on its corpus by hero_ui itself
+    for dom in ui branding; do
+        n=$(rpc "$dom" apply "$(jq -cn --arg d "$D/$dom" '{dir:$d}')") || exit 1
+        echo "$dom: $n changed"
+    done
+
+    # read back: the rows the seed declares, and the brand it names
+    want=$(find "$D/ui/Space" -name '*.otoml' | wc -l | tr -d ' ')
+    have=$(rpc ui space_list_full '{}' | jq 'length')
+    home=$(rpc ui space_list_full '{}' | jq -r '[.[] | select(.kind == "home")][0].path // ""')
+    brand=$(rpc branding brand_list_full '{}' | jq -r '[.[].name] | join(", ")')
+    echo "desk: $have of $want rows, home /$home, brand ${brand:-none}"
+    [ "$have" = "$want" ] && [ -n "$home" ] || { echo "the desk does not read back as seeded"; exit 1; }
+    """)
+
+output log = applied.log

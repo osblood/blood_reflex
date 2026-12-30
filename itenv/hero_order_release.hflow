@@ -1,0 +1,87 @@
+# A Hero's slice given back at the compute broker this step is placed on
+# (`broker`: the service that holds the order there): its VM destroyed, its
+# contract closed. An order already over, or none of that name, is left as it
+# is. `broker` picks one of the brokers written here (hflow names a call's
+# service in the text only): my_broker_compute (the cloud broker) or
+# my_compute_broker (the broker god_supernode ran before it).
+flow hero_order_release "Give a Hero's slice back"
+folder heroes
+node god_supernode
+
+input slug: string
+input broker: string = 'my_broker_compute'   # the broker service that holds the order: my_broker_compute or my_compute_broker
+
+name = 'hero-' + slug.replace('_', '-')
+
+prior = hero_order_release_get(broker=broker, name=name)
+    label "Its order"
+
+have = join prior
+    ok: string(prior.order.state)
+    failed: 'none'
+
+active = branch
+    yes: have == 'active'
+    no: else
+
+released = hero_order_release_do(broker=broker, name=name)
+    label "Release the slice"
+    when active.yes
+
+state = join active
+    yes: string(released.order.state)
+    no: have
+
+output name = name
+output state = state
+
+
+# The order of that name at `broker`, one attempt: a failure is the answer (no
+# such order).
+flow hero_order_release_get "An order at the broker"
+
+input broker: string   # my_broker_compute or my_compute_broker
+input name: string     # the order's name
+
+known = broker == 'my_broker_compute' || broker == 'my_compute_broker' ? broker : string(int('no compute broker ' + broker + ' here: my_broker_compute or my_compute_broker'))
+
+at = branch
+    cloud: known == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_get(req={name=name})
+    when at.cloud
+    no retry
+old = my_compute_broker.orders.order_get(req={name=name})
+    when at.old
+    no retry
+
+order = join at
+    cloud: cloud
+    old: old
+
+output order = order
+
+
+# The order of that name released at `broker`, one attempt.
+flow hero_order_release_do "Release an order at the broker"
+
+input broker: string   # my_broker_compute or my_compute_broker
+input name: string     # the order's name
+
+at = branch
+    cloud: broker == 'my_broker_compute'
+    old: else
+
+cloud = my_broker_compute.orders.order_release(req={name=name})
+    when at.cloud
+    no retry
+old = my_compute_broker.orders.order_release(req={name=name})
+    when at.old
+    no retry
+
+order = join at
+    cloud: cloud
+    old: old
+
+output order = order

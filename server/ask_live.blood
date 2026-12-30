@@ -50,10 +50,11 @@ priv fn follow_run(sid: str, until: u64) -> reflex.run.Run
 }
 
 pub layer reflex.cache.Asks.Live: reflex.cache.Asks
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, reflex.define.DefineApi, reflex.run.Starts, reflex.models.Models }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, rpcbin.Caller, reflex.run.Starts, reflex.models.Models }
 {
     fn keep_flow(flow: str) -> Result<str, str> {
-        let r = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: flow.clone(), overwrite: true, note: "ask" }) catch { rpcbin.Fault { text, .. } => return .Err(text) }
+        // What a sealed ask made shows no values in a later run either.
+        let r = reflex.define.import_flow(reflex.define.FlowImportArgs { format: .Hflow, content: flow.clone(), overwrite: true, note: "ask" }, reflex.trace.Asking.ask().fence.sealed) catch { rpcbin.Fault { text, .. } => return .Err(text) }
         if r.errors.is_empty() { .Ok(r.flow_sid.clone()) } else { .Err(std.text.join(r.errors, "; ")) }
     }
     fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<reflex.cache.RunEnd, str> {

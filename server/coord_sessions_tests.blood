@@ -1,0 +1,43 @@
+/// What is kept of the sessions that go on, and what who follows one is told.
+namespace reflex.coordinator
+
+priv layer rpcbin.Live.Heard(s: std.sync.Mutex<Vec<str>>): rpcbin.Live {
+    fn publish(topic: str, name: str, json: str) { s.with { mut x => x.push("$topic $name") } }
+    fn finish(topic: str, name: str, json: str) { s.with { mut x => x.push("$topic $name END $json") } }
+}
+
+priv fn event(seq: u64, kind: str) -> CoordEvent { CoordEvent { seq, session_sid: "s1", kind: kind.clone(), tier: .Default } }
+
+priv fn all_of_it() needs { Sessions, rpcbin.Live } {
+    assert Sessions.trace() == "coord-1" && Sessions.trace() == "coord-2"
+    // Only a session that goes on can be told to stop, and one that starts again is not stopped.
+    Sessions.cancel("s1")
+    assert !Sessions.is_cancelled("s1")
+    Sessions.begin("s1")
+    assert !Sessions.is_cancelled("s1")
+    Sessions.cancel("s1")
+    assert Sessions.is_cancelled("s1")
+    Sessions.end("s1")
+    assert !Sessions.is_cancelled("s1")
+    // A request that waits is given once.
+    Sessions.wait("s1", CoordRunArgs { prompt: "p" })
+    assert Sessions.take("s1") is .Some(q) && q.prompt == "p" && Sessions.take("s1") is .None
+    for i in 1..601 { tell(event(i, "note")) }
+    let all = Sessions.events("s1")
+    assert all.len() == 512 && all[0].seq == 89 && all[511].seq == 600 && Sessions.events("s2").is_empty()
+    tell(event(601, "error"))
+    tell(event(602, "done"))
+}
+
+priv fn heard_in(told: std.sync.Mutex<Told>, jobs: std.sync.Channel<Job>, heard: std.sync.Mutex<Vec<str>>) { provide { Sessions.In(told, jobs), rpcbin.Live.Heard(heard) } { all_of_it() } }
+
+test "the events of a session, on the stream and afterwards" {
+    let heard: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let told = std.sync.Mutex.new(Told.new())
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    heard_in(told, jobs, heard)
+    let _ = std.sync.Mutex.into_inner(move told)
+    std.sync.Channel.release(move jobs)
+    let said = std.sync.Mutex.into_inner(move heard)
+    assert said.len() == 602 && said[0] == "s1 coord.event" && said[600].starts_with("s1 coord.done END {") && said[601].contains("\"kind\":\"done\"")
+}

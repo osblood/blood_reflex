@@ -1,0 +1,74 @@
+/// What the planner is told of this machine: first every service in a line, then more about those that the request is near.
+namespace reflex.coordinator
+
+priv const ROOM_INDEX: u64 = 8192
+priv const ROOM_DETAIL: u64 = 16384
+
+pub struct ServiceEntry { pub name: str, pub description: str = "", pub domains: Vec<str> = [] }
+pub struct SkillEntry { pub name: str, pub category: str = "", pub description: str = "" }
+pub struct Index { pub may_change: bool = true, pub services: Vec<ServiceEntry> = [], pub skills: Vec<SkillEntry> = [] }
+
+/// What to look up: the services and skills by name, and what is near this text.
+pub struct DetailAsk { pub services: Vec<str> = [], pub skills: Vec<str> = [], pub query: str = "" }
+
+pub struct DomainEntry { pub r#service: str, pub domain: str, pub purpose: str = "", pub methods: Vec<str> = [] }
+pub struct FlowEntry { pub name: str, pub title: str = "", pub services: Vec<str> = [], pub mutating: bool = false, pub inputs: Vec<str> = [] }
+pub struct LinkEntry { pub r#from: str, pub to: str, pub reason: str = "" }
+pub struct SkillText { pub name: str, pub body: str = "" }
+pub struct Detail { pub domains: Vec<DomainEntry> = [], pub flows: Vec<FlowEntry> = [], pub links: Vec<LinkEntry> = [], pub skills: Vec<SkillText> = [] }
+
+pub fn index_text(x: Index) -> str {
+    let out = "# Level 1 Capability Index\nmutating_allowed: ${if x.may_change { "true" } else { "false (READ-ONLY ONLY)" }}\n"
+    if x.services.is_empty() { out.push("services: (none available within caller fences)\n"); return out }
+    out.push("services:\n")
+    for s in x.services {
+        let about = brief(s.description, 100)
+        let line = "- ${s.name}${if about.is_empty() { "" } else { ": $about" }} [domains: ${std.text.join(s.domains, ", ")}]\n"
+        if out.len() + line.len() > ROOM_INDEX { out.push("- ... (truncated to 8 KB budget)\n"); break }
+        out.push(line)
+    }
+    if x.skills.is_empty() || out.len() + 40 >= ROOM_INDEX { return out }
+    out.push("available_skills:\n")
+    for s in x.skills {
+        let line = "- ${s.name} (${s.category}): ${brief(s.description, 100)}\n"
+        if out.len() + line.len() > ROOM_INDEX { break }
+        out.push(line)
+    }
+    out
+}
+
+/// Adds the lines under their head. False when there is no more room.
+priv fn add_lines(mut out: str, head: str, lines: Vec<str>, full: str) -> bool {
+    if lines.is_empty() { return true }
+    out.push(head)
+    for l in lines {
+        if out.len() + l.len() > ROOM_DETAIL { out.push(full); return false }
+        out.push(l)
+    }
+    true
+}
+
+pub fn detail_text(d: Detail) -> str {
+    let out = "# Level 2 Focused Capability Detail\n"
+    let cut = "- ... (truncated)\n"
+    let domains: Vec<str> = []
+    for x in d.domains {
+        let methods = if x.methods.len() > 12 { x.methods[0..12].to_vec() } else { x.methods.clone() }
+        domains.push("- ${x.r#service}.${x.domain}: ${brief(x.purpose, 140)} | methods: [${std.text.join(methods, ", ")}]\n")
+    }
+    if !add_lines(mut out, "## Domains & Key Methods\n", domains, cut) { return out }
+    let flows = ["- ${f.name} (mutating=${f.mutating}, services=[${std.text.join(f.services, ",")}], inputs=[${std.text.join(f.inputs, ",")}]): ${brief(f.title, 90)}\n" for f in d.flows]
+    if !add_lines(mut out, "## Reusable Verified CheckedFlows\n", flows, cut) { return out }
+    if !add_lines(mut out, "## Cross-Service Knowledge Links\n", ["- ${l.r#from} -> ${l.to} (${brief(l.reason, 100)})\n" for l in d.links], cut) { return out }
+    if !add_lines(mut out, "## Relevant Skills & Tips\n", ["### Skill: ${s.name}\n${first(s.body, 2400)}\n\n" for s in d.skills], "- ... (skills truncated to 16 KB budget)\n") { return out }
+    if d.domains.is_empty() && d.flows.is_empty() && d.links.is_empty() && d.skills.is_empty() { out.push("(no extra Level 2 detail loaded yet; request NeedCapabilityDetail if needed)\n") }
+    out
+}
+
+/// Adds what is not there yet.
+pub fn Detail.add(mut d: Detail, more: Detail) {
+    for x in more.domains { let there = false; for o in d.domains { if o.r#service == x.r#service && o.domain == x.domain { there = true } }; if !there { d.domains.push(x.clone()) } }
+    for x in more.flows { let there = false; for o in d.flows { if o.name == x.name { there = true } }; if !there { d.flows.push(x.clone()) } }
+    for x in more.links { let there = false; for o in d.links { if o.r#from == x.r#from && o.to == x.to { there = true } }; if !there { d.links.push(x.clone()) } }
+    for x in more.skills { let there = false; for o in d.skills { if o.name == x.name { there = true } }; if !there { d.skills.push(x.clone()) } }
+}

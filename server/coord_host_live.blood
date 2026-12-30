@@ -1,0 +1,135 @@
+/// What the Coordinator works with here: the models of the profile, and the asks, checks and runs of this service.
+namespace reflex.coordinator
+
+/// The routes of the step in turn, until one answers.
+priv fn think_with(q: Question) -> Result<Answer, str> needs { reflex.models.Models, reflex.Memory, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock } {
+    let t = reflex.models.step_tier(if q.tier == .Pro { .CoordinatorPro } else { .Coordinator })
+    if t.routes.is_empty() { return .Err("no hero_router model route configured for coordinator step `${t.label}`") }
+    let errors: Vec<str> = []
+    for r in t.routes {
+        let got = reflex.models.ask(reflex.models.Question {
+            route: r.name.clone(), turns: [reflex.models.system(q.system), reflex.models.user(q.user)], max_tokens: t.most_tokens(q.max_tokens), temperature: t.temperature, top_p: t.top_p, thinking: store.word(t.thinking),
+            json: true, schema: .Some((q.schema_name.clone(), q.schema.clone())), timeout_s: t.timeout_s,
+        })
+        match got {
+            .Ok(a) => { let m = reflex.models.model_of(a.call); return .Ok(Answer { text: a.text.clone(), model: if m.is_empty() { r.name.clone() } else { m }, cost_usd: a.call.cost_usd }) },
+            .Err(e) => errors.push("${r.name}: $e"),
+        }
+    }
+    .Err("coordinator LLM tier `${t.label}` failed: ${std.text.join(errors, "; ")}")
+}
+
+/// Keeps the flow. One of a sealed session stays sealed.
+priv fn keep_top(flow: str, sealed: bool) -> str
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let f = reflex.define.parse_document(.Hflow, flow) catch { reflex.define.Misshapen { lines } => fail rpcbin.Fault { status: 1, code: -32603, text: std.text.join(lines, "; ") } }
+    reflex.define.change(.Import { flow: f, overwrite: true, sealed, note: "ask" })?.sid.clone()
+}
+
+/// Says in the row of the session, and to who follows it, which run it is.
+priv fn show_run(session: str, flow: str, run: str) needs { sql.Db, store.Place, std.sys.Clock, Sessions, rpcbin.Live } {
+    let row: Option<CoordSession> = try store.get<CoordSession>(session)
+    if row is .Some(s) {
+        let n = s.clone()
+        n.top_flow_sid = flow.clone()
+        n.top_run_sid = run.clone()
+        n.status = .Running
+        let _: Option<str> = try store.set<CoordSession>(n)
+    }
+    tell(CoordEvent {
+        at_ms: (std.sys.Clock.wall().ns / 1000000).to_u64(), session_sid: session.clone(), kind: "task_run", tier: .Default, message: "Started top-level flow run $run — click Zoom Into Live Subflows ↗",
+        detail_json: object_of([("flow_sid", std.json.encode(flow)), ("run_sid", std.json.encode(run))]),
+    })
+}
+
+priv fn run_kept(q: TopRun, sealed: bool) -> RanTop
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.trace.Asking, reflex.run.Starts, Sessions } fails { rpcbin.Fault }
+{
+    let began = std.sys.Clock.now()
+    let wait = std.num.max(q.wait_s, 60)
+    let flow = keep_top(q.flow, sealed)?
+    let started = reflex.run.Starts.flow(reflex.run.RunFlowArgs { flow_sid: flow.clone(), label: "coord:${q.session}" }, "")?
+    if !started.started { return RanTop { flow_sid: flow, status: "failed", error: "not started: ${std.text.join(started.errors, "; ")}" } }
+    let id = started.run_sid.clone()
+    show_run(q.session, flow, id)
+    let run = reflex.run.wait_until(id, began + wait.to_u64() * 1000000000)?
+    let out = RanTop { flow_sid: flow, run_sid: id.clone(), status: store.word(run.status) }
+    let kind = ""
+    if reflex.run.is_ended(run.status) {
+        if run.error is .Some(e) { out.error = e.message.clone(); kind = store.word(e.r#class) }
+        if !run.failed_step.is_empty() { out.error = "step ${run.failed_step}: ${out.error}" }
+    } else { out.status = "timeout"; out.error = "timed out after ${wait}s waiting for run $id"; kind = "timeout" }
+    if !run.failed_step.is_empty() { out.failed_steps.push(run.failed_step.clone()) }
+    let good = out.status == "succeeded"
+    out.partial = !good && !out.failed_steps.is_empty()
+    out.changed = good && q.may_change
+    if sealed {
+        // It may reach a model, so there are no values in it.
+        if !good {
+            let o: Option<(reflex.compose.AskOutcome, bool)> = try reflex.compose.outcome(id, out.status)
+            out.error = reflex.compose.sealed_run_error(out.status, kind, match o { .Some(x) => .Some(x.0.clone()), .None => .None })
+        }
+        return out
+    }
+    if !run.outputs.ref.is_empty() {
+        out.payload = "$id:${run.outputs.ref}"
+        if reflex.run.payload_text(id, run.outputs.ref) is .Some(t) { out.outputs = first(t.0, 32768) }
+    }
+    out
+}
+
+/// `sealed`: no value of a run comes back, and every ask, check and run is sealed too.
+pub layer Host.Live(sealed: bool): Host
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.trace.Trace, reflex.trace.Asking, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, Sessions }
+{
+    fn index(f: CoordFences) -> Result<Index, str> {
+        provide { store.Place.Is(reflex.CONTRACT, 0) } { provide { reflex.research.ResearchApi.Live } { .Ok(index_of(f, sealed)) } }
+    }
+    fn detail(q: DetailAsk, f: CoordFences) -> Result<Detail, str> {
+        provide { store.Place.Is(reflex.CONTRACT, 0) } { provide { reflex.research.ResearchApi.Live, reflex.skills.SkillsApi.Live } { .Ok(detail_of(q, f)) } }
+    }
+    fn think(q: Question) -> Result<Answer, str> { think_with(q) }
+    fn compose(q: reflex.compose.AskArgs) -> Result<reflex.compose.AskResult, str> {
+        let a = q.clone()
+        if sealed { a.contract_only = .Some(true) }
+        let r: Result<reflex.compose.AskResult, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0), reflex.trace.Asking.For(reflex.trace.Ask {}) } { provide { reflex.compose.ComposeApi.Live } { try reflex.compose.ComposeApi.compose_ask(a) } }
+        match r { .Ok(x) => .Ok(x.clone()), .Err(e) => .Err(e.text.clone()) }
+    }
+    fn check(flow: str) -> Result<Checked, str> {
+        let q = reflex.check.CheckDocumentArgs { format: .Hflow, content: flow.clone(), save: false, store: .Some(false), sealed: .Some(sealed) }
+        let r: Result<reflex.check.CheckResult, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0) } { provide { reflex.check.CheckApi.Live } { try reflex.check.CheckApi.check_document(q) } }
+        match r {
+            .Ok(c) => .Ok(Checked { valid: c.valid, errors: ["${store.word(d.code)} ${d.location}: ${d.message}" for d in c.diagnostics if d.is_error()], name: c.plan_sid.clone() }),
+            .Err(e) => .Err(e.text.clone()),
+        }
+    }
+    fn run(q: TopRun) -> Result<RanTop, str> {
+        let r: Result<RanTop, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0) } { provide { reflex.run.Starts.Live } { try run_kept(q, sealed) } }
+        match r { .Ok(x) => .Ok(x.clone()), .Err(e) => .Err(e.text.clone()) }
+    }
+    fn read(payload: str, most: u64) -> Result<str, str> {
+        if sealed { return .Err("contract only: a run's payload is not read") }
+        let .Some(p) = reflex.compiler.cut(payload, ":") else { return .Err("invalid payload_ref '$payload'") }
+        .Ok(match reflex.run.payload_text(p.0, p.1) { .Some(t) => first(t.0, most), .None => "" })
+    }
+    fn page(run_sid: str, request: str) -> Result<(str, str), str> {
+        if sealed { return .Err("contract only: no page is made from a run's data") }
+        let r: Result<reflex.compose.Visualization, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0) } { try reflex.run.visualize(reflex.run.VisualizeArgs { run_sid: run_sid.clone(), request: request.clone(), templates: 1 }) }
+        match r { .Ok(v) => .Ok((v.markdown.clone(), v.html.clone())), .Err(e) => .Err(e.text.clone()) }
+    }
+    fn save_session(sid: str, s: CoordSession) -> Result<str, str> {
+        let row = s.clone()
+        if !sid.is_empty() { row.sid = .Some(sid.clone()) }
+        let r: Result<str, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0) } { try store.set<CoordSession>(row) }
+        match r { .Ok(x) => .Ok(x.clone()), .Err(e) => .Err(e.text.clone()) }
+    }
+    fn save_plan(sid: str, p: CoordPlan) -> Result<str, str> {
+        let row = p.clone()
+        if !sid.is_empty() { row.sid = .Some(sid.clone()) }
+        let r: Result<str, rpcbin.Fault> = provide { store.Place.Is(reflex.CONTRACT, 0) } { try store.set<CoordPlan>(row) }
+        match r { .Ok(x) => .Ok(x.clone()), .Err(e) => .Err(e.text.clone()) }
+    }
+    fn tell(e: CoordEvent) { reflex.coordinator.tell(e) }
+    fn is_cancelled(session: str) -> bool { Sessions.is_cancelled(session) }
+}

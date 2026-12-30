@@ -1,0 +1,28 @@
+# A Hero's row on this box's router removed (after hero_order_release gave its
+# slice back): this box no longer names it. No row of that name, nothing done.
+flow hero_forget "Forget a Hero on this box's router"
+folder heroes
+
+input slug: string
+
+rows = hero_router.remoting.remote_router_list_full()
+    retry 10 every 3s
+
+mine = rows.filter(r, r.?name.orValue('') == slug)
+
+gone = each mine -> hero_forget_row(row=item)
+    label "Remove its row"
+    mode collect
+
+output removed = size(gone)
+
+
+# One row of this router's remotes, removed.
+flow hero_forget_row "Remove a remote row"
+
+input row: hero_router/remoting/RemoteRouter
+
+sid = validate row.sid as string
+d = hero_router.remoting.remote_router_delete(sid=sid)
+
+output removed = d

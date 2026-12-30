@@ -1,0 +1,182 @@
+/// The usual way: each task is written as a flow, one flow runs them all, and it runs once.
+namespace reflex.coordinator
+
+/// What an ask of a task came to.
+priv struct Done { task: str, result: Result<reflex.compose.AskResult, str> }
+
+priv const LOOK_NS: u64 = 1000000000
+
+priv fn ask_one(done: std.sync.Channel<Done>, asks: Vec<(str, reflex.compose.AskArgs)>, n: u64) needs { Host } { let _ = std.sync.Channel.send(done, Done { task: asks[n].0.clone(), result: Host.compose(asks[n].1) }) }
+
+/// Asks for all of them, `most` at a time, and gives what they came to in the order they ended. `writing`: they are flows
+/// of tasks, and each is taken in at once, so a person sees how far it is.
+priv fn ask_all(mut l: Loop, asks: Vec<(str, reflex.compose.AskArgs)>, most: u32, writing: bool) -> Vec<Done> needs { Host, std.sys.Clock, std.tasks.Tasks } {
+    let done: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+    let out = ask_into(done, mut l, asks, most, writing)
+    std.sync.Channel.release(move done)
+    out
+}
+
+priv fn ask_into(done: std.sync.Channel<Done>, mut l: Loop, asks: Vec<(str, reflex.compose.AskArgs)>, most: u32, writing: bool) -> Vec<Done> needs { Host, std.sys.Clock, std.tasks.Tasks } {
+    let out: Vec<Done> = []
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let next: u64 = 0
+        while out.len() < asks.len() && !std.tasks.scope_cancelled() {
+            while next < asks.len() && next - out.len() < most.to_u64() {
+                let n = next
+                going.push_linear(fork { ask_one(done, asks, n) })
+                next += 1
+            }
+            if std.sync.Channel.recv_timeout(done, LOOK_NS) is .Ok(d) { if writing { take_flow(mut l, d) }; out.push(d) }
+        }
+        for t in move going { std.tasks.Task.join_ok(move t) }
+    }
+    out
+}
+
+/// One round of this way. True when the goal is reached.
+priv fn run_as_one(mut l: Loop, iter: u32) -> bool needs { Host, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    l.session.status = .Compiling
+    l.save()
+    if !write_tasks(mut l, iter)? { return false }
+    let flow = checked_top(mut l, iter)?
+    if l.plan.clone() is .Some(p) { let q = p.clone(); q.top_flow_hflow = flow.clone(); l.plan = .Some(q) }
+    l.save()
+    if l.session.mode == .Compile { return true }
+    run_top(mut l, flow, iter)?
+}
+
+/// Why there is no flow for a task; nothing when there is one.
+priv fn no_flow(d: Done) -> Option<str> {
+    match d.result {
+        .Err(e) => .Some(e.clone()),
+        .Ok(r) => if r.status == .Done && !r.flow.is_empty() { .None } else if r.error.is_empty() { .Some("substep compile ended with ${camel(store.word(r.status))}") } else { .Some(r.error.clone()) },
+    }
+}
+
+/// The flow of a task is there, or it is not.
+priv fn take_flow(mut l: Loop, d: Done) needs { Host, std.sys.Clock } {
+    let id = d.task
+    if d.result is .Ok(r) { l.session.total_cost_usd += r.cost_usd }
+    if no_flow(d) is .Some(e) {
+        l.set_task(id, .Failed, .Some(e.clone()))
+        l.save()
+        l.tell("error", id, "Substep '$id' failed compilation: $e", [("task_id", std.json.encode(id)), ("error", std.json.encode(e))])
+        return ()
+    }
+    let .Ok(r) = d.result else { return () }
+    let checked = r.checked is .Some(_)
+    let name = name_in(r.flow, "sub_$id")
+    l.set_task(id, .Compiled, .Some(""))
+    if l.plan.clone() is .Some(p) {
+        let q = p.clone()
+        for i in 0..q.tasks.len() { if q.tasks[i].id == id { q.tasks[i].flow_name = name.clone(); q.tasks[i].flow_sid = r.flow_sid.clone() } }
+        l.plan = .Some(q)
+    }
+    let _ = l.flows.insert(id.clone(), TaskFlow { name: name.clone(), source: r.flow.clone(), stored: checked && !r.flow_sid.is_empty() })
+    l.save()
+    l.tell("task_compile", id, "Compiled substep '$id' -> $name", [
+        ("flow_name", std.json.encode(name)), ("flow_sid", std.json.encode(r.flow_sid)), ("checked_flow", "$checked"), ("cost_usd", std.json.encode(r.cost_usd)), ("elapsed_ms", "${r.elapsed_ms}"),
+    ])
+}
+
+/// Plans again because of this, while that is allowed.
+priv fn plan_again(mut l: Loop, why: str, iter: u32, otherwise: str) needs { Host, std.sys.Clock } fails { Stop } {
+    if l.replans >= l.budgets.replans { fail failed(otherwise) }
+    l.replans += 1
+    l.flows = Map.new()
+    make_plan(mut l, .Some(why.clone()), iter)?
+}
+
+/// Writes the flows that are not there yet. False when one could not be written and there is another plan now.
+priv fn write_tasks(mut l: Loop, iter: u32) -> bool needs { Host, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let .Some(p) = l.plan.clone() else { return true }
+    let open = [t.clone() for t in p.tasks if !l.flows.contains(t.id)]
+    if open.is_empty() { return true }
+    for t in open { l.set_task(t.id, .Compiling, .Some("")) }
+    l.save()
+    l.tell("wave_start", "", "Compiling ${open.len()} substeps in parallel", [("task_ids", std.json.encode([t.id.clone() for t in open])), ("mode", "\"compile\"")])
+    let asks = [(t.id.clone(), ask_for(t, .Compile, l, l.req.context ?? "")) for t in open]
+    for d in ask_all(mut l, asks, l.budgets.compose, true) {
+        let .Some(e) = no_flow(d) else { continue }
+        // The first that failed decides.
+        if split_task(mut l, d.task, e, iter) { return false }
+        if l.tiers.stalled() is .Some(why) { l.tell_escalation(why, "E3: Substep compilation stalled on L1") }
+        plan_again(mut l, "Substep '${d.task}' failed compilation: $e", iter, "substep '${d.task}' failed compilation: $e")?
+        return false
+    }
+    true
+}
+
+/// The flow over all tasks. When the compiler refuses it, a model puts the wires right, a few times.
+priv fn checked_top(mut l: Loop, iter: u32) -> str needs { Host, std.sys.Clock } fails { Stop } {
+    let .Some(p) = l.plan.clone() else { fail failed("missing plan") }
+    let flow = match top_flow(p, l.flows) { .Ok(f) => f.clone(), .Err(e) => fail failed(e) }
+    let errors: Vec<str> = []
+    for round in 0..4 {
+        let c = match Host.check(flow) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+        l.tell("stitch", "", if c.valid { "Top-level flow '${c.name}' passed compiler check" } else { "Top-level flow check round $round had ${c.errors.len()} error(s)" },
+            [("valid", "${c.valid}"), ("repair_round", "$round"), ("error_count", "${c.errors.len()}")])
+        if c.valid { return flow }
+        errors = c.errors.clone()
+        if l.tiers.bad_top() is .Some(why) { l.tell_escalation(why, "E2: Top-flow compiler repair exhausted on L1") }
+        let began = std.sys.Clock.now()
+        let user = "Current top-level .hflow:\n```hflow\n$flow\n```\n\nCompiler diagnostics:\n- ${std.text.join(errors, "\n- ")}"
+        let a = match Host.think(Question { tier: l.tiers.now, purpose: "stitch_repair_$round", system: PROMPT_STITCH, user, schema_name: "stitch_repair", schema: SCHEMA_STITCH, max_tokens: 8192 }) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+        l.note(iter, "stitch", 0, .None, a, ms_since(began), "Top-flow repair round $round")
+        let v: Option<std.json.Value> = try std.json.decode<std.json.Value>(unfenced(a.text))
+        if v is .Some(x) { let better = reflex.compose.text_at(x, "hflow"); if !std.text.trim(better).is_empty() { flow = better } }
+    }
+    fail failed("top-level flow failed compiler verification: ${std.text.join(errors, "; ")}")
+}
+
+/// The outputs that the run must give: those of the last tasks that the flow has, and those that the goal names.
+priv fn wanted_outputs(l: Loop, r: RanTop) -> Vec<str> {
+    // They are not here, so there is nothing to look at.
+    if std.text.trim(r.outputs).is_empty() && !r.payload.is_empty() { return [] }
+    let out: Vec<str> = []
+    if l.plan is .Some(p) {
+        let has: Set<str> = Set.new()
+        for line in std.text.lines(p.top_flow_hflow) { let w = std.text.split_whitespace(line); if w.len() > 1 { if w[0] == "output" { let _ = has.insert(w[1].clone()) } } }
+        if !p.waves.is_empty() { for id in p.waves[p.waves.len() - 1].task_ids { if has.contains(id) { out.push(id.clone()) } } }
+    }
+    for n in named_outputs(l.req.prompt) { if !out.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+/// What the run of the one flow says of a task.
+priv fn after_run(mut t: PlanTask, r: RanTop) {
+    if r.status == "succeeded" { t.status = .Succeeded } else if !r.failed_steps.is_empty() {
+        // The others stay as they are: nothing says that they ran.
+        for s in r.failed_steps { if s == t.id || s.starts_with("${t.id}/") { t.status = .Failed; if !r.error.is_empty() { t.error = r.error.clone() } } }
+    } else {
+        t.status = .Failed
+        if !r.error.is_empty() && t.error.is_empty() { t.error = r.error.clone() }
+    }
+    t.changed = t.changed || (t.mutating && r.changed)
+}
+
+/// Runs the flow once, and has it judged.
+priv fn run_top(mut l: Loop, flow: str, iter: u32) -> bool needs { Host, std.sys.Clock } fails { Stop } {
+    l.session.status = .Running
+    l.save()
+    let r = match Host.run(TopRun { flow: flow.clone(), session: l.sid.clone(), may_change: l.fences.allow_mutating ?? true, wait_s: l.budgets.deadline_s }) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+    l.session.top_flow_sid = r.flow_sid.clone()
+    l.session.top_run_sid = r.run_sid.clone()
+    l.session.final_outputs_json = r.outputs.clone()
+    l.session.payload_ref = r.payload.clone()
+    l.session.changed = l.session.changed || r.changed
+    if l.plan.clone() is .Some(p) {
+        let q = p.clone()
+        q.top_flow_sid = r.flow_sid.clone()
+        for i in 0..q.tasks.len() { let t = q.tasks[i].clone(); after_run(mut t, r); q.tasks[i] = t }
+        l.plan = .Some(q)
+    }
+    if run_fault(r, wanted_outputs(l, r)) is .Some(why) {
+        if r.changed { fail Stop { status: .Partial, text: "mutation-safety circuit breaker: $why (changed=true; automatic retry blocked)" } }
+        plan_again(mut l, why, iter, why)?
+        return false
+    }
+    judge_outputs(mut l, iter)?
+}

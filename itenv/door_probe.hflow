@@ -1,0 +1,72 @@
+# A public door read the way a person opens it, run by the org's
+# flows/hero.hflow after its group (flows/lib/door_group.hflow) and hero_host_add:
+# https://<name> as typed, every redirect followed, must end on <home> with the
+# app's page (its <base href>); the page's module script and the wasm it loads
+# (preloaded on the page, or named in the script) must load,
+# its config.json (when it ships one) must be JSON, and an anonymous call to
+# its API must answer. A new name waits for its certificate (`tries` x 5 s).
+# This is the check that catches a bare name landing anywhere but the app
+# (2026-10-19: market.granite.geomind.io/ went to the router's admin page).
+#
+# Placed by the caller (curl from the box: `node god_supernode`, an org flow's default).
+flow door_probe "A public door read the way a person opens it: the bare name lands on the app and the app boots"
+folder god_supernode
+
+input name: string               # the public name
+input home: string               # the page the bare name must end on, e.g. /local/granite_marketplace/ui/
+input api: string = ''           # an RPC path an anonymous visitor may call, e.g. /local/granite_marketplace/api/main/rpc ("" = none)
+input api_method: string = ''    # ... and the method, e.g. customer_whoami
+input tries: int = 30             # the page read every 5 s until it answers 200 (a new name waits for its certificate)
+
+probe = god_run(env={'NAME': name, 'LANDING': home, 'API': api, 'METHOD': api_method, 'TRIES': string(tries)}, cmd="""sh
+    set -u
+    B="https://$NAME"
+    # the page itself, first: a new name waits for its certificate
+    # (a refusal — 401, 403 — is the door's policy, not the certificate:
+    # waiting does not change it)
+    for i in $(seq "$TRIES"); do
+      CODE=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$B$LANDING")
+      case "$CODE" in 200|401|403) break ;; esac
+      sleep 5
+    done
+    [ "$CODE" = 200 ] || { echo "$B$LANDING answers HTTP ${CODE:-none} (last error: $(curl -sS -o /dev/null -m 15 "$B$LANDING" 2>&1 | tail -1))"; exit 1; }
+    # 1. the bare name, as a person types it, every redirect followed
+    OUT=$(curl -sL --max-redirs 5 -m 20 -w '\n%{url_effective} %{http_code} %{num_redirects}' "$B")
+    LAST=$(tail -n1 <<<"$OUT"); HTML=$(sed '$d' <<<"$OUT")
+    read -r EFF CODE HOPS <<<"$LAST"
+    if [ "$EFF" != "$B$LANDING" ] || [ "$CODE" != 200 ]; then
+      echo "$B ends on $EFF (HTTP $CODE after $HOPS redirects), not $B$LANDING: the bare name does not land on the app (the gateway group's home_path, flows/lib/door_group.hflow; first hop: $(curl -s -o /dev/null -m 10 -w '%{http_code} -> %{redirect_url}' "$B/"))"
+      exit 1
+    fi
+    grep -qF "<base href=\"$LANDING\">" <<<"$HTML" || { echo "$EFF answers 200 but not the app's page (no <base href=\"$LANDING\">): $(head -c 200 <<<"$HTML")"; exit 1; }
+    echo "$B -> $EFF: the app's page ($HOPS redirect(s))"
+    # 2. its boot: the module script, the wasm, config.json when it ships one
+    JS=$(grep -o '<script type="module"[^>]*src="[^"]*"' <<<"$HTML" | sed 's/.*src="//; s/"$//' | head -1)
+    WASM=$(grep -o 'href="[^"]*\.wasm"' <<<"$HTML" | sed 's/^href="//; s/"$//' | head -1)
+    # no preload on the page (dx omits it on some builds): the wasm the module script loads
+    [ -n "$WASM" ] || [ -z "$JS" ] || WASM=$(curl -s -m 30 "$B$LANDING$JS" | grep -o 'assets/[^"'"'"' ]*_bg-[^"'"'"' ]*\.wasm' | head -1)
+    [ -n "$JS" ] && [ -n "$WASM" ] || { echo "$EFF: no module script or wasm on the page (script '${JS}', wasm '${WASM}')"; exit 1; }
+    for a in "$JS:javascript" "$WASM:application/wasm"; do
+      P=${a%%:*}; WANT=${a#*:}
+      # the content type last: it may hold a space (`text/javascript; charset=utf-8`)
+      R=$(curl -s -o /dev/null -m 60 -w '%{http_code} %{size_download} %{content_type}' "$B$LANDING$P")
+      read -r C S T <<<"$R"
+      [ "$C" = 200 ] && [ "${S:-0}" -gt 0 ] && case "$T" in *"$WANT"*) true ;; *) false ;; esac \
+        || { echo "$B$LANDING$P: HTTP $C, $T, $S bytes (want 200, $WANT): the app cannot boot"; exit 1; }
+      echo "$P: 200, $T, $S bytes"
+    done
+    CFG=$(curl -s -m 15 -w '\n%{http_code}' "$B${LANDING}config.json")
+    case "$(tail -n1 <<<"$CFG")" in
+      200) sed '$d' <<<"$CFG" | jq -e 'type == "object"' >/dev/null 2>&1 || { echo "${LANDING}config.json is not a JSON object: $(sed '$d' <<<"$CFG" | head -c 200)"; exit 1; }
+           echo "config.json: $(sed '$d' <<<"$CFG" | jq -c . | head -c 200)" ;;
+      404) echo "config.json: none (the app resolves its API on its own origin)" ;;
+      *)   echo "${LANDING}config.json answers HTTP $(tail -n1 <<<"$CFG")"; exit 1 ;;
+    esac
+    # 3. its API, as an anonymous visitor
+    [ -n "$API" ] && [ -n "$METHOD" ] || exit 0
+    W=$(curl -s -m 20 "$B$API" -H 'Content-Type: application/json' -d "$(jq -cn --arg m "$METHOD" '{jsonrpc:"2.0",id:1,method:$m,params:{}}')")
+    jq -e .result >/dev/null 2>&1 <<<"$W" || { echo "$B$API $METHOD: $(head -c 200 <<<"$W")"; exit 1; }
+    echo "$B$API: $METHOD answers an anonymous visitor ($(jq -c '.result | if type == "object" then (if has("id") then {id, name} else keys end) else . end' <<<"$W" | head -c 160))"
+    """)
+
+output log = probe.log

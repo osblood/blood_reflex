@@ -1,0 +1,94 @@
+/// What there is on this machine to plan with: the services and their methods, checked flows, what is known to go together, and
+/// the skills.
+namespace reflex.coordinator
+
+priv const MOST_FLOWS: u64 = 15
+priv const MOST_LINKS: u64 = 15
+
+/// Whether the caller lets this service be used.
+priv fn lets(f: CoordFences, r#service: str) -> bool { match only_services(f) { .Some(l) => l.contains(r#service), .None => true } }
+
+priv fn tree(path: str) -> Vec<reflex.research.TreeEntry> needs { reflex.research.ResearchApi } { let t: Option<Vec<reflex.research.TreeEntry>> = try reflex.research.ResearchApi.catalog_tree(path); t ?? [] }
+
+/// `sealed`: a service that sends what it is given to a model is not offered.
+pub fn index_of(f: CoordFences, sealed: bool) -> Index needs { reflex.research.ResearchApi, sql.Db, store.Place, reflex.Router, reflex.Memory, std.sys.Net, std.sys.Clock } {
+    let out = Index { may_change: f.allow_mutating ?? true }
+    let ai: Option<reflex.catalog.AiServices> = if sealed { .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) } else { .None }
+    for s in tree("local") {
+        if !lets(f, s.name) { continue }
+        let domains = [d.name.clone() for d in tree("local/${s.name}")]
+        if ai is .Some(a) {
+            let some = !domains.is_empty()
+            domains = [d.clone() for d in domains if !a.covers_domain(s.name, d)]
+            if a.covers_service(s.name) || (some && domains.is_empty()) { continue }
+        }
+        out.services.push(ServiceEntry { name: s.name.clone(), description: s.summary.clone(), domains })
+    }
+    let skills: Option<Vec<reflex.skills.SkillDoc>> = try reflex.skills.every()
+    for s in skills ?? [] { out.skills.push(SkillEntry { name: s.name.clone(), category: s.category.clone(), description: s.description.clone() }) }
+    out
+}
+
+/// The domains with methods that are near the words, or in the service when one is named.
+priv fn near(q: DetailAsk, f: CoordFences) -> Vec<DomainEntry> needs { reflex.research.ResearchApi } {
+    let out: Vec<DomainEntry> = []
+    let words: str = if q.query.is_empty() { std.text.join(q.services, " ") } else { q.query.clone() }
+    if words.is_empty() { return out }
+    let found: Option<reflex.research.CatalogSearchResult> = try reflex.research.ResearchApi.catalog_search(reflex.research.CatalogQuery { text: words, r#service: if q.services.len() == 1 { q.services[0].clone() } else { "" }, limit: 30 })
+    let .Some(r) = found else { return out }
+    for m in r.results {
+        let p = m.method_id.split("/")
+        if p.len() != 3 { continue }
+        if !lets(f, p[0]) { continue }
+        let at = out.len()
+        for i in 0..out.len() { if out[i].r#service == p[0] && out[i].domain == p[1] { at = i } }
+        if at == out.len() { out.push(DomainEntry { r#service: p[0].clone(), domain: p[1].clone() }) }
+        out[at].methods.push(p[2].clone())
+    }
+    out
+}
+
+/// Checked flows that the caller may run, of the services that are asked for.
+priv fn checked_of(q: DetailAsk, f: CoordFences) -> Vec<FlowEntry> needs { sql.Db, store.Place } {
+    let out: Vec<FlowEntry> = []
+    for c in reflex.define.checked_list() {
+        if !c.ok || (c.mutating && !(f.allow_mutating ?? true)) { continue }
+        let (all, any) = (true, q.services.is_empty())
+        for s in c.services { if !lets(f, s) { all = false }; if q.services.contains(s) { any = true } }
+        if !all || !any { continue }
+        out.push(FlowEntry { name: c.name.clone(), title: c.title.clone(), services: c.services.clone(), mutating: c.mutating })
+        if out.len() == MOST_FLOWS { break }
+    }
+    out
+}
+
+/// What of one service is known to go into another.
+priv fn links_of(q: DetailAsk, f: CoordFences) -> Vec<LinkEntry> needs { reflex.research.ResearchApi } {
+    let out: Vec<LinkEntry> = []
+    let known: Option<Vec<reflex.research.KnowledgeEdge>> = try reflex.research.ResearchApi.knowledge_graph(reflex.research.GraphArgs { min_probability: 0.5, depth: 1 })
+    for e in known ?? [] {
+        let (a, b) = (e.r#from.split("/")[0].clone(), e.to.split("/")[0].clone())
+        if !lets(f, a) || !lets(f, b) { continue }
+        if !q.services.is_empty() && !q.services.contains(a) && !q.services.contains(b) { continue }
+        out.push(LinkEntry { r#from: e.r#from.clone(), to: e.to.clone(), reason: e.statement.clone() })
+        if out.len() == MOST_LINKS { break }
+    }
+    out
+}
+
+/// The skills that are asked for, and those that fit the words.
+priv fn skills_for(q: DetailAsk) -> Vec<SkillText> needs { reflex.skills.SkillsApi, sql.Db, store.Place } {
+    let out: Vec<SkillText> = []
+    let seen: Set<str> = Set.new()
+    for n in q.skills {
+        let d: Option<reflex.skills.SkillDoc> = try reflex.skills.SkillsApi.skill_get(reflex.skills.SkillGetArgs { name: n.clone() })
+        if d is .Some(x) { if seen.insert(x.name.clone()) { out.push(SkillText { name: x.name.clone(), body: x.body.clone() }) } }
+    }
+    let fit: Option<Vec<reflex.skills.SkillDoc>> = try reflex.skills.matching(q.query, q.services, 3)
+    for x in fit ?? [] { if seen.insert(x.name.clone()) { out.push(SkillText { name: x.name.clone(), body: x.body.clone() }) } }
+    out
+}
+
+pub fn detail_of(q: DetailAsk, f: CoordFences) -> Detail needs { reflex.research.ResearchApi, reflex.skills.SkillsApi, sql.Db, store.Place } {
+    Detail { domains: near(q, f), flows: checked_of(q, f), links: links_of(q, f), skills: skills_for(q) }
+}

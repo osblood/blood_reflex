@@ -1,0 +1,78 @@
+# A Hero's hero_router moved to its release, from whichever node has the Hero
+# as a remote (the caller's placement). hero_router_release
+# (router_release.hflow) runs it on the supernode with the owner its order
+# names (heroes: hero_order); an org repo's `make`, run from its admins' own Heroes, runs it on
+# theirs with no owners to add: its admins are already in ADMINS
+# (hero_admins.hflow), which the router reads as it starts.
+flow hero_router_current "A Hero's hero_router at its release, its ADMINS as they are"
+folder god_supernode
+
+input hero: string            # the Hero: a router remote of the node this runs on
+input owners: string = ''     # keys added to its ADMINS before the router moves (comma-separated)
+input rec_err: string = ''    # why its owners could not be read ('' = they were, or none were asked for)
+
+run = hero_run(hero=hero, env={'OWNERS': owners, 'REC_ERR': rec_err}, cmd="""sh
+    set -u
+    case "$REC_ERR" in
+      '') ;;
+      *'no Hero '*) echo "not an org Hero (a provider's box): its ADMINS stay as they are" ;;
+      *) echo "its owners could not be read, so the router does not move: $REC_ERR"; exit 1 ;;
+    esac
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero),
+    # else /hero; the account's lab (~/.local/bin, where lab installs itself; an
+    # old stack can leave a stale one in its bin) and its binaries before the system's
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }; S=${PATH_SOCKETS:-$ROOT/var/sockets}/local/hero_router/rpc.sock
+    PATH="${HOME:+$HOME/.local/bin:}$ROOT/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"; export PATH
+    # its owners added to ADMINS, never a key taken out (hero_admins adds people)
+    HAVE=$(lab secrets get ADMINS 2>/dev/null)
+    WANT=$(printf '%s\n%s\n' "$HAVE" "$OWNERS" | tr 'A-F' 'a-f' | grep -oE '[0-9a-f]{64}' | sort -u | paste -sd, -)
+    if [ -n "$OWNERS" ] && [ "$HAVE" != "$WANT" ]; then
+      lab secrets set ADMINS "$WANT" && echo "ADMINS: $(tr ',' '\n' <<<"$WANT" | cut -c1-8 | paste -sd, -), before the router moves" \
+        || { echo "ADMINS could not be written: not moving the router"; exit 1; }
+    fi
+    commit() { curl -s -m 5 --unix-socket "$S" http://x/health.json | jq -r '.commit // empty' 2>/dev/null; }
+    holder() { local i d f; i=$(awk -v p="$S" '$NF==p && $4=="00010000" {print $7; exit}' /proc/net/unix); [ -n "$i" ] || return
+      for d in /proc/[0-9]*; do for f in "$d"/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = "socket:[$i]" ] && { echo "${d#/proc/}"; return; }; done; done; }
+    # the router's binary: the one-program hero_router (#738, --info names
+    # server_args) or, before it, hero_router_server
+    bin() { if timeout 10 "$ROOT/bin/hero_router" --info 2>/dev/null | jq -e '[.. | objects | .server_args? // empty | select(length > 0)] | length > 0' >/dev/null 2>&1; then echo "$ROOT/bin/hero_router"; else echo "$ROOT/bin/hero_router_server"; fi; }
+    B=$(bin)
+    have=$(md5sum "$B" 2>/dev/null | cut -d' ' -f1)
+    dl() { LAB_DOWNLOAD_SETTLE_SECS=30 lab build --download --install --from-repo lhumina_code/hero_router >/dev/null 2>&1; }
+    # A box nothing else updates (a metal provider's hero_box) keeps the lab
+    # it booted with, and an old lab judges a release against a stale local
+    # manifest and refuses it for good (croatia_kristof and idoladc,
+    # 2026-11-02: "incomplete — no web bundle for hero_router_admin_ui", a
+    # bundle retired long before): a refused download takes lab to its
+    # release, then tries once more.
+    cd "$ROOT" && if ! dl && ! { lab install lab >/dev/null 2>&1 && hash -r && echo "lab to its release ($(lab --version 2>/dev/null | head -1))" && dl; }; then
+      # a release that cannot be taken now (still publishing) leaves a running router as it is
+      now=$(commit); [ -n "$now" ] && { echo "hero_router $now stays: its release is not ready ($(lab build --download --install --dry-run --from-repo lhumina_code/hero_router 2>&1 | grep -m1 -iE 'incomplete|error|refus' | cut -c1-160))"; exit 0; }
+      lab build --download --install --from-repo lhumina_code/hero_router 2>&1 | tail -5; exit 1; fi
+    B=$(bin)
+    want=$(md5sum "$B" 2>/dev/null | cut -d' ' -f1)
+    before=$(commit)
+    # What runs is the bytes of the process holding the socket: lab installs
+    # the same bytes as a new file every run, so its exe reads "(deleted)"
+    # while being the release — the bytes say, not the name.
+    running() { local p; p=$(holder); [ -n "$p" ] && md5sum "/proc/$p/exe" 2>/dev/null | cut -d' ' -f1; }
+    if [ -n "$before" ] && [ "$(running)" = "$want" ]; then
+      echo "hero_router ${before:0:12} is its release"; exit 0
+    fi
+    [ "$have" = "$want" ] || echo "new hero_router bytes from its release"
+    if hero_proc service status hero_router_server >/dev/null 2>&1; then SVC=hero_router_server; else SVC=hero_router; fi
+    # Done once the router answers from the bytes on disk (its commit may be
+    # the same one: a restart onto the same release).
+    wait_new() { for i in $(seq "$1"); do sleep 5; now=$(commit); [ -n "$now" ] && [ "$(running)" = "$want" ] && { echo "hero_router is ${now:0:12}, its release"; return 0; }; done; return 1; }
+    echo "restarting $SVC on its release (was ${before:0:12})"
+    setsid sh -c "sleep 3; hero_proc service restart $SVC" >/dev/null 2>&1 </dev/null &
+    wait_new 24 && exit 0
+    # still the old one: whoever holds the socket is not the process hero_proc restarts
+    p=$(holder)
+    echo "hero_router not on its release bytes after 2 min (answers as ${before:0:12}); socket held by pid ${p:-none} ($(readlink /proc/$p/exe 2>/dev/null)): stopping it"
+    [ -n "$p" ] && setsid sh -c "sleep 3; kill $p; sleep 2; hero_proc service restart $SVC" >/dev/null 2>&1 </dev/null &
+    wait_new 36 && exit 0
+    echo "hero_router still not on its release bytes after 5 more min (answers as $(commit | cut -c1-12))"; exit 1
+    """)
+
+output log = run.log

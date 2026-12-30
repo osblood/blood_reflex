@@ -1,0 +1,126 @@
+/// The other way, for a goal where a later task depends on what an earlier one finds: waves of asks, and between them a model
+/// looks at what came out.
+namespace reflex.coordinator
+
+/// What the gate between two waves says. Anything that is none of these is to go on.
+@derive(std.Json)
+priv struct Gate {
+    action: str,
+    remaining_tasks: Vec<ProposedTask> = [],
+    rationale: str = "",
+    new_tasks: Vec<ProposedTask> = [],
+    final_summary: str = "",
+    reason: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum Then { Next, NewPlan, Reached }
+
+/// The most of the outputs of a task that the next ones are told.
+priv const MOST_TOLD: u64 = 4000
+
+/// One round of this way. True when the goal is reached.
+priv fn run_waves(mut l: Loop, iter: u32) -> bool needs { Host, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    l.session.status = .Running
+    l.save()
+    let waves: Vec<PlanWave> = match l.plan { .Some(p) => p.waves.clone(), .None => [] }
+    let told = ""
+    for i in 0..waves.len() {
+        l.guard(iter)?
+        run_wave(mut l, i, waves[i], mut told)?
+        if !waves[i].has_gate || i + 1 == waves.len() { continue }
+        match ask_gate(mut l, iter, i, waves, told)? { .Next => {}, .NewPlan => return false, .Reached => break }
+    }
+    if l.session.final_outputs_json.is_empty() {
+        if l.plan is .Some(p) {
+            let all: Map<str, str> = Map.new()
+            for t in p.tasks {
+                if t.output_summary.is_empty() { continue }
+                let v: Option<std.json.Value> = try std.json.decode<std.json.Value>(t.output_summary)
+                let _ = all.insert(t.id.clone(), match v { .Some(x) => reflex.run.canonical_text(x), .None => std.json.encode(t.output_summary) })
+            }
+            l.session.final_outputs_json = object_of(all.entries())
+        }
+    }
+    judge_outputs(mut l, iter)?
+}
+
+/// Runs the tasks of a wave that are not done, and adds what each gave to `told`.
+priv fn run_wave(mut l: Loop, n: u64, w: PlanWave, mut told: str) needs { Host, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let tasks: Vec<PlanTask> = match l.plan { .Some(p) => [t.clone() for t in p.tasks if w.task_ids.contains(t.id) && t.status != .Succeeded], .None => [] }
+    if tasks.is_empty() { return () }
+    l.tell("wave_start", "", "Executing Wave $n (${tasks.len()} tasks in parallel)", [("wave_index", "$n"), ("task_ids", std.json.encode(w.task_ids)), ("mode", "\"run\"")])
+    let asks = [(t.id.clone(), ask_for(t, .Run, l, told)) for t in tasks]
+    let bad = false
+    for d in ask_all(mut l, asks, l.budgets.exec, false) { if !take_result(mut l, d, mut told) { bad = true } }
+    if !bad { return () }
+    if l.session.changed { fail Stop { status: .Partial, text: "mutation-safety circuit breaker: wave failed after mutating call" } }
+    if l.tiers.stalled() is .Some(why) { l.tell_escalation(why, "E3: Adaptive wave failed on L1") }
+}
+
+/// What a task gave. False when it went wrong.
+priv fn take_result(mut l: Loop, d: Done, mut told: str) -> bool needs { Host, std.sys.Clock } {
+    let r = match d.result { .Ok(x) => x.clone(), .Err(e) => { l.set_task(d.task, .Failed, .Some(e.clone())); return false } }
+    l.session.total_cost_usd += r.cost_usd
+    let changed = match r.outcome { .Some(o) => o.changed, .None => false }
+    l.session.changed = l.session.changed || changed
+    let good = r.status == .Done
+    let gave: str = match r.outcome { .Some(o) => first(o.outputs_json, MOST_TOLD), .None => "" }
+    if l.plan.clone() is .Some(p) {
+        let q = p.clone()
+        for i in 0..q.tasks.len() {
+            if q.tasks[i].id != d.task { continue }
+            q.tasks[i].status = if good { .Succeeded } else { .Failed }
+            q.tasks[i].changed = changed
+            q.tasks[i].error = if good { "" } else { r.error.clone() }
+            if good { q.tasks[i].flow_sid = r.flow_sid.clone(); q.tasks[i].run_sid = r.run_sid.clone(); q.tasks[i].output_summary = gave.clone() }
+        }
+        l.plan = .Some(q)
+    }
+    if !good { return false }
+    told.push("\nOutput of task `${d.task}`:\n$gave\n")
+    l.tiers.went_on()
+    l.tell("task_run", d.task, "Task '${d.task}' succeeded", [("run_sid", std.json.encode(r.run_sid)), ("changed", "$changed"), ("cost_usd", std.json.encode(r.cost_usd))])
+    true
+}
+
+/// Shows a model what there is so far, and does what it says.
+priv fn ask_gate(mut l: Loop, iter: u32, n: u64, waves: Vec<PlanWave>, told: str) -> Then needs { Host, std.sys.Clock } fails { Stop } {
+    let began = std.sys.Clock.now()
+    let user = "Original goal: ${l.req.prompt}\nCompleted Wave $n outputs:\n$told\nRemaining waves: ${waves.len() - n - 1}"
+    let a = match Host.think(Question { tier: l.tiers.now, purpose: "wave_gate_$n", system: PROMPT_GATE, user, schema_name: "wave_decision", schema: SCHEMA_GATE, max_tokens: 4096 }) { .Ok(x) => x.clone(), .Err(e) => fail failed(e) }
+    l.note(iter, "gate", n, .None, a, ms_since(began), "Inspected Wave $n outputs")
+    let read: Option<Gate> = try std.json.decode<Gate>(unfenced(a.text))
+    let g = read ?? Gate { action: "continue_next_wave" }
+    match g.action {
+        "switch_to_static_suffix" => if other_tasks(mut l, g.remaining_tasks, .Some(.StaticDag), .None) { .NewPlan } else { .Next },
+        "replan_downstream" => {
+            if l.replans >= l.budgets.replans || g.new_tasks.is_empty() { return .Next }
+            l.replans += 1
+            if other_tasks(mut l, g.new_tasks, .None, .Some(g.rationale)) { .NewPlan } else { .Next }
+        },
+        "goal_satisfied" => { if !g.final_summary.is_empty() { l.session.final_outputs_json = object_of([("summary", std.json.encode(g.final_summary))]) }; .Reached },
+        "abort" => fail failed(g.reason),
+        _ => {
+            // What comes is routine, unless a gate follows it.
+            if !waves[n + 1].has_gate { l.tiers.relax(l.forced) }
+            .Next
+        },
+    }
+}
+
+/// Puts these tasks in place of all in the plan, when they are right.
+priv fn other_tasks(mut l: Loop, new: Vec<ProposedTask>, how: Option<CoordStrategy>, why: Option<str>) -> bool needs { Host, std.sys.Clock } {
+    if new.is_empty() { return false }
+    let tasks = [task_of(t, 0) for t in new]
+    let waves = match waves_of(tasks, l.budgets.substeps, l.fences, .None) { .Ok(w) => w.clone(), .Err(_) => return false }
+    let .Some(p) = l.plan.clone() else { return false }
+    let q = p.clone()
+    if how is .Some(h) { q.strategy = h; l.flows = Map.new() }
+    if why is .Some(w) { q.revision += 1; q.rationale = w.clone() }
+    q.tasks = tasks
+    q.waves = waves
+    l.plan = .Some(q)
+    l.save()
+    true
+}

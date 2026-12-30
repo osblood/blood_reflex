@@ -1,0 +1,138 @@
+/// The sessions that go on in this program: what they told, which were told to stop, and what a plan that waits was asked for.
+/// It is in memory only. And the task that has those nobody waits for.
+namespace reflex.coordinator
+
+/// The most events that are kept of a session; the oldest go first.
+priv const MOST_EVENTS: u64 = 512
+/// Sessions of `coord_start` that go on at once. One more waits.
+priv const MOST_AT_ONCE: u64 = 32
+/// A session that is over is told to who follows it a moment later, when the stream is surely open.
+priv const TELL_NS: u64 = 200000000
+
+pub struct Told {
+    priv last: u64 = 0,
+    /// By session: whether it was told to stop.
+    priv going: Map<str, bool>,
+    priv events: Map<str, Vec<CoordEvent>>,
+    priv waiting: Map<str, CoordRunArgs>,
+}
+
+pub fn Told.new() -> Told { Told { going: Map.new(), events: Map.new(), waiting: Map.new() } }
+
+/// A session to work on in the background, or one that is over and was followed.
+pub enum Job { Go { req: CoordRunArgs, sid: str, trace: str, who: rpcbin.SessionInfo }, Followed { sid: str, status: CoordSessionStatus } }
+
+pub shareable service Sessions {
+    /// A new name for the trace of a session.
+    fn trace() -> str
+    fn begin(sid: str)
+    fn end(sid: str)
+    fn cancel(sid: str)
+    fn is_cancelled(sid: str) -> bool
+    fn keep(e: CoordEvent)
+    fn events(sid: str) -> Vec<CoordEvent>
+    /// Keeps the request until a person has looked at its plan.
+    fn wait(sid: str, req: CoordRunArgs)
+    fn take(sid: str) -> Option<CoordRunArgs>
+    fn queue(j: Job)
+}
+
+pub layer Sessions.In(told: std.sync.Mutex<Told>, jobs: std.sync.Channel<Job>): Sessions {
+    fn trace() -> str { told.with { mut t => t.last += 1; "coord-${t.last}" } }
+    fn begin(sid: str) { told.with { mut t => let _ = t.going.insert(sid.clone(), false) } }
+    fn end(sid: str) { told.with { mut t => let _ = t.going.remove(sid) } }
+    fn cancel(sid: str) { told.with { mut t => if t.going.contains(sid) { let _ = t.going.insert(sid.clone(), true) } } }
+    fn is_cancelled(sid: str) -> bool { told.with { mut t => t.going.lookup(sid) ?? false } }
+    fn keep(e: CoordEvent) {
+        told.with { mut t =>
+            let all = t.events.remove(e.session_sid) ?? []
+            all.push(e.clone())
+            if all.len() > MOST_EVENTS { all = all[all.len() - MOST_EVENTS..].to_vec() }
+            let _ = t.events.insert(e.session_sid.clone(), all)
+        }
+    }
+    fn events(sid: str) -> Vec<CoordEvent> { told.with { mut t => t.events.lookup(sid) ?? [] } }
+    fn wait(sid: str, req: CoordRunArgs) { told.with { mut t => let _ = t.waiting.insert(sid.clone(), req.clone()) } }
+    fn take(sid: str) -> Option<CoordRunArgs> { told.with { mut t => t.waiting.remove(sid) } }
+    fn queue(j: Job) { let _ = std.sync.Channel.send(jobs, j.clone()) }
+}
+
+/// What a caller is told, on the stream and in `coord_events`. The stream ends with the first one that is an end or an error.
+pub fn tell(e: CoordEvent) needs { Sessions, rpcbin.Live } {
+    Sessions.keep(e)
+    let json = std.json.encode(e)
+    if e.kind == "done" || e.kind == "error" { rpcbin.Live.finish(e.session_sid, "coord.done", json) } else { rpcbin.Live.publish(e.session_sid, "coord.event", json) }
+}
+
+pub fn person_of(who: rpcbin.SessionInfo) -> str { who.user_key.clone() ?? "" }
+
+/// A session as whoever called, from its goal to its end or to where a person has to look at the plan.
+pub fn whole(req: CoordRunArgs, sid: str, trace: str) -> CoordRunResult
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Caller, rpcbin.Live, reflex.trace.Trace, reflex.models.Models, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, reflex.notify.Notices, Sessions }
+{
+    let sealed = req.contract_only ?? false
+    let f = req.fences ?? CoordFences {}
+    let r = provide { reflex.trace.Asking.For(asking(f.profile, sealed)) } { provide { Host.Live(sealed) } { work(req, sid, trace) } }
+    Sessions.end(sid)
+    if r.session.status == .AwaitingApproval {
+        reflex.notify.Notices.plan_waits(sid, person_of(rpcbin.Caller.who()), req.prompt)
+        Sessions.wait(sid, req)
+    }
+    r
+}
+
+pub fn asking(profile: str, sealed: bool) -> reflex.trace.Ask { reflex.trace.Ask { profile: std.text.trim(profile), fence: reflex.trace.Fence { sealed } } }
+
+priv fn take_job(waiting: std.sync.Mutex<Map<u64, Job>>, number: u64)
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Live, reflex.trace.Trace, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, reflex.notify.Notices, Sessions }
+{
+    let found = waiting.with { mut w => w.remove(number) }
+    let .Some(j) = found else { return () }
+    let .Go { req, sid, trace, who } = j else { return () }
+    tell(CoordEvent { at_ms: (std.sys.Clock.wall().ns / 1000000).to_u64(), session_sid: sid.clone(), kind: "start", tier: req.tier ?? .Default, message: "Coordinator started — discovering capabilities & skills" })
+    provide { store.Place.Is(reflex.CONTRACT, 0), rpcbin.Caller.Is(who), reflex.models.Models.Router } { let _ = whole(req, sid, trace) }
+}
+
+/// Works on sessions until the program stops. Those that go on then do not go on when it starts again.
+pub fn keep_coordinating(jobs: std.sync.Channel<Job>)
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Live, reflex.trace.Trace, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, reflex.notify.Notices, Sessions }
+{
+    let none: Map<u64, Job> = Map.new()
+    let waiting = std.sync.Mutex.new(none)
+    take_in(jobs, waiting)
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+priv fn take_in(jobs: std.sync.Channel<Job>, waiting: std.sync.Mutex<Map<u64, Job>>)
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.intents.Desk, reflex.Memory, rpcbin.Live, reflex.trace.Trace, reflex.cache.Held, reflex.cache.Learner, reflex.run.RunIds, reflex.run.Runner, reflex.notify.Notices, Sessions }
+{
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let line: Vec<u64> = []
+        let last: u64 = 0
+        let ended: Vec<(u64, str, CoordSessionStatus)> = []
+        while !std.tasks.scope_cancelled() {
+            let left = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for t in move going { if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else { left.push_linear(move t) } }
+            going = move left
+            while line.len() > 0 && going.len() < MOST_AT_ONCE {
+                let n = line[0]
+                line = line[1..].to_vec()
+                going.push_linear(fork { take_job(waiting, n) })
+            }
+            let now = std.sys.Clock.now()
+            let later: Vec<(u64, str, CoordSessionStatus)> = []
+            for (at, sid, status) in ended {
+                if at > now { later.push((at, sid.clone(), status)) } else { rpcbin.Live.finish(sid, "coord.done", object_of([("session_sid", std.json.encode(sid)), ("status", std.json.encode(camel(store.word(status))))])) }
+            }
+            ended = later
+            if std.sync.Channel.recv_timeout(jobs, if ended.len() > 0 || line.len() > 0 { TELL_NS / 4 } else { LOOK_NS }) is .Ok(j) {
+                match j {
+                    .Go { .. } => { last += 1; let n = last; waiting.with { mut w => let _ = w.insert(n, j.clone()) }; line.push(n) },
+                    .Followed { sid, status } => ended.push((std.sys.Clock.now() + TELL_NS, sid.clone(), status)),
+                }
+            }
+        }
+        for t in move going { std.tasks.Task.cancel(move t) }
+    }
+}

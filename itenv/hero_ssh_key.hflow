@@ -1,0 +1,23 @@
+# This box's own SSH key for the Heroes it rents (heroes: hero_order, hero_join).
+# A hero_proc key: hero_proc keeps the private half and authenticates with it
+# (ssh_exec); nothing is read from ~/.ssh. Made once, then read.
+flow hero_ssh_key "This box's SSH key for the Heroes it rents"
+folder heroes
+
+input name: string = 'heroes'   # the hero_proc key name
+
+have = hero_proc.ssh.ssh_key_get(name=name)
+    label "Is there one?"
+    no retry
+
+made = hero_proc.ssh.ssh_key_generate(req={name=name, comment='heroes: the Heroes this box rents (hero_reflex_itenv lib)'})
+    label "Make one"
+    when have.failed
+    no retry
+
+key = join have
+    ok: have
+    failed: made
+
+output name = name
+output public_key = string(key.public_key)

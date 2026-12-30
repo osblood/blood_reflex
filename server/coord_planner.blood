@@ -1,0 +1,165 @@
+/// The plan that a model proposes: read, held against what is allowed, and put in waves of tasks that can go on together.
+namespace reflex.coordinator
+
+@derive(std.Json)
+pub struct ProposedTask {
+    pub id: str,
+    pub title: str = "",
+    pub prompt: str,
+    pub target_services: Vec<str> = [],
+    pub depends_on: Vec<str> = [],
+    pub inputs: Vec<PlanInputWire> = [],
+    pub expected_outputs: Vec<str> = [],
+    pub mutating: bool = false,
+    pub needs_llm_gate: bool = false,
+    pub checked_flow_hint: str = "",
+    pub acceptance_criteria: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct Proposal {
+    pub strategy: CoordStrategy,
+    pub rationale: str = "",
+    pub top_flow_name: str = "",
+    pub acceptance_criteria: Vec<str> = [],
+    pub tasks: Vec<ProposedTask> = [],
+    pub final_outputs: Vec<PlanFinalOutput> = [],
+}
+
+@derive(std.Json)
+priv struct Wanted { kind: str, services: Vec<str> = [], skills: Vec<str> = [], query: str = "" }
+@derive(std.Json)
+priv struct Split { tasks: Vec<ProposedTask> = [] }
+
+/// The planner wants to know more first, or it has a plan.
+pub enum Planned { More { ask: DetailAsk }, Plan { plan: Proposal } }
+
+pub fn read_plan(raw: str) -> Result<Planned, str> {
+    let t = unfenced(raw)
+    let more: Option<Wanted> = try std.json.decode<Wanted>(t)
+    if more is .Some(m) { if m.kind == "need_detail" { return .Ok(.More { ask: DetailAsk { services: m.services.clone(), skills: m.skills.clone(), query: m.query.clone() } }) } }
+    let plan: Option<Proposal> = try std.json.decode<Proposal>(t)
+    if plan is .Some(p) { return .Ok(.Plan { plan: p.clone() }) }
+    let v: std.json.Value = std.json.decode<std.json.Value>(t) catch { b => return .Err("invalid planner JSON: ${json_error(b, t)}") }
+    .Err("planner JSON missing expected fields (`kind` or `strategy`/`tasks`): ${first(reflex.run.canonical_text(v), 240)}")
+}
+
+/// The parts of a task that was too much for one.
+pub fn read_split(raw: str) -> Vec<ProposedTask> { let s: Option<Split> = try std.json.decode<Split>(unfenced(raw)); match s { .Some(x) => x.tasks.clone(), .None => [] } }
+
+/// A name of a step in hflow, that is not one of its own words.
+pub fn is_step_name(id: str) -> bool {
+    for r in reflex.compiler.RESERVED { if r == id { return false } }
+    reflex.compiler.valid_id(id)
+}
+
+/// Only small letters, digits and `_`.
+priv fn is_plain(s: str) -> bool {
+    for i in 0..s.len() { let b = s.byte(i); if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '_' { return false } }
+    true
+}
+
+/// A name for a flow, made of any text.
+pub fn flow_name_of(raw: str, otherwise: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let n = raw.decode_char(i).len
+        let c = std.text.lower(raw[i..i + n])
+        if n == 1 && is_plain(c) { out.push(c) } else if !out.ends_with("_") { out.push("_") }
+        i += n
+    }
+    let name = std.text.trim_matches(out, "_")
+    if is_step_name(name) { return name }
+    if !name.is_empty() && std.text.is_ascii_digit(name.byte(0)) { return "coord_$name" }
+    otherwise.clone()
+}
+
+pub fn task_of(t: ProposedTask, depth: u32) -> PlanTask {
+    PlanTask {
+        id: t.id.clone(), title: t.title.clone(), prompt: t.prompt.clone(), target_services: t.target_services.clone(), depends_on: t.depends_on.clone(), inputs: t.inputs.clone(),
+        expected_outputs: t.expected_outputs.clone(), mutating: t.mutating, needs_llm_gate: t.needs_llm_gate, checked_flow_hint: t.checked_flow_hint.clone(),
+        acceptance_criteria: t.acceptance_criteria.clone(), decompose_depth: depth, status: .Pending,
+    }
+}
+
+/// The services that the caller names, or nothing when all are allowed.
+pub fn only_services(f: CoordFences) -> Option<Vec<str>> { match f.allow_services { .Some(l) => if l.is_empty() { .None } else { .Some(l.clone()) }, .None => .None } }
+
+/// What is wrong with a task by itself.
+priv fn task_errors(t: PlanTask, f: CoordFences, known: Option<Vec<str>>, mut errors: Vec<str>) {
+    if std.text.trim(t.prompt).is_empty() { errors.push("task '${t.id}' has empty prompt") }
+    if t.mutating && !(f.allow_mutating ?? true) { errors.push("task '${t.id}' is mutating but caller fence allow_mutating=false") }
+    for s in t.target_services {
+        if only_services(f) is .Some(l) { if !l.contains(s) { errors.push("task '${t.id}' targets service '$s' outside allow_services fence") } }
+        if known is .Some(l) { if !l.is_empty() && !l.contains(s) { errors.push("task '${t.id}' targets unknown or offline service '$s'") } }
+    }
+}
+
+/// The tasks that this one waits for.
+priv fn waits_for(t: PlanTask, ids: Set<str>, mut errors: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in t.depends_on {
+        if !ids.contains(d) { errors.push("task '${t.id}' depends_on unknown task '$d'") } else if d == t.id { errors.push("task '${t.id}' cannot depend on itself") } else if !out.contains(d) { out.push(d.clone()) }
+    }
+    for w in t.inputs {
+        let d = w.from_task
+        if d.is_empty() { continue }
+        if !ids.contains(d) { errors.push("task '${t.id}' input '${w.name}' references unknown task '$d'") } else if d == t.id { errors.push("task '${t.id}' input '${w.name}' cannot reference itself") } else if !out.contains(d) { out.push(d.clone()) }
+    }
+    out
+}
+
+/// The waves, or all that is wrong. `known`: the services that run here, when that counts.
+pub fn waves_of(tasks: Vec<PlanTask>, most: u32, f: CoordFences, known: Option<Vec<str>>) -> Result<Vec<PlanWave>, Vec<str>> {
+    if tasks.is_empty() { return .Err(["plan contains zero tasks"]) }
+    let errors: Vec<str> = []
+    if tasks.len() > most.to_u64() { errors.push("plan has ${tasks.len()} tasks, exceeding max_substeps=$most") }
+    let ids: Set<str> = Set.new()
+    for t in tasks {
+        if !is_step_name(t.id) { errors.push("invalid task id '${t.id}' (must match [a-z][a-z0-9_]* and not be reserved)") }
+        if !ids.insert(t.id.clone()) { errors.push("duplicate task id '${t.id}'") }
+        task_errors(t, f, known, mut errors)
+    }
+    let waits: Vec<Vec<str>> = [waits_for(t, ids, mut errors) for t in tasks]
+    if !errors.is_empty() { return .Err(errors) }
+    let out: Vec<PlanWave> = []
+    let placed: Set<str> = Set.new()
+    while placed.len() < tasks.len() {
+        let wave = PlanWave { index: out.len().to_u32() }
+        for i in 0..tasks.len() {
+            if placed.contains(tasks[i].id) { continue }
+            let ready = true
+            for d in waits[i] { if !placed.contains(d) { ready = false } }
+            if ready { wave.task_ids.push(tasks[i].id.clone()); if tasks[i].needs_llm_gate { wave.has_gate = true } }
+        }
+        if wave.task_ids.is_empty() {
+            let stuck = [t.id.clone() for t in tasks if !placed.contains(t.id)]
+            stuck.sort()
+            return .Err(["plan DAG contains a dependency cycle involving: ${std.text.join(stuck, " -> ")}"])
+        }
+        for id in wave.task_ids { let _ = placed.insert(id.clone()) }
+        wave.task_ids.sort()
+        out.push(wave)
+    }
+    .Ok(out)
+}
+
+/// An output that the goal names: its name is one in hflow, and it says where its value comes from.
+priv fn is_output(o: PlanFinalOutput) -> bool {
+    let n = std.text.trim(o.name)
+    !std.text.trim(o.cel).is_empty() && !n.is_empty() && !std.text.is_ascii_digit(n.byte(0)) && is_plain(n)
+}
+
+pub fn plan_of(session: str, revision: u32, p: Proposal, tier: CoordTier, most: u32, f: CoordFences, known: Option<Vec<str>>) -> Result<CoordPlan, Vec<str>> {
+    let tasks = [task_of(t, 0) for t in p.tasks]
+    let waves: Vec<PlanWave> = []
+    // One ask that does all needs no tasks.
+    if p.strategy != .Direct || !tasks.is_empty() { match waves_of(tasks, most, f, known) { .Ok(w) => { waves = w.clone() }, .Err(e) => return .Err(e.clone()) } }
+    let strategy = p.strategy
+    for t in tasks { if t.needs_llm_gate && strategy == .StaticDag { strategy = .Hybrid } }
+    .Ok(CoordPlan {
+        session_sid: session.clone(), revision, strategy, rationale: p.rationale.clone(), tasks, waves, acceptance_criteria: p.acceptance_criteria.clone(), top_flow_name: flow_name_of(p.top_flow_name, "coord_plan_flow"),
+        final_outputs: [o.clone() for o in p.final_outputs if is_output(o)], tier,
+    })
+}

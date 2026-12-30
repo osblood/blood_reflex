@@ -1,0 +1,63 @@
+/// Small things about text that the Coordinator needs. Names and lists look in its messages as they do in the Rust service.
+namespace reflex.coordinator
+
+/// `StaticDag` for `static_dag`.
+pub fn camel(word: str) -> str {
+    let out = ""
+    for p in word.split("_") { if !p.is_empty() { out.push(std.text.upper(p[0..1])); out.push(p[1..]) } }
+    out
+}
+
+/// `["a", "b"]`
+pub fn listed(all: Vec<str>) -> str { "[${std.text.join([std.text.fmt_quoted(x) for x in all], ", ")}]" }
+
+/// The first `most` characters.
+pub fn first(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let at: u64 = 0
+    for _ in 0..most { if at >= s.len() { return s.clone() }; at += s.decode_char(at).len }
+    s[0..at].clone()
+}
+
+/// In one line, and not longer than this.
+pub fn brief(s: str, most: u64) -> str {
+    let clean = std.text.join(std.text.split_whitespace(s), " ")
+    if first(clean, most).len() == clean.len() { clean } else { "${first(clean, most - 1)}…" }
+}
+
+/// Without the fence of a code block around it.
+pub fn unfenced(raw: str) -> str {
+    let t = std.text.trim(raw)
+    for head in ["```json", "```"] {
+        if t.starts_with(head) && t.len() >= head.len() + 3 && t.ends_with("```") { return std.text.trim(t[head.len()..t.len() - 3]) }
+    }
+    t
+}
+
+/// Why a text is no JSON, or not the JSON that was asked for.
+pub fn json_error(b: std.json.Bad, text: str) -> str {
+    let t = std.text.trim(text)
+    if t.is_empty() { return "EOF while parsing a value at line 1 column 0" }
+    let at = b.location(std.bytes.of_str(text).view_of())
+    if at.offset == 0 && b.path() is .None { return "expected value at line 1 column 1" }
+    b.format_in(std.bytes.of_str(text).view_of())
+}
+
+/// The keys of a JSON object in their order. Of one that is cut off: up to the one it is cut in.
+pub fn top_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let p = std.json.Pull.new(bytes.view_of())
+    let _: Option<()> = try {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) { out.push(std.json.key_str(k)?); p.skip_value()? }
+    }
+    out
+}
+
+/// A JSON object from the names and the JSON of its fields, in the order of the names.
+pub fn object_of(fields: Vec<(str, str)>) -> str {
+    let all = fields.clone()
+    all.sort_by() { a, b => std.text.cmp(a.0, b.0) }
+    "{${std.text.join(["${std.json.encode(f.0)}:${f.1}" for f in all], ",")}}"
+}

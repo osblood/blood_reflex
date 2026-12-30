@@ -1,0 +1,83 @@
+/// How much a session of the Coordinator may do, and which of its two models thinks: the usual one, or the stronger one when
+/// the usual one does not get on.
+namespace reflex.coordinator
+
+/// More detail about services that the planner may ask for.
+priv const MOST_DETAILS: u32 = 2
+/// A judge that is less sure than this is not believed; the stronger one judges again.
+priv const SURE: f64 = 0.75
+
+pub struct Budgets {
+    pub iters: u32 = 6,
+    pub replans: u32 = 2,
+    pub substeps: u32 = 16,
+    /// How often a task may be split.
+    pub depth: u32 = 2,
+    pub compose: u32 = 4,
+    pub exec: u32 = 8,
+    pub cost_usd: f64 = 1.0,
+    pub deadline_s: u32 = 900,
+}
+
+/// 0 is the usual number, but not for replans and depth: those are the usual number when they are left out, and 0 is none.
+pub fn budgets_of(b: Option<CoordBudgets>) -> Budgets {
+    let out = Budgets {}
+    let .Some(x) = b else { return out }
+    if x.max_loop_iters > 0 { out.iters = x.max_loop_iters }
+    out.replans = x.max_replans ?? out.replans
+    if x.max_substeps > 0 { out.substeps = x.max_substeps }
+    out.depth = x.max_decompose_depth ?? out.depth
+    if x.max_parallel_compose > 0 { out.compose = x.max_parallel_compose }
+    if x.max_parallel_exec > 0 { out.exec = x.max_parallel_exec }
+    if x.max_cost_usd > 0.0 { out.cost_usd = x.max_cost_usd }
+    if x.deadline_s > 0 { out.deadline_s = x.deadline_s }
+    out
+}
+
+pub struct Tiers {
+    pub now: CoordTier = .Default,
+    pub ever: bool = false,
+    pub why: EscalationReason = .None,
+    priv bad_plans: u32 = 0,
+    priv bad_tops: u32 = 0,
+    priv stalls: u32 = 0,
+    priv bad_answers: u32 = 0,
+}
+
+pub fn Tiers.new(asked: CoordTier) -> Tiers { let pro = asked == .Pro; Tiers { now: asked, ever: pro, why: if pro { .CallerOverride } else { .None } } }
+
+pub fn Tiers.escalate(mut t: Tiers, why: EscalationReason) -> EscalationReason { t.now = .Pro; t.ever = true; t.why = why; why }
+
+/// The plan was not right. The reason when the stronger model takes over because of it.
+pub fn Tiers.bad_plan(mut t: Tiers) -> Option<EscalationReason> {
+    if t.now == .Pro { return .None }
+    t.bad_plans += 1
+    if t.bad_plans >= 2 { .Some(t.escalate(.PlanInvalid)) } else { .None }
+}
+
+/// The compiler refused the flow over all tasks.
+pub fn Tiers.bad_top(mut t: Tiers) -> Option<EscalationReason> {
+    if t.now == .Pro { return .None }
+    t.bad_tops += 1
+    if t.bad_tops >= 2 { .Some(t.escalate(.CompilerExhausted)) } else { .None }
+}
+
+/// A round brought nothing.
+pub fn Tiers.stalled(mut t: Tiers) -> Option<EscalationReason> {
+    if t.now == .Pro { return .None }
+    t.stalls += 1
+    if t.stalls >= 2 { .Some(t.escalate(.LoopStall)) } else { .None }
+}
+
+pub fn Tiers.went_on(mut t: Tiers) { t.stalls = 0 }
+
+/// What the judge said. `asks`: he wants the stronger one himself.
+pub fn Tiers.judged(mut t: Tiers, ok: bool, confidence: f64, asks: bool) -> Option<EscalationReason> {
+    if t.now == .Pro { return .None }
+    if asks || confidence < SURE { return .Some(t.escalate(.QualityLowConfidence)) }
+    if !ok { t.bad_answers += 1; if t.bad_answers >= 2 { return .Some(t.escalate(.QualityFailedAfterRevision)) } }
+    .None
+}
+
+/// Back to the usual model for work that is routine.
+pub fn Tiers.relax(mut t: Tiers, forced: bool) { if !forced && t.now == .Pro { t.now = .Default } }

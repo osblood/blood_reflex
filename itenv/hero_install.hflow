@@ -1,0 +1,190 @@
+# A Hero's services: one lab deployment file, each repo at the build farm's
+# latest build. This is the one install every itenv calls (make in any org repo).
+#
+# Nothing moved, nothing happens: each repo takes the farm's latest build (lab
+# places nothing it has already), and a repo moved when the commit its install
+# record names changed. When none moved and every service answers the step is
+# done in seconds; otherwise only the processes whose binary changed restart.
+# A build the farm is still publishing is left for the next run; what is
+# installed stays. A deployment lab cannot start fails the step, with lab's
+# reason, and so does a service that still runs a build other than the one
+# installed for its repo: neither passes as "nothing moved" while an old
+# build serves.
+# hero_proc, hero_router and mycelium are the Hero's road: proc_current and
+# router_release move those.
+flow hero_install "A Hero's services, each at the farm's latest build"
+folder god_supernode
+
+input hero: string                 # the Hero's slug
+input services: {string: string}   # name = "<org>/<repo> [dependency …]" (config.toml [services])
+input name: string = ''            # the deployment's name; '' = the slug
+input retire: string = ''          # binaries that belong elsewhere: stopped, and kept stopped
+input restart: string = ''         # binaries restarted when stamp_file is newer than their process
+input stamp_file: string = ''      # under PATH_VAR: touched when a setting they read at start changed
+
+run = hero_run(hero=hero, timeout_min=25, env={'ORG': name != '' ? name : hero, 'SERVICES': services.map(k, k + ' ' + services[?k].orValue('')).join('\n'), 'RETIRE': retire, 'RESTART': restart, 'STAMP_FILE': stamp_file}, cmd="""sh
+    set -u
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero),
+    # else /hero; the account's lab (~/.local/bin, where lab installs itself; an
+    # old stack can leave a stale one in its bin) and its binaries before the system's
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }; VAR=${PATH_VAR:-$ROOT/var}; SOCK=${PATH_SOCKETS:-$ROOT/var/sockets}/local
+    PATH="${HOME:+$HOME/.local/bin:}$ROOT/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"; export PATH
+    F=$ROOT/etc/org_$ORG.toml
+    mkdir -p "$ROOT/etc"
+    {
+      echo "# one lab deployment file (hero_reflex_itenv lib/hero_install.hflow): what this Hero runs"
+      echo "# retired: $RETIRE"
+      echo "name = \"org_$ORG\""
+      while read -r name repo deps; do
+        [ -n "$name" ] || continue
+        echo; echo "[[services]]"; echo "name = \"$name\""; echo "repo = \"$repo\""
+        [ -n "${deps:-}" ] && echo "dependencies = [$(printf '"%s", ' $deps | sed 's/, $//')]"
+      done <<<"$SERVICES"
+    } >"$F.new"
+    if cmp -s "$F.new" "$F"; then rm -f "$F.new"; same=1; else mv "$F.new" "$F"; same=0; echo "$F written"; fi
+    # a site is a bundle the router serves, not a socket: only when no server
+    # of that name is installed (a service shipping an admin page as well
+    # must still answer); a single-binary service (#738) may keep the socket
+    # of its former <name>_server (hero_forge_api answers on
+    # hero_forge_api_server/rpc.sock)
+    has_server() {
+      [ -x "$ROOT/bin/${1}_server" ] && return 0
+      # every --info carries server_args, empty for a binary that is no server
+      [ -x "$ROOT/bin/$1" ] && timeout 10 "$ROOT/bin/$1" --info 2>/dev/null | jq -e '[.. | objects | .server_args? // empty | select(length > 0)] | length > 0' >/dev/null 2>&1
+    }
+    answers() {
+      if [ ! -e "$SOCK/$1/rpc.sock" ] && [ ! -e "$SOCK/${1}_server/rpc.sock" ] && [ -f "$VAR/www/$1/index.html" ] && ! has_server "$1"; then return 0; fi
+      for d in "$1" "${1}_server"; do
+        curl -s -m 5 --unix-socket "$SOCK/$d/rpc.sock" http://x/api/domains.json 2>/dev/null | grep -q domains && return 0
+      done
+      # a service that opens only its binary socket (rpc_bin.sock) speaks no
+      # HTTP itself: the router asks it, and says so when it is not running
+      curl -s -m 8 --unix-socket "$SOCK/hero_router/rpc.sock" "http://x/local/$1/api/domains.json" 2>/dev/null | grep -q '"domains"' && return 0
+      return 1
+    }
+    # this Hero's own processes of a binary: of this account, and running
+    # $ROOT/bin/<name> (or that file replaced since). The kernel cuts a process
+    # name at 15 characters, so the name alone also matches another binary
+    # (hero_provider_meeting and hero_provider_media) and another account's.
+    # /proc/<pid>/exe is the resolved path, so the file's is resolved too.
+    pids() {
+      want=$(readlink -f "$ROOT/bin/$1" 2>/dev/null) || want="$ROOT/bin/$1"
+      for p in $(pgrep -u "$(id -u)" -x "$(printf %.15s "$1")" 2>/dev/null); do
+        e=$(readlink "/proc/$p/exe" 2>/dev/null) || continue
+        [ "${e%" (deleted)"}" = "$want" ] && echo "$p"
+      done
+      return 0
+    }
+    # lab's reason, when a call failed: its own error line ("lab <command>: ..."),
+    # else the first line naming an error (a hint may follow it), else its last line
+    said() {
+      printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | awk '/^lab [a-z]+:/ {own = $0} e == "" && tolower($0) ~ /error|fail|refus|cannot|could not/ {e = $0} {l = $0} END {print (own != "" ? own : e != "" ? e : l)}' | cut -c1-300
+    }
+
+    # which repos moved: each takes the farm's latest build, and moved when the
+    # commit its install record names changed
+    commit_of() { sed -n 's/^commit[[:space:]]*=[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$VAR/install/records/${1#*/}.toml" 2>/dev/null | head -1; }
+    # a build still being published is left for the next run, not waited for
+    export LAB_DOWNLOAD_SETTLE_SECS=30
+    moved=""
+    for repo in $(printf '%s\n' "$SERVICES" | awk 'NF >= 2 {print $2}' | sort -u); do
+      was=$(commit_of "$repo")
+      if out=$(lab build --download --install --from-repo "$repo" 2>&1); then
+        now=$(commit_of "$repo")
+        [ -n "$now" ] && [ "$now" != "$was" ] && { moved="$moved $repo"; echo "$repo: at ${now:0:9}"; }
+      else
+        echo "$repo: the farm's build was not installed, what is installed stays (lab: $(said "$out"))"
+      fi
+    done
+    # what a server runs: the build hero_proc shows for it (the last column of
+    # its list), under its name or else the <name>_server registration lab takes
+    # for the service. It is in place when that build is the commit installed for
+    # its repo: a start that failed leaves the old build serving on the socket,
+    # which still answers. A site (a bundle, no server), a build hero_proc cannot
+    # read, and an unreadable list check nothing.
+    list() { SL=$(hero_proc service list 2>/dev/null) || SL=""; }
+    runs() {
+      printf '%s\n' "$SL" | awk -v n="$1" -v s="${1}_server" '$2 == n {b = $NF} $2 == s {o = $NF} END {print (b != "" ? b : o)}'
+    }
+    stale() {
+      [ -n "$SL" ] || return 1
+      has_server "$1" || return 1
+      r=$(runs "$1"); c=$(commit_of "$2")
+      if [ -z "$r" ]; then echo "hero_proc supervises no $1"; return 0; fi
+      case "$r" in *[!0-9a-f]*) return 1 ;; esac
+      [ -n "$c" ] && [ "${r:0:8}" != "${c:0:8}" ] && { echo "$1 runs ${r:0:8}, ${c:0:8} is installed"; return 0; }
+      return 1
+    }
+    list
+    down=""; old=""; failed=""
+    while read -r name repo deps; do
+      [ -n "$name" ] || continue
+      answers "$name" || down="$down $name"
+      stale "$name" "$repo" >/dev/null && old="$old $name"
+    done <<<"$SERVICES"
+
+    if [ "$same" = 1 ] && [ -z "$moved" ] && [ -z "$down" ] && [ -z "$old" ]; then
+      echo "nothing moved: every service at the farm's build, running it and answering"
+    else
+      echo "moved:${moved:- none}; not answering:${down:- none}; not running the installed build:${old:- none}"
+      lab services sync >/dev/null 2>&1 || true
+      # the exit status is lab's, not that of what shows its last lines; a lab
+      # that dies saying nothing still fails the step
+      out=$(lab service "$F" start 2>&1) || { rc=$?; failed=$(said "$out"); failed=${failed:-"lab exited $rc"}; }
+      printf '%s\n' "$out" | tail -15
+      pj() { curl -s -m 30 --unix-socket "$SOCK/hero_proc/rpc.sock" http://x/api/jobs/rpc -H 'Content-Type: application/json' \
+        --data-binary "$(jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+      # the binaries that belong elsewhere: stopped, and kept stopped across reboots
+      for b in $RETIRE; do
+        [ -x "$ROOT/bin/$b" ] || continue
+        if [ -n "$(pids "$b")" ]; then
+          lab service "$ROOT/bin/$b" stop >/dev/null 2>&1 || true
+          echo "$b stopped (it belongs on another box)"
+        fi
+        pj service_set_status "$(jq -cn --arg s "$b" '{req:{sid:$s,status:"stop"}}')" >/dev/null 2>&1 || true
+      done
+      # a process still on a binary that was replaced, the same bytes excepted
+      L=$(hero_proc service list 2>/dev/null)
+      for d in /proc/[0-9]*; do
+        e=$(readlink "$d/exe" 2>/dev/null) || continue
+        case "$e" in "$ROOT/bin/"*" (deleted)") ;; *) continue ;; esac
+        f=${e% (deleted)}; b=$(basename "$f")
+        [ "$(md5sum "$d/exe" 2>/dev/null | cut -c1-32)" = "$(md5sum "$f" 2>/dev/null | cut -c1-32)" ] && continue
+        case "$b" in hero_proc_server|hero_router_server|mycelium_server) continue ;; esac
+        svc=$(printf '%s\n' "$L" | awk -v p="${d#/proc/}" '$4 == p {print $2; exit}')
+        [ -n "$svc" ] && { echo "restarting $svc ($b was replaced)"; hero_proc service restart "$svc" >/dev/null 2>&1 || echo "  could not restart $svc"; }
+      done
+    fi
+
+    # the binaries that read a setting at start, when the setting changed since
+    if [ -n "$STAMP_FILE" ] && [ -n "$RESTART" ]; then
+      STAMP=$(cat "$VAR/$STAMP_FILE" 2>/dev/null || echo 0)
+      L=$(hero_proc service list 2>/dev/null)
+      for b in $RESTART; do
+        p=$(pids "$b" | tail -1); [ -n "$p" ] || continue
+        [ "$(stat -c %Y /proc/$p 2>/dev/null || echo 0)" -ge "$STAMP" ] && continue
+        svc=$(printf '%s\n' "$L" | awk -v p="$p" '$4 == p {print $2; exit}')
+        [ -n "$svc" ] && { echo "restarting $svc (its settings changed)"; hero_proc service restart "$svc" >/dev/null 2>&1 || echo "  could not restart $svc"; }
+      done
+    fi
+
+    # every service answers
+    bad=""
+    while read -r name repo deps; do
+      [ -n "$name" ] || continue
+      ok=""
+      for i in $(seq 40); do answers "$name" && { ok=1; break; }; sleep 3; done
+      [ -n "$ok" ] || { echo "$name does not answer on its socket under $SOCK/$name, nor through the router"; bad="$bad $name"; }
+    done <<<"$SERVICES"
+    # every server runs the build installed for its repo
+    list
+    while read -r name repo deps; do
+      [ -n "$name" ] || continue
+      w=$(stale "$name" "$repo") && { echo "$w"; bad="$bad $name"; }
+    done <<<"$SERVICES"
+    free -m | awk '/^Mem/ {print "memory: " $3 " of " $2 " MB used"}'
+    [ -z "$failed" ] || echo "lab could not start $F, so a service it did not register runs its old build, or none: $failed"
+    [ -z "$bad" ] && [ -z "$failed" ]
+    """)
+
+output log = run.log

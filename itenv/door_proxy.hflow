@@ -1,0 +1,75 @@
+# A public door's Hero side, for a router that admits no TCP caller but its own
+# machine (hero_router remoting generation): the web gateway forwards to the
+# Hero's hero_proxy instead, which reaches the router through its socket.
+#
+#   listener  hero_proxy's gateway-fronted listener on [::]:<port>: cleartext,
+#             the gateway holds the certificate, a visitor through it is
+#             anonymous (Listener.tls_terminated_upstream)
+#   route     the public name a `router_ui` door: the app's mount <home> served
+#             at the name's root (its <base href> is "/", so the bare name IS
+#             the app: no landing redirect, here or on the gateway group), open
+#             to anyone (auth none) and to <services> only; the app's own
+#             machine paths (/local/<svc>/api|ui|web/…) pass verbatim
+#
+# Point the gateway's group at [overlay]:<port> (door_group.hflow). Needs
+# hero_proxy running on the Hero. Every write reads first: running it again
+# changes nothing.
+flow hero_door_proxy "A public door's Hero side: hero_proxy's gateway listener and the name's route"
+folder god_supernode
+
+input hero: string            # the Hero: a router remote of the node this runs on
+input name: string            # the public name, e.g. utribe.gw.granite.geomind.io
+input home: string            # the app's mount, served at the name's root, e.g. /local/hero_education/ui/
+input services: string        # comma-separated services the door reaches, e.g. hero_education,hero_drive
+input port: int = 9997        # the listener the gateway forwards to
+
+set = hero_run(hero=hero, env={'NAME': name, 'LANDING': home, 'SERVICES': services, 'PORT': string(port)}, cmd="""sh
+    set -u
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero), else /hero
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }
+    SR=${PATH_SOCKETS:-$ROOT/var/sockets}/local
+    S=$SR/hero_proxy/rpc.sock; [ -S "$S" ] || S=$SR/hero_proxy_server/rpc.sock
+    [ -S "$S" ] || { echo "hero_proxy does not run on this Hero (no $SR/hero_proxy/rpc.sock)"; exit 1; }
+    p() { curl -s -m 30 --unix-socket "$S" http://x/api/proxy/rpc -H 'Content-Type: application/json' \
+      --data-binary "$(jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+    ok() { jq -e 'has("result")' >/dev/null 2>&1 <<<"$1"; }
+    err() { jq -r '.error.message // .' <<<"$1" | head -c 300; }
+
+    # ── the gateway's listener ──
+    A="[::]:$PORT"
+    L=$(p listener_list_full '{}')
+    ok "$L" || { echo "hero_proxy does not list its listeners: $(err "$L")"; exit 1; }
+    ROW=$(jq -c --arg a "$A" '[.result[]? | select(.address == $a)][0] // empty' <<<"$L")
+    if [ -n "$ROW" ] && [ "$(jq -r '.tls_terminated_upstream' <<<"$ROW")" != true ]; then
+      R=$(p listener_remove "$(jq -cn --arg s "$(jq -r .sid <<<"$ROW")" '{sid:$s}')"); echo "$A was a plain listener: removed"; ROW=""
+    fi
+    if [ -z "$ROW" ]; then
+      R=$(p listener_add "$(jq -cn --arg a "$A" '{params:{address:$a,enabled:true,auto_start:true,notes:"gateway-fronted: the web gateway forwards a public name here (hero_door_proxy)",tls_terminated_upstream:true}}')")
+      ok "$R" || { echo "listener $A refused: $(err "$R")"; exit 1; }
+      SID=$(jq -r '.result.sid' <<<"$R"); echo "listener $A added (gateway-fronted)"
+    else SID=$(jq -r .sid <<<"$ROW"); fi
+    R=$(p listener_start "$(jq -cn --arg s "$SID" '{sid:$s}')")
+    ok "$R" || { echo "listener $A does not bind: $(err "$R")"; exit 1; }
+    echo "listener $A bound"
+
+    # ── the name's route ──
+    MOUNT=${LANDING%/}
+    WANT=$(jq -cn --arg n "$NAME" --arg m "$MOUNT" --arg s "$SERVICES" \
+      '{domain:$n, target_type:"router_ui", target:"unix:hero_router/rpc.sock", strip_prefix:$m, rewrite:"mount", home_path:"", auth_mode:"none", allowed_services:$s, enabled:true, notes:"public door through the web gateway (hero_door_proxy)"}')
+    D=$(p domain_list '{}')
+    ok "$D" || { echo "hero_proxy does not list its routes: $(err "$D")"; exit 1; }
+    HAVE=$(jq -c --arg n "$NAME" '[.result[]? | select(.domain == $n and ((.path_prefix // "/") == "/" or .path_prefix == ""))][0] // empty' <<<"$D")
+    if [ -z "$HAVE" ]; then
+      R=$(p domain_add "$(jq -cn --argjson w "$WANT" '{params:$w}')")
+      ok "$R" || { echo "route $NAME refused: $(err "$R")"; exit 1; }
+      echo "route $NAME -> $MOUNT at its root (reaches $SERVICES)"
+    elif jq -e --argjson w "$WANT" '.home_path //= "" | to_entries | map(select(.key as $k | $w | has($k))) | from_entries == $w' >/dev/null <<<"$HAVE"; then
+      echo "route $NAME -> $MOUNT (as it was)"
+    else
+      R=$(p domain_update "$(jq -cn --arg s "$(jq -r .sid <<<"$HAVE")" --argjson w "$WANT" '{params:($w + {sid:$s})}')")
+      ok "$R" || { echo "route $NAME not updated: $(err "$R")"; exit 1; }
+      echo "route $NAME -> $MOUNT (updated: at its root, reaches $SERVICES)"
+    fi
+    """)
+
+output log = set.log

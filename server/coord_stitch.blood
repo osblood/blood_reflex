@@ -1,0 +1,99 @@
+/// One flow over all tasks of a plan: a step for each, and the flows of the tasks as its sub-flows.
+namespace reflex.coordinator
+
+/// The flow of a task. One that is `stored` is called by its name, any other goes into the text.
+pub struct TaskFlow { pub name: str, pub source: str = "", pub stored: bool = false }
+
+/// The name that the flow of a task has in its text.
+pub fn name_in(flow: str, otherwise: str) -> str {
+    let f: Option<reflex.define.Flow> = try reflex.define.parse_document(.Hflow, flow)
+    match f { .Some(x) => if x.name.is_empty() { otherwise.clone() } else { x.name.clone() }, .None => otherwise.clone() }
+}
+
+/// `name`, or one like it that is not taken yet.
+priv fn free(name: str, mut used: Set<str>) -> str {
+    let n = name.clone()
+    while used.contains(n) { n.push("_") }
+    let _ = used.insert(n.clone())
+    n
+}
+
+/// The step of a task with where its inputs come from.
+priv fn step_text(t: PlanTask, callee: str) -> str {
+    let args: Vec<str> = []
+    let wired: Set<str> = Set.new()
+    for w in t.inputs {
+        let value: str = if !w.from_task.is_empty() { if w.from_output.is_empty() { w.from_task.clone() } else { "${w.from_task}.${w.from_output}" } } else if !w.literal_cel.is_empty() { w.literal_cel.clone() } else { "''" }
+        if !w.from_task.is_empty() { let _ = wired.insert(w.from_task.clone()) }
+        args.push("${w.name}=$value")
+    }
+    let out = "${t.id} = $callee(${std.text.join(args, ", ")})\n"
+    let after = [d.clone() for d in t.depends_on if !wired.contains(d)]
+    if !after.is_empty() { out.push("    after ${std.text.join(after, ", ")}\n") }
+    out
+}
+
+/// What a person reads as the title.
+priv fn title_of(p: CoordPlan) -> str {
+    if p.rationale.is_empty() { return "Coordinator Composite Flow" }
+    let lines = std.text.lines(p.rationale.replace("\"", "'"))
+    if lines.is_empty() { "Coordinator Composite Flow" } else { first(lines[0], 80) }
+}
+
+pub fn top_flow(p: CoordPlan, flows: Map<str, TaskFlow>) -> Result<str, str> {
+    let name = flow_name_of(p.top_flow_name, "coord_composite")
+    let used: Set<str> = Set.new()
+    let _ = used.insert(name.clone())
+    let callees: Map<str, str> = Map.new()
+    for t in p.tasks {
+        let .Some(f) = flows.lookup(t.id) else { return .Err("missing compiled substep for task '${t.id}'") }
+        let callee: str = if f.stored { f.name.clone() } else { let n = flow_name_of(f.name, "sub_${t.id}"); free(if used.contains(n) { "${t.id}_$n" } else { n }, mut used) }
+        let _ = callees.insert(t.id.clone(), callee)
+    }
+    let doc = "# Synthesized by hero_reflex_coordinator (revision ${p.revision})\nflow $name \"${title_of(p)}\"\nfolder coordinator\non_failure fail_fast\n\n"
+    for w in p.waves {
+        doc.push(if w.task_ids.len() > 1 { "# Wave ${w.index} (parallel: ${std.text.join(w.task_ids, ", ")})\n" } else { "# Wave ${w.index}\n" })
+        for id in w.task_ids { for t in p.tasks { if t.id == id { doc.push(step_text(t, callees.lookup(id) ?? "")) } } }
+        doc.push("\n")
+    }
+    // What the last tasks give, but an output that the goal names comes before one of the same name.
+    if !p.waves.is_empty() {
+        for id in p.waves[p.waves.len() - 1].task_ids {
+            let named = false
+            for o in p.final_outputs { if o.name == id { named = true } }
+            if !named { doc.push("output $id = $id\n") }
+        }
+    }
+    for o in p.final_outputs { doc.push("output ${o.name} = ${std.text.trim(o.cel)}\n") }
+    for t in p.tasks {
+        let .Some(f) = flows.lookup(t.id) else { continue }
+        if f.stored || std.text.trim(f.source).is_empty() { continue }
+        doc.push("\n")
+        doc.push(as_subflow(f.source, callees.lookup(t.id) ?? "", t.id, mut used))
+        if !doc.ends_with("\n") { doc.push("\n") }
+    }
+    .Ok(doc)
+}
+
+/// A flow as a sub-flow of another: with this name, without its folder, and its own sub-flows with names that are free.
+priv fn as_subflow(source: str, name: str, task: str, mut used: Set<str>) -> str {
+    let lines: Vec<str> = []
+    let renamed: Vec<(str, str)> = []
+    let seen = false
+    for l in std.text.lines(source) {
+        let t = std.text.trim(l)
+        if t.starts_with("folder ") { continue }
+        if !t.starts_with("flow ") { lines.push(l.clone()); continue }
+        if !seen { seen = true; lines.push("flow $name"); continue }
+        let words = std.text.split_whitespace(t[5..])
+        let old: str = if words.is_empty() { "" } else { words[0].clone() }
+        if old.is_empty() { lines.push(l.clone()); continue }
+        if !used.contains(old) { let _ = used.insert(old); lines.push(l.clone()); continue }
+        let new = free("${task}_$old", mut used)
+        lines.push("flow $new")
+        renamed.push((old, new))
+    }
+    let out = std.text.join(lines, "\n")
+    for r in renamed { out = out.replace("${r.0}(", "${r.1}(") }
+    out
+}

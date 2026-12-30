@@ -1,0 +1,125 @@
+# Keys that administer a Hero's services, set on the Hero (docs/orgs.md,
+# docs/desktop.md). A job on the Hero (`hero_run`: a router takes changes to
+# who may administer it only from its own box); read before written.
+#
+#   boot owners  the owners the Hero was booted with (its ADMINS, hero_order:
+#                this box) are the Hero's `ADMINS` secret, which the router reads at
+#                every start (hero_router 13_acl, "the boot owners can always
+#                reach their box"; hero_image writes the same on every boot).
+#                Written here too, so a router upgraded without a reboot still
+#                takes its owner for an admin.
+#   admins       each key an admin of the router: its `remoting` access grant
+#                with `admin = true`, and in `ADMINS` with the boot owners, so
+#                the way in outlives any grant. A key that already has a grant
+#                keeps its rules and note; a key with a row keeps its name.
+#                ADMINS only grows here.
+#   admin users  a person (a 40-hex user_key in the same value, beside or
+#                instead of a router key): an admin user of the Hero's
+#                router (`users.user_set`, `admin = true`), so every device
+#                that connects as that person gets an admin grant (home
+#                docs/hero_identity_and_sso_specs, "One admin list"). Read
+#                first; a row keeps its rules, devices and name.
+#                A router from before grants (no `access_grant_*`) takes the
+#                admin on the key's row instead (`admin = true`).
+#                A router from before the remoting domain has no rows: its
+#                ADMINS is written and the grants wait for its release
+#                (router_release.hflow), which carries ADMINS over. Never a
+#                failure: the org run that moves that router waits on this.
+flow hero_admins "Keys that administer a Hero's services, on that Hero"
+folder god_supernode
+
+input hero: string                  # the Hero's slug (a remote of the supernode's router)
+input admins: {string: string}      # name = "<64-hex router key> <40-hex user_key>": either or both
+input why: string                   # what they are, written on each grant
+input boot_owners: [string] = []    # the Hero's boot owners (ADMINS): its ADMINS
+
+rows = admins.map(n, n).map(n, admins[?n].orValue('').trim().split(' ').filter(w, w.matches('^[0-9a-fA-F]{64}$')).map(k, n + ' ' + k).join('\n')).filter(l, l != '').join('\n')
+users = admins.map(n, n).map(n, admins[?n].orValue('').trim().split(' ').filter(w, w.matches('^[0-9a-fA-F]{40}$')).map(k, n + ' ' + k).join('\n')).filter(l, l != '').join('\n')
+
+set = hero_run(hero=hero, env={'ROWS': rows, 'USERS': users, 'WHY': why, 'BOOT': boot_owners.join(',')}, cmd="""sh
+    set -u
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero), else /hero
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }
+    S=${PATH_SOCKETS:-$ROOT/var/sockets}/local/hero_router/rpc.sock
+    r() { curl -s -m 60 --unix-socket "$S" "http://x/api/$1/rpc" -H 'Content-Type: application/json' \
+      --data-binary "$(jq -cn --arg m "$2" --argjson p "$3" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"; }
+    ok() { jq -e 'has("result")' >/dev/null 2>&1 <<<"$1"; }
+    fail=0
+
+    # ── ADMINS: the boot owners and the admins, added to what it holds ──
+    # Never narrowed: a key once in ADMINS keeps its way in through every
+    # router start, import and row loss.
+    # Not set (-32002) is an empty list; any other failure writes nothing, so
+    # a list that could not be read is never replaced by a shorter one.
+    A=$(r secrets secret_get_by_key '{"key":"ADMINS"}')
+    ok "$A" || jq -e '.error.code == -32002' >/dev/null 2>&1 <<<"$A" || { echo "ADMINS: could not be read: $(jq -r '.error.message // "no answer"' 2>/dev/null <<<"$A")"; exit 1; }
+    HAVE=$(jq -r '.result.value // ""' <<<"$A")
+    WANT=$(printf '%s\n%s\n%s\n' "$HAVE" "$BOOT" "$(cut -d' ' -f2 <<<"$ROWS")" | tr ',' '\n' | tr 'A-F' 'a-f' | grep -E '^[0-9a-f]{64}$' | sort -u | paste -sd, -)
+    if [ -n "$WANT" ]; then
+      if [ "$HAVE" = "$WANT" ]; then echo "ADMINS: as it was ($(tr ',' '\n' <<<"$WANT" | cut -c1-8 | paste -sd, -))"
+      elif ok "$(r secrets secret_set "$(jq -cn --argjson a "$A" --arg v "$WANT" '{data:{key:"ADMINS", value:$v, description:($a.result.description // "keys that administer this Hero"), tags:($a.result.tags // [])}}')")"; then echo "ADMINS: $(tr ',' '\n' <<<"$WANT" | cut -c1-8 | paste -sd, -); the router reads it at its next start"
+      else echo "ADMINS: could not be written"; fail=1; fi
+    fi
+
+    # ── admin users: each person an admin user of this router ──
+    if [ -n "$USERS" ]; then
+      U=$(r users user_list_full '{}')
+      if jq -e '.result | type == "array"' >/dev/null 2>&1 <<<"$U"; then
+        while read -r name ukey; do
+          [ -n "$name" ] || continue
+          ukey=$(tr 'A-F' 'a-f' <<<"$ukey")
+          row=$(jq -c --arg u "$ukey" '[.result[]? | select((.user_key | ascii_downcase) == $u)][0] // empty' <<<"$U")
+          if [ -n "$row" ] && [ "$(jq -r '.admin // false' <<<"$row")" = true ]; then echo "$name ${ukey:0:12}…: an admin user"; continue; fi
+          if [ -n "$row" ]; then D=$(jq -c '. + {admin:true}' <<<"$row")
+          else D=$(jq -cn --arg u "$ukey" --arg n "$name" --arg d "$name: $WHY" '{user_key:$u, name:$n, admin:true, access:[], note:$d, devices:[]}'); fi
+          R=$(r users user_set "$(jq -cn --argjson d "$D" '{data:$d}')")
+          ok "$R" && echo "$name ${ukey:0:12}…: an admin user now" || { echo "$name ${ukey:0:12}…: user_set: $(head -c 200 <<<"$R")"; fail=1; }
+        done <<<"$USERS"
+      else
+        echo "this Hero's router has no users domain yet: the admin users wait for its release"
+      fi
+    fi
+
+    # ── the admins ──
+    ok "$(r remoting info_get '{}')" || { echo "this Hero's router has no remoting domain yet: ADMINS holds the admins until its release (router_release.hflow) adds the grants"; exit "$fail"; }
+    # A router with grants: the admin is the key's grant (a new one is source
+    # "manual"; an existing one keeps its source, rules and note).
+    G=$(r remoting access_grant_list_full '{}')
+    if ok "$G"; then
+      while read -r name key; do
+        [ -n "$name" ] || continue
+        key=$(tr 'A-F' 'a-f' <<<"$key")
+        grant=$(jq -c --arg k "$key" '[.result[]? | select((.subject | ascii_downcase) == $k)][0] // empty' <<<"$G")
+        if [ -n "$grant" ] && [ "$(jq -r '.admin // false' <<<"$grant")" = true ]; then echo "$name: admin"; continue; fi
+        if [ -n "$grant" ]; then
+          D=$(jq -c --arg d "$name: $WHY" '. + {admin:true} + (if (.note // "") == "" then {note:$d} else {} end)' <<<"$grant")
+        else
+          D=$(jq -cn --arg k "$key" --arg d "$name: $WHY" '{subject:$k, admin:true, access:[], source:"manual", note:$d}')
+        fi
+        R=$(r remoting access_grant_set "$(jq -cn --argjson d "$D" '{data:$d}')")
+        ok "$R" && echo "$name: admin now" || { echo "$name: $(head -c 200 <<<"$R")"; fail=1; }
+      done <<<"$ROWS"
+      [ "$fail" = 0 ]
+      exit
+    fi
+    # A router from before grants (-32601, no access_grant_*): the admin is on
+    # the key's row.
+    jq -e '.error.code == -32601' >/dev/null 2>&1 <<<"$G" || { echo "access grants: $(head -c 200 <<<"$G")"; exit 1; }
+    L=$(r remoting remote_router_list_full '{}')
+    while read -r name key; do
+      [ -n "$name" ] || continue
+      row=$(jq -c --arg k "$key" '[.result[]? | select((.pubkey | ascii_downcase) == ($k | ascii_downcase))][0] // empty' <<<"$L")
+      if [ -n "$row" ] && [ "$(jq -r '.admin // false' <<<"$row")" = true ]; then echo "$name: admin (as $(jq -r .name <<<"$row"))"; continue; fi
+      if [ -n "$row" ]; then
+        D=$(jq -c --arg d "$WHY" '. + {admin:true} + (if (.note // "") == "" then {note:$d} else {} end)' <<<"$row")
+      else
+        n=$name; jq -e --arg n "$n" 'any(.result[]?; .name == $n)' >/dev/null <<<"$L" && n="${name}_${key:0:6}"
+        D=$(jq -cn --arg n "$n" --arg k "$key" --arg d "$WHY" '{pubkey:$k, name:$n, note:$d, admin:true, access:[], ui_source_local:true}')
+      fi
+      R=$(r remoting remote_router_set "$(jq -cn --argjson d "$D" '{data:$d}')")
+      ok "$R" && echo "$name: admin now (as $(jq -r .name <<<"$D"))" || { echo "$name: $(head -c 200 <<<"$R")"; fail=1; }
+    done <<<"$ROWS"
+    [ "$fail" = 0 ]
+    """)
+
+output log = set.log

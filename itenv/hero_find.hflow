@@ -1,0 +1,24 @@
+# A Hero this box owns, as this box knows it: the row of its router named
+# `slug` and what was last seen of it. It replaces my_hero's hero_get: a Hero
+# is that row (hero_join) plus its order at the broker (hero_order).
+#
+#   state   running      the row is there and its router answers
+#           unreachable  the row is there, its router did not answer
+#           absent       no row of that name
+flow hero_find "A Hero of this box, by its name here"
+folder heroes
+
+input slug: string
+
+views = hero_router.remoting.remote_view_list()
+    retry 10 every 3s
+
+mine = views.filter(v, v.?remote.?name.orValue('') == slug)
+found = size(mine) > 0
+reach = size(mine) > 0 ? mine[0].?state.?reachable.orValue(false) : false
+
+output found = found
+output state = size(mine) == 0 ? 'absent' : reach ? 'running' : 'unreachable'
+output key = size(mine) > 0 ? mine[0].?remote.?pubkey.orValue('') : ''
+output role = size(mine) > 0 ? string(mine[0].?state.?granted.?role.orValue('stranger')) : ''
+output rtt_ms = size(mine) > 0 ? int(mine[0].?state.?rtt_ms.orValue(0)) : 0

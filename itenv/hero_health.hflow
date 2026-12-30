@@ -1,0 +1,149 @@
+# Health of a Hero god_supernode owns (the box itself, or an org Hero), and its
+# router at its release. docs/flows.md "Health".
+#
+#   hero_health          every service socket on the Hero, and who listens on it:
+#                        - stray:   a process hero_proc does not run holds a
+#                                   service's socket, so the service hero_proc
+#                                   starts can only exit ("already served by a
+#                                   live process"); seen 2026-10-20 on
+#                                   projectmycelium_hero's router
+#                        - stale:   the listening process runs a binary that has
+#                                   since been replaced on disk
+#                        - failed:  a service hero_proc wants running has failed
+#                        repair (default): stop a stray process, restart the
+#                        service of a stray, stale or failed one (in the
+#                        background: restarting the router cuts the road the job
+#                        is reported on), then look again 30 s later.
+#                        strict: fail when anything is left; not strict: report.
+#   (flows/lib/router_release.hflow runs this before every router upgrade)
+#
+# Placement: both act from god_supernode (the header; a calling step's `node`
+# places it elsewhere: the staging box, flows/staging.hflow): the box through
+# god_run, an org Hero through hero_run (flows/lib/hero.hflow).
+flow hero_health "Health of a Hero: stray, stale and failed services"
+folder god_supernode
+node god_supernode
+
+input hero: string = ''        # an org Hero's slug; '' = god_supernode itself
+input repair: string = 'yes'   # 'yes': stop strays, restart stale and failed services
+input strict: string = 'yes'   # 'yes': fail when a problem is left; 'no': only report
+# watch 'yes' (the box only) also keeps a watchdog on it: this same check,
+# repairing, every 5 min by hero_proc (schedule itenv_health), so the box heals
+# between runs and after a run that died half way. docs/safety.md
+input watch: string = 'no'     # 'yes': keep the watchdog (the box only)
+
+script = """sh
+    set -u
+    sleep "${HEALTH_WAIT:-0}"   # the re-check: give restarted services time to come up
+    # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero), else /hero
+    ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }; L=${PATH_SOCKETS:-$ROOT/var/sockets}/local
+    P=$ROOT/bin/hero_proc; [ -x "$P" ] || P=hero_proc
+    # who holds which socket inode (no ss on a bare Hero: /proc)
+    declare -A HOLD
+    for d in /proc/[0-9]*; do
+      for f in "$d"/fd/*; do
+        l=$(readlink "$f" 2>/dev/null) || continue
+        case "$l" in socket:\[*\]) i=${l#socket:[}; i=${i%]}; [ -n "${HOLD[$i]:-}" ] || HOLD[$i]=${d#/proc/} ;; esac
+      done
+    done
+    inode() { awk -v p="$1" '$NF==p && $4=="00010000" {print $7; exit}' /proc/net/unix; }
+    holder() { local i; i=$(inode "$1"); [ -n "$i" ] && echo "${HOLD[$i]:-}"; }
+    PROCPID=$(holder "$L/hero_proc/rpc.sock")
+    ppid() { awk '/^PPid:/{print $2}' "/proc/$1/status" 2>/dev/null; }
+    # hero_proc's own descendants. hero_proc may itself be pid 1 (a hero_box
+    # container: croatia_kristof, idoladc), so pid 1 is compared before the
+    # walk stops there; stopping first made every service of such a box a
+    # stray, and each repairing run restarted all of them (2026-11-02).
+    ours() { local p=$1; while [ -n "$p" ] && [ "$p" != 0 ]; do [ "$p" = "$PROCPID" ] && return 0; [ "$p" = 1 ] && return 1; p=$(ppid "$p"); done; return 1; }
+    svc_of() { local n; for n in "$1" "$1_server" ${2:+"$2"}; do "$P" service status "$n" >/dev/null 2>&1 && { echo "$n"; return; }; done; }
+
+    [ -n "$PROCPID" ] || { echo "health: hero_proc does not listen on $L/hero_proc/rpc.sock"; exit 1; }
+    # the watchdog keeps out of an install: lab replaces binaries and restarts
+    # what it installs itself (flows/lib/service_release.hflow). The pattern is
+    # written so this script's own text (a process too) does not match it.
+    if [ "${HEALTH_WATCHDOG:-}" = yes ] && pgrep -f "lab[ ]service" >/dev/null 2>&1; then
+      echo "health: an install runs: looked at next time"; exit 0
+    fi
+    problems=0; fixes=""; n=0; seen=" "
+    for s in "$L"/*/*.sock; do
+      [ -S "$s" ] || continue
+      dir=$(basename "$(dirname "$s")"); [ "$dir" = hero_proc ] && continue
+      p=$(holder "$s"); [ -n "$p" ] || continue          # nobody listens: a socket left by a stopped or retired service
+      n=$((n+1)); exe=$(readlink "/proc/$p/exe" 2>/dev/null)
+      svc=$(svc_of "$dir" "$(basename "${exe% (deleted)}")")
+      case " $seen " in *" $p "*) continue ;; esac; seen="$seen$p "
+      if ! ours "$p"; then
+        echo "stray: $dir: pid $p ($exe) holds $(basename "$s") and is not run by hero_proc${svc:+ (service $svc)}"
+        problems=$((problems+1))
+        [ -n "$svc" ] && fixes="$fixes kill $p; sleep 2; $P service restart $svc;"
+      # lab reinstalls a release as a new file on every run, so a running
+      # binary shows "(deleted)" also when the file on disk has the same bytes:
+      # stale only when the content differs
+      elif case "$exe" in *"(deleted)") true ;; *) false ;; esac \
+           && [ "$(md5sum < "/proc/$p/exe" 2>/dev/null)" != "$(md5sum < "${exe% (deleted)}" 2>/dev/null)" ]; then
+        echo "stale: $dir: pid $p runs a replaced binary (${exe% (deleted)})${svc:+, service $svc}"
+        problems=$((problems+1))
+        [ -n "$svc" ] && fixes="$fixes $P service restart $svc;"
+      fi
+    done
+    # services hero_proc wants running that it has given up on
+    # (`service list`: <symbol> <name> <state> <pid> …)
+    for svc in $("$P" service list 2>/dev/null | awk '$2 ~ /^[a-z0-9_]+$/ && $3 == "failed" {print $2}'); do
+      case "$fixes" in *"restart $svc;"*) continue ;; esac
+      # a second copy of a service that already runs (the box's boot-time
+      # hero_router next to lab's hero_router_server) can only fail on the
+      # taken socket: not a problem while hero_proc's own process serves it
+      dir=${svc%_server}; served=""
+      for s in "$L/$dir"/*.sock; do p=$(holder "$s"); [ -n "$p" ] && ours "$p" && { served=$p; break; }; done
+      [ -n "$served" ] && { echo "note: $svc failed, but $dir is served by hero_proc's pid $served (a second copy)"; continue; }
+      echo "failed: $svc (hero_proc gave up on it)"; problems=$((problems+1))
+      fixes="$fixes $P service restart $svc;"
+    done
+    echo "health: $n listening services, $problems problem(s)"
+    if [ "$problems" -gt 0 ] && [ "$HEALTH_REPAIR" = yes ] && [ -n "$fixes" ]; then
+      # hero_db first, and listening, before what reads it: a service started
+      # before hero_db answers may never connect (myfs_hub, hero_broker_ai)
+      # (registered as hero_db, or hero_db_server on a box not yet upgraded)
+      for db in hero_db hero_db_server; do case "$fixes" in *"restart $db;"*)
+        rest=$(printf '%s' "$fixes" | sed "s#$P service restart $db;##")
+        fixes="$P service restart $db; for i in \$(seq 30); do [ -n \"\$(awk '\$NF ~ /hero_db\/rpc_bin.sock\$/ && \$4 == \"00010000\"' /proc/net/unix)\" ] && break; sleep 1; done;$rest"; break ;;
+      esac; done
+      # in the background: restarting the router cuts the road this job reports on
+      setsid sh -c "sleep 3;$fixes" >"${PATH_VAR:-$ROOT/var}/hero_health_repair.log" 2>&1 </dev/null &
+      echo "repairing: $fixes"
+      exit 0
+    fi
+    [ "$problems" -eq 0 ] || [ "$HEALTH_STRICT" != yes ]
+    """
+
+env: {string: string} = {HEALTH_REPAIR=repair, HEALTH_STRICT=strict}
+recheck_env: {string: string} = {HEALTH_REPAIR='no', HEALTH_STRICT=strict, HEALTH_WAIT='30'}
+
+where = branch
+    box: hero == ''
+    org: else
+
+box = god_run(cmd=script, env=env)
+    when where.box
+org = hero_run(hero=hero, cmd=script, env=env)
+    when where.org
+first = join where
+    box: box.log
+    org: org.log
+
+# a repair started: look again once the restarted services are up
+again = branch
+    look: first.contains('repairing:')
+    done: else
+box_again = god_run(cmd=script, env=recheck_env)
+    when where.box, again.look
+org_again = hero_run(hero=hero, cmd=script, env=recheck_env)
+    when where.org, again.look
+
+# the watchdog: this check, repairing, every 5 min, by the box's own hero_proc
+watchdog = hero_proc.jobs.schedule_set(data={name='itenv_health', enabled=true, tags=['itenv'], policy={interval_ms=300000, nr_of_instances=1, cron=''}, job={name='itenv_health', description='itenv_god_supernode: the box health check, repairing (flows/lib/hero_health.hflow)', interpreter='bash', script=script, timeout_ms=240000, env={HEALTH_REPAIR='yes', HEALTH_STRICT='no', HEALTH_WATCHDOG='yes'}}})
+    label "Keep watchdog schedule"
+    when where.box
+    guard watch == 'yes'
+
+output report = first

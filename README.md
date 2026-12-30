@@ -15,9 +15,8 @@ hero_reflex written in Blood: it turns a request into a checked flow and runs it
 | compose | all of it |
 | cache | done. Hits by meaning are not compared with Rust, for the same reason |
 | intent_gen | done, with the same remark |
-| coordinator | the stored rows only |
+| coordinator | done |
 
-A method that is not written yet answers with error -32601.
 
 ## Build and test
 
@@ -57,6 +56,8 @@ The comparisons need a running hero_reflex and hero_router, and `../blood_router
 - The cache of asks: at most 12 lessons are learned at once in the background, the others wait.
 - intent_gen: at most 32 domains at once, whatever `concurrency` says. Cancel ends the run at once; a model call under way is not cut off, and nobody reads its answer.
 - Knowledge: stored vectors are not packed (both services read both forms). Links that are dropped are told on stderr. A reset is skipped while it is being built.
+- coordinator: when a sub-step crashes, that is not caught. Domains in a text come in the order they were found. As in Rust, a session with `contract_only` and more than one task always ends as failed, because a sealed run shows no outputs.
+- `run` and `lib` in a checkout: the texts of TOML errors differ, an answer may be 64 MB (256 MB over HTTP), and the note of a stored library flow has the version of this program.
 
 ## Needs
 

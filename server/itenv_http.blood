@@ -1,0 +1,26 @@
+/// The calls over HTTP, to a router that `[router] url` in config.toml names. The only place here that uses HTTP.
+namespace reflex.itenv
+
+priv const MOST_BYTES: u64 = 268435456
+
+priv fn trouble(e: http.ClientError) -> NoAnswer {
+    match e {
+        .Request { kind: .Connect { .. }, .. } => .Down { why: e.describe() },
+        .Request { kind: .Dns { .. }, .. } => .Down { why: e.describe() },
+        .Request { kind: .Tls { .. }, .. } => .Down { why: e.describe() },
+        .Request { kind: .Timeout { phase: .Connect }, .. } => .Down { why: e.describe() },
+        .Request { kind: .Timeout { .. }, .. } => .Late,
+        .Response { kind: .BodyTooLarge { .. }, .. } => .TooBig,
+        _ => .Other { why: e.describe() },
+    }
+}
+
+pub layer Web.Http: Web needs { http.Client } {
+    fn send(url: str, body: str, vault: Option<u32>, secs: u64) -> (u16, Vec<u8>) fails { NoAnswer } {
+        let ms = secs * 1000
+        let r = http.ClientRequest.post(url).with_json_body(body).with_max_response_bytes(MOST_BYTES).with_timeout(http.ClientTimeout { connect_ms: ms, headers_ms: ms, total_ms: ms, idle_ms: ms })
+        if vault is .Some(v) { r = r.with_header("X-VID", "$v") catch { _ => fail NoAnswer.Other { why: "the vault $v cannot be sent" } } }
+        let all = http.Client.execute_all([r], 1)
+        match all[0] { .Ok(a) => (a.status, a.body.clone()), .Err(e) => fail trouble(e) }
+    }
+}
