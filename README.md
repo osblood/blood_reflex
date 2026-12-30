@@ -88,3 +88,7 @@ Not carried over: event rules (triggers, watchdogs). Rust keeps those in `osis/h
 ## How a run works
 
 One task drives a run and holds all that it knows; only the calls are tasks of their own. What a call will do is on the disk before it is sent (`run_journal.blood`), so after a crash (`run_recover.blood`) it is known what may be sent again. Connections, sessions and the interfaces of services are shared by all runs (`run_links.blood`). `lib/json_wire` is the one of blood_router.
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Incubaid NV, Belgium. What comes from others is in [NOTICE](NOTICE).
