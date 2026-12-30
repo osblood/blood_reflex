@@ -24,6 +24,83 @@ pub struct AiAlias {
     pub updated_at: std.Option<str> = .None,
 }
 
+/// One try on one route of a failover chain
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCallAttempt {
+    pub model: str = "",
+    /// ""=unpinned
+    pub provider: str = "",
+    /// ""=ok
+    pub error: str = "",
+    /// ms; 0=none
+    pub ttft_ms: u32 = 0,
+    /// ms
+    pub total_ms: u32 = 0,
+}
+
+/// Content never stored; newest 5000 records kept.
+@derive(rpcbin.Wire, std.Json)
+pub struct AiCallRecord {
+    /// "<kind>_<hex>" if generated; SSE filter key
+    pub call_id: str,
+    pub kind: AiModelType,
+    /// requested alias or model
+    pub name: str = "",
+    /// answering model; ""=none
+    pub model: str = "",
+    /// pinned provider; ""=unpinned
+    pub provider: str = "",
+    /// API-reported provider; ""=unreported
+    pub upstream: str = "",
+    /// provider-native id
+    pub model_id: str,
+    pub status: AiCallStatus,
+    pub started_at: rpcbin.Time,
+    /// tokens
+    pub input_tokens: u32 = 0,
+    /// tokens
+    pub output_tokens: u32 = 0,
+    /// tokens served from prompt cache
+    pub cached_tokens: u32 = 0,
+    /// ms answering attempt
+    pub ttft_ms: u32 = 0,
+    /// ms answering attempt
+    pub total_ms: u32 = 0,
+    /// tok/s; 0 if <1000 input_tokens
+    pub throughput_prompt: u32 = 0,
+    /// tok/s; 0 if <32 output_tokens
+    pub throughput_output: u32 = 0,
+    /// summed across attempts
+    pub cost_usd: f64 = 0.0,
+    /// 1e-9 USD exact integer
+    pub cost_nano_usd: u64 = 0,
+    /// false=estimated or unknown
+    pub cost_reported: bool = false,
+    /// ms stt/tts; 0=N/A
+    pub audio_ms: u32 = 0,
+    /// ""=untagged
+    pub context_name: str = "",
+    /// ""=untagged
+    pub context_path: str = "",
+    /// ""=none answered
+    pub finish_reason: str = "",
+    /// failover tries in order
+    pub attempts: std.Vec<AiCallAttempt> = [],
+    /// ""=ok; "ai_unavailable: … try again in N s"=retryable
+    pub error: str = "",
+    /// "local" | IP | "bus:<64-hex>"
+    pub caller: str = "",
+}
+
+/// running=in flight, ok=answered, failed=all attempts failed
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiCallStatus {
+    Running,
+    Ok,
+    Failed,
+}
+
 /// One route (model or model@provider) considered for an alias with its verdict
 @derive(rpcbin.Wire, std.Json)
 pub struct AiCandidate {
@@ -93,6 +170,31 @@ pub enum AiConnectionType {
     HeroVoice,
 }
 
+/// Embedding request
+@derive(rpcbin.Wire, std.Json)
+pub struct AiEmbedArgs {
+    /// embedding alias or model
+    pub name: str = "",
+    /// min 1
+    pub texts: std.Vec<str> = [],
+    /// pin provider-native model_id; ""=alias choice
+    pub model: str = "",
+    /// 0=model default
+    pub dimensions: u32 = 0,
+    /// ""=auto; max 64 [A-Za-z0-9_-]
+    pub call_id: str = "",
+}
+
+/// Embeddings with call record
+@derive(rpcbin.Wire, std.Json)
+pub struct AiEmbedResult {
+    pub call: AiCallRecord,
+    /// provider-native id
+    pub model_id: str,
+    pub dimensions: u32 = 0,
+    pub vectors: std.Vec<AiVector> = [],
+}
+
 @derive(rpcbin.Wire, std.Json)
 pub struct AiModel {
     /// unique across models+aliases
@@ -152,6 +254,12 @@ pub struct AiResolveArgs {
     pub max_age_s: u32 = 0,
 }
 
+/// One embedding vector
+@derive(rpcbin.Wire, std.Json)
+pub struct AiVector {
+    pub values: std.Vec<f64> = [],
+}
+
 /// where the numbers come from: live=recent real calls, benchmark=ai_model_test, mixed=both
 @derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
@@ -171,7 +279,8 @@ pub shareable service AimodelsCalls {
     @rpcbin.Op(reads: true)
     fn ai_alias_list_full() -> std.Vec<AiAlias> fails { rpcbin.Fault }
     fn ai_resolve(req: AiResolveArgs) -> AiResolution fails { rpcbin.Fault }
+    fn ai_embed(req: AiEmbedArgs) -> AiEmbedResult fails { rpcbin.Fault }
 }
 
 /// What each call is known by at a service named `hero_router`: a test holds ours against it.
-pub const IDS: [(str, str, str); 4] = [("aimodels", "ai_connection_list_full", "faceb1fe4e712245"), ("aimodels", "ai_model_list_full", "a43b3d43ae8ae260"), ("aimodels", "ai_alias_list_full", "c6e818f92bd01a68"), ("aimodels", "ai_resolve", "6effc38bf4da8788")]
+pub const IDS: [(str, str, str); 5] = [("aimodels", "ai_connection_list_full", "faceb1fe4e712245"), ("aimodels", "ai_model_list_full", "a43b3d43ae8ae260"), ("aimodels", "ai_alias_list_full", "c6e818f92bd01a68"), ("aimodels", "ai_resolve", "6effc38bf4da8788"), ("aimodels", "ai_embed", "b072474140f57947")]

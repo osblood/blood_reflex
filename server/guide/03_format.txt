@@ -1,0 +1,28 @@
+O:
+name = "my_flow"                       # [a-z][a-z0-9_]*
+[[inputs]]                            # in.<name> in expressions
+name = "service"
+type = "string"                       # string int number bool u32 timestamp duration T? [T] {string: T} Job
+required = true
+[[steps]]                             # order is irrelevant; deps come from references
+id = "list"
+kind = "call"                         # call transform branch join foreach validate flow loop
+call = "<service>/<domain>/<method>"
+args = { filter = "{'service': in.service}" }   # values are CEL expressions
+[[steps]]
+id = "failed"
+kind = "transform"
+expr = "list.filter(j, j.status == 'failed')"
+[[outputs]]
+name = "result"
+expr = "failed"
+[[functions]]                         # pure helper, callable as failed_count(list) in any expression
+name = "failed_count"
+params = [ { name = "jobs", type = "[Job]" } ]
+result = "int"
+body = "jobs.filter(j, j.status == 'failed').size()"   # sees only its params
+# kind = "flow": body = "<existing flow>", args = its inputs; result = record of its outputs
+# scope: in.<input>  <step>  err.<step>  item/index (foreach args)
+# optional/nullable need has(x.f) / x != null, x.?f.orValue(d), or a validate step
+# CEL + cel-go ext: strings (lowerAscii split format…), lists (sort distinct lists.range…),
+#   math.* sets.* cel.bind, transformList/Map, sortBy, reduce, row.merge({'f': v}), timestamp('…') + duration('1h')

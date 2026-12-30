@@ -107,8 +107,8 @@ def main():
         server.terminate()
         server.wait(20)
         shutil.rmtree(home / f"hero/cfg/{name}_ai_profiles", ignore_errors=True)
-        for f in data.glob(base.name + "*"):
-            f.unlink()
+        for f in [*data.glob(base.name + "*"), data / "limits.json"]:
+            f.unlink(missing_ok=True)
     print(f"{total - bad} of {total} steps the same")
     sys.exit(1 if bad else 0)
 

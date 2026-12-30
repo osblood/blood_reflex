@@ -1,7 +1,7 @@
 /// The services that send what they are given to a model, and how the data of a sealed run stays away from them.
 namespace reflex.catalog
 
-priv const USUAL_AI: str = "hero_broker_ai,hero_router.aimodels,hero_reflex.compose,hero_reflex.coordinator,hero_reflex.research,hero_reflex.intent_gen,hero_agent,hero_research"
+pub const USUAL_AI: str = "hero_broker_ai,hero_router.aimodels,hero_reflex.compose,hero_reflex.coordinator,hero_reflex.research,hero_reflex.intent_gen,hero_agent,hero_research"
 
 /// The code of a call that is refused for this, also in front of the error of its step.
 pub const SEALED_CODE: str = "AI_SERVICE_SEALED"

@@ -1,0 +1,33 @@
+/// The limits of every run. A flow may only make them tighter.
+namespace reflex.system
+
+/// Every run ends: 24 hours. 0 once meant that it need not.
+priv const RUN_MS: u64 = 86400000
+
+priv fn usual_limits() -> SystemLimits {
+    SystemLimits {
+        max_parallel: 16, max_runs_active: 64, run_timeout_ms: RUN_MS, call_timeout_ms: 30000, max_steps: 1000, max_foreach_items: 10000, max_payload_bytes: 16777216,
+        cel_cost_limit: 1000000, cel_max_depth: 32, event_retention_days: 90, max_depth: .Some(8), history_keep_hours: .Some(24),
+    }
+}
+
+priv fn bounded(l: SystemLimits) -> SystemLimits { let out = l.clone(); if out.run_timeout_ms == 0 { out.run_timeout_ms = RUN_MS }; out }
+
+/// Without these no run could do anything.
+priv fn check_limits(l: SystemLimits) fails { rpcbin.Fault } {
+    if l.max_parallel == 0 || l.cel_max_depth == 0 || l.cel_cost_limit == 0 { fail store.refused("max_parallel, cel_cost_limit and cel_max_depth must be > 0") }
+}
+
+priv fn limits_file() -> str needs { reflex.Folders } { "${reflex.Folders.data()}/limits.json" }
+
+/// The limits that count now: those that were set, else ours.
+pub fn limits() -> SystemLimits needs { std.sys.Fs, reflex.Folders } {
+    let text: Option<str> = try reflex.read_file(limits_file())
+    let .Some(t) = text else { return usual_limits() }
+    let l: Option<SystemLimits> = try std.json.decode<SystemLimits>(t)
+    match l { .Some(x) => bounded(x), .None => usual_limits() }
+}
+
+priv fn keep_limits(l: SystemLimits) needs { std.sys.Fs, reflex.Folders } fails { rpcbin.Fault } {
+    reflex.write_file(limits_file(), std.json.encode(l)) catch { reflex.FileTrouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text: "limits: $text" } }
+}

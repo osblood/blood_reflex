@@ -1,0 +1,126 @@
+[
+ {
+  "domain": "system",
+  "method": "system_ping",
+  "params": {}
+ },
+ {
+  "domain": "system",
+  "method": "system_status",
+  "params": {},
+  "skip": [
+   "flows",
+   "plans",
+   "runs_active",
+   "started_at"
+  ],
+  "clock": true
+ },
+ {
+  "domain": "system",
+  "method": "system_limits",
+  "params": {}
+ },
+ {
+  "domain": "system",
+  "method": "system_settings",
+  "params": {}
+ },
+ {
+  "domain": "system",
+  "method": "system_agent_guide",
+  "params": {},
+  "clock": true
+ },
+ {
+  "domain": "system",
+  "method": "system_limits_set",
+  "params": {
+   "limits": {
+    "max_parallel": 2,
+    "max_runs_active": 4,
+    "run_timeout_ms": 0,
+    "call_timeout_ms": 1000,
+    "max_steps": 10,
+    "max_foreach_items": 10,
+    "max_payload_bytes": 1000,
+    "cel_cost_limit": 10,
+    "cel_max_depth": 0,
+    "event_retention_days": 1
+   }
+  }
+ },
+ {
+  "domain": "system",
+  "method": "system_setting_set",
+  "params": {
+   "setting": {
+    "key": "TEST_NO_SUCH",
+    "value": "x"
+   }
+  }
+ },
+ {
+  "domain": "system",
+  "method": "model_request_scan",
+  "params": {
+   "req": {
+    "needle": ""
+   }
+  }
+ },
+ {
+  "domain": "system",
+  "method": "system_limits_set",
+  "params": {
+   "limits": {
+    "max_parallel": 2,
+    "max_runs_active": 4,
+    "run_timeout_ms": 0,
+    "call_timeout_ms": 1000,
+    "max_steps": 10,
+    "max_foreach_items": 10,
+    "max_payload_bytes": 1000,
+    "cel_cost_limit": 10,
+    "cel_max_depth": 3,
+    "event_retention_days": 1
+   }
+  },
+  "writes": true
+ },
+ {
+  "domain": "system",
+  "method": "system_limits_set",
+  "params": {
+   "limits": {
+    "call_timeout_ms": 30000,
+    "cel_cost_limit": 1000000,
+    "cel_max_depth": 32,
+    "event_retention_days": 90,
+    "history_keep_hours": 24,
+    "max_depth": 8,
+    "max_foreach_items": 10000,
+    "max_parallel": 16,
+    "max_payload_bytes": 16777216,
+    "max_runs_active": 64,
+    "max_steps": 1000,
+    "run_timeout_ms": 86400000
+   }
+  },
+  "writes": true
+ },
+ {
+  "domain": "system",
+  "method": "system_stats",
+  "params": {},
+  "writes": true
+ },
+ {
+  "domain": "system",
+  "method": "model_request_list",
+  "params": {
+   "req": {}
+  },
+  "writes": true
+ }
+]

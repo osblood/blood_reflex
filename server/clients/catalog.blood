@@ -400,6 +400,7 @@ pub struct UsageCounters {
 @rpcbin.Api(domain: "catalog")
 pub shareable service CatalogCalls {
     fn location_list() -> std.Vec<CatalogLocation> fails { rpcbin.Fault }
+    fn location_get(loc: LocationRef) -> CatalogLocation fails { rpcbin.Fault }
     fn location_check(req: LocationCheckArgs) -> std.Vec<CatalogCheck> fails { rpcbin.Fault }
     fn location_rescan(loc: LocationRef) -> CatalogLocation fails { rpcbin.Fault }
     fn catalog_service_list(loc: LocationRef) -> std.Vec<CatalogService> fails { rpcbin.Fault }
@@ -422,4 +423,4 @@ pub shareable service IntentCalls {
 }
 
 /// What each call is known by at a service named `hero_router`: a test holds ours against it.
-pub const IDS: [(str, str, str); 10] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]
+pub const IDS: [(str, str, str); 11] = [("catalog", "location_list", "f2984f4e8f83cc7b"), ("catalog", "location_get", "49d51f0e35bd7c8e"), ("catalog", "location_check", "72e9de0c0e7ff7ca"), ("catalog", "location_rescan", "b1afbccdf0d92521"), ("catalog", "catalog_service_list", "5c3209ff7653bdf6"), ("catalog", "catalog_service_get", "2cb3418971d37f7a"), ("catalog", "catalog_domain_list", "5cd05d6d8cf56eb7"), ("catalog", "catalog_method_list", "aae509424cdf40ba"), ("catalog", "catalog_domain_openrpc", "55ea35cd6f4ce22d"), ("remoting", "remote_view_list", "ebd8e772cfd67296"), ("intent", "intent_match", "0255b13a07aa8d53")]

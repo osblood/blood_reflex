@@ -1,0 +1,103 @@
+/// What the server remembers between calls. It is in memory only: a restart forgets it.
+namespace reflex
+
+/// The most model requests that are kept, and the most text in them.
+priv const MOST_REQUESTS: u64 = 500
+priv const MOST_BYTES: u64 = 33554432
+/// How long a setting counts before hero_router is asked again.
+priv const SETTING_SECS: i64 = 30
+/// How long an embedder that did not answer is left alone.
+priv const EMBEDDER_SECS: i64 = 60
+
+pub struct Kept {
+    pub started: i64 = 0,
+    priv settings: Map<str, (str, i64)>,
+    priv requests: Vec<reflex.system.ModelRequest> = [],
+    priv bytes: u64 = 0,
+    priv next: u64 = 0,
+    /// Its model, "" when it does not answer, and when it was asked.
+    priv embedder: Option<(str, i64)> = .None,
+    /// The runs that go on in this program.
+    priv active: Map<str, bool>,
+}
+
+pub fn nothing_kept(started: i64) -> Kept { Kept { started, settings: Map.new(), active: Map.new() } }
+
+pub shareable service Memory {
+    fn started() -> i64
+    /// The setting when it was read not long ago.
+    fn setting(key: str, now: i64) -> Option<str>
+    fn keep_setting(key: str, value: str, now: i64)
+    /// Keeps a request to a model as it was sent.
+    fn keep_request(kind: str, model: str, step: str, prompt: str, at_ms: i64)
+    fn requests() -> Vec<reflex.system.ModelRequest>
+    /// The model of the embedder, "" when it is away; nothing when it has to be asked.
+    fn embedder(now: i64) -> Option<str>
+    fn keep_embedder(model: str, now: i64)
+    /// Takes a run for this program. Not when it goes on already.
+    fn claim(run: str) -> bool
+    fn release(run: str)
+    fn is_active(run: str) -> bool
+    fn active() -> u64
+}
+
+pub layer Memory.Of(all: std.sync.Mutex<Kept>): Memory {
+    fn started() -> i64 { all.with { mut k => k.started } }
+    fn setting(key: str, now: i64) -> Option<str> {
+        all.with { mut k => match k.settings.lookup(key) { .Some(s) => if now - s.1 < SETTING_SECS { Option.Some(s.0.clone()) } else { Option.None }, .None => Option.None } }
+    }
+    fn keep_setting(key: str, value: str, now: i64) { all.with { mut k => let _ = k.settings.insert(key.clone(), (value.clone(), now)) } }
+    fn keep_request(kind: str, model: str, step: str, prompt: str, at_ms: i64) {
+        all.with { mut k =>
+            k.next += 1
+            k.bytes += prompt.len()
+            k.requests.push(reflex.system.ModelRequest {
+                seq: k.next, at: at_ms, step: if step.is_empty() { model.clone() } else { step.clone() }, kind: kind.clone(), model: model.clone(), prompt: prompt.clone(),
+            })
+            let gone: u64 = 0
+            while k.requests.len() - gone > MOST_REQUESTS || (k.bytes > MOST_BYTES && k.requests.len() - gone > 1) { k.bytes -= k.requests[gone].prompt.len(); gone += 1 }
+            if gone > 0 { k.requests = [r.clone() for r in k.requests[gone..]] }
+        }
+    }
+    fn requests() -> Vec<reflex.system.ModelRequest> { all.with { mut k => k.requests.clone() } }
+    fn embedder(now: i64) -> Option<str> {
+        all.with { mut k => match k.embedder.clone() { .Some(e) => if !e.0.is_empty() || now - e.1 < EMBEDDER_SECS { Option.Some(e.0.clone()) } else { Option.None }, .None => Option.None } }
+    }
+    fn keep_embedder(model: str, now: i64) { all.with { mut k => k.embedder = Option.Some((model.clone(), now)) } }
+    fn claim(run: str) -> bool { all.with { mut k => if k.active.contains(run) { false } else { let _ = k.active.insert(run.clone(), true); true } } }
+    fn release(run: str) { all.with { mut k => let _ = k.active.remove(run) } }
+    fn is_active(run: str) -> bool { all.with { mut k => k.active.contains(run) } }
+    fn active() -> u64 { all.with { mut k => k.active.len() } }
+}
+
+/// A setting of this service, from the secrets of hero_router. "" when it is not set, or when hero_router is away.
+pub fn setting(key: str) -> str needs { Memory, Router, std.sys.Net, std.sys.Clock } {
+    if Memory.setting(key, now()) is .Some(v) { return v }
+    let v: str = try {
+        let peer = open_at("hero_router")?
+        let said: Result<reflex.router_secrets.Secret, rpcbin.Fault> = try { provide { reflex.router_secrets.SecretsCalls.Remote(peer) } { reflex.router_secrets.SecretsCalls.secret_get_by_key(key)? } }
+        close_at(peer)
+        said?.value.clone()
+    } catch { rpcbin.Fault { .. } => "" }
+    Memory.keep_setting(key, v, now())
+    v
+}
+
+/// Vectors for texts, in their order, from the embedding model of hero_router.
+pub fn embed(texts: Vec<str>) -> Vec<Vec<f64>> needs { Memory, Router, std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
+    Memory.keep_request("embed", "embed", "", std.text.join(texts, "\n\n"), std.sys.Clock.wall().ns / 1000000)
+    let peer = open_at("hero_router")?
+    let said: Result<reflex.aimodels.AiEmbedResult, rpcbin.Fault> = try { provide { reflex.aimodels.AimodelsCalls.Remote(peer) } { reflex.aimodels.AimodelsCalls.ai_embed(reflex.aimodels.AiEmbedArgs { name: "embed", texts: texts.clone() })? } }
+    close_at(peer)
+    let r = said?
+    if r.vectors.len() != texts.len() { fail rpcbin.Fault { status: 1, code: -32603, text: "hero_router ai_embed `embed`: asked for ${texts.len()} vectors, got ${r.vectors.len()}" } }
+    [v.values.clone() for v in r.vectors]
+}
+
+/// The model that makes vectors, or "" when there is none. Without it nothing is cached.
+pub fn embedder() -> str needs { Memory, Router, std.sys.Net, std.sys.Clock } {
+    if Memory.embedder(now()) is .Some(m) { return m }
+    let model: str = try { let v = embed(["ping"])?; if v[0].is_empty() { "" } else { "embed:${v[0].len()}" } } catch { rpcbin.Fault { .. } => "" }
+    Memory.keep_embedder(model, now())
+    model
+}

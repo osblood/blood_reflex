@@ -1,17 +1,142 @@
-/// What the domain `system` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The service itself: how it is, its limits and settings, and what it sent to models.
 namespace reflex.system
 
-pub layer SystemApi.Live: SystemApi {
-    fn system_ping() -> str fails { rpcbin.Fault } { rpcbin.not_made("system_ping")? }
-    fn system_status() -> SystemStatus fails { rpcbin.Fault } { rpcbin.not_made("system_status")? }
-    fn system_limits() -> SystemLimits fails { rpcbin.Fault } { rpcbin.not_made("system_limits")? }
-    fn system_limits_set(limits: SystemLimits) -> SystemLimits fails { rpcbin.Fault } { rpcbin.not_made("system_limits_set")? }
-    fn system_stats() -> RunStats fails { rpcbin.Fault } { rpcbin.not_made("system_stats")? }
+/// The versions a plan is made for. They are those of the Rust service: a plan of the one runs in the other.
+pub const COMPILER: str = "hero_reflex_compiler/0.1.0"
+pub const CEL: str = "hero_cel/0.2"
+pub const DSL: str = "1"
+
+priv fn known_settings() -> Vec<SystemSetting> {
+    [
+        SystemSetting { key: "HERO_FLOW_LINKS_MODEL", description: "Model for knowledge_links (an AI profile step, alias, model profile or model id); unset = the active AI profile's links step." },
+        SystemSetting { key: "HERO_FLOW_REFERENCE_HINTS", r#default: "on", description: "Unchecked learned flows as unverified plan hints, only beside a checked reference: on|off." },
+        SystemSetting {
+            key: "REFLEX_AI_SERVICES", r#default: reflex.catalog.USUAL_AI.clone(),
+            description: "The AI services (send what they are given to a model): a sealed run or check refuses them (AI_SERVICE_SEALED). Comma or newline separated `service`, `service.domain` or `service.domain.method`; unset = the default.",
+        },
+    ]
+}
+
+priv fn admins_only(method: str) needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if !who.box && !who.admin { fail reflex.forbidden("$method requires flow.admin") }
+}
+
+priv fn here() -> reflex.router_catalog.LocationRef { reflex.router_catalog.LocationRef { location: "local" } }
+
+priv fn router_catalog() -> RouterCatalog needs { reflex.Router, std.sys.Net } {
+    try {
+        let peer = reflex.open_at("hero_router")?
+        let said: Result<reflex.router_catalog.CatalogLocation, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { reflex.router_catalog.CatalogCalls.location_get(here())? } }
+        reflex.close_at(peer)
+        let l = said?
+        RouterCatalog { reachable: true, services: l.services, domains: l.domains, methods: l.methods, generation: l.generation, scanned_at: l.scanned_at.clone(), error: l.error.clone() }
+    } catch { rpcbin.Fault { code, text, .. } => RouterCatalog { error: "RPC error $code: $text" } }
+}
+
+/// A line for each service here: its name, its domains and what it is.
+priv fn services_menu() -> str needs { reflex.Router, std.sys.Net } {
+    try {
+        let peer = reflex.open_at("hero_router")?
+        let said: Result<Vec<reflex.router_catalog.CatalogService>, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer) } { reflex.router_catalog.CatalogCalls.catalog_service_list(here())? } }
+        reflex.close_at(peer)
+        let all = said?
+        if all.is_empty() { return "(hero_router lists no services yet)" }
+        std.text.join(["${s.r#service} [${std.text.join(s.domains, ", ")}] — ${s.description.split("\n")[0]}" for s in all], "\n")
+    } catch { rpcbin.Fault { code, text, .. } => "(hero_router did not answer: RPC error $code: $text)" }
+}
+
+priv fn stats() -> RunStats needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out = RunStats {}
+    let ended: Vec<(i64, u64)> = []
+    for r in store.all<reflex.run.Run>()? {
+        out.total += 1
+        match r.status {
+            .Queued | .Running | .Cancelling => out.running += 1,
+            .Succeeded => out.succeeded += 1,
+            .Failed => out.failed += 1,
+            .Cancelled => out.cancelled += 1,
+            .Unknown => out.unknown += 1,
+        }
+        if r.finished_at.secs > 0 && r.started_at.secs > 0 { ended.push((-r.finished_at.secs, (std.num.max(r.finished_at.secs - r.started_at.secs, 0) * 1000).to_u64())) }
+    }
+    ended.sort_by() { a, b => a.0.cmp(b.0) }
+    let took: Vec<u64> = []
+    for e in ended { if took.len() < 1000 { took.push(e.1) } }
+    took.sort()
+    if !took.is_empty() {
+        // The place is rounded, a half up.
+        out.p50_ms = took[((took.len() - 1) * 50 + 50) / 100]
+        out.p95_ms = took[((took.len() - 1) * 95 + 50) / 100]
+    }
+    out
+}
+
+pub layer SystemApi.Live: SystemApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } {
+    fn system_ping() -> str fails { rpcbin.Fault } { "pong" }
+    fn system_status() -> SystemStatus fails { rpcbin.Fault } {
+        let model = reflex.embedder()
+        SystemStatus {
+            versions: SystemVersions { server: reflex.VERSION.clone(), compiler: COMPILER.clone(), cel: CEL.clone(), dsl: [DSL.clone()] }, catalog: router_catalog(),
+            flows: store.sids<reflex.define.Flow>()?.len().to_u32(), plans: store.sids<reflex.check.Plan>()?.len().to_u32(), runs_active: reflex.Memory.active().to_u32(),
+            started_at: reflex.at(reflex.Memory.started()), embedder_available: .Some(!model.is_empty()), cache_enabled: .Some(!model.is_empty()), embedder_model: .Some(model),
+        }
+    }
+    fn system_limits() -> SystemLimits fails { rpcbin.Fault } { limits() }
+    fn system_limits_set(limits: SystemLimits) -> SystemLimits fails { rpcbin.Fault } {
+        admins_only("system_limits_set")?
+        let l = bounded(limits)
+        check_limits(l)?
+        keep_limits(l)?
+        l
+    }
+    fn system_stats() -> RunStats fails { rpcbin.Fault } { stats()? }
     fn system_recover() -> RecoverReport fails { rpcbin.Fault } { rpcbin.not_made("system_recover")? }
-    fn system_agent_guide() -> str fails { rpcbin.Fault } { rpcbin.not_made("system_agent_guide")? }
-    fn system_settings() -> std.Vec<SystemSetting> fails { rpcbin.Fault } { rpcbin.not_made("system_settings")? }
-    fn system_setting_set(setting: SettingArgs) -> SystemSetting fails { rpcbin.Fault } { rpcbin.not_made("system_setting_set")? }
+    fn system_agent_guide() -> str fails { rpcbin.Fault } {
+        "---\nname: hero_reflex\ndescription: Hero Reflex — build, check and run typed flows of RPC calls across every Hero service and node.\n---\n\n$LOOP\n\n$TOOLS\n\n## Services on this node (hero_router's catalog)\n\n```text\n${services_menu()}\n```\n\n## Document cheat sheet\n\n```toml\n$FORMAT\n```\n\n## Repairs\n\nEach diagnostic's `fixes` are patches on the flow: apply them in order (`/steps/-` appends a step; values are OTOML value text), then call `check_document` again. `check_codes()` explains every code.\n"
+    }
+    fn system_settings() -> std.Vec<SystemSetting> fails { rpcbin.Fault } {
+        let out: Vec<SystemSetting> = []
+        for s in known_settings() { let row = s.clone(); row.value = reflex.setting(s.key); out.push(row) }
+        out
+    }
+    fn system_setting_set(setting: SettingArgs) -> SystemSetting fails { rpcbin.Fault } {
+        admins_only("system_setting_set")?
+        let row: Option<SystemSetting> = .None
+        for s in known_settings() { if s.key == setting.key { row = .Some(s.clone()) } }
+        let .Some(out) = row else { fail store.refused("unknown setting `${setting.key}`; system_settings lists them") }
+        out.value = std.text.trim(setting.value)
+        let peer = reflex.open_at("hero_router")?
+        let said: Result<str, rpcbin.Fault> = try {
+            provide { reflex.router_secrets.SecretsCalls.Remote(peer) } {
+                // What was said about it stays.
+                let old: Option<reflex.router_secrets.Secret> = try reflex.router_secrets.SecretsCalls.secret_get_by_key(setting.key)
+                let new = reflex.router_secrets.Secret { key: setting.key.clone(), value: out.value.clone() }
+                if old is .Some(o) { new.description = o.description.clone(); new.tags = o.tags.clone() }
+                reflex.router_secrets.SecretsCalls.secret_set(new)?
+            }
+        }
+        reflex.close_at(peer)
+        let _ = said?
+        reflex.Memory.keep_setting(setting.key, out.value, reflex.now())
+        out
+    }
     fn system_reset(targets: std.Vec<ResetTarget>) -> ResetReport fails { rpcbin.Fault } { rpcbin.not_made("system_reset")? }
-    fn model_request_list(req: ModelRequestListArgs) -> std.Vec<ModelRequest> fails { rpcbin.Fault } { rpcbin.not_made("model_request_list")? }
-    fn model_request_scan(req: ModelRequestScanArgs) -> ModelRequestScan fails { rpcbin.Fault } { rpcbin.not_made("model_request_scan")? }
+    fn model_request_list(req: ModelRequestListArgs) -> std.Vec<ModelRequest> fails { rpcbin.Fault } {
+        admins_only("model_request_list")?
+        let since = req.since ?? 0
+        [r.clone() for r in reflex.Memory.requests() if r.at >= since]
+    }
+    fn model_request_scan(req: ModelRequestScanArgs) -> ModelRequestScan fails { rpcbin.Fault } {
+        admins_only("model_request_scan")?
+        if req.needle.is_empty() { fail store.refused("needle is empty") }
+        let since = req.since ?? 0
+        let out = ModelRequestScan {}
+        for r in reflex.Memory.requests() {
+            if r.at < since { continue }
+            out.scanned += 1
+            if r.prompt.contains(req.needle) { out.hits.push(ModelRequestHit { at: r.at, step: r.step.clone() }) }
+        }
+        out
+    }
 }

@@ -1,0 +1,45 @@
+/// The limits, and what is remembered between calls.
+namespace reflex.system
+
+test "limits with which nothing could run are refused" {
+    assert (try check_limits(usual_limits())).is_ok()
+    for i in 0..3 {
+        let l = usual_limits()
+        if i == 0 { l.max_parallel = 0 } else if i == 1 { l.cel_cost_limit = 0 } else { l.cel_max_depth = 0 }
+        assert (try check_limits(l)).is_err()
+    }
+}
+
+test "a run without a time gets 24 hours, and a time that is set stays" {
+    let l = usual_limits()
+    l.run_timeout_ms = 0
+    assert bounded(l).run_timeout_ms == 86400000
+    l.run_timeout_ms = 3600000
+    assert bounded(l).run_timeout_ms == 3600000
+}
+
+priv fn remembering(all: std.sync.Mutex<reflex.Kept>) {
+    provide { reflex.Memory.Of(all) } {
+        reflex.Memory.keep_request("chat", "fast", "", "plain", 1)
+        reflex.Memory.keep_request("chat", "pro", "draft", "x".repeat(33554433), 2)
+        let r = reflex.Memory.requests()
+        assert r.len() == 1 && r[0].step == "draft" && r[0].seq == 2
+        for i in 0..505 { reflex.Memory.keep_request("chat", "fast", "", "p", 3) }
+        assert reflex.Memory.requests().len() == 500 && reflex.Memory.requests()[499].seq == 507 && reflex.Memory.requests()[0].step == "fast"
+        assert reflex.Memory.claim("a") && !reflex.Memory.claim("a") && reflex.Memory.active() == 1
+        reflex.Memory.release("a")
+        assert !reflex.Memory.is_active("a")
+        reflex.Memory.keep_setting("K", "v", 100)
+        assert reflex.Memory.setting("K", 129) == .Some("v") && reflex.Memory.setting("K", 130) == .None
+        reflex.Memory.keep_embedder("", 100)
+        assert reflex.Memory.embedder(159) == .Some("") && reflex.Memory.embedder(160) == .None
+        reflex.Memory.keep_embedder("embed:3", 100)
+        assert reflex.Memory.embedder(9999) == .Some("embed:3")
+    }
+}
+
+test "the last requests are kept, a run is taken once, and what is old is asked again" {
+    let all: std.sync.Mutex<reflex.Kept> = std.sync.Mutex.new(reflex.nothing_kept(7))
+    remembering(all)
+    let _ = std.sync.Mutex.into_inner(move all)
+}
