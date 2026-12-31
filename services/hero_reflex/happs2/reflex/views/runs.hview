@@ -232,7 +232,7 @@ ReflexShell page="runs"
                         on click: reload runs_q
                 LoadError of=runs_q title="Could not load the runs" method="hero_reflex.run.run_query" retry=true
                     on retry: reload runs_q
-                Table rows as r key=r.sid multi=true selection<=>checked search=false page_size=50 narrow=0 loading=runs_q.loading
+                Table rows as r key=r.sid multi=true selection<=>checked search=true page_size=50 narrow=0 loading=runs_q.loading
                     on select
                         set selected_run = key
                         set step = ""
@@ -246,20 +246,18 @@ ReflexShell page="runs"
                     BulkAction ("Delete (" + string(n_done) + ")") tone=danger disabled=(n_done == 0) confirm={title=("Delete " + string(n_done) + " run(s)?"), effect="Their step runs, events, payloads and logs are removed. This cannot be undone."}
                         on run
                             if not (key in live_sids): delete_run(sid=key)
-                    Col "Run" by=r.sid width="70px"
-                        Text r.sid mono=true size=12
                     Col "Flow" by=r.flow_name
-                        Text r.flow_name
-                    Col "Status" by=r.status width="100px"
-                        Badge r.status tone=(r.status == "succeeded" ? "success" : r.status == "failed" or r.status == "unknown" ? "danger" : r.status == "cancelled" ? "warning" : "primary")
-                    Col "Label" by=r.label
-                        Text r.label
-                    Col "Started" by=r.started_at width="140px"
-                        Text when(r.started_at, ui.utc_offset)
-                    Col "Duration" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px"
-                        Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "")
-                    Col "Steps ok / failed / skipped" by=r.ok width="230px"
-                        Text (string(r.ok) + " / " + string(r.failed) + " / " + string(r.skipped))
+                        Column gap=0.25
+                            Text r.flow_name mono=true size=13 nowrap=true
+                            Text (r.sid + (r.label != "" ? " · " + r.label : "")) tone=mut size=12 nowrap=true
+                    Col "Status" by=r.status width="110px"
+                        Badge r.status tone=state_tone(r.status)
+                    Col "Steps" by=(r.ok + r.failed + r.skipped) width="170px"
+                        Text (string(r.ok) + " done" + (r.failed > 0 ? " · " + string(r.failed) + " failed" : "") + (r.skipped > 0 ? " · " + string(r.skipped) + " skipped" : "")) size=13 tone=(r.failed > 0 ? "danger" : "")
+                    Col "Started" by=r.started_at width="150px"
+                        Text when(r.started_at, ui.utc_offset) size=13
+                    Col "Time" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px" align=right
+                        Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "") size=13
                     empty
                         Text "No runs." tone=mut center=true
     else
