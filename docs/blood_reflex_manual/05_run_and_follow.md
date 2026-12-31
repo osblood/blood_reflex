@@ -40,7 +40,8 @@ From a script on the machine itself, `hero_reflex flow start 1i501` does the sam
 reflex run run_report '{"run_sid":"1bgn"}' | jq -r .text
 ```
 
-![The list of runs, with their state and number of steps](images/reflex-runs.webp)
+<!-- mdbooklet:image width="100%" align="center" caption="Run Inspector in Hero Navigator: click any step in the execution graph to inspect attempts, timing, inputs, and outputs, or open the full text report." -->
+![Run Inspector and live step graph in Hero Navigator](img/04_runs_detail.png)
 
 ## How a run ends
 
@@ -57,7 +58,12 @@ Every hour Reflex deletes ended runs older than 24 hours, together with plans th
 
 ## On a timer
 
-A schedule starts a stored flow by the clock. Times are in **UTC**. This one runs from Monday to Friday at seven:
+A schedule starts a stored flow by the clock. Times are in **UTC**. Open **Schedules → New schedule** in Hero Navigator to configure a flow with live cron validation and next-fire previews, or create one over RPC.
+
+<!-- mdbooklet:image width="100%" align="center" caption="Schedules view in Hero Navigator: configure a 5-field UTC cron expression or interval with live next-fire previews, JSON/OTOML inputs, and tags." -->
+![Schedules editor with live UTC cron preview in Hero Navigator](img/05_schedules.png)
+
+This RPC call creates a schedule that runs Monday through Friday at 07:00 UTC:
 
 ```bash
 reflex schedule schedule_save '{"req":{

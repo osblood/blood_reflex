@@ -1,14 +1,15 @@
-title    = "Blood Reflex"
-subtitle = "The manual: write a flow once, check it, and run it without a model"
+title    = "Blood Reflex Manual"
+subtitle = "Write a flow once, check it, and run it without a model"
 author   = "Incubaid NV, Belgium"
 date     = "December 2026"
-template = "blood_os"
-formats  = ["ebook"]
+template = "clean-eu"
+formats  = ["pdf", "ebook"]
 tags     = ["blood", "reflex", "hflow", "manual"]
 
 [input]
-sort      = "alphabetical"
-recursive = true
+sort        = "alphabetical"
+recursive   = true
+headingfix  = true
 
 [headings]
 auto_number  = false
@@ -17,7 +18,7 @@ number_depth = 2
 [toc]
 enabled = true
 depth   = 2
-title    = "Blood Reflex"
+title   = "Contents"
 
 [images]
 default_width  = "100%"
@@ -31,7 +32,3 @@ h1_page_break_before       = true
 keep_headings_with_next    = true
 avoid_break_inside_tables  = true
 avoid_break_inside_figures = true
-
-# The style of the ebook is in title/title.md: the look of a dark template does not reach it otherwise.
-[ebook]
-embeds = true

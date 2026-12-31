@@ -2,7 +2,8 @@
 
 **You say what you want, a model writes the flow, the compiler checks it, and Reflex runs it.** The model gets your question and the list of methods. It does not get the answers of your services, but for two cases: when you ask it to judge the outcome (`expect`), and when a run fails and the error goes back to it.
 
-![The page Ask: a request, a persona, a set of models, and how far it may go](images/reflex-ask.webp)
+<!-- mdbooklet:image width="100%" align="center" caption="Ask view in Hero Navigator: pick a persona, AI profile, cache mode, expected outcome, and execution depth (compile, compile & run, or compile, run & show)." -->
+![Ask and Compose form in Hero Navigator](img/01_ask_compose.png)
 
 ```bash
 reflex compose compose_ask '{"req":{
@@ -70,4 +71,7 @@ With `"contract_only": true` an ask is *sealed*. The model sees names and types,
 
 ## Bigger jobs
 
-The domain `coordinator` cuts a large wish into parts, makes a flow for each, and puts them together. `coord_plan` shows the plan first, `coord_run` does all of it, `coord_approve` lets a plan go on that waits for you. Here a model does look at results between the parts and at the end, unless the wish is `contract_only`.
+The domain `coordinator` cuts a large wish into parts, compiles parallel subflows for each, and synthesizes a top-level flow or runs adaptive waves. `coord_plan` shows the plan first, `coord_run` executes end-to-end, and `coord_approve` lets a gated plan proceed once you review it. Here a model inspects results between waves unless the wish is `contract_only`.
+
+<!-- mdbooklet:image width="100%" align="center" caption="Coordinator view in Hero Navigator: configure execution mode, model tier, cost cap, mutation safety, and approval gate before running multi-service workflows." -->
+![Multi-flow Coordinator view in Hero Navigator](img/07_coordinator.png)

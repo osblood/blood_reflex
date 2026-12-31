@@ -24,7 +24,7 @@ The name of the file decides which service it is. The same program under the nam
 
 ## Domains
 
-The address is `/local/<service>/api/<domain>/rpc` on the router. Every method takes at most one parameter, mostly called `req`. The kinds of rows have the usual methods too, such as `flow_list_full`, `flow_get` and `schedule_find`.
+The address is `/local/<service>/api/<domain>/rpc` on the router. Every method takes at most one parameter, mostly called `req`. Root-object domains also expose standard OSIS CRUD methods such as `flow_list_full`, `flow_get`, and `schedule_find`. Full SVG data-model and RPC flow diagrams for all 14 domains appear in the *Service Schemas* chapter at the end of this manual.
 
 | Domain | What it is for | Try |
 |---|---|---|

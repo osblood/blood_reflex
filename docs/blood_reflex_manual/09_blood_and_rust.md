@@ -27,7 +27,25 @@ The [README](https://forge.ourworld.tf/blood_code/blood_reflex) has the full lis
 
 ## What was measured
 
-![Runs finished, processor time and disk space, for two builds of the Rust service and for Blood](svg/04_results.svg)
+```chart
+type  = "bar"
+title = "Runs finished in 16 minutes of mixed load (higher is better)"
+x     = ["Rust (published)", "Rust (glibc)", "Blood"]
+
+[[series]]
+name = "Completed runs"
+data = [1136, 1414, 6745]
+```
+
+```chart
+type  = "bar"
+title = "Processor time for 50 rounds, ms (lower is better)"
+x     = ["Rust (published)", "Rust (glibc)", "Blood"]
+
+[[series]]
+name = "CPU time (ms)"
+data = [314, 271, 67]
+```
 
 | Measured on 30 December 2026 | Rust, published | Rust, glibc | Blood |
 |---|--:|--:|--:|

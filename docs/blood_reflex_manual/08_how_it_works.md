@@ -2,7 +2,8 @@
 
 **One program with one socket. The compiler makes a plan from a flow, and one task carries out each run.**
 
-![The parts of the program: the flows, the compiler, the runs and the part that asks models](svg/02_inside.svg)
+<!-- mdbooklet:image width="100%" align="center" caption="Internal architecture of Blood Reflex: callers enter through hero_router to hreflex's single binary socket, backed by SQLite, the live catalog, and downstream Hero services." -->
+![The parts of Blood Reflex](svg/02_inside.svg)
 
 ## From text to plan
 
@@ -18,7 +19,8 @@ What a call is going to do is written to the disk **before** it is sent. That is
 
 ## After a crash
 
-![What happens to a run after a crash: it goes on only when nothing can be done twice by mistake](svg/03_after_a_crash.svg)
+<!-- mdbooklet:image width="100%" align="center" caption="Crash recovery decision tree: Blood Reflex resumes automatically only when open calls were answered or are explicitly safe to repeat." -->
+![What happens to a run after a crash](svg/03_after_a_crash.svg)
 
 We killed it five times with `kill -9`, while eight callers stored flows and eight started runs. Of 1,150 flows that it had answered for, none was lost, and it answered again after 1.2 seconds ([stability.md](https://forge.ourworld.tf/blood_code/blood_reflex/src/branch/development/docs/stability.md)).
 

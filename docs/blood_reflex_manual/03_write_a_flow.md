@@ -41,7 +41,8 @@ hero_proc.jobs.job_get(sid: string) -> Job
 
 `arg?` may be left out, `[Job]` is a list, `'a' | 'b'` is one of these words. In the window, the page *Catalog* shows the same.
 
-![The catalogue: every service with its domains and actions, as the router knows them](images/reflex-catalog.webp)
+<!-- mdbooklet:image width="100%" align="center" caption="Service Catalog in Hero Navigator: browse live services, domains, and actions discovered by hero_router, or press Enter to search by meaning." -->
+![Live Service Catalog in Hero Navigator](img/06_catalog.png)
 
 ## Inputs
 
