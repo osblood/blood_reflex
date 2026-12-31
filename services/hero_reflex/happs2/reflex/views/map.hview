@@ -13,7 +13,8 @@ import "widgets/catalog_parts"
 
 use hero_reflex.research
 
-state dim3: bool = true
+# 3D or the flat cards; remembered.
+state dim3: bool = true keep
 state hidden: [string] = []
 state min_p: number = 0.5
 state find: string = ""
@@ -21,7 +22,7 @@ state selected: string = ""
 state opened: [string] = []
 state busy: [string] = []
 state doms: [{id: string, label: string, svc: string, children: int}] = []
-state acts: [{id: string, label: string, dom: string, svc: string}] = []
+state acts: [{id: string, label: string, dom: string, svc: string, about: string}] = []
 state stop: bool = false
 state fl_scanned: int = 0
 state fl_proposed: int = 0
@@ -37,12 +38,17 @@ fn svc_of(m: string) -> string = m.split("/").first().orValue(m)
 fn dom_of(m: string) -> string = m.split("/").slice(0, 2).join("/")
 # The card a method link ends on: the deepest one that is shown.
 fn card(m: string, op: [string]) -> string = ("dom/" + dom_of(m)) in op ? "act/" + m : (("svc/" + svc_of(m)) in op ? "dom/" + dom_of(m) : "svc/" + svc_of(m))
-# The legend colour of a link kind (Graph3D's own: feeds blue, precedes green, …).
-fn kind_dot(k: string) -> string = k == "feeds" ? "var(--doc)" : k == "precedes" ? "var(--ok)" : k == "requires" ? "var(--dir)" : k == "undoes" ? "var(--danger)" : k == "alternative" ? "var(--iris-solid)" : k == "affects" ? "var(--pdf)" : "var(--faint)"
+# The colour of a link kind, the same as Graph3D gives its links.
+fn kind_dot(k: string) -> string = k == "feeds" ? "#3b82f6" : k == "precedes" ? "#22c55e" : k == "requires" ? "#f59e0b" : k == "undoes" ? "#ef4444" : k == "alternative" ? "#a855f7" : k == "affects" ? "#ec4899" : "#94a3b8"
+# What the map says about a card that is pointed at.
+fn tip_of(links: int, text: string, open: bool) -> string = (links > 0 ? sep(links) + " links inside\n" : "") + (text != "" ? text + "\n" : "") + "double-click to " + (open ? "close" : "open")
 fn money(x: double) -> string = "$" + string(math.round(x * 1000.0) / 1000.0)
 
 # The graph fills the window down to the legend line, as on the web.
-let graph_h = math.greatest(420, ui.height - 262)
+let graph_h = math.greatest(420, ui.height - 356)
+# A domain shows this many actions at most, and the map this many cards.
+let act_cap = 60
+let max_nodes = 900
 let kinds = ["feeds", "precedes", "requires", "undoes", "variant_of", "alternative", "affects"]
 let no_str = hidden.filter(h, false)
 
@@ -54,10 +60,14 @@ let ends = shown_raw.map(e, {f=card(e.from, opened), t=card(e.to, opened), k=str
 let bundled = ends.filter(x, x.f != x.t).countBy(x, x.f + "|" + x.t + "|" + x.k)
 let inside = ends.filter(x, x.f == x.t).countBy(x, x.f).transformMapEntry(i, x, {x.key: x.n})
 
-let svc_nodes = services.map(s, {id="svc/" + s.name, label=s.name, sub=string(s.children) + " domains", kind="hub", group=s.name, weight=s.children, parent=""})
-let dom_nodes = doms.filter(d, ("svc/" + d.svc) in opened).map(d, {id=d.id, label=d.label, sub=string(d.children) + " actions", kind="group", group=d.svc, weight=d.children, parent="svc/" + d.svc})
-let act_nodes = acts.filter(a, ("dom/" + a.dom) in opened && ("svc/" + a.svc) in opened).map(a, {id=a.id, label=a.label, sub="", kind="leaf", group=a.svc, weight=0, parent="dom/" + a.dom})
-let nodes = svc_nodes + dom_nodes + act_nodes
+let svc_nodes = services.map(s, {id="svc/" + s.name, label=s.name, sub=string(s.children) + " domains", kind="hub", group=s.name, weight=s.children, parent="", ring=("svc/" + s.name) in opened, tip=tip_of(inside[?("svc/" + s.name)].orValue(0), s.summary, ("svc/" + s.name) in opened)})
+let dom_nodes = doms.filter(d, ("svc/" + d.svc) in opened).map(d, {id=d.id, label=d.label, sub=string(d.children) + " actions", kind="group", group=d.svc, weight=d.children, parent="svc/" + d.svc, ring=d.id in opened, tip=tip_of(inside[?d.id].orValue(0), "", d.id in opened)})
+let open_doms = doms.filter(d, d.id in opened && ("svc/" + d.svc) in opened).map(d, {key=d.id.substring(4), id=d.id, svc=d.svc, acts=acts.filter(a, "dom/" + a.dom == d.id)})
+let act_nodes = open_doms.map(d, d.acts.slice(0, math.least(size(d.acts), act_cap)).map(a, {id=a.id, label=a.label, sub="", kind="leaf", group=a.svc, weight=0, parent=d.id, tip=a.about})).flatten()
+let more_nodes = open_doms.filter(d, size(d.acts) > act_cap).map(d, {id="more/" + d.key, label="+" + string(size(d.acts) - act_cap) + " more", sub="", kind="leaf", group=d.svc, weight=0, parent=d.id, muted=true, tip="Open the domain in the Catalog to see them all"})
+let nodes = svc_nodes + dom_nodes + act_nodes + more_nodes
+# How many cards this one adds when it opens.
+fn adds(key: string, ds: [{id: string, svc: string, children: int}], ss: [{name: string, children: int}]) -> int = key.startsWith("svc/") ? math.sum(ss.filter(s, "svc/" + s.name == key).map(s, s.children)) : math.least(61, math.sum(ds.filter(d, d.id == key).map(d, d.children)))
 let links = bundled.map(b, {from=b.key.split("|").first().orValue(""), to=b.key.split("|").slice(1, 2).join(""), kind=b.key.split("|").last().orValue(""), weight=b.n, dim=(selected != "" && !b.key.startsWith(selected + "|") && !b.key.contains("|" + selected + "|"))})
 let flat = links.map(l, {from=l.from, to=l.to, label=l.kind + (l.weight > 1 ? " ×" + string(l.weight) : "")})
 
@@ -80,7 +90,7 @@ action load_domains(svc: string) = call hero_reflex.research.catalog_tree(path="
 
 action load_actions(key: string) = call hero_reflex.research.catalog_tree(path="local/" + key)
     on ok
-        set acts = acts.filter(a, a.dom != key) + result.map(a, {id="act/" + a.method_id, label=a.name, dom=key, svc=svc_of(key)})
+        set acts = acts.filter(a, a.dom != key) + result.map(a, {id="act/" + a.method_id, label=a.name, dom=key, svc=svc_of(key), about=a.summary.split("\n").first().orValue("")})
         set busy = busy.filter(b, b != "dom/" + key)
         set opened = opened + ["dom/" + key]
     on err
@@ -128,8 +138,8 @@ ReflexShell page="map"
             on enter
                 if find.trim() == ""
                     set selected = ""
-                elif size(nodes.filter(n, n.label.lowerAscii().contains(find.trim().lowerAscii()))) > 0
-                    set selected = nodes.filter(n, n.label.lowerAscii().contains(find.trim().lowerAscii())).map(n, n.id).first().orValue("")
+                elif size(nodes.filter(n, !n.id.startsWith("more/") && n.label.lowerAscii().contains(find.trim().lowerAscii()))) > 0
+                    set selected = nodes.filter(n, !n.id.startsWith("more/") && n.label.lowerAscii().contains(find.trim().lowerAscii())).map(n, n.id).first().orValue("")
                 else
                     toast warning ("nothing on the map matches '" + find.trim() + "'")
         Row gap=2 align=center wrap=true
@@ -162,6 +172,8 @@ ReflexShell page="map"
                         on open
                             if key.startsWith("svc/") && key in opened
                                 set opened = opened.filter(o, o != key && !o.startsWith("dom/" + key.substring(4) + "/"))
+                            elif !(key in opened) && size(nodes) + adds(key, doms, services) > max_nodes
+                                toast warning "too many cards on the map: close something first"
                             elif key.startsWith("svc/") && size(doms.filter(d, d.svc == key.substring(4))) > 0
                                 set opened = opened + [key]
                             elif key.startsWith("svc/") && !(key in busy)
@@ -179,6 +191,8 @@ ReflexShell page="map"
                         on open
                             if key.startsWith("svc/") && key in opened
                                 set opened = opened.filter(o, o != key && !o.startsWith("dom/" + key.substring(4) + "/"))
+                            elif !(key in opened) && size(nodes) + adds(key, doms, services) > max_nodes
+                                toast warning "too many cards on the map: close something first"
                             elif key.startsWith("svc/") && size(doms.filter(d, d.svc == key.substring(4))) > 0
                                 set opened = opened + [key]
                             elif key.startsWith("svc/") && !(key in busy)
@@ -198,8 +212,8 @@ ReflexShell page="map"
                         Row gap=1 align=center
                             El tag="span" style=("width:8px;height:8px;border-radius:99px;background:" + kind_dot(k))
                             Text k size=12 tone=mut
-                    Text "double-click a card to open or close it" size=12 tone=faint
-            if selected != ""
+                    Text (dim3 ? "drag to turn, scroll to zoom, double-click a card to open or close it" : "double-click a card to open or close it") size=12 tone=faint
+            if selected != "" && sel_kind != "more"
                 Box surface="card" padding=4 width="400px"
                     Column gap=2.5
                         Row gap=2 align=center
