@@ -37,7 +37,7 @@ script = """sh
     sleep "${HEALTH_WAIT:-0}"   # the re-check: give restarted services time to come up
     # the Hero this runs on: PATH_ROOT, else its own root (an account's ~/hero), else /hero
     ROOT=${PATH_ROOT:-}; [ -n "$ROOT" ] || { ROOT=${HOME:-}/hero; [ -d "$ROOT/var" ] || ROOT=/hero; }; L=${PATH_SOCKETS:-$ROOT/var/sockets}/local
-    P=$ROOT/bin/hero_proc; [ -x "$P" ] || P=hero_proc
+    P=$ROOT/bin/hproc; [ -x "$P" ] || P=$ROOT/bin/hero_proc; [ -x "$P" ] || P=hero_proc
     # who holds which socket inode (no ss on a bare Hero: /proc)
     declare -A HOLD
     for d in /proc/[0-9]*; do

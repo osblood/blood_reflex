@@ -17,10 +17,10 @@ up = blood_reflex_e2e_box(box=box, image=image + ':' + tag, network=network, pro
     after net
 
 script = """sh
-    for _ in $(seq 100); do hero_proc system ping >/dev/null 2>&1 && break; sleep 0.1; done
-    hero_proc -q service add hero_router
-    hero_proc -q service add-job hero_router hero_router --exec 'exec /opt/hero/bin/hero_router --server' --restart always
-    hero_proc -q service start hero_router
+    for _ in $(seq 100); do hproc system ping >/dev/null 2>&1 && break; sleep 0.1; done
+    hproc -q service add hrouter
+    hproc -q service add-job hrouter hrouter --exec 'exec /opt/hero/bin/hrouter --server' --restart always
+    hproc -q service start hrouter
     S=$HOME/hero/var/sockets/local/hero_router/rpc.sock
     for _ in $(seq 200); do curl -s -m 2 --unix-socket $S http://x/health >/dev/null && break; sleep 0.1; done
     # On its own: its first start on an empty disk is what this tests.

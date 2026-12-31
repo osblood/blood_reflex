@@ -35,16 +35,16 @@ pick() {
 [ -z "${ONLY_NAMES:-}" ] || return 0
 case $1 in
 start)
-  for _ in $(seq 100); do hero_proc system ping >/dev/null 2>&1 && break; sleep 0.1; done
-  hero_proc -q service add router
-  hero_proc -q service add-job router router --exec "exec taskset -c 5,7,13,15 /opt/hero/bin/hero_router --server" --restart always
-  hero_proc -q service start router
+  for _ in $(seq 100); do hproc system ping >/dev/null 2>&1 && break; sleep 0.1; done
+  hproc -q service add router
+  hproc -q service add-job router router --exec "exec taskset -c 5,7,13,15 /opt/hero/bin/hrouter --server" --restart always
+  hproc -q service start router
   until curl -s -m 2 --unix-socket "$S" http://x/health >/dev/null; do sleep 0.05; done
   sleep 3; mkdir -p "$HOME/reflex"
-  hero_proc -q service add reflex
-  hero_proc -q service add-job reflex reflex --exec "exec taskset -c 2,3,10,11 /opt/hero/bin/$3" --restart never
-  T=$(now); hero_proc -q service start reflex; end=$(($(date +%s) + 60))
-  until [ "$(call system system_ping '{}' 2>/dev/null | jq -r .result 2>/dev/null)" = pong ]; do [ "$(date +%s)" -lt $end ] || { echo "it does not answer: $(call system system_ping '{}')" >&2; hero_proc service logs reflex -n 20 >&2; exit 1; }; sleep 0.01; done
+  hproc -q service add reflex
+  hproc -q service add-job reflex reflex --exec "exec taskset -c 2,3,10,11 /opt/hero/bin/$3" --restart never
+  T=$(now); hproc -q service start reflex; end=$(($(date +%s) + 60))
+  until [ "$(call system system_ping '{}' 2>/dev/null | jq -r .result 2>/dev/null)" = pong ]; do [ "$(date +%s)" -lt $end ] || { echo "it does not answer: $(call system system_ping '{}')" >&2; hproc service logs reflex -n 20 >&2; exit 1; }; sleep 0.01; done
   ms=$((($(now) - T) / 1000000)); sleep 8; P=$(pid); a=$(ticks "$P"); sleep 5; b=$(ticks "$P")
   mem "$P" | jq -c --arg w "$2" --argjson ms $ms --argjson c $((b - a)) --argjson f "$(stat -Lc %s "/proc/$P/exe")" '{step:"start", who:$w, start_ms:$ms, idle_cpu_percent:($c / 5), program_mb:($f / 1048576 | floor)} + .' ;;
 prepare)

@@ -14,7 +14,7 @@ fire() { # CASE CONNS SECONDS -> the line of load, with the name of the case
 active() { call run run_query '{"req":{"flow_name":"","status":["queued","running","cancelling"],"since":0,"limit":500,"offset":0}}' | jq '.result | length'; }
 up() { # waits until it answers; prints the ms since $1
   local end=$(($(date +%s) + 60))
-  until [ "$(call system system_ping '{}' 2>/dev/null | jq -r .result 2>/dev/null)" = pong ]; do [ "$(date +%s)" -lt $end ] || { echo "it does not come back" >&2; hero_proc service logs reflex -n 30 >&2; exit 1; }; sleep 0.01; done
+  until [ "$(call system system_ping '{}' 2>/dev/null | jq -r .result 2>/dev/null)" = pong ]; do [ "$(date +%s)" -lt $end ] || { echo "it does not come back" >&2; hproc service logs reflex -n 30 >&2; exit 1; }; sleep 0.01; done
   echo $((($(now) - $1) / 1000000))
 }
 case $1 in
@@ -38,7 +38,7 @@ crash)
       got=$(jq -nc --arg c "flow $f \"Written before a crash\""$'\ninput n: int = '"$n"$'\n\na = n * 2\noutput a\n' '{jsonrpc:"2.0",id:1,method:"flow_import",params:{req:{format:"hflow",content:$c,overwrite:true,note:""}}}' | post define 2>/dev/null | jq -r '.result.flow_sid // empty' 2>/dev/null) || true
       [ -z "$got" ] || echo "$got" >> "$HOME/ack.$w"; done ) & done
     sleep "3.$k"; kill -9 "$P"; wait; cat "$HOME"/ack.* > "$HOME/acked"
-    T=$(now); hero_proc -q service restart reflex; ms=$(up "$T")
+    T=$(now); hproc -q service restart reflex; ms=$(up "$T")
     lost=0; while read -r sid; do [ "$(call define flow_get "$(jq -nc --arg s "$sid" '{sid:$s}')" | jq -r '.result.name // empty')" ] || lost=$((lost + 1)); done < "$HOME/acked"
     for i in $(seq 40); do left=$(active); [ "$left" != 0 ] || break; sleep 0.5; done
     ends=$(call run run_query '{"req":{"flow_name":"","status":[],"since":0,"limit":500,"offset":0}}' | jq -c '.result | group_by(.status) | map({(.[0].status): length}) | add')

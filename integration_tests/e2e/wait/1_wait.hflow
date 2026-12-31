@@ -9,7 +9,7 @@ old = blood_reflex_e2e_down(boxes=[box], network=network)
 net = hero_system_sal.container.network_create(req={name=network, internal=true, labels={'test': 'blood_reflex'}})
     after old
     no retry
-up = blood_reflex_e2e_box(box=box, image=image + ':' + tag, network=network, processors='4,12', programs=['hero_proc=' + bin + '/hero_proc'])
+up = blood_reflex_e2e_box(box=box, image=image + ':' + tag, network=network, processors='4,12', programs=['hproc=' + bin + '/hproc'])
     after net
 said = blood_reflex_e2e_sh(box=box, script='sleep 75; echo late')
     after up
