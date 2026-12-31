@@ -44,7 +44,7 @@ Reflex ships an embedded Hero Navigator app (`services/hero_reflex/happs/reflex`
 
 | Word | What it means |
 |---|---|
-| service, domain, method | A program, a part of it, and one thing it can do: `hero_proc.jobs.job_list_full` |
+| service, domain, method | An app, a part of it, and one thing it can do: `hero_proc.jobs.job_list_full` |
 | flow | The document: inputs, steps, and outputs, stored under a name |
 | step | One line of a flow: a service call, calculation, branch, loop, or fan-out |
 | plan | The signed, immutable execution plan the compiler builds from a valid flow |

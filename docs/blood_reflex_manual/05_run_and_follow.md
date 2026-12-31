@@ -17,7 +17,7 @@ When it does not start, `started` is false and `errors` says why. More fields th
 | `sealed: true` | Refuse every service that gives data to a model |
 | `node` | Run the calls on another Hero |
 
-From a script on the machine itself, `hero_reflex flow start 1i501` does the same and prints the id. It reads the inputs from `FLOW_INPUTS`. When the program runs under its own name, that is `hreflex flow start`.
+From a script on the machine itself, `hero_reflex flow start 1i501` does the same and prints the id. It reads the inputs from `FLOW_INPUTS`. When the app runs under its own name, that is `hreflex flow start`.
 
 ## Follow
 

@@ -18,9 +18,9 @@
 | `hreflex run --check` | The same repo: only check and store |
 | `hreflex lib list`, `lib save` | The shared library of flows that such repos use |
 
-The name of the file decides which service it is. The same program under the name `hero_reflex` is that service. So on a machine where it has taken that place, ask `hero_reflex --status`: `hreflex --status` looks for `blood_reflex` and says that it does not run.
+The name of the file decides which service it is. The same app under the name `hero_reflex` is that service. So on a machine where it has taken that place, ask `hero_reflex --status`: `hreflex --status` looks for `blood_reflex` and says that it does not run.
 
-`run` and `lib` were not tried for this book: what stands here is from the program itself.
+`run` and `lib` were not tried for this book: what stands here is from the app itself.
 
 ## Domains
 

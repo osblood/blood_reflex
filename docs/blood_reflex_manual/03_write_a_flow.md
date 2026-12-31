@@ -248,5 +248,5 @@ reflex define flow_convert "$(jq -nc --rawfile c hello.hflow '{req:{from:"hflow"
 ## Where flows live
 
 - **In the store of Reflex**, after `flow_import`. Each change makes a new revision.
-- **In a service**: `services/<service>/flows/<flow>/<flow>.hflow`. It is carried inside the program and started as `<service>/flows/<flow>`, without an import. This service carries thirteen.
+- **In a service**: `services/<service>/flows/<flow>/<flow>.hflow`. It is carried inside the app and started as `<service>/flows/<flow>`, without an import. This service carries thirteen.
 - **In a repo** with a `config.toml` and a folder `flows/`: see `hreflex run` in the [reference](07_reference.md).

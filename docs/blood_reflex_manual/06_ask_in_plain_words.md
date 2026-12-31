@@ -45,7 +45,7 @@ Reflex can also find by itself that a new question fits an old flow. That is the
 
 ## Which models
 
-A *profile* says which model does which step: understand the request, write, repair, judge. There are seven in the program (`reflex`, `local`, `haiku`, `deepseek`, `mercury`, `qwen`, `sovereign`), and `ai_profile.ai_profile_list` shows them. The models themselves, and the keys for them, are kept by `hero_router`. Without a model Reflex still checks and runs flows; only asking does not work.
+A *profile* says which model does which step: understand the request, write, repair, judge. There are seven in the app (`reflex`, `local`, `haiku`, `deepseek`, `mercury`, `qwen`, `sovereign`), and `ai_profile.ai_profile_list` shows them. The models themselves, and the keys for them, are kept by `hero_router`. Without a model Reflex still checks and runs flows; only asking does not work.
 
 ## It may only read
 

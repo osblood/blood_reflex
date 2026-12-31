@@ -1,6 +1,6 @@
 # How it works
 
-**One program with one socket. The compiler makes a plan from a flow, and one task carries out each run.**
+**One app with one socket. The compiler makes a plan from a flow, and one task carries out each run.**
 
 <!-- mdbooklet:image width="100%" align="center" caption="Internal architecture of Blood Reflex: callers enter through hero_router to hreflex's single binary socket, backed by SQLite, the live catalog, and downstream Hero services." -->
 ![The parts of Blood Reflex](svg/02_inside.svg)

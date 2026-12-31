@@ -4,7 +4,7 @@
 <rect x="20" y="16" width="104" height="24" rx="4" fill="#1d4ed8"/>
 <text x="30" y="32" font-size="12" fill="#ffffff" font-weight="bold" letter-spacing="0.5">WHO CALLS</text>
 <rect x="20" y="50" width="290" height="72" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-<text x="34" y="76" font-size="15" fill="#0f172a" font-weight="bold">A program or Hero Navigator</text>
+<text x="34" y="76" font-size="15" fill="#0f172a" font-weight="bold">An app or Hero Navigator</text>
 <text x="34" y="100" font-size="13" fill="#475569">binary RPC</text>
 <rect x="335" y="50" width="290" height="72" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
 <text x="349" y="76" font-size="15" fill="#0f172a" font-weight="bold">A script or an agent</text>
@@ -19,7 +19,7 @@
 <rect x="20" y="252" width="920" height="176" rx="8" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
 <line x1="322" y1="216" x2="322" y2="248" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a)"/>
 <line x1="795" y1="122" x2="795" y2="248" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a)"/>
-<text x="36" y="278" font-size="15" fill="#1e3a8a" font-weight="bold">hreflex: one program, one binary socket (rpc_bin.sock)</text>
+<text x="36" y="278" font-size="15" fill="#1e3a8a" font-weight="bold">hreflex: one app, one binary socket (rpc_bin.sock)</text>
 <rect x="36" y="296" width="210" height="108" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
 <text x="50" y="322" font-size="15" fill="#0f172a" font-weight="bold">define</text>
 <text x="50" y="346" font-size="13" fill="#475569">the flows, with</text>

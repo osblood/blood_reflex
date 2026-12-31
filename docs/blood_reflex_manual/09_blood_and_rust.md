@@ -10,7 +10,7 @@ make take-over                      # stops hero_reflex, keeps its program and a
 make give-back                      # the way back
 ```
 
-`make take-over` was done on one of our machines on 30 December 2026, and it has worked there since. **`make give-back` was never tried.** What installs `hero_reflex` again, such as `lab build hero_reflex --restart`, brings the Rust program back too.
+`make take-over` was done on one of our machines on 30 December 2026, and it has worked there since. **`make give-back` was never tried.** What installs `hero_reflex` again, such as `lab build hero_reflex --restart`, brings the Rust app back too.
 
 One thing does not come along: the rules for events (triggers and watchdogs). The Rust service has those in another file. Write them again.
 
@@ -57,7 +57,7 @@ data = [314, 271, 67]
 | Check a flow of 60 steps, processor ms | 57 | 26 | 7 |
 | 50 rounds in one run, processor ms | 314 | 271 | 67 |
 | Ping, 32 at once, per second | 4,092 | 4,863 | 4,843 |
-| Size of the program, MB | 107 | 110 | 23 |
+| Size of the app, MB | 107 | 110 | 23 |
 
 "Published" is the build of our build farm with the C library musl, "glibc" the same source built for this machine. All three ran at the same time or in turns, each in a small Hero of its own.
 

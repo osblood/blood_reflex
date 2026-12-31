@@ -35,7 +35,7 @@ make test-compat          # Blood and Rust: the same answers. Needs the Rust pro
 
 ## Licence
 
-Apache License 2.0. Copyright 2026 Incubaid NV, Belgium. What the program holds from others, such as the libraries of the language Blood, is in [THIRD_PARTY.md](https://forge.ourworld.tf/blood_code/blood_reflex/src/branch/development/THIRD_PARTY.md) with its licences.
+Apache License 2.0. Copyright 2026 Incubaid NV, Belgium. What the app holds from others, such as the libraries of the language Blood, is in [THIRD_PARTY.md](https://forge.ourworld.tf/blood_code/blood_reflex/src/branch/development/THIRD_PARTY.md) with its licences.
 
 Questions and mistakes: [the repo](https://forge.ourworld.tf/blood_code/blood_reflex). More about Blood OS: [bloodos.twin.tf](https://bloodos.twin.tf/).
 

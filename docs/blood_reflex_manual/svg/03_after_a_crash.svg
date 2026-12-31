@@ -2,7 +2,7 @@
 <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1d4ed8"/></marker></defs>
 <rect width="960" height="400" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
 <rect x="20" y="16" width="490" height="24" rx="4" fill="#1d4ed8"/>
-<text x="30" y="32" font-size="12" fill="#ffffff" font-weight="bold" letter-spacing="0.4">THE PROGRAM STARTS AGAIN AND FINDS A RUN THAT DID NOT END</text>
+<text x="30" y="32" font-size="12" fill="#ffffff" font-weight="bold" letter-spacing="0.4">THE APP STARTS AGAIN AND FINDS A RUN THAT DID NOT END</text>
 <rect x="20" y="54" width="500" height="50" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
 <text x="34" y="84" font-size="15" fill="#0f172a" font-weight="bold">Did somebody ask it to stop?</text>
 <rect x="600" y="54" width="340" height="50" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
