@@ -1,9 +1,11 @@
 # Catalog: every service with its domains and actions, as hero_router lists
-# them (hero_reflex_ui views/actions.rs). The tree on the left browses
-# service → domain → action (a domain's actions are grouped by subject when
-# there are several); the box above it filters the loaded rows, and Enter
-# searches by meaning (catalog_search). The right side reads the selected
-# action in plain words. `focus` ("<service>[/<domain>[/<method>]]", e.g.
+# them (hero_reflex_ui views/actions.rs), as an explorer: the tree on the
+# left browses service → domain → action (a domain's actions are grouped by
+# subject when there are several); the box above it filters the loaded rows,
+# and Enter searches by meaning (catalog_search). The right side shows what
+# is chosen: a service with its domains, a domain with its actions, or an
+# action in plain words, with the way to it above. Both sides scroll apart;
+# in a narrow window one of them shows. `focus` ("<service>[/<domain>[/<method>]]", e.g.
 # from the Map) opens the tree down to it.
 view catalog "Catalog"
 
@@ -16,6 +18,8 @@ use hero_reflex.research
 state focus: string = "" route
 state filter: string = ""
 state selected: string = ""
+# The service or domain that is read on the right ("local/hero_proc/jobs"); "" when an action is.
+state place: string = ""
 state open: [string] = []
 state loaded: [string] = []
 state busy: [string] = []
@@ -69,7 +73,13 @@ let focus_rows = (fsvc == "" || svc_paths.indexOf(fsvc) < 0 || fsvc in loaded ? 
 let focus_paths = (size(fsvc_list) > 0 ? [fsvc] : no_str) + (size(fdom_list) > 0 ? [fdom] : no_str)
 let open_now = unfocus ? open : open + focus_paths
 let loaded_now = loaded + focus_paths
-let sel = selected != "" ? selected : (size(fparts) == 3 ? focus : "")
+let sel = place != "" ? "" : selected != "" ? selected : (size(fparts) == 3 ? focus : "")
+let at = place != "" ? place : sel != "" ? "" : size(fparts) == 2 ? fdom : size(fparts) == 1 ? fsvc : ""
+# The way to what is shown: service, domain, action.
+let trail = sel != "" ? sel.split("/") : at.split("/").filter(x, x != "").slice(1, size(at.split("/").filter(x, x != "")))
+let narrow = ui.width < 980
+let chosen = sel != "" || at != ""
+let pane_h = string(math.greatest(360, ui.height - 250)) + "px"
 
 let q = filter.trim().lowerAscii()
 let below = kids + focus_rows
@@ -91,118 +101,179 @@ action load(path: string, sk: string, depth: int, top: string) = call hero_refle
 query search_q = hero_reflex.research.catalog_search(query={text=search_text, service="", domain="", limit=30})
     when search_text != ""
 
+let here = (svc_rows + below).filter(r, r.path == at)
+# What stands in the place that is read; read when it was not opened in the tree.
+query inside_q = hero_reflex.research.catalog_tree(path=at)
+    when at != ""
+
+let inside = inside_q.?value.orValue([])
+
 let hits = search_q.?value.?results.orValue([]).map(h, {method_id=h.method_id, summary=h.summary, score=h.score, redirect=h.redirect})
 let hits_shown = hits_on and search_q.?value.hasValue()
 
 ReflexShell page="catalog"
-    Column gap=2
-        Row gap=1.5 wrap=true
-            CatStat sep(n_services) label="services"
-            CatStat sep(n_domains) label="domains"
-            CatStat sep(n_methods) label="actions"
+    slot actions
+        if not reachable and sys_q.?value.hasValue()
+            Badge "hero_router unreachable" tone=danger
+        elif generation == 0 and sys_q.?value.hasValue()
+            Badge "not scanned yet" tone=warning
+        elif sys_q.?value.hasValue()
+            Text (sep(n_services) + " services · " + sep(n_domains) + " domains · " + sep(n_methods) + " actions") tone=mut size=13 title=(scanned_at != "" ? "hero_router read the services at " + scanned_at.replace("T", " ").split(".")[0].replace("Z", "") + " UTC" : "")
+    Column gap=3
         if cat_error != ""
             Text ("hero_router: " + cat_error) tone=danger size=12
-        if sys_q.?value.hasValue()
-            Row gap=1.5 align=center wrap=true
-                if not reachable
-                    Badge "hero_router unreachable" tone=danger
-                elif generation == 0
-                    Badge "hero_router: not scanned yet" tone=warning
-                elif cat_error != ""
-                    Badge "hero_router catalog" tone=warning
-                else
-                    Badge "hero_router catalog"
-                if reachable
-                    Text (string(n_services) + " services · " + string(n_domains) + " domains · " + string(n_methods) + " methods · scan " + string(generation) + (scanned_at != "" ? " at " + scanned_at : "")) tone=mut size=12
-                if cat_error != ""
-                    Text (" · " + cat_error) tone=danger size=12
-        Row gap=2 align=center
-            TextInput value<=>filter placeholder="Filter the tree — or press Enter to search by meaning, e.g. \"stop a running job\"" grow=true keep=true
-                on input
-                    if value == "": set hits_on = false
-                on enter
-                    if filter.trim() != ""
-                        set search_text = filter.trim()
-                        set hits_on = true
-                        reload search_q
-                    else
-                        set hits_on = false
-            if search_q.loading
-                Spinner
-        LoadError of=search_q title="The search did not answer" method="hero_reflex.research.catalog_search" retry=true
-            on retry: reload search_q
-        El style="display:grid;grid-template-columns:minmax(320px,1fr) minmax(0,1.2fr);gap:12px;align-items:start"
-            Card
-                Column gap=2
-                    El style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"
-                        El "Actions" tag="b" style="font-size:14px;font-weight:600"
-                        El "every service, its domains and their actions" tag="span" class="mut" style="font-size:14px;font-weight:600"
-                    if hits_shown
-                        Row gap=2 align=center
-                            Text (string(size(hits)) + " best matches for “" + filter + "”") tone=mut size=12
-                            Spacer
-                            Button "back to the tree" size=sm icon="x"
+        Row gap=3 align=start width="fill"
+            if not narrow or not chosen
+                Column gap=2.5 width=(narrow ? "100%" : "340px") surface=card padding=3
+                    TextInput value<=>filter placeholder="Filter, or Enter to search by meaning" icon="search" keep=true
+                        on input
+                            if value == "": set hits_on = false
+                        on enter
+                            if filter.trim() != ""
+                                set search_text = filter.trim()
+                                set hits_on = true
+                                reload search_q
+                            else
+                                set hits_on = false
+                    if hits_on
+                        Row gap=2 align=center width="fill"
+                            Text (hits_shown ? string(size(hits)) + " best matches" : "Searching…") tone=mut size=12.5 fill=true
+                            Button "Back to the tree" size=sm icon="x" tone=quiet
                                 on click: set hits_on = false
+                    LoadError of=search_q title="The search did not answer" method="hero_reflex.research.catalog_search" retry=true
+                        on retry: reload search_q
+                    if hits_on and not hits_shown
+                        if search_q.loading
+                            Skeleton rows=6
+                    elif hits_shown
                         if size(hits) == 0
-                            Text "Nothing matched. Try other words, or browse the tree." tone=mut size=12
-                        Scroll max_height="640px"
-                            Column gap=0.5
+                            Text "Nothing matched. Try other words, or browse the tree." tone=mut size=13
+                        Scroll height=pane_h
+                            Column gap=0.5 width="fill"
                                 for h in hits key h.method_id max 50
-                                    El tag="div" class=(h.method_id == sel ? "hcu-tree on" : "hcu-tree") style="flex-direction:column;align-items:stretch;gap:2px;padding:5px 8px;cursor:pointer"
-                                        on click: set selected = h.method_id
-                                        El style="display:flex;align-items:baseline;justify-content:space-between;gap:8px"
-                                            El h.method_id tag="code" style="font-size:13px"
-                                            El (string(int(math.round(h.score * 100.0))) + "%") tag="small" class="mut" style="font-size:12px"
-                                        if h.summary != ""
-                                            El plain(h.summary) tag="small" class="mut" style="font-size:14px"
-                                        if h.redirect != ""
-                                            El ("better: " + h.redirect) tag="small" style="font-size:12px;color:var(--iris)"
+                                    Row gap=2 pad_x=2 pad_y=1.5 radius=8 align=start width="fill" hover_bg="hover" bg=(h.method_id == sel ? "accent" : "") label=h.method_id
+                                        on click
+                                            set selected = h.method_id
+                                            set place = ""
+                                        Column gap=0.25 fill=true
+                                            Text last_part(h.method_id) mono=true size=12.5
+                                            Text h.method_id.split("/").slice(0, 2).join(" › ") tone=mut size=12
+                                            if h.summary != ""
+                                                Text plain(h.summary) tone=mut size=12.5
+                                            if h.redirect != ""
+                                                Text ("better: " + h.redirect) size=12 tone=accent
+                                        Text (string(int(math.round(h.score * 100.0))) + " %") tone=mut size=12
                     elif services_q.?error.hasValue() and size(services) == 0
                         LoadError of=services_q title="Could not load the services" method="hero_reflex.research.catalog_tree" retry=true
                             on retry
                                 reload services_q
                                 reload sys_q
                     elif services_q.loading and size(services) == 0
-                        Spinner label="Loading services…"
+                        Skeleton rows=10
                     elif size(rows) == 0
-                        Text "Nothing here. hero_router lists no services for it." tone=mut size=14
+                        Text (q == "" ? "hero_router lists no services." : "Nothing with these words is open here. Press Enter to search all actions by meaning.") tone=mut size=13
                     else
-                        Scroll max_height="640px"
-                            Column gap=0
+                        Scroll height=pane_h
+                            Column gap=0 width="fill"
                                 for i, r in rows key r.path max 3000
-                                    if r.subject != "" && size(rows) > 0 && (i == 0 || rows[i - 1].subject != r.subject || rows[i - 1].parent != r.parent)
-                                        El r.subject tag="div" class="mut" style=("font-size:11px;text-transform:uppercase;letter-spacing:0.05em;margin-top:5px;padding-left:" + string(r.depth * 18 + 18) + "px")
-                                    El tag="div" class=(r.method && r.method_id == sel ? "hcu-tree on" : "hcu-tree") title=r.summary style=("align-items:center;gap:6px;min-height:" + (ui.form == "phone" ? "44px" : "32px") + ";padding:4px 5px 4px " + string(r.depth * 18 + 5) + "px;cursor:pointer;min-width:0")
+                                    if r.subject != "" && (i == 0 || rows[i - 1].subject != r.subject || rows[i - 1].parent != r.parent)
+                                        Row pad_top=1.5 pad_bottom=0.5 width="fill"
+                                            Box width="50px"
+                                            Text r.subject tone=mut size=11.5 weight=medium
+                                    Row gap=1.5 pad_x=1.5 pad_y=(ui.form == "phone" ? 2.5 : 1.25) radius=8 align=center width="fill" hover_bg="hover" bg=((r.method ? r.method_id == sel : r.path == at) ? "accent" : "") title=(r.summary != "" ? plain(r.summary) : "") label=r.name
                                         on click
                                             if r.method
                                                 set selected = r.method_id
-                                            elif r.children > 0 && r.path in open_now
-                                                set open = open_now.filter(p, p != r.path)
-                                                set unfocus = true
-                                            elif r.children > 0 && r.path in loaded_now
-                                                set open = open_now + [r.path]
-                                                set unfocus = true
-                                            elif r.children > 0 && not (r.path in busy)
-                                                set busy = busy + [r.path]
-                                                load(path=r.path, sk=r.sk, depth=r.depth + 1, top=r.top)
-                                        El (r.path in busy ? "…" : (r.method || r.children == 0) ? "" : (r.path in open_now ? "▾" : "▸")) tag="span" class="mut" style="flex:none;width:14px;text-align:center"
+                                                set place = ""
+                                            else
+                                                # A press on what is open and read closes it; else it opens and is read.
+                                                if r.path in open_now and (r.path == at or r.children == 0)
+                                                    set open = open_now.filter(p, p != r.path)
+                                                    set unfocus = true
+                                                elif r.children > 0 && r.path in loaded_now
+                                                    set open = open_now.filter(p, p != r.path) + [r.path]
+                                                    set unfocus = true
+                                                elif r.children > 0 && not (r.path in busy)
+                                                    set busy = busy + [r.path]
+                                                    load(path=r.path, sk=r.sk, depth=r.depth + 1, top=r.top)
+                                                set place = r.path
+                                        if r.depth > 0
+                                            Box width=(string(r.depth * 16) + "px")
                                         if r.method
-                                            El r.name tag="code" style="flex:none;font-size:12.5px;white-space:nowrap"
+                                            Box width="14px"
+                                            Text r.name mono=true size=12.5 fill=true nowrap=true
                                             if r.deprecated
-                                                Badge "deprecated" tone=warning
+                                                Badge "old" tone=warning
                                         else
-                                            El r.name tag="b" style="font-size:14px;font-weight:600;white-space:nowrap"
+                                            Icon (r.path in busy ? "loader" : r.children == 0 ? "minus" : r.path in open_now ? "chevron_down" : "chevron_right") size=14 tone=mut
+                                            Text r.name size=(r.depth == 0 ? 13.5 : 13) weight=(r.depth == 0 ? "medium" : "") fill=true nowrap=true
                                             if r.children > 0
-                                                El string(r.children) tag="small" class="mut" style="font-size:12px"
-                                        if r.summary != ""
-                                            El plain(r.summary) tag="small" class="mut" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1"
-            if sel != ""
-                Card
-                    ActionDetail sel mode<=>act_view
-            else
-                Card
-                    Column gap=2
-                        El style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"
-                            El "Action" tag="b" style="font-size:14px;font-weight:600"
-                            El "one method of a domain" tag="span" class="mut" style="font-size:12px;font-weight:600"
-                        Text "Click an action in the tree (expand a service, then a domain) to read its contract here: what it takes, what it returns, whether it changes anything and on which nodes it runs." tone=mut size=14
+                                                Text string(r.children) tone=mut size=12
+            if not narrow or chosen
+                Column gap=3 fill=true surface=card padding=4
+                    if chosen
+                        Row gap=1 align=center wrap=true width="fill"
+                            if narrow
+                                Button "Catalog" icon="chevron_left" size=sm
+                                    on click
+                                        set selected = ""
+                                        set place = ""
+                                        go catalog
+                            for i, part in trail key string(i) + part max 3
+                                if i > 0
+                                    Icon "chevron_right" size=13 tone=mut
+                                if i == size(trail) - 1
+                                    Text part weight=medium size=13
+                                else
+                                    Button part size=sm tone=quiet
+                                        on click: set place = "local/" + trail.slice(0, i + 1).join("/")
+                    if sel != ""
+                        Scroll height=pane_h
+                            Column width="fill" padding=0.5
+                                ActionDetail sel mode<=>act_view
+                    elif at != ""
+                        Scroll height=pane_h
+                            Column gap=3 width="fill" padding=0.5
+                                Row gap=2 align=center width="fill"
+                                    Text trail.last().orValue("") size=20 weight=bold
+                                    Badge (size(trail) == 1 ? "service" : "domain")
+                                if here.map(r, r.summary).first().orValue("") != ""
+                                    Markdown here.map(r, r.summary).first().orValue("")
+                                LoadError of=inside_q title="Could not read what is in it" method="hero_reflex.research.catalog_tree" retry=true
+                                    on retry: reload inside_q
+                                if inside_q.loading and not inside_q.?value.hasValue()
+                                    Skeleton rows=6
+                                elif inside_q.?value.hasValue()
+                                    Text (string(size(inside)) + (size(trail) == 1 ? " domains" : " actions")) tone=mut size=12.5 weight=medium
+                                    if size(inside) == 0
+                                        Text "There is nothing in it." tone=mut size=13
+                                    Column gap=0.5 width="fill"
+                                        for x in inside key x.path max 600
+                                            Row gap=3 pad_x=2.5 pad_y=2 radius=10 align=center width="fill" hover_bg="hover" label=x.name
+                                                on click
+                                                    if x.method_id != ""
+                                                        set selected = x.method_id
+                                                        set place = ""
+                                                    else
+                                                        set place = x.path
+                                                        # The tree opens along.
+                                                        if x.path in loaded_now
+                                                            set open = open_now.filter(p, p != x.path) + [x.path]
+                                                            set unfocus = true
+                                                        elif x.children > 0 && not (x.path in busy) && below.exists(r, r.path == x.path)
+                                                            set busy = busy + [x.path]
+                                                            load(path=x.path, sk=below.filter(r, r.path == x.path).map(r, r.sk).first().orValue(""), depth=2, top=at)
+                                                Column gap=0.25 fill=true
+                                                    Text x.name mono=(x.method_id != "") size=(x.method_id != "" ? 13 : 14) weight=medium
+                                                    if x.summary != ""
+                                                        Text plain(x.summary) tone=mut size=12.5
+                                                if x.deprecated
+                                                    Badge "old" tone=warning
+                                                if x.children > 0
+                                                    Text (string(x.children) + " actions") tone=mut size=12.5
+                                                Icon "chevron_right" size=14 tone=mut
+                    else
+                        Column gap=2 align=center justify=center height=pane_h width="fill"
+                            Icon "layers" size=26 tone=mut
+                            Text "Choose a service, a domain or an action" weight=medium size=15
+                            Text "Here you read what it is for: what an action takes, what it gives back and whether it changes anything." tone=mut size=13.5 center=true

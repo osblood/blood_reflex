@@ -2,36 +2,42 @@
 # the compact stat tile and one action read in plain words.
 use hero_reflex.research
 
-# A small counter tile, as the web's `.flow-stat`: the number over an
-# upper-case caption.
-component CatStat(value: string, label: string)
-    El class="card" style="display:flex;flex-direction:column;gap:1px;padding:6px 11px;min-width:96px;border-radius:6px;background:var(--raised2)"
-        El value tag="b" style="font-size:17px;font-weight:600"
-        El label tag="span" class="mut" style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em"
-
-# An upper-case section heading over a top rule (`.flow-act__section h4`).
+# A part of an action, under a line.
 component CatSection(title: string)
-    El style="display:flex;flex-direction:column;gap:7px;padding-top:11px;border-top:1px solid var(--line)"
-        El title tag="h4" class="mut" style="margin:0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em"
+    Column gap=2.5 width="fill"
+        Divider
+        Text title size=13 weight=medium tone=mut
         slot
 
 # A type in a pill (`.flow-act__type`).
 component TypePill(text: string, big: bool = false)
     El text tag="span" class="pill" style=("background:var(--raised2);color:var(--text)" + (big ? ";font-size:14px;padding:3px 11px;height:auto" : ""))
 
-# One labelled field: name, type, required or optional, description, notes.
-component FieldHead(name: string, type: string, required: bool, nullable: bool = false, inside: int = 0)
-    El style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"
-        El name tag="b"
-        TypePill type
-        if required
-            El "required" tag="small" style="font-size:12px;color:var(--iris)"
-        else
-            El "optional" tag="small" class="mut" style="font-size:12px"
-        if nullable
-            El "· may be empty" tag="small" class="mut" style="font-size:12px"
-        if inside > 0
-            El (string(inside) + " fields inside") tag="small" class="mut" style="font-size:12px"
+# One field: its name on the left; beside it its type, whether it is needed,
+# what it is for, its default and its fixed values.
+component FieldRow(name: string, type: string, required: bool, nullable: bool = false, inside: int = 0, desc: string = "", dflt: string = "", options: [string] = [], returned: bool = false)
+    Row gap=3 align=start width="fill" pad_y=1 wrap=(ui.width < 720)
+        Column width=(ui.width < 720 ? "100%" : "170px")
+            Text name mono=true size=13 weight=medium
+        Column gap=0.75 fill=true
+            Row gap=2 align=center wrap=true
+                Text type size=13
+                if required and not returned
+                    Text "required" size=12 tone=accent
+                elif not required
+                    Text (returned ? "not always there" : "optional") size=12 tone=mut
+                if nullable
+                    Text "may be empty" size=12 tone=mut
+                if inside > 0
+                    Text (string(inside) + " fields inside") size=12 tone=mut
+                if dflt != ""
+                    Text ("default " + dflt) size=12 tone=mut
+            if desc != ""
+                Text plain(desc) tone=mut size=13
+            if size(options) > 0
+                Row gap=1 wrap=true
+                    for o in options key o max 40
+                        Badge o
 
 fn short_id(id: string) -> string = id.split("#").last().orValue(id).split("/").last().orValue(id)
 fn plain_name(id: string) -> string = short_id(id) == "string" || short_id(id) == "str" ? "text" : ["int", "u8", "u16", "u32", "i8", "i16", "i32", "u64", "i64"].exists(x, x == short_id(id)) ? "whole number" : short_id(id) == "bool" ? "yes / no" : (short_id(id) == "timestamp" || short_id(id) == "otime") ? "date and time" : short_id(id)
@@ -300,7 +306,6 @@ component ActionDetail(method_id: string)
                 Spacer
                 Button "Full screen" size=sm icon="expand"
                     on click: set full = true
-            Text (m.service + " › " + last_part(m.domain_key)) tone=mut size=13
             El style="display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin-top:-6px"
                 El humanize(last_part(m.method_id)) tag="h3" style="margin:0;font-size:22px;font-weight:650"
                 El last_part(m.method_id) tag="code" class="mut" style="font-size:13px"
@@ -328,44 +333,29 @@ component ActionDetail(method_id: string)
                     ActionDiagram m types=types height="640px"
                 Text "Click a ▸ field to open what is inside it; the trail above each lane walks back." tone=mut size=12
             else
-                if (m.description != "" ? m.description : m.summary).trim() != ""
+                if not ((m.description != "" ? m.description : m.summary).trim() in ["", last_part(m.method_id)])
                     Markdown (m.description != "" ? m.description : m.summary)
                 CatSection "What you give"
                     if size(prows) == 0
                         Text "Nothing — call it as it is." tone=mut size=13
                     for p in prows key p.name max 40
-                        El style="display:flex;flex-direction:column;gap:4px;padding:8px 11px;border:1px solid var(--line);border-radius:8px"
-                            FieldHead p.name type=p.type required=p.required nullable=p.nullable inside=size(p.fields)
-                            if p.desc != ""
-                                Markdown p.desc
-                            if size(p.fields) > 0
-                                El style="display:flex;flex-direction:column;gap:6px;padding-left:12px;border-left:2px solid var(--line)"
-                                    for f in p.fields key f.name max 80
-                                        Column gap=0.5
-                                            FieldHead f.name type=tname[?f.type_id].orValue(plain_name(f.type_id)) required=f.required nullable=f.nullable
-                                            if f.description != ""
-                                                Text plain(f.description) tone=mut size=13
-                                            if f.default != ""
-                                                Text ("default " + f.default) tone=mut size=12
+                        FieldRow p.name type=p.type required=p.required nullable=p.nullable inside=size(p.fields) desc=p.desc
+                        if size(p.fields) > 0
+                            Column gap=1 width="fill" padding=3 radius=10 bg="sunken"
+                                for f in p.fields key f.name max 80
+                                    FieldRow f.name type=tname[?f.type_id].orValue(plain_name(f.type_id)) required=f.required nullable=f.nullable desc=f.description dflt=f.default options=(by_id[?f.type_id].?kind.orValue("") == "enum" ? by_id[?f.type_id].?options.orValue([]) : [])
                 CatSection "What you get back"
                     if res_void
                         Text "Nothing — it only reports success or an error." tone=mut size=13
                     else
-                        El style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"
-                            TypePill res_name big=true
+                        Column gap=0.5 width="fill"
+                            Text res_name size=13 weight=medium
                             if res_desc != ""
                                 Text plain(res_desc) tone=mut size=13
                         if size(res_rows) > 0
-                            El style="display:flex;flex-direction:column;gap:6px;padding-left:12px;border-left:2px solid var(--line)"
+                            Column gap=1 width="fill" padding=3 radius=10 bg="sunken"
                                 for f in res_rows key f.name max 80
-                                    Column gap=0.5
-                                        FieldHead f.name type=f.type required=f.required nullable=f.nullable inside=f.inside
-                                        if f.desc != ""
-                                            Text plain(f.desc) tone=mut size=13
-                                        if size(f.options) > 0
-                                            Row gap=1 wrap=true
-                                                for o in f.options key o max 40
-                                                    TypePill o
+                                    FieldRow f.name type=f.type required=f.required nullable=f.nullable inside=f.inside desc=f.desc options=f.options returned=true
                 if size(m.errors) > 0
                     CatSection "When it fails"
                         for e in m.errors key string(e.code) + e.message max 40
