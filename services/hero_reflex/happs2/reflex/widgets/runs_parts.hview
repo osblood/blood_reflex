@@ -8,8 +8,10 @@ use hero_reflex.logging
 
 # One stored payload of a run (inputs, an output, the results): read with
 # run_payload when it is shown, as JSON; copied, or read full screen.
-component RunPayload(run_sid: string, ref: string, title: string = "payload")
+component RunPayload(run_sid: string, ref: string, title: string = "payload", height: string = "320px")
     state full: bool = False
+    # "read": names with values and tables; "json": as it was sent. Remembered.
+    state look: string = "read" keep
 
     # run_payload only reads (x-readonly): a query, read when shown.
     query pq = hero_reflex.run.run_payload(req={run_sid=run_sid, ref=ref, offset=0, limit=262144})
@@ -20,12 +22,13 @@ component RunPayload(run_sid: string, ref: string, title: string = "payload")
     let failed = pq.?error.?message.orValue("")
 
     Column gap=1.5
-        Row gap=2 align=center
-            Text title size=11 tone=mut weight=medium
+        Row gap=2 align=center wrap=true width="fill"
+            Text title size=13 weight=medium
             if bytes > 0
                 Size bytes
             Spacer
-            CopyButton text label="Copy" size="sm" disabled=(text == "")
+            Segmented options=["read", "json"] labels=["Readable", "JSON"] value<=>look
+            CopyButton text label="" size="sm" disabled=(text == "")
             IconButton "expand" label="Full screen"
                 on click: set full = True
         if failed != ""
@@ -33,10 +36,10 @@ component RunPayload(run_sid: string, ref: string, title: string = "payload")
         elif text == ""
             Text "…" tone=mut
         else
-            JsonView text open=1 height="320px"
+            JsonView text open=1 mode=look height=height
         Modal title=title open=full width=900
             on close: set full = False
-            JsonView text open=2 height="70vh"
+            JsonView text open=2 mode=look height="70vh"
             slot actions
                 CopyButton text label="Copy" size="sm"
 
@@ -51,28 +54,27 @@ component ServerLogs(flow_id: string, scope: string = "whole run", live: bool = 
     let entries = logs.?value.?entries.orValue([])
     let lines = entries.sortBy(e, e.seq).map(e, {at=e.at, level=string(e.level), source=e.src, text=e.message})
 
-    Card title="Server logs"
-        Column gap=2
-            Text scope size=12 tone=mut
-            Row gap=1 align=center wrap=true
-                Button "all" size=sm tone=(level == "debug" ? "primary" : "neutral")
-                    on click: set level = "debug"
-                Button "info+" size=sm tone=(level == "info" ? "primary" : "neutral")
-                    on click: set level = "info"
-                Button "warn+" size=sm tone=(level == "warning" ? "primary" : "neutral")
-                    on click: set level = "warning"
-                Button "error+" size=sm tone=(level == "error" ? "primary" : "neutral")
-                    on click: set level = "error"
-                Spacer
-                if live
-                    Badge "live" tone="success"
-                Button "refresh" size=sm
-                    on click: reload logs
-            LoadError of=logs title="hero_logger unavailable" method="hero_reflex.logging.log_find"
-            if size(lines) == 0
-                Text (live ? "No server logs for this scope yet; new lines appear here as they are logged." : "No server logs recorded for this scope.") tone=mut size=13
-            else
-                LogView lines=lines height=260
+    Column gap=2
+        Text scope size=12 tone=mut
+        Row gap=1 align=center wrap=true
+            Button "all" size=sm tone=(level == "debug" ? "primary" : "neutral")
+                on click: set level = "debug"
+            Button "info+" size=sm tone=(level == "info" ? "primary" : "neutral")
+                on click: set level = "info"
+            Button "warn+" size=sm tone=(level == "warning" ? "primary" : "neutral")
+                on click: set level = "warning"
+            Button "error+" size=sm tone=(level == "error" ? "primary" : "neutral")
+                on click: set level = "error"
+            Spacer
+            if live
+                Badge "live" tone="success"
+            Button "refresh" size=sm
+                on click: reload logs
+        LoadError of=logs title="hero_logger unavailable" method="hero_reflex.logging.log_find"
+        if size(lines) == 0
+            Text (live ? "No server logs for this scope yet; new lines appear here as they are logged." : "No server logs recorded for this scope.") tone=mut size=13
+        else
+            LogView lines=lines height=260
 
 # What a run was checked against: the plan, its pinned contracts and its
 # compiled steps (check.plan_get), folded until asked for.

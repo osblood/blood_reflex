@@ -138,7 +138,8 @@ ReflexShell page="skills"
                         Column gap=1
                             for p in doc_q.?value.?purposes.orValue([]) key p max 40
                                 Text ("•  " + p) size=12
-                    Code doc_q.?value.?body.orValue("") wrap=True
+                    Divider
+                    Markdown doc_q.?value.?body.orValue("")
             elif doc_q.loading
                 Skeleton rows=5
 

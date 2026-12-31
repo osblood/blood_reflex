@@ -343,7 +343,7 @@ ReflexShell page="edit"
 
         # The text, and beside it the flow it draws.
         Split height=edit_h
-            Panel min=380 width=(split == "split" ? 660 : 2000) fill=true
+            Panel min=360 width=(split == "split" ? int(math.greatest(360, (ui.width - 290) * 11 / 20)) : 2000) fill=true
                 for v in [editor_key] key v max 1
                     CodeEditor value=source lang=editor_lang wrap=true height=edit_h errors=error_lines warnings=warning_lines diagnostics=diag_list goto<=>goto_line
                         on input
@@ -359,7 +359,7 @@ ReflexShell page="edit"
                                 Text "The text does not check yet: drawn from what the check could follow." size=14 tone=mut
                             elif not fresh
                                 Text "Drawn from the last text checked." size=14 tone=mut
-                            FlowGraph graph_steps edges=edges_shown selected<=>selected_node direction="down" height=edit_h
+                            FlowGraph graph_steps edges=edges_shown selected<=>selected_node direction="auto" height=(string(math.greatest(220, math.least(560, ui.height - 470)) - 70) + "px")
                     elif live.loading
                         Spinner "Checking…"
                     elif live.?error.hasValue()

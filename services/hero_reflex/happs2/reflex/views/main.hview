@@ -497,7 +497,11 @@ ReflexShell page="main"
                             if not pg_ok
                                 Alert pg_error title="Why" tone=warning
                             else
-                                Html pg_html links=true
+                                # The page as Markdown: tables, headings, code and links as they were written.
+                                if pg_markdown != ""
+                                    Markdown pg_markdown
+                                else
+                                    Html pg_html links=true
                             Row gap=2 wrap=true
                                 Button "Open the run" size=sm
                                     on click: go runs(selected_run=pg_run_sid)

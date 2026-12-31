@@ -1,287 +1,453 @@
-# Hero Reflex Console — Runs history, FlowGraph step inspector, events, and Markdown reports.
+# The same page as that of the happ `reflex`, in the shell of this one: change both.
+# Runs: every execution of your flows, newest first (hero_reflex_ui
+# views/runs.rs), and one run step by step (views/runview.rs, the web's
+# /run/<sid>): the flow coloured by state, why each step waits, was skipped
+# or failed, the event timeline, step detail and the server logs. Inspecting
+# never re-executes anything; while the run is active it follows run_follow.
 view runs "Runs"
 
 import "widgets/shell"
+import "widgets/runs_parts"
 
 use hero_reflex.run
 
-state filter_flow: string = ""
-state selected_run: string = ""
-state loaded_run: string = ""
-state selected_step: string = ""
-state detail_tab: string = "graph"
-state checked_runs: [string] = []
-state report_md: string = ""
+# The run shown step by step ("" = the list), and the flow the list is of.
+state selected_run: string = "" route
+state filter_flow: string = "" route
 
-state insp_status: string = ""
-state insp_flow_name: string = ""
-state insp_flow_sid: string = ""
-state insp_failed_step: string = ""
-state graph_steps: [{id: string, label: string, kind: string, call: string, state: string, duration_ms: int, error: string}] = []
-state graph_edges: [{from: string, to: string, label: string}] = []
-state step_error_msg: string = ""
-state step_output_preview: string = ""
-state live_events: [hero_reflex/run/RunEvent] = []
+state status_sel: [hero_reflex/run/RunStatus] = []
+state checked: [string] = []
+state step: string = ""
+state iteration: string = ""
+state report_open: bool = False
+# What stands under the workflow: "result", "timeline", "logs" or "plan".
+state below: string = "result"
+state ev_ref: string = ""
+state ev_title: string = ""
 
-query runs_q = hero_reflex.run.run_overview(req={
-    flow_name = filter_flow,
-    folder = "",
-    status = [],
-    since = 0,
-    until = 0,
-    top_level = true,
-    per_flow = false,
-    outline = false,
-    limit = 150
+# The time on this person's clock, not UTC.
+fn when(t: int, offset: int) -> string = t > 0 ? string(timestamp(t + offset)).substring(0, 16).replace("T", " ") : ""
+fn took(s: int) -> string = s < 1 ? "under 1 s" : s < 60 ? string(s) + " s" : s < 3600 ? string(s / 60) + "m " + (s % 60 < 10 ? "0" : "") + string(s % 60) + "s" : string(s / 3600) + "h " + (s % 3600 / 60 < 10 ? "0" : "") + string(s % 3600 / 60) + "m"
+fn state_tone(s: string) -> string = s == "succeeded" ? "success" : s in ["failed", "unknown"] ? "danger" : s in ["cancelled", "skipped"] ? "warning" : "primary"
+fn terminal(s: string) -> bool = s in ["succeeded", "failed", "cancelled", "unknown"]
+
+# ── the list ──
+
+query runs_q = hero_reflex.run.run_query(req={flow_name=filter_flow, status=status_sel, since=0, offset=0, limit=200})
+    when selected_run == ""
+    refresh every 15s
+
+let rows = runs_q.?value.orValue([]).map(r, {
+    sid = string(r.?sid.orValue("none")),
+    flow_name = r.flow_name,
+    status = string(r.status),
+    label = r.label,
+    started_at = r.started_at,
+    finished_at = r.finished_at,
+    ok = r.counts.succeeded,
+    failed = r.counts.failed,
+    skipped = r.counts.skipped
 })
-    refresh every 30s
+let live_sids = rows.filter(r, not terminal(r.status)).map(r, r.sid)
+let picked = rows.filter(r, r.sid in checked)
+let n_live = size(picked.filter(r, r.sid in live_sids))
+let n_done = size(picked) - n_live
 
-query events_q = hero_reflex.run.run_events(req={run_sid=selected_run, step_id="", after_seq=0, kinds=[], limit=150})
-    when selected_run != ""
-
-let run_is_live = selected_run != "" and selected_run != "none" and (insp_status == "" or insp_status == "running" or insp_status == "queued")
-
-stream run_live: hero_reflex/run/RunEvent = hero_reflex.run.run_follow(run_sid=selected_run)
-    when run_is_live
-    keep 200
-    on run.event
-        set live_events = (size(live_events) >= 200 ? live_events.slice(size(live_events) - 199, size(live_events)) : live_events) + [data]
-        if not inspect_run.running
-            inspect_run(sid=selected_run)
-    on run.done
-        reload runs_q
-        reload events_q
-        if not inspect_run.running
-            inspect_run(sid=selected_run)
-        load_report(sid=selected_run)
-
-let rows = runs_q.?value.orValue([])
-let hist_events_list = events_q.?value.?events.orValue([])
-let max_hist_seq = size(hist_events_list) > 0 ? hist_events_list[size(hist_events_list) - 1].seq : 0
-let run_events_list = hist_events_list + live_events.filter(e, e.seq > max_hist_seq)
-
-let matching_nodes = graph_steps.filter(s, s.id == selected_step)
-let selected_step_obj = size(matching_nodes) > 0 ? {
-    id = matching_nodes[0].id,
-    kind = matching_nodes[0].kind,
-    call = matching_nodes[0].call,
-    state = matching_nodes[0].state,
-    duration_ms = matching_nodes[0].duration_ms,
-    error = (step_error_msg != "" ? step_error_msg : matching_nodes[0].error),
-    output = step_output_preview
-} : {
-    id = "",
-    kind = "",
-    call = "",
-    state = "",
-    duration_ms = 0,
-    error = "",
-    output = ""
-}
-
-action inspect_run(sid: string) = call hero_reflex.run.run_inspect(run_sid=sid)
-    on ok
-        set selected_run = sid
-        set loaded_run = sid
-        set insp_status = string(result.run.status)
-        set insp_flow_name = result.run.flow_name
-        set insp_flow_sid = result.run.flow_sid
-        set insp_failed_step = result.run.failed_step
-        set graph_steps = result.nodes.map(n, {
-            id = n.step_id,
-            label = (n.label != "" ? n.label : n.step_id),
-            kind = string(n.kind),
-            call = n.method_id,
-            state = string(n.state),
-            duration_ms = n.duration_ms,
-            error = n.reason
-        })
-        set graph_edges = result.edges.map(e, {
-            from = e.from,
-            to = e.to,
-            label = string(e.kind)
-        })
-    on err: toast danger err.message
-
-action inspect_step(run_sid: string, step_id: string) = call hero_reflex.run.run_step(req={run_sid=run_sid, step_id=step_id, iteration=""})
-    on ok
-        set step_error_msg = has(result.error) ? result.error.message : ""
-        set step_output_preview = result.output.preview
-    on err: toast danger err.message
-
-action load_report(sid: string) = call hero_reflex.run.run_report(run_sid=sid)
-    on ok
-        set selected_run = sid
-        set report_md = result.text
-    on err: toast danger err.message
-
-action cancel_run(sid: string) = call hero_reflex.run.run_cancel(run_sid=sid)
-    confirm "Stop this running flow gracefully?"
-    on ok
-        toast warning "Stop requested"
-        reload runs_q
-    on err: toast danger err.message
+action stop_run(sid: string) = call hero_reflex.run.run_cancel(run_sid=sid)
+    on ok: reload runs_q
+    on err: toast danger (sid + ": " + err.message)
 
 action kill_run(sid: string) = call hero_reflex.run.run_kill(run_sid=sid)
-    confirm "Force-kill this run immediately? Cleanup steps will not run."
+    on ok: reload runs_q
+    on err: toast danger (sid + ": " + err.message)
+
+action delete_run(sid: string) = call hero_reflex.run.run_remove(run_sid=sid)
     on ok
-        toast danger "Run killed"
+        set checked = checked.filter(c, c != sid)
+        reload runs_q
+    on err: toast danger (sid + ": " + err.message)
+
+# ── one run ──
+
+# run_inspect and run_step only read (x-readonly in the contract), so they
+# are queries: the inspector draws as soon as a run is chosen, with no timer.
+# A run still going is read again every second by a second, live query; it
+# stops once the first one sees the run ended (re-read when run_follow says
+# it is done).
+query inspect_q = hero_reflex.run.run_inspect(run_sid=selected_run)
+    when selected_run != ""
+
+let first_live = inspect_q.?value.hasValue() and not terminal(string(inspect_q.?value.?run.?status.orValue("unknown")))
+
+query inspect_live = hero_reflex.run.run_inspect(run_sid=selected_run)
+    when selected_run != "" and first_live
+    refresh every 1s
+
+let src = first_live and inspect_live.?value.hasValue() ? inspect_live : inspect_q
+let has_run = src.?value.hasValue()
+let load_err = inspect_q.?error.?message.orValue("")
+let status = string(src.?value.?run.?status.orValue("unknown"))
+let flow_name = src.?value.?run.?flow_name.orValue("")
+let flow_sid = src.?value.?run.?flow_sid.orValue("")
+let flow_rev = src.?value.?run.?flow_revision.orValue(0)
+let started = src.?value.?run.?started_at.orValue(0)
+let finished = src.?value.?run.?finished_at.orValue(0)
+let failed_step = src.?value.?run.?failed_step.orValue("")
+let err_text = src.?value.?run.?error.hasValue() ? string(src.?value.?run.?error.?class.orValue("unknown")) + " · " + src.?value.?run.?error.?message.orValue("") : ""
+let in_ref = src.?value.?run.?inputs.?ref.orValue("")
+let in_bytes = src.?value.?run.?inputs.?size_bytes.orValue(0)
+let out_ref = src.?value.?run.?outputs.?ref.orValue("")
+let plan_sid = src.?value.?run.?plan_sid.orValue("")
+let counts = src.?value.?run.?counts.orValue({cancelled=0, failed=0, pending=0, ready=0, running=0, skipped=0, succeeded=0, unknown=0})
+let nodes = src.?value.?nodes.orValue([])
+let raw_edges = src.?value.?edges.orValue([])
+let live = has_run and not terminal(status)
+
+let step_open = selected_run != "" and step != "" and step != "__in" and step != "__out"
+query step_q = hero_reflex.run.run_step(req={run_sid=selected_run, step_id=step, iteration=iteration})
+    when step_open
+
+query step_live = hero_reflex.run.run_step(req={run_sid=selected_run, step_id=step, iteration=iteration})
+    when step_open and live
+    refresh every 1s
+
+let ssrc = live and step_live.?value.hasValue() ? step_live : step_q
+let st_err = step_q.?error.?message.orValue("")
+let st_state = ssrc.?value.hasValue() ? string(ssrc.?value.?state.orValue("unknown")) : ""
+let st_reason = ssrc.?value.?reason.orValue("")
+let st_waiting = ssrc.?value.?waiting_on.orValue([])
+let st_condition = ssrc.?value.?condition.orValue("")
+let st_error = ssrc.?value.?error.hasValue() ? string(ssrc.?value.?error.?class.orValue("unknown")) + " " + string(ssrc.?value.?error.?code.orValue(0)) + ": " + ssrc.?value.?error.?message.orValue("") : ""
+let st_attempts = ssrc.?value.?attempts.orValue([])
+let st_in = ssrc.?value.?inputs.?ref.orValue("")
+let st_out = ssrc.?value.?output.?ref.orValue("")
+
+query events_q = hero_reflex.run.run_events(req={run_sid=selected_run, step_id="", after_seq=0, kinds=[], limit=500})
+    when selected_run != ""
+
+query report_q = hero_reflex.run.run_report(run_sid=selected_run)
+    when selected_run != "" and report_open
+
+let froms = raw_edges.map(e, e.from)
+let tos = raw_edges.map(e, e.to)
+let graph_steps = [{id="__in", label="Inputs", kind="inputs", call="", state="succeeded", duration_ms=0, error=""}].filter(x, in_bytes > 2) + nodes.map(n, {
+    id = n.step_id,
+    label = (n.label != "" ? n.label : n.step_id),
+    kind = string(n.kind),
+    # `hero_proc › service_list`: the domain between them is in the detail.
+    call = (n.method_id == "" ? "" : n.method_id.split("/")[0] + " › " + n.method_id.split("/").last().orValue("")),
+    state = string(n.state),
+    duration_ms = n.duration_ms,
+    error = (n.iterations > 0 ? string(n.done_iterations) + "/" + string(n.iterations) + (string(n.kind) == "loop" ? " iterations" : " items") + (n.reason != "" ? " · " + n.reason : "") : n.reason)
+}) + [{id="__out", label="Results", kind="results", call="", state=status, duration_ms=0, error=""}]
+let graph_edges = nodes.filter(n, in_bytes > 2 and not (n.step_id in tos)).map(n, {from="__in", to=n.step_id, label=""}) + raw_edges.filter(e, e.from != "" and e.to != "").map(e, {from=e.from, to=e.to, label=string(e.kind)}) + nodes.filter(n, not (n.step_id in froms)).map(n, {from=n.step_id, to="__out", label=""})
+
+let all_events = events_q.?value.?events.orValue([])
+let timeline = all_events.filter(e, step == "" or step == "__in" or step == "__out" or e.step_id == step or e.step_id == "").filter(e, iteration == "" or e.iteration == iteration or e.iteration.startsWith(iteration + "/")).reverse()
+let iterations = all_events.filter(e, step != "" and string(e.kind) == "iteration_started" and e.step_id == step).map(e, e.iteration).distinct()
+let sel_kind = nodes.filter(n, n.step_id == step).map(n, string(n.kind)).first().orValue("")
+
+let narrow = ui.width < 1080
+let step_method = nodes.filter(n, n.step_id == step).map(n, n.method_id).first().orValue("")
+let step_name = graph_steps.filter(g, g.id == step).map(g, g.label).first().orValue(step)
+# How the steps went, only what there is.
+let tally = [
+    {word="done", n=int(counts.?succeeded.orValue(0)), tone="success"}, {word="running", n=int(counts.?running.orValue(0)), tone="primary"},
+    {word="waiting", n=int(counts.?pending.orValue(0)) + int(counts.?ready.orValue(0)), tone="neutral"}, {word="failed", n=int(counts.?failed.orValue(0)), tone="danger"},
+    {word="skipped", n=int(counts.?skipped.orValue(0)), tone="warning"}, {word="cancelled", n=int(counts.?cancelled.orValue(0)), tone="warning"}, {word="unknown", n=int(counts.?unknown.orValue(0)), tone="danger"}
+].filter(c, c.n > 0)
+
+let total = started <= 0 ? "" : finished > 0 ? " · took " + took(finished - started) : " · running for " + took(math.greatest(int(ui.now) - started, 0))
+# A run of a text that was not saved has no revision.
+let flow_label = flow_name + (flow_rev > 0 ? " rev " + string(flow_rev) : "")
+let debug_prompt = "# Hero Reflex Flow Run — Debug & Troubleshooting Request\n\nPlease diagnose why this Hero Reflex **Flow Run** failed, identify the exact root cause (bad RPC arguments, schema/contract mismatch, service error, or flow logic), and advise how to fix it.\n\n## Run Identifiers\n- **Flow Run SID:** `" + selected_run + "`\n- **UI URL:** `http://127.0.0.1:9988/local/hero_reflex/ui/run/" + selected_run + "`\n- **Live Graph URL:** `http://127.0.0.1:9988/local/hero_reflex/ui/flow/run/" + selected_run + "`\n- **Flow Name:** `" + flow_name + "`\n- **Flow SID:** `" + flow_sid + "`\n- **Failed Step:** `" + failed_step + "`\n\n## Error Message\n```\n" + err_text + "\n```\n\n## How to Troubleshoot (Commands for Agent)\n```bash\n# 1. Full run inspection (steps, inputs, outputs, errors)\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/run/rpc \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"run_inspect\",\"params\":{\"run_sid\":\"" + selected_run + "\"}}'\n\n# 2. Full markdown report of this run\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/run/rpc \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"run_report\",\"params\":{\"run_sid\":\"" + selected_run + "\"}}'\n\n# 3. Inspect the saved flow source (.hflow)\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/define/rpc \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"flow_get\",\"params\":{\"sid\":\"" + flow_sid + "\"}}'\n```\n"
+
+stream run_live: hero_reflex/run/RunEvent = hero_reflex.run.run_follow(run_sid=selected_run)
+    when first_live
+    keep 50
+    on run.event
+        if not events_q.loading
+            reload events_q
+    on run.done
+        reload inspect_q
+        reload events_q
+        if step_open: reload step_q
+
+clock 1s
+
+action stop_one(sid: string) = call hero_reflex.run.run_cancel(run_sid=sid)
+    on ok
+        toast success "stop requested — calls in flight follow the flow's inflight policy"
+        reload inspect_q
+    on err: toast danger err.message
+
+action kill_one(sid: string) = call hero_reflex.run.run_kill(run_sid=sid)
+    confirm {title=("Kill run " + sid + "?"), effect="Nothing more starts, cleanup steps do not run, and calls in flight are abandoned: their remote effect may still happen.", verb="Kill"}
+    on ok
+        toast success "run killed"
+        reload inspect_q
+    on err: toast danger err.message
+
+action delete_one(sid: string) = call hero_reflex.run.run_remove(run_sid=sid)
+    confirm {title=("Delete run " + sid + "?"), effect="Its step runs, events, payloads and logs are removed. This cannot be undone.", verb="Delete"}
+    on ok
+        toast success ("run " + sid + " deleted")
+        set selected_run = ""
+        set step = ""
         reload runs_q
     on err: toast danger err.message
 
-action remove_run(sid: string) = call hero_reflex.run.run_remove(run_sid=sid)
-    confirm "Delete this run and all of its step logs?"
-    on ok
-        if selected_run == sid
-            set selected_run = ""
-            set selected_step = ""
-            set report_md = ""
-            set graph_steps = []
-            set live_events = []
-        toast warning "Run deleted"
-        reload runs_q
-    on err: toast danger err.message
-
-action rerun_it(sid: string) = call hero_reflex.run.run_rerun(run_sid=sid)
+action rerun_one(sid: string) = call hero_reflex.run.run_rerun(run_sid=sid)
     on ok
         set selected_run = string(result.?sid.orValue("none"))
-        set loaded_run = ""
-        set selected_step = ""
-        set report_md = ""
-        set live_events = []
-        reload runs_q
-        toast success ("Rerun started: " + string(result.?sid.orValue("none")))
+        set step = ""
+        set iteration = ""
     on err: toast danger err.message
 
-every 500ms
-    if selected_run != "" and selected_run != "none" and loaded_run != selected_run and not inspect_run.running
-        set loaded_run = selected_run
-        inspect_run(sid=selected_run)
-        load_report(sid=selected_run)
-
 ReflexShell page="runs"
-    PageHead title=(filter_flow != "" ? ("Runs · " + filter_flow) : "Runs") sub="Recent flow executions, interactive step graph, event timeline, and full Markdown reports."
-        Row gap=2 align=center
-            if filter_flow != ""
-                Button "Show All Flows" size=sm
-                    on click: set filter_flow = ""
-            Button "Refresh" size=sm
-                on click: reload runs_q
-
-    LoadError of=runs_q title="Could not load runs" method="hero_reflex.run.run_overview" retry=true
-        on retry: reload runs_q
-
-    Table rows as r key=r.run_sid selected=selected_run multi=true selection<=>checked_runs density="compact" narrow=0 page_size=15
-        on select
-            set selected_run = key
-            set selected_step = ""
-            set step_error_msg = ""
-            set step_output_preview = ""
-            set live_events = []
-            inspect_run(sid=key)
-            load_report(sid=key)
-        bulk
-            BulkAction "Stop" tone=warning confirm="Stop selected live run(s)?"
-                on run: cancel_run(sid=key)
-            BulkAction "Kill" tone=danger confirm="Force-kill selected run(s)?"
-                on run: kill_run(sid=key)
-            BulkAction "Delete" tone=danger confirm="Delete selected finished run(s)?"
-                on run: remove_run(sid=key)
-        Col "Flow" by=r.flow_name
-            Column gap=0.5
-                Text r.flow_name mono=true weight=medium
-                Text (r.run_sid + (r.label != "" ? (" · " + r.label) : "")) size=12 tone=mut
-        Col "Status" by=string(r.status) filter=true width="95px"
-            Badge string(r.status) tone=(r.status == "succeeded" ? "success" : (r.status == "running" or r.status == "queued" ? "info" : (r.status == "cancelled" ? "warning" : "danger")))
-        Col "Steps" by=r.counts.succeeded align=right width="65px"
-            Text (string(r.counts.succeeded) + "/" + string(r.counts.failed)) mono=true
-        Col "Time" by=r.?duration_s.orValue(0) align=right width="60px"
-            Duration r.?duration_s.orValue(0) unit="s"
-        Col "" width="44px"
-            MenuButton icon="more-horizontal" size="sm" title="Actions"
-                menu
-                    MenuItem "Inspect"
-                        on click
-                            set selected_run = r.run_sid
-                            set selected_step = ""
-                            set live_events = []
-                            inspect_run(sid=r.run_sid)
-                            load_report(sid=r.run_sid)
-                    MenuItem "Rerun"
-                        on click: rerun_it(sid=r.run_sid)
-                    MenuSeparator
-                    if r.status == "running" or r.status == "queued"
-                        MenuItem "Stop" tone="danger"
-                            on click: cancel_run(sid=r.run_sid)
-                    else
-                        MenuItem "Delete" tone="danger"
-                            on click: remove_run(sid=r.run_sid)
-        empty
-            EmptyState "No runs recorded yet."
-
-    if selected_run != ""
-        Card title=("Run · " + selected_run)
+    if selected_run == ""
+        PageHead title=(filter_flow != "" ? ("Runs · " + filter_flow) : "Runs") sub="Every execution of your flows, newest first. Click one to see it step by step."
+        Card
             Column gap=3
-                Row gap=2 align=center wrap=true
-                    if insp_status != ""
-                        Badge insp_status tone=(insp_status == "succeeded" ? "success" : (insp_status == "running" ? "info" : "danger"))
-                        if run_is_live
-                            Badge "SSE live" tone="info"
-                        Text insp_flow_name mono=true weight=medium
-                        if insp_failed_step != ""
-                            Badge ("failed: " + insp_failed_step) tone="danger"
+                Row gap=1.5 align=center wrap=true
+                    Button "all" size=sm tone=(size(status_sel) == 0 ? "primary" : "neutral")
+                        on click: set status_sel = []
+                    Button "running" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "running" ? "primary" : "neutral")
+                        on click: set status_sel = ["running"]
+                    Button "succeeded" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "succeeded" ? "primary" : "neutral")
+                        on click: set status_sel = ["succeeded"]
+                    Button "failed" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "failed" ? "primary" : "neutral")
+                        on click: set status_sel = ["failed"]
+                    Button "cancelled" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "cancelled" ? "primary" : "neutral")
+                        on click: set status_sel = ["cancelled"]
+                    Button "unknown" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "unknown" ? "primary" : "neutral")
+                        on click: set status_sel = ["unknown"]
+                    Button "queued" size=sm tone=(size(status_sel) == 1 and string(status_sel[0]) == "queued" ? "primary" : "neutral")
+                        on click: set status_sel = ["queued"]
                     Spacer
-                    Button "Reload Graph" size=sm disabled=inspect_run.running
-                        on click: inspect_run(sid=selected_run)
-                    if insp_flow_sid != ""
-                        Button "Edit Flow" size=sm
-                            on click: go edit(sid=insp_flow_sid)
-                    Button "Rerun" size=sm tone=primary disabled=rerun_it.running
-                        on click: rerun_it(sid=selected_run)
-                    if insp_status == "running" or insp_status == "queued"
-                        Button "Stop" size=sm tone=warning
-                            on click: cancel_run(sid=selected_run)
-                        Button "Kill" size=sm tone=danger
-                            on click: kill_run(sid=selected_run)
+                    if size(picked) > 0
+                        Text (string(size(picked)) + " selected") size=12 tone=mut
+                    if filter_flow != ""
+                        Button "All flows" size=sm
+                            on click: set filter_flow = ""
+                    Button "Refresh" size=sm
+                        on click: reload runs_q
+                LoadError of=runs_q title="Could not load the runs" method="hero_reflex.run.run_query" retry=true
+                    on retry: reload runs_q
+                Table rows as r key=r.sid multi=true selection<=>checked search=true page_size=50 narrow=0 loading=runs_q.loading
+                    on select
+                        set selected_run = key
+                        set step = ""
+                        set iteration = ""
+                    BulkAction ("Stop (" + string(n_live) + ")") tone=danger disabled=(n_live == 0) confirm={title=("Stop " + string(n_live) + " run(s)?"), effect="Nothing new starts; calls in flight follow each flow's inflight policy and cleanup steps still run."}
+                        on run
+                            if key in live_sids: stop_run(sid=key)
+                    BulkAction ("Kill (" + string(n_live) + ")") tone=danger disabled=(n_live == 0) confirm={title=("Kill " + string(n_live) + " run(s)?"), effect="Nothing more starts, cleanup steps do not run, and calls in flight are abandoned: their remote effect may still happen. A run stuck running with nothing executing it ends cancelled."}
+                        on run
+                            if key in live_sids: kill_run(sid=key)
+                    BulkAction ("Delete (" + string(n_done) + ")") tone=danger disabled=(n_done == 0) confirm={title=("Delete " + string(n_done) + " run(s)?"), effect="Their step runs, events, payloads and logs are removed. This cannot be undone."}
+                        on run
+                            if not (key in live_sids): delete_run(sid=key)
+                    Col "Flow" by=r.flow_name
+                        Column gap=0.25
+                            Text r.flow_name mono=true size=13 nowrap=true
+                            Text (r.sid + (r.label != "" ? " · " + r.label : "")) tone=mut size=12 nowrap=true
+                    Col "Status" by=r.status width="110px"
+                        Badge r.status tone=state_tone(r.status)
+                    Col "Steps" by=(r.ok + r.failed + r.skipped) width="170px"
+                        Text (string(r.ok) + " done" + (r.failed > 0 ? " · " + string(r.failed) + " failed" : "") + (r.skipped > 0 ? " · " + string(r.skipped) + " skipped" : "")) size=13 tone=(r.failed > 0 ? "danger" : "")
+                    Col "Started" by=r.started_at width="150px"
+                        Text when(r.started_at, ui.utc_offset) size=13
+                    Col "Time" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px" align=right
+                        Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "") size=13
+                    empty
+                        Text "No runs." tone=mut center=true
+    else
+        Column gap=3
+            Row gap=2 align=center wrap=true
+                Button "Runs" icon="chevron-left" size=sm
+                    on click
+                        set selected_run = ""
+                        set step = ""
+                        set iteration = ""
+                Text ("Run " + selected_run) size=18 weight=bold
+                if has_run
+                    Badge status tone=(status == "succeeded" ? "success" : status == "failed" or status == "unknown" ? "danger" : status == "cancelled" ? "warning" : "primary")
+                    if flow_sid != ""
+                        Button flow_label size=sm
+                            on click: go edit(sid=flow_sid)
+                        Text ("· started " + when(started, ui.utc_offset) + total) size=12 tone=mut
                     else
-                        Button "Delete" size=sm tone=danger
-                            on click: remove_run(sid=selected_run)
+                        Text (flow_label + " · started " + when(started, ui.utc_offset) + total) size=12 tone=mut
+                Spacer
+                if has_run
+                    if live
+                        Button "Stop" size=sm tone=danger disabled=stop_one.running
+                            on click: stop_one(sid=selected_run)
+                        Button "Kill" size=sm tone=danger disabled=kill_one.running
+                            on click: kill_one(sid=selected_run)
+                    else
+                        Button "Delete" size=sm tone=danger disabled=delete_one.running
+                            on click: delete_one(sid=selected_run)
+                    Button "Rerun" size=sm disabled=rerun_one.running
+                        on click: rerun_one(sid=selected_run)
+                    Button "Report" size=sm
+                        on click: set report_open = True
 
-                Tabs value<=>detail_tab
-                    Tab "Graph & Steps" value="graph"
-                        Column gap=3
-                            if size(graph_steps) > 0
-                                FlowGraph graph_steps edges=graph_edges selected<=>selected_step height="210px"
-                                    on select
-                                        set selected_step = id
-                                        inspect_step(run_sid=selected_run, step_id=id)
-                                StepInspector selected_step_obj title="Step Detail" empty="Click a step in the flow graph above to inspect its status, call, error, and output."
-                            RunProgress selected_run title="Step Progress"
+            if load_err != ""
+                LoadError text=load_err title="Could not load the run" method="hero_reflex.run.run_inspect" retry=true
+                    on retry: reload inspect_q
+            elif not has_run
+                Spinner "Loading run…"
 
-                    Tab "Report" value="report"
-                        Column gap=2
-                            Row justify=end
-                                Button "Reload Report" size=sm disabled=load_report.running
-                                    on click: load_report(sid=selected_run)
-                                if report_md != ""
-                                    CopyButton report_md label="Copy Markdown" size="sm"
-                            if report_md != ""
-                                Markdown report_md
+            if err_text != ""
+                Card
+                    Row gap=2 align=center wrap=true
+                        Badge "FAILED" tone="danger"
+                        Text ("failed at " + failed_step + ": " + err_text) mono=true size=12 tone=danger
+                        Spacer
+                        CopyButton debug_prompt label="Copy Debug Prompt for Agent" size="sm"
+
+            if has_run
+                # The workflow, with the step that is looked at beside it.
+                Row gap=3 align=start width="fill" wrap=true
+                    Column gap=3 width=(narrow or step == "" ? "100%" : "55%")
+                        Card title="Workflow"
+                            slot actions
+                                for c in tally key c.word max 9
+                                    Badge (string(c.n) + " " + c.word) tone=c.tone
+                            FlowGraph graph_steps edges=graph_edges selected<=>step direction="auto" height=(string(math.greatest(420, ui.height - 220)) + "px")
+                                on select: set iteration = ""
+                            if step == ""
+                                Text "Click a step to see what went in, what came out and why." tone=mut size=12.5
+                    if step != ""
+                        Column gap=3 width=(narrow ? "100%" : "43%") surface=card padding=4
+                            Row gap=2 align=center width="fill"
+                                Column gap=0.25 fill=true
+                                    Text (step == "__in" ? "Inputs" : step == "__out" ? "Results" : step_name) weight=medium size=16
+                                    if step_method != ""
+                                        Text step_method.replace("/", " › ") tone=mut size=12.5
+                                if step == "__out"
+                                    Badge status tone=state_tone(status)
+                                elif st_state != "" and step_open
+                                    Badge st_state tone=state_tone(st_state)
+                                Button "Close" icon="x" icon_only=true size=sm tone=quiet
+                                    on click
+                                        set step = ""
+                                        set iteration = ""
+                            if step == "__in"
+                                if in_bytes > 0
+                                    RunPayload run_sid=selected_run ref=in_ref title="What the run was given"
+                                else
+                                    Text "This run took no inputs." tone=mut size=13
+                            elif step == "__out"
+                                if out_ref != ""
+                                    RunPayload run_sid=selected_run ref=out_ref title="What the run gave back"
+                                else
+                                    Text "No results yet: they appear once the run succeeds." tone=mut size=13
                             else
-                                EmptyState "No Markdown report loaded. Click Reload Report."
+                                if st_err != ""
+                                    Text st_err tone=mut size=13
+                                elif st_state == ""
+                                    Spinner
+                                else
+                                    if st_error != ""
+                                        Alert st_error title="Why it failed" tone=danger
+                                    elif st_reason != ""
+                                        Text st_reason size=13
+                                    if size(st_waiting) > 0
+                                        Text ("Waits for " + st_waiting.join(", ")) tone=mut size=13
+                                    if st_condition != ""
+                                        Text ("Way that was chosen: " + st_condition) size=13
+                                    if size(iterations) > 0
+                                        Column gap=1.5
+                                            Text (sel_kind == "loop" ? "Turns of the loop" : sel_kind == "flow" ? "The run of the called flow" : "Items") size=13 weight=medium
+                                            Row gap=1 wrap=true
+                                                Button "all" size=sm tone=(iteration == "" ? "primary" : "neutral")
+                                                    on click: set iteration = ""
+                                                for it in iterations key it max 200
+                                                    Button it.split("/").last().orValue(it) size=sm tone=(iteration == it ? "primary" : "neutral")
+                                                        on click: set iteration = it
+                                    if st_out != ""
+                                        RunPayload run_sid=selected_run ref=st_out title="What came out"
+                                    if st_in != ""
+                                        Divider
+                                        RunPayload run_sid=selected_run ref=st_in title="What went in"
+                                    if size(st_attempts) > 0
+                                        Divider
+                                        for a in st_attempts key a.attempt max 50
+                                            Row gap=1.5 align=center wrap=true
+                                                Text ("Attempt " + string(a.attempt) + " · " + string(a.duration_ms) + " ms · " + a.endpoint) tone=mut size=12.5
+                                                if not a.ok
+                                                    Badge "failed" tone=danger
 
-                    Tab ("Events (" + string(size(run_events_list)) + ")") value="events"
-                        Table run_events_list as ev key=string(ev.seq) density="compact" narrow=0 page_size=25
-                            Col "#" by=ev.seq width="60px" align=right
-                                Text string(ev.seq) mono=true tone=mut
-                            Col "Kind" by=string(ev.kind) filter=true width="150px"
-                                Badge string(ev.kind) tone=(ev.kind == "contract_violation" ? "danger" : (ev.kind == "run_finished" ? "success" : (ev.kind == "retry_scheduled" ? "warning" : "neutral")))
-                            Col "Step" by=ev.step_id width="150px"
-                                Text (ev.step_id != "" ? ev.step_id : "—") mono=true
-                            Col "Detail" by=ev.reason
-                                Text (ev.reason != "" ? ev.reason : (ev.method_id != "" ? ev.method_id : (ev.to_state != "" ? (ev.from_state + " -> " + ev.to_state) : "—")))
-                            Col "Duration" by=ev.duration_ms align=right width="90px"
-                                if ev.duration_ms > 0
-                                    Duration ev.duration_ms unit="ms"
-                            empty
-                                EmptyState "No events recorded for this run."
+                Card
+                    Column gap=3
+                        Row gap=2 align=center wrap=true width="fill"
+                            Segmented options=["result", "timeline", "logs", "plan"] labels=["Result", "Timeline", "Server logs", "Checked against"] value<=>below
+                            Spacer
+                            if below == "timeline" and step != ""
+                                Text ("only of " + step) tone=mut size=12
+                        if below == "result"
+                            if out_ref != ""
+                                RunPayload run_sid=selected_run ref=out_ref title="what you got back" height="560px"
+                            elif terminal(status)
+                                Text "This run returned nothing." tone=mut size=13
+                            else
+                                Text "The results appear here once the run succeeds." tone=mut size=13
+                            if in_bytes > 2
+                                Disclosure "What you gave (the run's inputs)"
+                                    RunPayload run_sid=selected_run ref=in_ref title="you gave"
+                        elif below == "timeline"
+                            Scroll max_height="520px"
+                                Column gap=2
+                                    for e in timeline key string(e.seq) max 500
+                                        Column gap=0.5
+                                            Row gap=1.5 align=center wrap=true
+                                                Text ("#" + string(e.seq)) mono=true size=11 tone=mut
+                                                Text string(e.kind).replace("_", " ") size=12 weight=medium
+                                                if e.step_id != ""
+                                                    Text e.step_id size=12 weight=bold
+                                                if e.iteration != ""
+                                                    Text ("[" + e.iteration + "]") size=11 tone=mut
+                                                if e.to_state != ""
+                                                    Badge e.to_state tone=(e.to_state == "succeeded" ? "success" : e.to_state == "failed" or e.to_state == "unknown" ? "danger" : e.to_state == "skipped" or e.to_state == "cancelled" ? "warning" : e.to_state == "running" or e.to_state == "ready" or e.to_state == "queued" ? "primary" : "neutral")
+                                                Spacer
+                                                if e.duration_ms > 0
+                                                    Text (string(e.duration_ms) + " ms") size=11 tone=mut
+                                                if e.payload.ref != ""
+                                                    Button "▸" size=sm
+                                                        on click
+                                                            set ev_title = "#" + string(e.seq) + " " + string(e.kind) + " " + e.step_id
+                                                            set ev_ref = e.payload.ref
+                                            if e.reason != ""
+                                                Text e.reason size=12 tone=mut
+                                            if e.payload.preview != ""
+                                                Text e.payload.preview mono=true size=11 tone=faint
+                                    empty
+                                        Text "No events yet." tone=mut size=13
+                        elif below == "logs"
+                            ServerLogs flow_id=(step != "" and step != "__in" and step != "__out" ? selected_run + ":" + step : selected_run) scope=(step != "" and step != "__in" and step != "__out" ? "step " + step : "whole run") live=live
+                        else
+                            PlanDetails plan_sid=plan_sid
+
+            Modal title="Run report" open=report_open width=900
+                on close: set report_open = False
+                Column gap=2
+                    Text "markdown — copy it into a chat or an issue" tone=mut size=12
+                    match report_q
+                        loading
+                            Spinner
+                        err e
+                            LoadError of=report_q title="Could not make the report" method="hero_reflex.run.run_report" retry=true
+                                on retry: reload report_q
+                        ok rep
+                            Scroll max_height="70vh"
+                                Markdown rep.text
+                slot actions
+                    CopyButton report_q.?value.?text.orValue("") label="Copy" size="sm"
+
+            Modal title=ev_title open=(ev_ref != "") width=900
+                on close: set ev_ref = ""
+                if ev_ref != ""
+                    RunPayload run_sid=selected_run ref=ev_ref title="payload"

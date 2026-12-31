@@ -19,12 +19,15 @@ state checked: [string] = []
 state step: string = ""
 state iteration: string = ""
 state report_open: bool = False
+# What stands under the workflow: "result", "timeline", "logs" or "plan".
+state below: string = "result"
 state ev_ref: string = ""
 state ev_title: string = ""
 
 # The time on this person's clock, not UTC.
 fn when(t: int, offset: int) -> string = t > 0 ? string(timestamp(t + offset)).substring(0, 16).replace("T", " ") : ""
-fn took(s: int) -> string = s < 60 ? string(s) + " s" : s < 3600 ? string(s / 60) + "m " + (s % 60 < 10 ? "0" : "") + string(s % 60) + "s" : string(s / 3600) + "h " + (s % 3600 / 60 < 10 ? "0" : "") + string(s % 3600 / 60) + "m"
+fn took(s: int) -> string = s < 1 ? "under 1 s" : s < 60 ? string(s) + " s" : s < 3600 ? string(s / 60) + "m " + (s % 60 < 10 ? "0" : "") + string(s % 60) + "s" : string(s / 3600) + "h " + (s % 3600 / 60 < 10 ? "0" : "") + string(s % 3600 / 60) + "m"
+fn state_tone(s: string) -> string = s == "succeeded" ? "success" : s in ["failed", "unknown"] ? "danger" : s in ["cancelled", "skipped"] ? "warning" : "primary"
 fn terminal(s: string) -> bool = s in ["succeeded", "failed", "cancelled", "unknown"]
 
 # ── the list ──
@@ -130,24 +133,28 @@ let graph_steps = [{id="__in", label="Inputs", kind="inputs", call="", state="su
     id = n.step_id,
     label = (n.label != "" ? n.label : n.step_id),
     kind = string(n.kind),
-    call = n.method_id.replace("/", " › "),
+    # `hero_proc › service_list`: the domain between them is in the detail.
+    call = (n.method_id == "" ? "" : n.method_id.split("/")[0] + " › " + n.method_id.split("/").last().orValue("")),
     state = string(n.state),
     duration_ms = n.duration_ms,
     error = (n.iterations > 0 ? string(n.done_iterations) + "/" + string(n.iterations) + (string(n.kind) == "loop" ? " iterations" : " items") + (n.reason != "" ? " · " + n.reason : "") : n.reason)
 }) + [{id="__out", label="Results", kind="results", call="", state=status, duration_ms=0, error=""}]
-let dag_nodes = graph_steps.map(g, {
-    id = g.id,
-    label = g.label,
-    state = g.state,
-    group = g.kind,
-    sub = (g.call != "" ? g.call + " · " : "") + (g.state == "succeeded" and g.kind != "results" and g.kind != "inputs" ? "done · " + (g.duration_ms < 1000 ? string(math.greatest(g.duration_ms, 1)) + " ms" : string(g.duration_ms / 1000) + "." + string(g.duration_ms % 1000 / 100) + " s") : g.state == "running" ? "running · " + string(g.duration_ms) + " ms" : g.error)
-})
 let graph_edges = nodes.filter(n, in_bytes > 2 and not (n.step_id in tos)).map(n, {from="__in", to=n.step_id, label=""}) + raw_edges.filter(e, e.from != "" and e.to != "").map(e, {from=e.from, to=e.to, label=string(e.kind)}) + nodes.filter(n, not (n.step_id in froms)).map(n, {from=n.step_id, to="__out", label=""})
 
 let all_events = events_q.?value.?events.orValue([])
 let timeline = all_events.filter(e, step == "" or step == "__in" or step == "__out" or e.step_id == step or e.step_id == "").filter(e, iteration == "" or e.iteration == iteration or e.iteration.startsWith(iteration + "/")).reverse()
 let iterations = all_events.filter(e, step != "" and string(e.kind) == "iteration_started" and e.step_id == step).map(e, e.iteration).distinct()
 let sel_kind = nodes.filter(n, n.step_id == step).map(n, string(n.kind)).first().orValue("")
+
+let narrow = ui.width < 1080
+let step_method = nodes.filter(n, n.step_id == step).map(n, n.method_id).first().orValue("")
+let step_name = graph_steps.filter(g, g.id == step).map(g, g.label).first().orValue(step)
+# How the steps went, only what there is.
+let tally = [
+    {word="done", n=int(counts.?succeeded.orValue(0)), tone="success"}, {word="running", n=int(counts.?running.orValue(0)), tone="primary"},
+    {word="waiting", n=int(counts.?pending.orValue(0)) + int(counts.?ready.orValue(0)), tone="neutral"}, {word="failed", n=int(counts.?failed.orValue(0)), tone="danger"},
+    {word="skipped", n=int(counts.?skipped.orValue(0)), tone="warning"}, {word="cancelled", n=int(counts.?cancelled.orValue(0)), tone="warning"}, {word="unknown", n=int(counts.?unknown.orValue(0)), tone="danger"}
+].filter(c, c.n > 0)
 
 let total = started <= 0 ? "" : finished > 0 ? " · took " + took(finished - started) : " · running for " + took(math.greatest(int(ui.now) - started, 0))
 # A run of a text that was not saved has no revision.
@@ -225,7 +232,7 @@ ReflexShell page="runs"
                         on click: reload runs_q
                 LoadError of=runs_q title="Could not load the runs" method="hero_reflex.run.run_query" retry=true
                     on retry: reload runs_q
-                Table rows as r key=r.sid multi=true selection<=>checked search=false page_size=50 narrow=0 loading=runs_q.loading
+                Table rows as r key=r.sid multi=true selection<=>checked search=true page_size=50 narrow=0 loading=runs_q.loading
                     on select
                         set selected_run = key
                         set step = ""
@@ -239,20 +246,18 @@ ReflexShell page="runs"
                     BulkAction ("Delete (" + string(n_done) + ")") tone=danger disabled=(n_done == 0) confirm={title=("Delete " + string(n_done) + " run(s)?"), effect="Their step runs, events, payloads and logs are removed. This cannot be undone."}
                         on run
                             if not (key in live_sids): delete_run(sid=key)
-                    Col "Run" by=r.sid width="70px"
-                        Text r.sid mono=true size=12
                     Col "Flow" by=r.flow_name
-                        Text r.flow_name
-                    Col "Status" by=r.status width="100px"
-                        Badge r.status tone=(r.status == "succeeded" ? "success" : r.status == "failed" or r.status == "unknown" ? "danger" : r.status == "cancelled" ? "warning" : "primary")
-                    Col "Label" by=r.label
-                        Text r.label
-                    Col "Started" by=r.started_at width="140px"
-                        Text when(r.started_at, ui.utc_offset)
-                    Col "Duration" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px"
-                        Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "")
-                    Col "Steps ok / failed / skipped" by=r.ok width="230px"
-                        Text (string(r.ok) + " / " + string(r.failed) + " / " + string(r.skipped))
+                        Column gap=0.25
+                            Text r.flow_name mono=true size=13 nowrap=true
+                            Text (r.sid + (r.label != "" ? " · " + r.label : "")) tone=mut size=12 nowrap=true
+                    Col "Status" by=r.status width="110px"
+                        Badge r.status tone=state_tone(r.status)
+                    Col "Steps" by=(r.ok + r.failed + r.skipped) width="170px"
+                        Text (string(r.ok) + " done" + (r.failed > 0 ? " · " + string(r.failed) + " failed" : "") + (r.skipped > 0 ? " · " + string(r.skipped) + " skipped" : "")) size=13 tone=(r.failed > 0 ? "danger" : "")
+                    Col "Started" by=r.started_at width="150px"
+                        Text when(r.started_at, ui.utc_offset) size=13
+                    Col "Time" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px" align=right
+                        Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "") size=13
                     empty
                         Text "No runs." tone=mut center=true
     else
@@ -302,26 +307,96 @@ ReflexShell page="runs"
                         CopyButton debug_prompt label="Copy Debug Prompt for Agent" size="sm"
 
             if has_run
-                Row gap=3 align=start
-                    Column gap=3 width="46%"
-                        Card
-                            DagGraph dag_nodes edges=graph_edges selected<=>step direction="down" layout="dag" height=(math.least(math.greatest(size(graph_steps) * 120, 300), 900))
-                                on select
-                                    set step = key
-                                    set iteration = ""
-                        if step == ""
-                            Card
-                                Column gap=2
-                                    Row gap=2 align=center
-                                        Badge "YOU GET BACK" tone="success"
-                                        Badge status tone=(status == "succeeded" ? "success" : status == "failed" or status == "unknown" ? "danger" : status == "cancelled" ? "warning" : "primary")
-                                    if out_ref != ""
-                                        RunPayload run_sid=selected_run ref=out_ref title="results"
-                                    elif terminal(status)
-                                        Text "This run returned nothing." tone=mut size=13
-                                    else
-                                        Text "The results appear here once the run succeeds." tone=mut size=13
-                        Card title=("Timeline · " + (step != "" ? "selected step" : "all events"))
+                # The workflow, with the step that is looked at beside it.
+                Row gap=3 align=start width="fill" wrap=true
+                    Column gap=3 width=(narrow or step == "" ? "100%" : "55%")
+                        Card title="Workflow"
+                            slot actions
+                                for c in tally key c.word max 9
+                                    Badge (string(c.n) + " " + c.word) tone=c.tone
+                            FlowGraph graph_steps edges=graph_edges selected<=>step direction="auto" height=(string(math.greatest(420, ui.height - 220)) + "px")
+                                on select: set iteration = ""
+                            if step == ""
+                                Text "Click a step to see what went in, what came out and why." tone=mut size=12.5
+                    if step != ""
+                        Column gap=3 width=(narrow ? "100%" : "43%") surface=card padding=4
+                            Row gap=2 align=center width="fill"
+                                Column gap=0.25 fill=true
+                                    Text (step == "__in" ? "Inputs" : step == "__out" ? "Results" : step_name) weight=medium size=16
+                                    if step_method != ""
+                                        Text step_method.replace("/", " › ") tone=mut size=12.5
+                                if step == "__out"
+                                    Badge status tone=state_tone(status)
+                                elif st_state != "" and step_open
+                                    Badge st_state tone=state_tone(st_state)
+                                Button "Close" icon="x" icon_only=true size=sm tone=quiet
+                                    on click
+                                        set step = ""
+                                        set iteration = ""
+                            if step == "__in"
+                                if in_bytes > 0
+                                    RunPayload run_sid=selected_run ref=in_ref title="What the run was given"
+                                else
+                                    Text "This run took no inputs." tone=mut size=13
+                            elif step == "__out"
+                                if out_ref != ""
+                                    RunPayload run_sid=selected_run ref=out_ref title="What the run gave back"
+                                else
+                                    Text "No results yet: they appear once the run succeeds." tone=mut size=13
+                            else
+                                if st_err != ""
+                                    Text st_err tone=mut size=13
+                                elif st_state == ""
+                                    Spinner
+                                else
+                                    if st_error != ""
+                                        Alert st_error title="Why it failed" tone=danger
+                                    elif st_reason != ""
+                                        Text st_reason size=13
+                                    if size(st_waiting) > 0
+                                        Text ("Waits for " + st_waiting.join(", ")) tone=mut size=13
+                                    if st_condition != ""
+                                        Text ("Way that was chosen: " + st_condition) size=13
+                                    if size(iterations) > 0
+                                        Column gap=1.5
+                                            Text (sel_kind == "loop" ? "Turns of the loop" : sel_kind == "flow" ? "The run of the called flow" : "Items") size=13 weight=medium
+                                            Row gap=1 wrap=true
+                                                Button "all" size=sm tone=(iteration == "" ? "primary" : "neutral")
+                                                    on click: set iteration = ""
+                                                for it in iterations key it max 200
+                                                    Button it.split("/").last().orValue(it) size=sm tone=(iteration == it ? "primary" : "neutral")
+                                                        on click: set iteration = it
+                                    if st_out != ""
+                                        RunPayload run_sid=selected_run ref=st_out title="What came out"
+                                    if st_in != ""
+                                        Divider
+                                        RunPayload run_sid=selected_run ref=st_in title="What went in"
+                                    if size(st_attempts) > 0
+                                        Divider
+                                        for a in st_attempts key a.attempt max 50
+                                            Row gap=1.5 align=center wrap=true
+                                                Text ("Attempt " + string(a.attempt) + " · " + string(a.duration_ms) + " ms · " + a.endpoint) tone=mut size=12.5
+                                                if not a.ok
+                                                    Badge "failed" tone=danger
+
+                Card
+                    Column gap=3
+                        Row gap=2 align=center wrap=true width="fill"
+                            Segmented options=["result", "timeline", "logs", "plan"] labels=["Result", "Timeline", "Server logs", "Checked against"] value<=>below
+                            Spacer
+                            if below == "timeline" and step != ""
+                                Text ("only of " + step) tone=mut size=12
+                        if below == "result"
+                            if out_ref != ""
+                                RunPayload run_sid=selected_run ref=out_ref title="what you got back" height="560px"
+                            elif terminal(status)
+                                Text "This run returned nothing." tone=mut size=13
+                            else
+                                Text "The results appear here once the run succeeds." tone=mut size=13
+                            if in_bytes > 2
+                                Disclosure "What you gave (the run's inputs)"
+                                    RunPayload run_sid=selected_run ref=in_ref title="you gave"
+                        elif below == "timeline"
                             Scroll max_height="520px"
                                 Column gap=2
                                     for e in timeline key string(e.seq) max 500
@@ -349,70 +424,10 @@ ReflexShell page="runs"
                                                 Text e.payload.preview mono=true size=11 tone=faint
                                     empty
                                         Text "No events yet." tone=mut size=13
-                        ServerLogs flow_id=selected_run scope="whole run" live=live
-
-                    Column gap=3 grow=1
-                        if step == "__in"
-                            Card title="Inputs — validated run inputs"
-                                if in_bytes > 0
-                                    RunPayload run_sid=selected_run ref=in_ref title="inputs"
-                                else
-                                    Text "This run took no inputs." tone=mut size=13
-                        elif step == "__out"
-                            Card title=("Results — " + status)
-                                if out_ref != ""
-                                    RunPayload run_sid=selected_run ref=out_ref title="outputs"
-                                else
-                                    Text "No outputs yet — they appear once the run succeeds." tone=mut size=13
-                        elif step != ""
-                            if st_err != ""
-                                Text (step + ": " + st_err) tone=mut size=12
-                            elif st_state == ""
-                                Spinner
-                            else
-                                Card title=((iteration == "" ? step : step + " [" + iteration + "]") + " · " + st_state)
-                                    Column gap=1.5
-                                        if st_reason != ""
-                                            Text st_reason size=13
-                                        if size(st_waiting) > 0
-                                            Text ("waiting on " + st_waiting.join(", ")) tone=mut size=13
-                                        if st_condition != ""
-                                            Text ("arm chosen: " + st_condition) size=13
-                                        if st_error != ""
-                                            Text st_error tone=danger size=13
-                                        for a in st_attempts key a.attempt max 50
-                                            Row gap=1.5 align=center
-                                                Text ("attempt " + string(a.attempt) + " · " + a.endpoint + " · " + string(a.duration_ms) + " ms · ") tone=mut size=12
-                                                Badge (a.ok ? "ok" : "failed") tone=(a.ok ? "success" : "danger")
-                                if st_in != ""
-                                    Card
-                                        RunPayload run_sid=selected_run ref=st_in title="inputs"
-                                if st_out != ""
-                                    Card
-                                        RunPayload run_sid=selected_run ref=st_out title="output"
-                            if size(iterations) > 0
-                                Card title=(sel_kind == "loop" ? "iterations" : sel_kind == "flow" ? "the called flow's run" : "items")
-                                    Row gap=1 wrap=true
-                                        Button "all" size=sm tone=(iteration == "" ? "primary" : "neutral")
-                                            on click: set iteration = ""
-                                        for it in iterations key it max 200
-                                            Button it.split("/").last().orValue(it) size=sm tone=(iteration == it ? "primary" : "neutral")
-                                                on click: set iteration = it
-                            ServerLogs flow_id=(selected_run + ":" + step) scope=("step " + step) live=live
+                        elif below == "logs"
+                            ServerLogs flow_id=(step != "" and step != "__in" and step != "__out" ? selected_run + ":" + step : selected_run) scope=(step != "" and step != "__in" and step != "__out" ? "step " + step : "whole run") live=live
                         else
-                            Card
-                                Column gap=3
-                                    Text "Click a step on the canvas to see its attempts, inputs and output." tone=mut size=13
-                                    Grid columns=5 gap=2
-                                        StatCard "succeeded" value=string(counts.?succeeded.orValue(0)) tone=(counts.?succeeded.orValue(0) > 0 ? "success" : "")
-                                        StatCard "failed" value=string(counts.?failed.orValue(0)) tone=(counts.?failed.orValue(0) > 0 ? "danger" : "")
-                                        StatCard "skipped" value=string(counts.?skipped.orValue(0)) tone=(counts.?skipped.orValue(0) > 0 ? "warning" : "")
-                                        StatCard "cancelled" value=string(counts.?cancelled.orValue(0)) tone=(counts.?cancelled.orValue(0) > 0 ? "warning" : "")
-                                        StatCard "unknown" value=string(counts.?unknown.orValue(0)) tone=(counts.?unknown.orValue(0) > 0 ? "danger" : "")
-                                    if in_bytes > 2
-                                        Disclosure "What you gave (the run's inputs)"
-                                            RunPayload run_sid=selected_run ref=in_ref title="you gave"
-                                    PlanDetails plan_sid=plan_sid
+                            PlanDetails plan_sid=plan_sid
 
             Modal title="Run report" open=report_open width=900
                 on close: set report_open = False
@@ -426,7 +441,7 @@ ReflexShell page="runs"
                                 on retry: reload report_q
                         ok rep
                             Scroll max_height="70vh"
-                                Code rep.text lang="markdown" wrap=true
+                                Markdown rep.text
                 slot actions
                     CopyButton report_q.?value.?text.orValue("") label="Copy" size="sm"
 
