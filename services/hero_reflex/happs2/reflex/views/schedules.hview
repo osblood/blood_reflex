@@ -52,7 +52,7 @@ query flows_q = hero_reflex.define.flow_overview(req={query="", folder="", archi
     when form_open
 
 query cron_q = hero_reflex.schedule.cron_check(req={cron=f_cron.trim(), count=3})
-    when form_open and f_mode == "cron" and f_cron.trim() != ""
+    when form_open and f_mode != "interval" and f_cron.trim() != ""
     debounce 300ms
 
 let list = sched_q.?value.orValue([]).sortBy(s, s.name)

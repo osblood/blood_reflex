@@ -34,7 +34,7 @@ state new_flow_name: string = ""
 state import_open: bool = false
 state import_content: string = ""
 state import_over: bool = false
-guard imp != "" or (run_sid != "" and run_inputs.trim() != "") (imp != "" ? "The text is not imported" : "The inputs are not run yet")
+guard (import_open and imp != "") or (run_sid != "" and run_inputs.trim() != "") (import_open and imp != "" ? "The text is not imported" : "The inputs are not run yet")
 # The flow that is about to run with inputs.
 state run_sid: string = ""
 state run_name: string = ""

@@ -15,7 +15,7 @@ use hero_router.catalog
 component SettingEdit(key_name: string, value: string, def: string = "", desc: string = "", restart: bool = False, busy: bool = False)
     event save(value: string)
     state text: string = value
-    guard text != value ("The setting " + key_name + " is not saved")
+    guard text.trim() != value.trim() ("The setting " + key_name + " is not saved")
     Column gap=1
         Row gap=2 align=center
             Text key_name mono=true size=14
@@ -25,8 +25,8 @@ component SettingEdit(key_name: string, value: string, def: string = "", desc: s
             Text desc size=14 tone=mut
         Row gap=2 align=center
             TextInput value<=>text placeholder=(def != "" ? ("default: " + def) : "unset") grow=true
-            Button "Save" size=sm tone=(text != value ? "primary" : "neutral") disabled=(busy or text == value)
-                on click: emit save(value=text)
+            Button "Save" size=sm tone=(text.trim() != value.trim() ? "primary" : "neutral") disabled=(busy or text.trim() == value.trim())
+                on click: emit save(value=text.trim())
 
 # One limit: its name, what it bounds, and the field (the children).
 component LimitRow(name: string, what: string)
