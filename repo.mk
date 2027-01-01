@@ -35,4 +35,4 @@ clients: ## The calls to hero_router for the catalog, again from its schemas. Do
 
 .PHONY: manual
 manual: ## The manual, from docs/blood_reflex_manual to ebook/. It needs hdocs (blood_doc_generator)
-	@hdocs build docs/blood_reflex_manual -f ebook --strict -o ebook
+	@hdocs build docs/blood_reflex_manual -f ebook --strict -o ebook --output-name blood-reflex

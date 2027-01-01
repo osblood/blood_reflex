@@ -2,6 +2,8 @@
 
 **Reflex runs small programs made only of calls to your Hero services, and checks each one before it starts.** Such a program is called a *flow*. You write it yourself in `hflow`, or you ask in plain words and a model drafts it once.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hreflex` is one of them.
+
 An AI agent of today does a job in small steps: it reads, thinks, calls a tool, reads the answer, and thinks again. Every step costs money and time, your data goes through the model, and tomorrow it does the job in another way. You do not think about how to ride a bicycle each time. After a while it is a reflex.
 
 <!-- mdbooklet:image width="100%" align="center" caption="From a sentence to a run: a model drafts the flow once, the compiler checks it, and every later run skips the model." -->
