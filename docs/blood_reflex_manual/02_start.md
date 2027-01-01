@@ -29,7 +29,7 @@ This runs as `blood_reflex` with its own data directory without disturbing an ex
 The Reflex user interface ships inside the repository as a native Hero Navigator happ—nothing extra to install or compile:
 
 ```bash
-~/hero/bin/hnav --app ~/hero/code/blood_reflex/services/hero_reflex/happs/reflex --light
+~/hero/bin/hnav --app ~/hero/code/blood_reflex/services/hero_reflex/happs2/reflex --light
 ```
 
 You can also open **Reflex** directly from the Hero Navigator app launcher. Click **Flows** in the left sidebar to browse every saved flow, its validation status, revision count, and last run result.

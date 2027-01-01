@@ -20,7 +20,7 @@ It is not a general programming language. A flow has no files, no network, and n
 
 ## Workspaces at a glance
 
-Reflex ships an embedded Hero Navigator app (`services/hero_reflex/happs/reflex`) alongside its binary RPC API:
+Reflex ships an embedded Hero Navigator app (`services/hero_reflex/happs2/reflex`) alongside its binary RPC API:
 
 ```mindmap
 # Blood Reflex
