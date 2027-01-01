@@ -4,19 +4,19 @@ namespace reflex.cache
 priv fn text(n: u64) -> str { "flow test_kept \"Kept\"\n\nx = $n + 1\n\noutput x\n" }
 
 priv fn in_memory(book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<Store>, what: str)
-    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
 {
     provide {
-        reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
+        reflex.Router.Away, std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
         rpcbin.Caller.Is(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, r#box: true, ends_at: reflex.at(0) }),
     } {
         start_cache()?
         let _ = reflex.schedule.open_rows()?
-        if what == "keep" { names()? } else { clears()? }
+        if what == "keep" { names()? } else if what == "clear" { clears()? } else { away()? }
     }
 }
 
-priv fn with_rows(what: str) -> str needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn with_rows(what: str) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let book = std.sync.Mutex.new(reflex.trace.Book.new())
     let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
     let kept = std.sync.Mutex.new(reflex.nothing_kept(0, [1, 2, 3]))
@@ -94,9 +94,33 @@ priv fn clears()
 priv fn flow_named(name: str) -> str { "flow test_$name \"T\"\n\nx = 1 + 1\n\noutput x\n" }
 
 test "an ask writes only over its own flow" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("keep") == "" }
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("keep") == "" }
 }
 
 test "a clear takes only the flows that the cache made and nobody else uses" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("clear") == "" }
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("clear") == "" }
+}
+
+/// What a flow is told when it cannot be checked, "" when it can.
+priv fn checked_as(f: reflex.define.Flow) -> str
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller }
+{ try { if reflex.check.check_now(f, true, false)?.valid { "" } else { "not valid" } } catch { rpcbin.Fault { text, .. } => text } }
+
+priv fn away()
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let person = by_person(text(1))?
+    assert checked_as(reflex.define.saved_flow(person)?) == ""
+    let gone = "hero_router: /away/hero_router/rpc_bin.sock does not answer"
+    // What needs a contract is not saved without it, and the flow that is there stays as it is.
+    let calls = "flow test_kept \"Kept\"\n\nx = hero_proc.jobs.job_list(sid='y')\n\noutput x\n"
+    assert (try { by_person(calls)? } catch { rpcbin.Fault { text, .. } => text }) == gone
+    assert expr_of(person)? == "test_kept: 1 + 1"
+    // A flow that is not here can be one that a service carries: no answer, and not a flow that is wrong.
+    let runs = by_person("flow test_runs \"Runs\"\n\nx = test_elsewhere()\n\noutput x\n")?
+    assert checked_as(reflex.define.saved_flow(runs)?) == gone && reflex.define.saved_flow(runs)?.status == .Draft
+}
+
+test "without hero_router a flow that calls nothing is saved and checked, and no other" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("away") == "" }
 }

@@ -48,9 +48,9 @@ pub layer Bench.Live(skills: str): Bench needs { sql.Db, store.Place, std.sys.Cl
         try {
             let overlays = store.all<reflex.research.PolicyOverlay>()?
             let peer = router_at()?
-            let c = provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { reflex.catalog.contracts(targets, overlays) }
+            let c: Result<reflex.catalog.Contracts, rpcbin.Fault> = try { provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer) } { reflex.catalog.contracts(targets, overlays)? } }
             reflex.close_at(peer)
-            c.catalog.clone()
+            c?.catalog.clone()
         } catch { rpcbin.Fault { .. } => reflex.catalog.Catalog.new([]) }
     }
     fn guide(format: str) -> str {

@@ -72,7 +72,7 @@ priv fn write(f: Flow, note: str) -> str needs { sql.Db, store.Place, std.sys.Cl
 
 /// The inputs that a flow uses and does not declare, or declares without a type, with the types that their use asks for.
 priv fn with_inputs(f: Flow, flows: Vec<Flow>) -> Flow needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
-    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)
+    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)?
     let by_name: Map<str, Flow> = Map.new()
     for x in flows { by_name.insert(x.name.clone(), document_of(x)) }
     let r = reflex.compiler.infer(f, reflex.compiler.Env { catalog: c.catalog, caller: reflex.catalog.Caller { trusted: true }, limits: reflex.system.limits(), flows: by_name })

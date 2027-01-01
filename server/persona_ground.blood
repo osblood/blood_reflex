@@ -33,7 +33,7 @@ pub fn check_text(doc: str) -> reflex.check.CheckResult
 {
     let r = reflex.define.read_script(.Hflow, doc) catch { reflex.define.Misshapen { lines } => return reflex.check.unreadable(lines) }
     let who = asker()
-    let peer = reflex.check.router_at()?
+    let peer = reflex.check.router_if_there()?
     let got: Result<reflex.check.CheckResult, rpcbin.Fault> = try {
         provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { reflex.check.check_as(reflex.define.document_of(r.flow), true, false, who)? }
     }

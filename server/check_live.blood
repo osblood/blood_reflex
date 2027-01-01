@@ -5,7 +5,7 @@ priv fn type_of(t: TypeRef) -> flow_types.TypeRef { let x = flow_types.TypeRef.o
 
 /// The types that these ids name, with those of the domains they are in.
 priv fn graph_with(ids: Vec<str>) -> flow_types.TypeGraph needs { sql.Db, store.Place, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
-    reflex.catalog.contracts(reflex.catalog.type_targets(ids), store.all<reflex.research.PolicyOverlay>()?).catalog.graph.clone()
+    reflex.catalog.contracts(reflex.catalog.type_targets(ids), store.all<reflex.research.PolicyOverlay>()?)?.catalog.graph.clone()
 }
 
 priv fn expression(req: ExprCheckArgs) -> ExprCheckResult needs { sql.Db, store.Place, std.sys.Fs, reflex.Folders, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
@@ -35,14 +35,25 @@ priv fn compat(req: CompatArgs) -> CompatResult needs { sql.Db, store.Place, ref
 
 /// A session at hero_router.
 pub fn router_at() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
-    reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "hero_router: $text" } }
+    reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => fail router_away(text) }
 }
+
+/// What a call says when hero_router is away.
+pub fn router_away(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: "hero_router: $text" } }
+
+/// The same for work that may need nothing of it: when nobody answers there, only what has to ask it fails.
+pub fn router_if_there() -> rpcbin.Peer needs { reflex.Router, std.sys.Net } fails { rpcbin.Fault } {
+    reflex.open_at("hero_router") catch { rpcbin.Fault { status, text, .. } => { if status != NOBODY { fail router_away(text) }; reflex.Router.peer() } }
+}
+
+/// The status of a call to a socket where nobody answers.
+pub const NOBODY: u8 = 8
 
 /// Checks a flow with what hero_router says now.
 pub fn check_now(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckResult
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
 {
-    let peer = router_at()?
+    let peer = router_if_there()?
     let out: Result<CheckResult, rpcbin.Fault> = try {
         provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { check_one(f, keep_it, sealed)? }
     }

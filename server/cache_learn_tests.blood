@@ -55,10 +55,10 @@ priv fn ran() -> Work
 priv fn error_text(c: reflex.check.CheckResult) -> str { std.text.join([d.message.clone() for d in c.diagnostics], "; ") }
 
 priv fn whole_way(answers: std.sync.Mutex<Vec<str>>, book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<Store>)
-    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
 {
     provide {
-        reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Near(answers), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
+        reflex.Router.Away, std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), reflex.models.Models.Near(answers), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
         rpcbin.Caller.Is(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, r#box: true, ends_at: reflex.at(0) }),
     } {
         start_cache()?
@@ -107,17 +107,8 @@ priv fn steps(answers: std.sync.Mutex<Vec<str>>)
     assert (count_vectors("test", "embed:64", 64)?) == 0
 }
 
-/// The flow is checked against the catalog of a hero_router that runs. Without one, as where only is built, the test says so and ends.
-priv fn left_out() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let at = rpcbin.router().path
-    let gone = !(std.sys.Fs.exists(at) ?? false)
-    if gone { std.sys.Stdio.eprintln("LEFT OUT: no hero_router runs here ($at)") }
-    gone
-}
-
 test "an ask is learned, found by its meaning, and retired" {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
-        if provide { std.sys.Host } { left_out() } { return }
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
         let first: Vec<str> = [LEARNED]
         let answers = std.sync.Mutex.new(first)
         let book = std.sync.Mutex.new(reflex.trace.Book.new())

@@ -1,0 +1,4 @@
+/// A Hero without a hero_router, for the tests: they ask no service that runs, whatever there is on the machine.
+namespace reflex
+
+pub layer Router.Away: Router { fn peer() -> rpcbin.Peer { rpcbin.Peer { r#service: "hero_router", path: "/away/hero_router/rpc_bin.sock", session: rpcbin.no_session() } } }

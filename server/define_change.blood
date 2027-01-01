@@ -123,9 +123,9 @@ priv fn done(c: Change) -> Saved
     }
 }
 
-/// Does it, with a session at hero_router.
+/// Does it, with a session at hero_router. A flow that calls nothing is saved without one too.
 pub fn change(c: Change) -> Saved needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault } {
-    let peer = reflex.check.router_at()?
+    let peer = reflex.check.router_if_there()?
     let out: Result<Saved, rpcbin.Fault> = try {
         provide { reflex.router_catalog.CatalogCalls.Remote(peer), reflex.router_catalog.RemotingCalls.Remote(peer), reflex.router_services.ServicesCalls.Remote(peer) } { done(c)? }
     }

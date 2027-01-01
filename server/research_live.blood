@@ -65,7 +65,7 @@ priv fn search(q: CatalogQuery) -> CatalogSearchResult needs { reflex.router_cat
 priv fn describe(req: DescribeArgs) -> MethodContracts needs { reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls, sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
     let who = reflex.catalog.caller()
     let node: str = if req.node.is_empty() { "local" } else { req.node.clone() }
-    let c = reflex.catalog.contracts([(node.clone(), id.clone()) for id in req.method_ids], store.all<PolicyOverlay>()?)
+    let c = reflex.catalog.contracts([(node.clone(), id.clone()) for id in req.method_ids], store.all<PolicyOverlay>()?)?
     let found: Vec<CatalogMethod> = []
     let missing: Vec<str> = []
     for id in req.method_ids {

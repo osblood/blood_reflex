@@ -50,7 +50,7 @@ pub fn options_of(r: Run) -> Options needs { std.sys.Fs, std.sys.Net, std.sys.Cl
 priv fn check_pins(p: reflex.check.Plan) needs { sql.Db, store.Place, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls } fails { rpcbin.Fault } {
     let targets: Vec<(str, str)> = []
     for x in p.pinned { targets.push((if x.node.is_empty() { "local" } else { x.node.clone() }, x.method_id.clone())) }
-    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)
+    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)?
     for x in p.pinned {
         let .Some(m) = c.catalog.method_on(x.method_id, x.node) else { fail store.refused("${x.method_id} is no longer served (hero_router's catalog does not list it)") }
         if m.schema_hash != x.schema_hash { fail store.refused("contract of ${x.method_id} changed since the plan was compiled (pinned ${x.schema_hash}, now ${m.schema_hash}); check the Flow again") }

@@ -68,6 +68,31 @@ pub fn flows_for(of: str) -> Vec<reflex.define.Flow> needs { sql.Db, store.Place
     reflex.define.merged(store.all<reflex.define.Flow>()?, reflex.define.carried(), of)
 }
 
+/// Whether it runs a flow, itself or through others, that is not in `flows`.
+priv fn runs_unknown(f: reflex.define.Flow, flows: Vec<reflex.define.Flow>) -> bool {
+    let todo: Vec<reflex.define.Flow> = [f.clone()]
+    let seen: Map<str, bool> = Map.new()
+    let at: u64 = 0
+    while at < todo.len() {
+        for s in reflex.define.runs_of(todo[at]).steps {
+            if seen.contains(s.1) { continue }
+            seen.insert(s.1.clone(), true)
+            let there: Option<reflex.define.Flow> = .None
+            for x in flows { if x.name == s.1 { there = .Some(x.clone()); break } }
+            let .Some(x) = there else { return true }
+            todo.push(x)
+        }
+        at += 1
+    }
+    false
+}
+
+/// A service may carry that flow. When nobody can say so, the check has no answer, and the flow is not wrong.
+priv fn must_know_carried() needs { reflex.router_services.ServicesCalls } fails { rpcbin.Fault } {
+    let said: Result<Vec<reflex.router_services.ServiceMetadata>, rpcbin.Fault> = try reflex.router_services.ServicesCalls.metadata_list("")
+    if said is .Err(e) { if e.status == NOBODY { fail router_away(e.text) } }
+}
+
 /// Checks a flow. With `keep_it` its plan is stored, one for each flow that it runs as well, and a stored flow gets how it went.
 pub fn check_one(f: reflex.define.Flow, keep_it: bool, sealed: bool) -> CheckResult
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.router_services.ServicesCalls, reflex.router_catalog.CatalogCalls, reflex.router_catalog.RemotingCalls }
@@ -81,7 +106,8 @@ pub fn check_as(f: reflex.define.Flow, keep_it: bool, sealed: bool, asks: reflex
 {
     let began = std.sys.Clock.wall().ns
     let flows = flows_for(f.sid.clone() ?? "")?
-    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)
+    if runs_unknown(f, flows) { must_know_carried()? }
+    let c = reflex.catalog.contracts(reflex.catalog.call_targets(f, flows), store.all<reflex.research.PolicyOverlay>()?)?
     for e in c.errors { std.sys.Stdio.eprintln("reflex: contracts: $e") }
     let who = asks.clone()
     if f.sealed || sealed { who.sealed = .Some(reflex.catalog.ai_services(reflex.setting("REFLEX_AI_SERVICES"))) }
@@ -110,7 +136,7 @@ pub fn check_beside(f: reflex.define.Flow, helpers: Vec<reflex.define.Flow>) -> 
     for x in flows_for("")? { flows.push(x.clone()) }
     let targets = reflex.catalog.call_targets(f, flows)
     for h in helpers { for t in reflex.catalog.call_targets(h, flows) { if !targets.contains(t) { targets.push((t.0.clone(), t.1.clone())) } } }
-    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)
+    let c = reflex.catalog.contracts(targets, store.all<reflex.research.PolicyOverlay>()?)?
     let by_name: Map<str, reflex.define.Flow> = Map.new()
     for x in flows { if !by_name.contains(x.name) { by_name.insert(x.name.clone(), reflex.define.document_of(x)) } }
     let env = reflex.compiler.Env { catalog: c.catalog, caller: reflex.catalog.caller(), limits: reflex.system.limits(), flows: by_name }
