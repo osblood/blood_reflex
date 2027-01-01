@@ -76,6 +76,9 @@ state fix_diff: bool = false
 # What was typed into each declared input (pad.rs `values`).
 state in_vals: [{name: string, type: string, value: string}] = []
 state run_label: string = ""
+# The inputs of the last run from here.
+state ran_with: string = "{}"
+guard unsaved or (size(in_given) > 0 and run_inputs != ran_with) (unsaved ? "The text is not saved" : "The inputs are not run yet")
 state trace: bool = false
 state active_run_sid: string = ""
 
@@ -195,9 +198,22 @@ action leave_to(target_sid: string, f: string) = local
     confirm {title="Leave this text?", effect="What you typed is not saved and will be gone.", verb="Leave it"}
     do: load_stored(target_sid=target_sid, f=f, seen=source)
 
-action leave_page(to: string) = local
-    confirm {title="Leave this page?", effect="The text that you changed is not saved and will be gone.", verb="Leave it"}
-    do: browse to
+# Back to the scratch pad, or to the text it starts with.
+action scratch = local
+    do
+        set sid = ""
+        set loaded_sid = ""
+        set draft = ""
+        set draft_on = false
+        set given = ""
+        set taken = ""
+        set fix_open = false
+        set load_failed = {}
+        set version = version + 1
+
+action scratch_over = local
+    confirm {title="Leave this text?", effect="What you typed is not saved and will be gone.", verb="Leave it"}
+    do: scratch()
 
 action example_over(code: string) = local
     confirm {title="Replace this text with the example?", effect="What you typed is not saved and will be gone.", verb="Replace"}
@@ -278,9 +294,10 @@ let in_given = in_vals.filter(v, v.value != "" and v.name in in_names)
 let in_parts = in_given.map(v, "\"" + v.name + "\": " + (v.type == "string" ? "\"" + v.value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" : v.value))
 let run_inputs = "{" + in_parts.join(", ") + "}"
 
-action start_run(plan: string) = call hero_reflex.run.run_start(req={plan_sid=plan, inputs=run_inputs, label=run_label, trace=trace})
+action start_run(plan: string, inputs: string) = call hero_reflex.run.run_start(req={plan_sid=plan, inputs=inputs, label=run_label, trace=trace})
     on ok
         set active_run_sid = string(result.?sid.orValue("none"))
+        set ran_with = inputs
         toast success "Run started"
     on err: toast danger err.message
 
@@ -288,7 +305,7 @@ action start_run(plan: string) = call hero_reflex.run.run_start(req={plan_sid=pl
 action do_run = call hero_reflex.check.check_document(req={content=source, format=cfmt(fmt), save=false, store=true})
     on ok
         if result.valid and result.plan_sid != ""
-            start_run(plan=result.plan_sid)
+            start_run(plan=result.plan_sid, inputs=run_inputs)
         else
             toast danger "The text does not check: nothing was run"
     on err: toast danger err.message
@@ -304,17 +321,13 @@ component DiagLine(d: {line: int, col: int, severity: string, code: string, mess
             El d.code tag="b" style="font-family:monospace;font-size:14px"
             El ("  " + d.message + (d.suggestion != "" ? " — " + d.suggestion : "")) tag="span"
 
-ReflexShell page="edit" unsaved=(unsaved ? "text" : "")
+ReflexShell page="edit"
     Column gap=2.5
         # The toolbar (pad.rs `flow-toolbar`).
         Row gap=2 align=center wrap=true
             if stored
                 Button "← flows" size=sm
-                    on click
-                        if unsaved
-                            leave_page(to="flows")
-                        else
-                            go flows
+                    on click: go flows
             Text title weight="bold" size=15 mono=true
             if dirty
                 Badge "unsaved" tone="warning"
@@ -352,6 +365,13 @@ ReflexShell page="edit" unsaved=(unsaved ? "text" : "")
                         example_over(code=first_str(examples.filter(x, x.id == value).map(x, x.code), ""))
                     else
                         load_example(code=first_str(examples.filter(x, x.id == value).map(x, x.code), ""), seen=source)
+            if stored or source != starter
+                Button (stored ? "Scratch pad" : "Starter text") size=sm tip=(stored ? "Close this flow and begin a new text" : "The text that the scratch pad starts with")
+                    on click
+                        if unsaved
+                            scratch_over()
+                        else
+                            scratch()
             Button "Clear" size=sm disabled=(source == "")
                 on click
                     if unsaved
@@ -365,11 +385,7 @@ ReflexShell page="edit" unsaved=(unsaved ? "text" : "")
             CopyButton source label="Copy" size="sm"
             if stored
                 Button "Runs" size=sm
-                    on click
-                        if unsaved
-                            leave_page(to="runs?filter_flow=" + open_name)
-                        else
-                            go runs(filter_flow=open_name)
+                    on click: go runs(filter_flow=open_name)
                 Button (do_save.running ? "Saving…" : "Save") size=sm tone=primary disabled=(not loaded or not dirty or do_save.running)
                     on click: do_save(text=source, overwrite=true)
             else
@@ -485,9 +501,5 @@ ReflexShell page="edit" unsaved=(unsaved ? "text" : "")
                 Column gap=3
                     Row justify=end
                         Button "Open in Runs" size=sm
-                            on click
-                                if unsaved
-                                    leave_page(to="runs?selected_run=" + active_run_sid)
-                                else
-                                    go runs(selected_run=active_run_sid)
+                            on click: go runs(selected_run=active_run_sid)
                     RunProgress active_run_sid title="Steps"

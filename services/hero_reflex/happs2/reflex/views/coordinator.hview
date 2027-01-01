@@ -39,6 +39,10 @@ fn task_state(s: string) -> string = s == "succeeded" or s == "compiled" ? "succ
 # ─── Run options (shared by Demos and Compose) ──────────────────────────────
 state tab: string = "demos"
 state prompt: string = "Check hero_reflex system status and list stored flows, then summarize both."
+# The goal as it was given, or as it was run last.
+state prompt_was: string = "Check hero_reflex system status and list stored flows, then summarize both."
+guard goal_typed "The goal is not run yet"
+let goal_typed = prompt.trim() != "" and prompt != prompt_was
 state mode: string = "show"
 state tier: string = "default"
 state max_cost: string = "0.50"
@@ -52,7 +56,9 @@ state use_cache: bool = True
 state sel_sid: string = ""
 state sel_node: string = ""
 state coord_error: string = ""
+# The page that an approved run gave, and which run.
 state page_html: string = ""
+state page_of: string = ""
 state preview_skills: [hero_reflex/skills/SkillDoc] = []
 
 query sessions_q = hero_reflex.coordinator.coord_session_list_full()
@@ -173,6 +179,7 @@ every 5s
 
 let plan = [plan_q].filter(x, string(x.?value.?sid.orValue("")) == s_plan_sid).first()
 let has_plan = plan.?value.hasValue()
+let plan_shown = has_plan and s_plan_sid != "" and not plan_q.?error.hasValue()
 let tasks = plan.?value.?tasks.orValue([])
 let waves = plan.?value.?waves.orValue([])
 let p_rev = plan.?value.?revision.orValue(0)
@@ -182,14 +189,26 @@ let p_hflow = plan.?value.?top_flow_hflow.orValue("")
 let events = ev_list.filter(e, ev_of == cur_sid)
 let last_msg = events.last().?message.orValue("")
 
-action approve(ok: bool) = call hero_reflex.coordinator.coord_approve(req={session_sid=cur_sid, approve=ok, feedback=(ok ? "" : "rejected from Hero Reflex UI")})
+action approve(sid: string, ok: bool) = call hero_reflex.coordinator.coord_approve(req={session_sid=sid, approve=ok, feedback=(ok ? "" : "rejected from Hero Reflex UI")})
     on ok
         set page_html = result.?page_html.orValue("")
+        set page_of = sid
         reload sess_q
         reload sessions_q
         if s_plan_sid != ""
             reload plan_q
-    on err: set coord_error = err.message
+    on err
+        if sid == cur_sid
+            set coord_error = err.message
+        else
+            toast danger ("Run " + sid + ": " + err.message)
+
+action goal_over(text: string) = local
+    confirm {title="Replace the goal that you typed?", effect="It was not run yet and will be gone.", verb="Replace it"}
+    do
+        set prompt = text
+        set prompt_was = text
+        set tab = "compose"
 
 action cancel = call hero_reflex.coordinator.coord_cancel(req={session_sid=cur_sid, reason="cancelled from Hero Reflex UI"})
     confirm {title="Stop this Coordinator run?", effect="No new subflow starts. What already ran stays as it is.", verb="Stop the run"}
@@ -324,7 +343,9 @@ ReflexShell page="coordinator"
                             for d in ready_demos key d.id max 50
                                 DemoCard d=d
                                     on pick
-                                        set prompt = d.prompt
+                                        if not goal_typed
+                                            set prompt = d.prompt
+                                            set prompt_was = d.prompt
                                         set sel_sid = ""
                                         set sel_node = "discover"
                                         set page_html = ""
@@ -351,6 +372,7 @@ ReflexShell page="coordinator"
                                 set page_html = ""
                                 set coord_error = ""
                                 set tab = "live"
+                                set prompt_was = prompt
                                 coord(p=prompt.trim(), cache=use_cache)
                         Button "Preview Matched Skills" disabled=(prompt.trim() == "")
                             on click: match_skills(q=prompt.trim(), n=3)
@@ -566,8 +588,12 @@ ReflexShell page="coordinator"
                                                     on click: go edit(sid=task.flow_sid)
                                             Button "Open Prompt in Compose" size=sm
                                                 on click
-                                                    set prompt = task.?prompt.orValue("")
-                                                    set tab = "compose"
+                                                    if goal_typed
+                                                        goal_over(text=task.?prompt.orValue(""))
+                                                    else
+                                                        set prompt = task.?prompt.orValue("")
+                                                        set prompt_was = task.?prompt.orValue("")
+                                                        set tab = "compose"
                                         if size(events.filter(e, e.task_id == task.id)) > 0
                                             Text ("Events for " + task.id + " (" + string(size(events.filter(e, e.task_id == task.id))) + ")") size=12 weight="bold"
                                             for ev in events.filter(e, e.task_id == task.id) key ev.seq max 100
@@ -651,11 +677,13 @@ ReflexShell page="coordinator"
 
                     if st == "awaiting_approval"
                         Alert "The plan is ready. Approve it to compile and run the subflows, or reject it." title="Awaiting Approval" tone=warning
+                        if not plan_shown
+                            Text "The plan is not on the screen yet: it can be approved when it is." size=14 tone=mut
                         Row gap=2
-                            Button "Approve & Execute" tone=success size=sm disabled=approve.running
-                                on click: approve(ok=True)
+                            Button "Approve & Execute" tone=success size=sm disabled=(approve.running or not plan_shown)
+                                on click: approve(sid=cur_sid, ok=True)
                             Button "Reject Plan" tone=danger size=sm disabled=approve.running
-                                on click: approve(ok=False)
+                                on click: approve(sid=cur_sid, ok=False)
 
                     if has_verdict
                         Box padding=2 surface="sunken" radius=8
@@ -757,7 +785,7 @@ ReflexShell page="coordinator"
                                 CodeEditor value=p_hflow lang="hflow" readonly=true wrap=true height="420px"
 
             # The rendered page (mode show).
-            if page_html != ""
+            if page_html != "" and page_of == cur_sid
                 Card title="Rendered Result"
                     Html page_html links=true
 

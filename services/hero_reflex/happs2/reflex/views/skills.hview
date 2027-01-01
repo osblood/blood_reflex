@@ -56,13 +56,16 @@ action run_match = local
 
 action reload_skills = call hero_reflex.skills.skill_reload()
     on ok
-        toast success ("Reloaded " + string(result.loaded) + " skill(s) into index")
+        toast success ("Reloaded " + string(result.loaded) + " skill(s)" + (result.skipped > 0 ? ", " + string(result.skipped) + " skipped" : ""))
         reload skills_q
+        if cur_name != "": reload doc_q
+        if ask_q != "": reload match_q
     on err: toast danger err.message
 
 action load_dir = call hero_reflex.skills.skill_load_dir(req={path=load_dir_path.trim(), overwrite=load_overwrite})
     on ok
-        toast success ("Loaded " + string(result.loaded) + " skill(s) from the directory")
+        toast success ("Loaded " + string(result.loaded) + " skill(s) from the directory" + (result.skipped > 0 ? ", " + string(result.skipped) + " skipped" : ""))
+        if cur_name != "": reload doc_q
         set load_open = False
         set load_dir_path = ""
         reload skills_q

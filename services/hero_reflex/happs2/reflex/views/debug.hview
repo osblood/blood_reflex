@@ -14,6 +14,7 @@ import "widgets/admin_parts"
 import "widgets/log_parts"
 
 use hero_reflex.compose
+use hero_reflex.system
 
 state live: bool = True
 state follow: bool = False
@@ -29,7 +30,8 @@ state page: {active: [string], events: [hero_reflex/compose/TraceEvent]} = {acti
 state poll_error: string = ""
 
 state next_seq: int = 0
-# The server started again: its numbers began at 1, and what this page had is of the one before.
+# When the server started. Another time: its numbers began at 1 again, and what this page had is of the one before.
+state born: int = 0
 state again: bool = False
 
 # The trace as it stands when the page opens. compose_trace only reads
@@ -40,22 +42,30 @@ let first_next = first.?value.?next.orValue(0)
 
 # One poll: the events after the last one read, kept to the newest 5000.
 let read_to = again ? next_seq : math.greatest(next_seq, first_next)
-action fetch(after: int) = call hero_reflex.compose.compose_trace(req={after=after, limit=1000, tail=False, trace=""})
+action poll = call hero_reflex.system.system_status()
     on ok
-        if result.next < after
+        if born != 0 and result.started_at != born
             set again = True
-            set page = {active=result.active, events=result.events}
+            set page = {active=[], events=[]}
+            set next_seq = 0
             set cleared_after = 0
             set pick = ""
             set open_rows = []
+            fetch(after=0)
         else
-            set page = {active=result.active, events=(size(page.events) + size(result.events) > 5000 ? (page.events + result.events).slice(size(page.events) + size(result.events) - 5000, size(page.events) + size(result.events)) : page.events + result.events)}
+            fetch(after=read_to)
+        set born = result.started_at
+    on err: set poll_error = err.message
+
+action fetch(after: int) = call hero_reflex.compose.compose_trace(req={after=after, limit=1000, tail=False, trace=""})
+    on ok
+        set page = {active=result.active, events=(size(page.events) + size(result.events) > 5000 ? (page.events + result.events).slice(size(page.events) + size(result.events) - 5000, size(page.events) + size(result.events)) : page.events + result.events)}
         set next_seq = result.next
         set poll_error = ""
     on err: set poll_error = err.message
 
 every 2s
-    if live and not fetch.running and not first.loading: fetch(after=read_to)
+    if live and not poll.running and not fetch.running and not first.loading: poll()
 
 # --- reading the "→ …" / "← …" model call lines --------------------------
 fn num(s: string) -> int = s.trim().matches("^[0-9]+$") ? int(s.trim()) : 0
@@ -222,13 +232,13 @@ ReflexShell page="debug"
             Button (live ? "Pause" : "Resume") size=sm
                 on click
                     set live = not live
-                    if not live: fetch(after=read_to)
+                    if not live: poll()
 
     if poll_error != "" or first.?error.hasValue()
         LoadError text=(poll_error != "" ? poll_error : first.?error.?message.orValue("")) title="The trace could not be read" method="hero_reflex.compose.compose_trace" retry=true
             on retry
                 if first.?error.hasValue(): reload first
-                fetch(after=read_to)
+                poll()
 
     Segmented value<=>side options=["asks", "log"] labels=["Asks", "Server log"]
     if side == "log"
@@ -246,7 +256,7 @@ ReflexShell page="debug"
                         set open_rows = []
                     Text "all, newest first" mono=true weight="bold" size=13
                 if size(asks) == 0 and poll_error == "" and not first.?error.hasValue()
-                    Text (first.loading or fetch.running ? "Reading the trace…" : "Nothing yet. Start an ask on the Ask tab: it appears here while it works.") size=14 tone=mut
+                    Text (first.loading or poll.running or fetch.running ? "Reading the trace…" : "Nothing yet. Start an ask on the Ask tab: it appears here while it works.") size=14 tone=mut
                 for a in asks key a.name max 200
                     ListRow on=(pick != "" and pick == a.name)
                         on click

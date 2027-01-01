@@ -15,6 +15,7 @@ use hero_router.catalog
 component SettingEdit(key_name: string, value: string, def: string = "", desc: string = "", restart: bool = False, busy: bool = False)
     event save(value: string)
     state text: string = value
+    guard text != value ("The setting " + key_name + " is not saved")
     Column gap=1
         Row gap=2 align=center
             Text key_name mono=true size=14
@@ -56,6 +57,7 @@ query limits_q = hero_reflex.system.system_limits()
 
 # Fields edited and not saved yet: {k, v} per limit; the rest shows the stored value.
 state lim_edits: [{k: string, v: int}] = []
+guard lim_dirty "The limits are not saved"
 fn lval(edits: [{k: string, v: int}], k: string, base: int) -> int = edits.filter(e, e.k == k).map(e, e.v).first().orValue(base)
 let lim_rows = [
     {k="max_parallel", what="steps in flight per run", base=limits_q.?value.?max_parallel.orValue(0)},
@@ -167,7 +169,7 @@ action do_reset(keys: [hero_reflex/system/ResetTarget], cat: bool) = call hero_r
         set report = [{warn=True, text="hero_reflex: " + err.message}]
         toast danger err.message
 
-ReflexShell page="settings" unsaved=(lim_dirty ? "limits" : "")
+ReflexShell page="settings"
     slot actions
         Button "Refresh" size=sm
             on click

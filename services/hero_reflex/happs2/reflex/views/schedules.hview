@@ -29,6 +29,8 @@ state f_enabled: bool = True
 state f_keep: hero_reflex/schedule/SchedulePolicy = {cron="", interval_ms=0, nr_of_instances=0, start_time=0, end_time=0}
 state f_acts_for: string = ""
 state f_node: string = ""
+state f_from: {name: string, flow: string, mode: string, cron: string, every: string, unit: string, inputs: string, tags: string, enabled: bool} = {name="", flow="", mode="cron", cron="", every="", unit="m", inputs="", tags="", enabled=True}
+guard form_open and {name=f_name, flow=f_flow, mode=f_mode, cron=f_cron, every=f_every, unit=f_unit, inputs=f_inputs, tags=f_tags, enabled=f_enabled} != f_from "The schedule is not saved"
 
 state query: string = ""
 state tag: string = ""
@@ -38,9 +40,9 @@ fn slug(flow: string) -> string = flow.lowerAscii().split("").map(c, c.matches("
 fn name_for(flow: string) -> string = slug(flow).matches("^[_.-]") ? slug(flow).substring(1) : slug(flow)
 fn when(t: int) -> string = t > 0 ? string(timestamp(t)).substring(0, 16).replace("T", " ") : ""
 fn unit_s(u: string) -> int = u == "s" ? 1 : u == "h" ? 3600 : u == "d" ? 86400 : 60
-fn unit_of(ms: int) -> string = ms <= 0 ? "m" : ms / 1000 % 86400 == 0 ? "d" : ms / 1000 % 3600 == 0 ? "h" : ms / 1000 % 60 == 0 ? "m" : "s"
-fn every_of(ms: int) -> string = ms <= 0 ? "15" : string(ms / 1000 / unit_s(unit_of(ms)))
-fn every_text(ms: int) -> string = (ms + 999) / 1000 % 86400 == 0 ? "every " + string((ms + 999) / 1000 / 86400) + "d" : (ms + 999) / 1000 % 3600 == 0 ? "every " + string((ms + 999) / 1000 / 3600) + "h" : (ms + 999) / 1000 % 60 == 0 ? "every " + string((ms + 999) / 1000 / 60) + "m" : "every " + string((ms + 999) / 1000) + "s"
+fn unit_of(ms: int) -> string = ms <= 0 ? "m" : ms % 86400000 == 0 ? "d" : ms % 3600000 == 0 ? "h" : ms % 60000 == 0 ? "m" : "s"
+fn every_of(ms: int) -> string = ms <= 0 ? "15" : ms % 1000 == 0 ? string(ms / 1000 / unit_s(unit_of(ms))) : string(double(ms) / 1000.0)
+fn every_text(ms: int) -> string = "every " + every_of(ms) + unit_of(ms)
 fn timer_text(p: hero_reflex/schedule/SchedulePolicy) -> string = (p.cron.trim() != "" ? "cron " + p.cron.trim() : "") + (p.cron.trim() != "" and p.interval_ms > 0 ? " + " : "") + (p.interval_ms > 0 ? every_text(p.interval_ms) : "")
 
 query sched_q = hero_reflex.schedule.schedule_list_full()
@@ -69,10 +71,10 @@ query flow_full = hero_reflex.define.flow_get(sid=pick_sid)
 let flow_inputs = flow_full.?value.?inputs.orValue([]).filter(d, string(flow_full.?value.?sid.orValue("")) == pick_sid).map(d, d.name + (d.required and d.default == "" ? "*" : "") + (d.default != "" ? " = " + d.default : ""))
 let flow_desc = flow_pick.map(f, f.description).first().orValue("") + (size(flow_inputs) > 0 ? " Inputs: " + flow_inputs.join(", ") : "")
 
-let every_n = f_every.trim().matches("^[0-9]+$") ? int(f_every.trim()) : -1
-# One that was not touched keeps what a service may have given it: also less than a second.
-let interval_ms = f_keep.interval_ms > 0 and f_every.trim() == every_of(f_keep.interval_ms) and f_unit == unit_of(f_keep.interval_ms) ? f_keep.interval_ms : every_n * unit_s(f_unit) * 1000
-let interval_err = every_n < 0 ? "the interval is a whole number" : every_n == 0 ? "the interval is more than 0" : interval_ms > 4294967295 ? "the interval is at most 49 days" : ""
+# A part of a second too: a service can have given it.
+let every_n = f_every.trim().matches("^[0-9]+([.][0-9]+)?$") ? double(f_every.trim()) : -1.0
+let interval_ms = int(math.round(every_n * double(unit_s(f_unit)) * 1000.0))
+let interval_err = every_n < 0.0 ? "the interval is a number" : interval_ms < 1 ? "the interval is more than 0" : interval_ms > 4294967295 ? "the interval is at most 49 days" : ""
 let policy_ok = (f_mode == "interval" or f_cron.trim() != "") and (f_mode == "cron" or interval_err == "")
 let ready = f_name.trim() != "" and f_flow.trim() != "" and policy_ok
 let tag_list = f_tags.split(",").map(t, t.split(" ")).flatten().map(t, t.trim()).filter(t, t != "")
@@ -141,25 +143,34 @@ action delete_sched(name: string) = call hero_reflex.schedule.schedule_remove(na
 
 let busy = enable_sched.running or disable_sched.running or trigger_now.running or delete_sched.running
 
-every 300ms
-    if new_flow != "" and not form_open
-        set editing = False
-        set f_flow = new_flow
-        set f_name = name_for(new_flow)
-        set f_mode = "cron"
-        set f_cron = "0 3 * * *"
-        set f_every = "15"
-        set f_unit = "m"
-        set f_inputs = ""
-        set f_tags = ""
-        set f_enabled = True
-        set f_was = ""
-        set f_keep = {cron="", interval_ms=0, nr_of_instances=0, start_time=0, end_time=0}
-        set f_acts_for = ""
-        set f_node = ""
+# Opens the form on `x`; what differs from it later was typed.
+action open_form(edit: bool, x: {name: string, flow: string, mode: string, cron: string, every: string, unit: string, inputs: string, tags: string, enabled: bool}, keep: hero_reflex/schedule/SchedulePolicy, acts_for: string, node: string) = local
+    do
+        set editing = edit
+        set f_was = (edit ? x.name : "")
+        set f_from = x
+        set f_name = x.name
+        set f_flow = x.flow
+        set f_mode = x.mode
+        set f_cron = x.cron
+        set f_every = x.every
+        set f_unit = x.unit
+        set f_inputs = x.inputs
+        set f_tags = x.tags
+        set f_enabled = x.enabled
+        set f_keep = keep
+        set f_acts_for = acts_for
+        set f_node = node
         set form_open = True
 
-ReflexShell page="schedules" unsaved=(form_open ? "schedule" : "")
+action open_new(flow: string) = local
+    do: open_form(edit=False, x={name=name_for(flow), flow=flow, mode="cron", cron="0 3 * * *", every="15", unit="m", inputs="", tags="", enabled=True}, keep={cron="", interval_ms=0, nr_of_instances=0, start_time=0, end_time=0}, acts_for="", node="")
+
+every 300ms
+    if new_flow != "" and not form_open
+        open_new(flow=new_flow)
+
+ReflexShell page="schedules"
     Card
         Column gap=3
             Row gap=2 align=center
@@ -241,22 +252,7 @@ ReflexShell page="schedules" unsaved=(form_open ? "schedule" : "")
                 Text (string(size(shown)) + " of " + string(size(list))) tone=mut size=12
                 Spacer
                 Button "New schedule" size=sm tone=primary disabled=form_open
-                    on click
-                        set editing = False
-                        set f_flow = ""
-                        set f_name = ""
-                        set f_mode = "cron"
-                        set f_cron = "0 3 * * *"
-                        set f_every = "15"
-                        set f_unit = "m"
-                        set f_inputs = ""
-                        set f_tags = ""
-                        set f_enabled = True
-                        set f_was = ""
-                        set f_keep = {cron="", interval_ms=0, nr_of_instances=0, start_time=0, end_time=0}
-                        set f_acts_for = ""
-                        set f_node = ""
-                        set form_open = True
+                    on click: open_new(flow="")
                 Button "Refresh" size=sm
                     on click: reload sched_q
 
@@ -300,22 +296,7 @@ ReflexShell page="schedules" unsaved=(form_open ? "schedule" : "")
                 Col "" width="290px" sort=false
                     Row gap=1
                         Button "Edit" size=sm disabled=(busy or form_open)
-                            on click
-                                set editing = True
-                                set f_name = s.name
-                                set f_was = s.name
-                                set f_flow = s.flow
-                                set f_mode = (s.policy.interval_ms <= 0 ? "cron" : s.policy.cron.trim() == "" ? "interval" : "both")
-                                set f_cron = s.policy.cron
-                                set f_every = every_of(s.policy.interval_ms)
-                                set f_unit = unit_of(s.policy.interval_ms)
-                                set f_inputs = s.inputs
-                                set f_tags = s.tags.join(", ")
-                                set f_enabled = s.enabled
-                                set f_keep = s.policy
-                                set f_acts_for = s.acts_for
-                                set f_node = s.node
-                                set form_open = True
+                            on click: open_form(edit=True, x={name=s.name, flow=s.flow, mode=(s.policy.interval_ms <= 0 ? "cron" : s.policy.cron.trim() == "" ? "interval" : "both"), cron=s.policy.cron, every=every_of(s.policy.interval_ms), unit=unit_of(s.policy.interval_ms), inputs=s.inputs, tags=s.tags.join(", "), enabled=s.enabled}, keep=s.policy, acts_for=s.acts_for, node=s.node)
                         if s.enabled
                             Button "Disable" size=sm disabled=busy
                                 on click: disable_sched(name=s.name)

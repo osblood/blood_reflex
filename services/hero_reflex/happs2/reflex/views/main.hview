@@ -106,6 +106,10 @@ state request: string = ""
 state expect: string = ""
 state tips: string = ""
 state verify: bool = False
+# The form as a demo filled it, or as it was asked last.
+state form_was: {request: string, expect: string, tips: string} = {request="", expect="", tips=""}
+guard form_typed "The request is not asked yet"
+let form_typed = request + expect + tips != "" and {request=request, expect=expect, tips=tips} != form_was
 state fixes: string = ""
 state corrections: string = "2"
 state templates: string = "2"
@@ -285,8 +289,30 @@ action fill(d: {title: string, persona: string, request: string, expect: string,
         set request = d.request
         set expect = d.expect
         set tips = d.tips
+        set form_was = {request=d.request, expect=d.expect, tips=d.tips}
         set verify = d.expect != ""
         set mode = "show"
+
+action run_demo(d: {title: string, persona: string, request: string, expect: string, tips: string, needs: [string]}) = local
+    do
+        fill(d=d)
+        set asked_persona = d.persona
+        set asked_request = d.request
+        set asked_mode = "show"
+        set failed = ""
+        set asked = True
+        set pane = "result"
+        set trace_from = mark_q.?value.?next.orValue(0)
+        ask(refresh=False)
+
+action fill_over(d: {title: string, persona: string, request: string, expect: string, tips: string, needs: [string]}, run: bool) = local
+    confirm {title="Replace the request that you typed?", effect="It was not asked yet and will be gone.", verb="Replace it"}
+    do
+        if run
+            run_demo(d=d)
+        else
+            fill(d=d)
+            set pane = "ask"
 
 let none: [string] = []
 
@@ -327,18 +353,16 @@ ReflexShell page="main"
                             for d in c.demos key d.title max 200
                                 DemoCard d=d gone=(have_running ? d.needs.filter(n, not (n in running_names)) : none) busy=busy
                                     on load
-                                        fill(d=d)
-                                        set pane = "ask"
+                                        if form_typed
+                                            fill_over(d=d, run=False)
+                                        else
+                                            fill(d=d)
+                                            set pane = "ask"
                                     on run
-                                        fill(d=d)
-                                        set asked_persona = d.persona
-                                        set asked_request = d.request
-                                        set asked_mode = "show"
-                                        set failed = ""
-                                        set asked = True
-                                        set pane = "result"
-                                        set trace_from = mark_q.?value.?next.orValue(0)
-                                        ask(refresh=False)
+                                        if form_typed
+                                            fill_over(d=d, run=True)
+                                        else
+                                            run_demo(d=d)
 
         Tab "Ask" value="ask"
             LoadError of=personas_q title="Could not load the personas" method="hero_reflex.compose.compose_personas" retry=true
@@ -397,6 +421,7 @@ ReflexShell page="main"
                             on click
                                 set asked_persona = who
                                 set asked_request = request
+                                set form_was = {request=request, expect=expect, tips=tips}
                                 set asked_mode = mode
                                 set failed = ""
                                 set asked = True

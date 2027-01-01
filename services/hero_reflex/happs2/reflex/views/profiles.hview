@@ -42,6 +42,7 @@ state desc_edit: string = ""
 state desc_touched: bool = False
 state toml_edit: string = ""
 state toml_touched: bool = False
+guard unsaved ("The profile " + cur + " is not saved")
 # The steps being edited (the draft), once something was changed; the step
 # opened with ▸.
 state ed: [{k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}] = []
@@ -79,6 +80,10 @@ let resolved = resolved_q.?value.orValue([])
 query active_q = hero_reflex.ai_profile.ai_profile_get(name="")
     when creating
 
+let can_create = active_q.?error.hasValue() or active_q.?value.hasValue()
+let no_params: hero_reflex/ai_profile/AiStepParams = {}
+let first_defaults = active_q.?error.hasValue() ? no_params : active_q.?value.?defaults.orValue({})
+
 # The premade TOML of the picked profile, for Reset to premade.
 query premade_q = hero_reflex.ai_profile.ai_profile_default_toml(name=cur)
     when cur != "" and cur_premade and cur_modified
@@ -88,15 +93,16 @@ query toml_q = hero_reflex.ai_profile.ai_profile_toml_get(name=cur)
 
 # A value is that of the picked profile only: what was read for another one is never shown, copied or saved as this one.
 let prof_error = prof_q.?error.hasValue()
-let prof_ok = prof_q.?value.hasValue() and not prof_error and prof_q.?value.?name.orValue("") == cur
-let premade = premade_q.loading or premade_q.?error.hasValue() ? "" : premade_q.?value.orValue("")
-let toml_ok = toml_q.?value.hasValue() and not toml_q.loading and not toml_q.?error.hasValue()
+let prof_ok = prof_q.?fresh.hasValue() and not prof_error and prof_q.?value.?name.orValue("") == cur
+let premade = premade_q.?error.hasValue() ? "" : premade_q.?fresh.orValue("")
+let toml_ok = toml_q.?fresh.hasValue() and not toml_q.?error.hasValue()
 
 let prof_desc = prof_ok ? prof_q.?value.?description.orValue("") : ""
 let desc_shown = desc_touched ? desc_edit : prof_desc
 let desc_dirty = desc_touched and desc_edit != prof_desc
-let toml_orig = toml_ok ? toml_q.?value.orValue("") : ""
+let toml_orig = toml_ok ? toml_q.?fresh.orValue("") : ""
 let toml_shown = toml_touched ? toml_edit : toml_orig
+let toml_dirty = toml_touched and toml_edit != toml_orig
 
 # A whole number as text, "" where the profile leaves it unset.
 fn ostr(i: int) -> string = i < 0 ? "" : string(i)
@@ -193,6 +199,7 @@ let drow = ed_rows.filter(r, r.k == "defaults").first().orValue(blank("defaults"
 let extra_steps = prof_steps.filter(x, not (string(x.step) in step_keys))
 let steps_dirty = ed_on and ed != base_rows
 let dirty = desc_dirty or steps_dirty
+let unsaved = dirty or toml_dirty
 let bad_rows = ed_rows.filter(r, not rok(r)).map(r, grid_def.filter(g, g.k == r.k).map(g, g.label).first().orValue(r.k))
 # Every model name used in the profile: what a chain's ⌄ offers first.
 let known = ed_rows.map(r, r.models + r.verify.map(v, v.?models.orValue([])).flatten()).flatten().distinct()
@@ -255,10 +262,15 @@ action verify_remove(k: string, i: int) = local
 # Forget the draft (another profile was picked, or it was saved).
 action forget = local
     do
+        forget_form()
+        set toml_touched = False
+
+# The form alone: what was typed in the TOML stays.
+action forget_form = local
+    do
         set ed_on = False
         set ed = []
         set desc_touched = False
-        set toml_touched = False
         set open_step = ""
 
 # Another profile, while this one has changes that are not saved.
@@ -269,13 +281,17 @@ action leave_for(name: string) = local
         set renaming = False
         forget()
 
-# A new profile starts as a copy of the active one's defaults.
+# A new profile starts as a copy of the active one's defaults, or empty when that one cannot be read. What is not saved of
+# the profile on the screen stays there, and so does that profile.
 action create_profile(d: hero_reflex/ai_profile/AiStepParams) = call hero_reflex.ai_profile.ai_profile_set(profile={name=new_name.trim().lowerAscii(), description="", defaults=d, steps=[]})
     on ok
         set creating = False
-        set sel = result.name
         set new_name = ""
-        forget()
+        if unsaved
+            toast success (result.name + " is made; your changes to " + cur + " are still here")
+        else
+            set sel = result.name
+            forget()
         reload list_q
     on err: toast danger err.message
 
@@ -294,27 +310,32 @@ action make_active = call hero_reflex.ai_profile.ai_profile_active_set(name=cur)
 
 action do_rename = call hero_reflex.ai_profile.ai_profile_rename(req={from=cur, to=rename_to.trim().lowerAscii()})
     on ok
+        # The changes go along; the name in the typed TOML too, or the server refuses it.
         set renaming = False
+        set toml_edit = toml_edit.replace("name = \"" + cur + "\"", "name = \"" + result.name + "\"")
         set sel = result.name
-        forget()
         reload list_q
     on err: toast danger err.message
 
 # The copy holds the draft, as on the web.
 action duplicate = call hero_reflex.ai_profile.ai_profile_set(profile={name=copy_name, description=draft.description, defaults=draft.defaults, steps=draft.steps})
     on ok
-        set sel = result.name
-        forget()
+        if toml_dirty
+            toast success (result.name + " is made; the TOML that you typed is still here")
+        else
+            set sel = result.name
+            forget()
         reload list_q
     on err: toast danger err.message
 
 # Save the draft: description, defaults and every step.
 action save_profile = call hero_reflex.ai_profile.ai_profile_set(profile=draft)
-    confirm {title="Save the AI profile " + draft.name + "?", effect="Its TOML file in ~/hero/cfg/hero_reflex_ai_profiles/ is written again from this form; hero_reflex uses it from its next step on.", verb="Save", tone="primary"}
+    confirm {title="Save the AI profile " + draft.name + "?", effect="Its TOML file in ~/hero/cfg/hero_reflex_ai_profiles/ is written again from this form; hero_reflex uses it from its next step on." + (toml_dirty ? " What you typed in the TOML tab is not in it, and will be gone." : ""), verb="Save", tone="primary"}
     on ok
         toast success "Saved"
         forget()
         reload prof_q
+        reload toml_q
         reload list_q
     on err: toast danger err.message
 
@@ -340,14 +361,17 @@ action reset_apply(text: string) = call hero_reflex.ai_profile.ai_profile_toml_s
 action save_toml = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=cur, toml=toml_edit})
     on ok
         toast success "Saved"
-        set toml_touched = False
-        set ed_on = False
+        forget()
         reload toml_q
         reload prof_q
         reload list_q
     on err: toast danger err.message
 
-ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != toml_orig) ? "profile" : "")
+action save_toml_over = local
+    confirm {title="Save the TOML of " + cur + "?", effect="The changes in the form (Steps, Description) are not in it, and will be gone.", verb="Save the TOML"}
+    do: save_toml()
+
+ReflexShell page="profiles"
     slot actions
         Button "Refresh" size=sm
             on click
@@ -371,7 +395,7 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
                         for r in rows.filter(r, which == "all" or r.active == (which == "active")) key r.name max 200
                             ListRow on=(r.name == cur)
                                 on click
-                                    if r.name != cur and (dirty or (toml_touched and toml_edit != toml_orig))
+                                    if r.name != cur and (unsaved)
                                         leave_for(name=r.name)
                                     elif r.name != cur
                                         set sel = r.name
@@ -396,11 +420,13 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
                         if creating
                             TextInput value<=>new_name placeholder="name, e.g. fast_local" grow=true
                                 on enter
-                                    if new_name.trim() != "" and not name_taken and active_q.?value.hasValue(): create_profile(d=active_q.?value.?defaults.orValue({}))
-                            Button "Create" size=sm tone=primary disabled=(new_name.trim() == "" or name_taken or not active_q.?value.hasValue() or create_profile.running)
-                                on click: create_profile(d=active_q.?value.?defaults.orValue({}))
+                                    if new_name.trim() != "" and not name_taken and can_create: create_profile(d=first_defaults)
+                            Button "Create" size=sm tone=primary disabled=(new_name.trim() == "" or name_taken or not can_create or create_profile.running)
+                                on click: create_profile(d=first_defaults)
                             Button "Cancel" size=sm
                                 on click: set creating = False
+                            if active_q.?error.hasValue()
+                                Text "The active profile cannot be read: the new one starts empty, on the built-in values." size=14 tone=warn
                             if name_taken
                                 Text "There is a profile with this name." size=14 tone=danger
                         else
@@ -446,7 +472,7 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
                             Spacer
                             if dirty
                                 Button "Discard" size=sm
-                                    on click: forget()
+                                    on click: forget_form()
                                 Button "Save" size=sm tone=primary disabled=(save_profile.running or not can_save)
                                     on click: save_profile()
                         Row gap=3 align=center
@@ -561,13 +587,13 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
                                         Row gap=2
                                             Spacer
                                             Button "Discard" size=sm
-                                                on click: forget()
+                                                on click: forget_form()
                                             Button "Save" size=sm tone=primary disabled=(save_profile.running or not can_save)
                                                 on click: save_profile()
 
                             Tab "Resolved" value="resolved"
                                 Column gap=2
-                                    if desc_dirty
+                                    if dirty
                                         Alert "Unsaved changes: this shows the saved profile." tone=warning
                                     Text "What the server calls for each listed step now: hero_router's failover order for each model." size=14 tone=mut
                                     LoadError of=resolved_q title="Could not resolve the steps" method="hero_reflex.ai_profile.ai_profile_steps" retry=true
@@ -595,7 +621,7 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
 
                             Tab "TOML" value="toml"
                                 Column gap=2
-                                    if desc_dirty
+                                    if dirty
                                         Alert "Unsaved changes in the form: save them first, or the TOML overwrites them." tone=warning
                                     Text "The file as it is on disk; comments are kept. Saving checks it first." size=14 tone=mut
                                     LoadError of=toml_q title="Could not read the TOML" method="hero_reflex.ai_profile.ai_profile_toml_get" retry=true
@@ -611,10 +637,14 @@ ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != tom
                                             CopyButton toml_shown label="Copy TOML" size=sm
                                     elif toml_q.loading
                                         Spinner "Reading the file…"
-                                    if toml_touched and toml_edit != toml_orig
+                                    if toml_dirty
                                         Row gap=2
                                             Spacer
                                             Button "Discard" size=sm
                                                 on click: set toml_touched = False
                                             Button "Save TOML" size=sm tone=primary disabled=save_toml.running
-                                                on click: save_toml()
+                                                on click
+                                                    if dirty
+                                                        save_toml_over()
+                                                    else
+                                                        save_toml()

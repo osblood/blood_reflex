@@ -245,6 +245,8 @@ ReflexShell page="intents"
                 Text ((r.all ? "all" : r.repos.join(", ")) + (r.domain != "" ? " · " + r.domain : ""))
             Col "Started" by=r.started_at
                 Time at=r.started_at
+            Col "Done / planned" by=r.done align=right
+                Text (string(r.done) + " / " + string(r.planned))
             Col "Written / failed" align=right
                 Text (string(r.written) + " / " + string(r.failed))
             Col "Cost" by=r.cost_usd align=right
