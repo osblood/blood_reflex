@@ -5,7 +5,7 @@
 <!-- mdbooklet:image width="100%" align="center" caption="Internal architecture of Blood Reflex: callers enter through hero_router to hreflex's single binary socket, backed by SQLite, the live catalog, and downstream Hero services." -->
 ![The parts of Blood Reflex](svg/02_inside.svg)
 
-This is what you find in it. The screens are the app `reflex` in the Navigator, which is inside `hreflex` (`services/hero_reflex/happs/reflex`):
+This is what you find in it. The screens are the app `reflex` in the Navigator, which is inside `hreflex` (`services/hero_reflex/happs2/reflex`):
 
 ```mindmap
 # Blood Reflex
