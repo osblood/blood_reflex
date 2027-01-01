@@ -24,8 +24,8 @@ state below: string = "result"
 state ev_ref: string = ""
 state ev_title: string = ""
 
-# The time on this person's clock, not UTC.
-fn when(t: int, offset: int) -> string = t > 0 ? string(timestamp(t + offset)).substring(0, 16).replace("T", " ") : ""
+# The time on this person's clock at that moment, not UTC.
+fn when(t: int) -> string = t > 0 ? string(timestamp(t + time.offset(t))).substring(0, 16).replace("T", " ") : ""
 fn took(s: int) -> string = s < 1 ? "under 1 s" : s < 60 ? string(s) + " s" : s < 3600 ? string(s / 60) + "m " + (s % 60 < 10 ? "0" : "") + string(s % 60) + "s" : string(s / 3600) + "h " + (s % 3600 / 60 < 10 ? "0" : "") + string(s % 3600 / 60) + "m"
 fn state_tone(s: string) -> string = s == "succeeded" ? "success" : s in ["failed", "unknown"] ? "danger" : s in ["cancelled", "skipped"] ? "warning" : "primary"
 fn terminal(s: string) -> bool = s in ["succeeded", "failed", "cancelled", "unknown"]
@@ -256,7 +256,7 @@ ReflexShell page="runs"
                     Col "Steps" by=(r.ok + r.failed + r.skipped) width="170px"
                         Text (string(r.ok) + " done" + (r.failed > 0 ? " · " + string(r.failed) + " failed" : "") + (r.skipped > 0 ? " · " + string(r.skipped) + " skipped" : "")) size=13 tone=(r.failed > 0 ? "danger" : "")
                     Col "Started" by=r.started_at width="150px"
-                        Text when(r.started_at, ui.utc_offset) size=13
+                        Text when(r.started_at) size=13
                     Col "Time" by=(r.finished_at > 0 ? r.finished_at - r.started_at : -1) width="90px" align=right
                         Text (r.finished_at > 0 ? took(r.finished_at - r.started_at) : "") size=13
                     empty
@@ -275,9 +275,9 @@ ReflexShell page="runs"
                     if flow_sid != ""
                         Button flow_label size=sm
                             on click: go edit(sid=flow_sid)
-                        Text ("· started " + when(started, ui.utc_offset) + total) size=12 tone=mut
+                        Text ("· started " + when(started) + total) size=12 tone=mut
                     else
-                        Text (flow_label + " · started " + when(started, ui.utc_offset) + total) size=12 tone=mut
+                        Text (flow_label + " · started " + when(started) + total) size=12 tone=mut
                 Spacer
                 if has_run
                     if live

@@ -38,12 +38,13 @@ state tag: string = ""
 # A schedule name from a flow name: [a-z0-9][a-z0-9_.-]*.
 fn slug(flow: string) -> string = flow.lowerAscii().split("").map(c, c.matches("^[a-z0-9_.-]$") ? c : "_").join("")
 fn name_for(flow: string) -> string = slug(flow).matches("^[_.-]") ? slug(flow).substring(1) : slug(flow)
-fn when(t: int) -> string = t > 0 ? string(timestamp(t)).substring(0, 16).replace("T", " ") : ""
+# The time on this person's clock at that moment. A cron line itself is in UTC.
+fn when(t: int) -> string = t > 0 ? string(timestamp(t + time.offset(t))).substring(0, 16).replace("T", " ") : ""
 fn unit_s(u: string) -> int = u == "s" ? 1 : u == "h" ? 3600 : u == "d" ? 86400 : 60
 fn unit_of(ms: int) -> string = ms <= 0 ? "m" : ms % 86400000 == 0 ? "d" : ms % 3600000 == 0 ? "h" : ms % 60000 == 0 ? "m" : "s"
 fn every_of(ms: int) -> string = ms <= 0 ? "15" : ms % 1000 == 0 ? string(ms / 1000 / unit_s(unit_of(ms))) : string(double(ms) / 1000.0)
 fn every_text(ms: int) -> string = "every " + every_of(ms) + unit_of(ms)
-fn timer_text(p: hero_reflex/schedule/SchedulePolicy) -> string = (p.cron.trim() != "" ? "cron " + p.cron.trim() : "") + (p.cron.trim() != "" and p.interval_ms > 0 ? " + " : "") + (p.interval_ms > 0 ? every_text(p.interval_ms) : "")
+fn timer_text(p: hero_reflex/schedule/SchedulePolicy) -> string = (p.cron.trim() != "" ? "cron " + p.cron.trim() + " UTC" : "") + (p.cron.trim() != "" and p.interval_ms > 0 ? " + " : "") + (p.interval_ms > 0 ? every_text(p.interval_ms) : "")
 
 query sched_q = hero_reflex.schedule.schedule_list_full()
     refresh every 15s
@@ -100,7 +101,7 @@ action save_sched = call hero_reflex.schedule.schedule_save(req={
         set form_open = False
         set new_flow = ""
         reload sched_q
-        toast success ("schedule " + result.name + " saved" + (result.next_run > 0 ? ", next run " + when(result.next_run) + " UTC" : ""))
+        toast success ("schedule " + result.name + " saved" + (result.next_run > 0 ? ", next run " + when(result.next_run) : ""))
     on err: toast danger err.message
 
 # The server writes over a schedule with the same name: look first, and ask.
@@ -217,7 +218,7 @@ ReflexShell page="schedules"
                                             ok c
                                                 if c.valid
                                                     CronText f_cron.trim()
-                                                    Text ("UTC · next: " + c.next.map(t, when(t)).join(", ")) tone=mut size=12
+                                                    Text ("The line is in UTC. Next, on your clock: " + c.next.map(t, when(t)).join(", ")) tone=mut size=12
                                                 else
                                                     Text c.error tone=danger size=12
                                 if f_mode != "cron"
@@ -271,10 +272,11 @@ ReflexShell page="schedules"
                 Col "Flow" by=s.flow
                     Link s.flow
                         on click: go runs(filter_flow=s.flow)
-                Col "When" by=(s.policy.cron + string(s.policy.interval_ms))
-                    if s.policy.cron.trim() != ""
-                        CronText s.policy.cron.trim()
-                    Text timer_text(s.policy)
+                Col "When" by=(s.policy.cron + string(s.policy.interval_ms)) width="190px"
+                    Column gap=0.5
+                        if s.policy.cron.trim() != ""
+                            CronText s.policy.cron.trim()
+                        Text timer_text(s.policy) tone=mut size=12
                 Col "State" by=(s.enabled ? "enabled" : "disabled") filter=true width="90px"
                     Badge (s.enabled ? "enabled" : "disabled") tone=(s.enabled ? "success" : "warning")
                 Col "Next run" by=s.next_run width="140px"

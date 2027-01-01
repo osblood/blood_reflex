@@ -103,14 +103,14 @@ fn len_pm(ms: int, left: int, s: int) -> int = math.least(math.greatest(ms * 100
 fn pm(x: int) -> string = string(x / 10) + "." + string(x % 10)
 
 # One line's bar: a call from its start for its length (still waiting: to the
-# end, dimmed), any other event a mark at its time.
+# end, dimmed), any other event a mark at its time. In points of a bar of 200.
 component Bar(left: string = "0", len: string = "0", colour: string = "mut", mark: bool = False, open: bool = False, tip: string = "")
-    El title=tip style=(mark ? "position:relative;height:12px;width:100%" : "position:relative;height:11px;width:100%;border-radius:999px;background:var(--raised2)")
-        if mark
-            El style="position:absolute;left:0;right:0;top:6px;height:1px;background:var(--line2)"
-            El style=("position:absolute;top:2px;width:9px;height:9px;margin-left:-4px;border-radius:50%;left:" + left + "%;background:var(--" + colour + ")")
-        else
-            El style=("position:absolute;top:0;bottom:0;min-width:3px;border-radius:999px;left:" + left + "%;width:" + len + "%;background:var(--" + colour + ")" + (open ? ";opacity:0.55" : ""))
+    let from = int(double(left) * (mark ? 1.9 : 2.0))
+    let long = mark ? 9 : math.least(200 - from, math.greatest(3, int(double(len) * 2.0)))
+    El title=tip style="display:flex;flex-direction:row;align-items:center;width:200px;height:12px"
+        if from > 0
+            El style=("flex:none;height:1px;width:" + string(from) + "px;background:var(--line2)")
+        El style=("flex:none;width:" + string(long) + "px;height:" + (mark ? "9" : "11") + "px;border-radius:6px;background:var(--" + colour + ")" + (open ? ";opacity:0.55" : ""))
 
 # --- the asks ---------------------------------------------------------------
 let merged = again ? page.events : first.?value.?events.orValue([]) + page.events.filter(e, e.seq > first_next)
@@ -331,22 +331,22 @@ ReflexShell page="debug"
 
                     Tabs value<=>dtab
                         Tab "Timeline" value="timeline"
-                            El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                            El style=("max-height:" + string(math.greatest(260, ui.height - 490)) + "px;overflow-y:auto")
                                 Table (follow ? timeline.reverse() : timeline) as r key=r.seq search=false page_size=0 narrow=0 expanded<=>open_rows
-                                    Col "" width="84px" sort=false
+                                    Col "At" width="84px" sort=false
                                         Text r.rel mono=true size=11 tone=mut
-                                    Col "" width="120px" sort=false
+                                    Col "Stage" width="120px" sort=false
                                         Pill r.stage tone=(r.level == "error" ? "danger" : r.level == "warn" ? "warning" : r.model != "" ? "info" : "neutral")
-                                    Col "" sort=false
+                                    Col "What" sort=false
                                         Column gap=0
                                             Text r.what size=12 tone=(r.level == "error" ? "danger" : "text")
                                             if r.model != ""
                                                 Text r.model size=11 tone=mut
                                             if r.error != ""
                                                 Text r.error size=11 tone=danger
-                                    Col "" width="300px" sort=false
+                                    Col "When" width="216px" sort=false
                                         Bar left=r.left len=r.len colour=r.colour mark=r.mark open=r.waiting tip=(r.figures != "" ? r.figures : r.rel)
-                                    Col "" width="200px" align=right sort=false
+                                    Col "Cost" width="180px" align=right sort=false
                                         Text r.figures size=11 tone=mut
                                     detail r
                                         Column gap=2 padding=2
@@ -374,21 +374,21 @@ ReflexShell page="debug"
                                             Text short(m.tokens) size=12
                                         Col "Cost" by=m.cost align=right width="90px"
                                             Text usd(m.cost) size=12
-                                El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                                El style=("max-height:" + string(math.greatest(260, ui.height - 490)) + "px;overflow-y:auto")
                                     Table (follow ? calls.reverse() : calls) as c key=c.seq search=false page_size=0 narrow=0 expanded<=>open_rows
-                                        Col "" width="84px" sort=false
+                                        Col "At" width="84px" sort=false
                                             Text c.rel mono=true size=11 tone=mut
-                                        Col "" width="96px" sort=false
+                                        Col "Stage" width="96px" sort=false
                                             Pill c.stage tone=(c.error != "" ? "danger" : "info")
-                                        Col "" sort=false
+                                        Col "Call" sort=false
                                             Column gap=0
                                                 Text (c.key + (c.attempt > 1 ? (" · retry " + string(c.attempt - 1)) : "")) size=12
                                                 Text c.model size=11 tone=mut
                                                 if c.error != ""
                                                     Text c.error size=11 tone=danger
-                                        Col "" width="300px" sort=false
+                                        Col "When" width="216px" sort=false
                                             Bar left=c.left len=c.len colour=c.colour
-                                        Col "" width="200px" align=right sort=false
+                                        Col "Cost" width="180px" align=right sort=false
                                             Text (dur(c.ms) + (c.tin + c.tout > 0 ? (" · " + short(c.tin + c.tout) + " tok") : "") + (c.cost > 0.0 ? (" · " + usd(c.cost)) : "")) size=11 tone=mut
                                         detail c
                                             Column gap=2 padding=2
@@ -406,13 +406,13 @@ ReflexShell page="debug"
                                     Segmented value<=>level options=["all", "warn", "error"] labels=["All", "Warn+", "Errors"]
                                     TextInput value<=>find placeholder="search…" width="240px"
                                     Text (string(size(log_rows)) + " event(s)") size=12 tone=mut
-                                El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                                El style=("max-height:" + string(math.greatest(260, ui.height - 490)) + "px;overflow-y:auto")
                                     Table (follow ? log_rows.reverse() : log_rows) as l key=l.seq search=false page_size=0 narrow=0 expanded<=>open_rows
-                                        Col "" width="84px" sort=false
+                                        Col "At" width="84px" sort=false
                                             Text l.rel mono=true size=11 tone=mut
-                                        Col "" width="90px" sort=false
+                                        Col "Kind" width="90px" sort=false
                                             Text l.kind size=12 tone=(l.level == "error" ? "danger" : l.level == "warn" ? "warn" : "mut")
-                                        Col "" sort=false
+                                        Col "Event" sort=false
                                             Text (l.message + (l.detail != "" ? "  ▸" : "")) size=12 tone=(l.level == "error" ? "danger" : "text")
                                         detail l
                                             Column gap=1 padding=2
