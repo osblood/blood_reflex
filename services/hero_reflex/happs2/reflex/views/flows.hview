@@ -16,6 +16,10 @@ query overview = hero_reflex.define.flow_overview(req={query="", folder="", arch
 query full_q = hero_reflex.define.flow_list_full()
     refresh on import_flow
 query sched_q = hero_reflex.schedule.schedule_list_full()
+query run_q = hero_reflex.define.flow_get(sid=run_sid)
+    when run_sid != ""
+query text_q = hero_reflex.define.flow_export(req={flow_sid=run_sid, format="hflow", revision=0, canonical=false})
+    when run_sid != ""
 
 fn first_str(xs: [string], def: string) -> string = size(xs) > 0 ? xs[0] : def
 fn tone_of(s: string) -> 'neutral' | 'accent' | 'primary' | 'success' | 'warning' | 'danger' | 'info' = s == "valid" or s == "succeeded" ? "success" : (s == "invalid" or s == "failed" ? "danger" : (s == "draft" or s == "running" ? "warning" : "neutral"))
@@ -29,6 +33,11 @@ state checked_sids: [string] = []
 state new_flow_name: string = ""
 state import_open: bool = false
 state import_content: string = ""
+state import_over: bool = false
+# The flow that is about to run with inputs.
+state run_sid: string = ""
+state run_name: string = ""
+state run_inputs: string = ""
 state tagging: bool = false
 state tag_add: string = ""
 state tag_remove: string = ""
@@ -37,6 +46,7 @@ let all = overview.?value.orValue([])
 let full = full_q.?value.orValue([])
 let scheds = sched_q.?value.orValue([])
 let now = int(ui.now)
+let run_asks = run_q.?value.?inputs.orValue([])
 let q = find.lowerAscii()
 let tags_all = all.map(f, f.tags).flatten().distinct()
 let folders_all = all.map(f, f.folder).filter(x, x != "").distinct()
@@ -59,25 +69,42 @@ action create_flow = call hero_reflex.define.flow_import(req={content=("flow " +
             go edit(sid=result.flow_sid)
     on err: toast danger err.message
 
-action import_flow = call hero_reflex.define.flow_import(req={content=import_content, format=dfmt(import_fmt), overwrite=false, note="imported"})
+action import_flow = call hero_reflex.define.flow_import(req={content=import_content, format=dfmt(import_fmt), overwrite=import_over, note="imported"})
     on ok
         if size(result.errors) > 0
             toast danger result.errors.join("; ")
         else
             set import_open = false
             set import_content = ""
+            set import_over = false
             go edit(sid=result.flow_sid)
     on err: toast danger err.message
 
 action check_one(sid: string) = call hero_reflex.check.check_flow(flow_sid=sid)
     on ok
         reload overview
+        if result.valid
+            toast success (first_str(all.filter(f, f.sid == sid).map(f, f.name), sid) + ": valid")
+        else
+            toast warning (first_str(all.filter(f, f.sid == sid).map(f, f.name), sid) + ": " + string(size(result.diagnostics)) + " problem(s), open it in the editor to see them")
     on err: toast danger err.message
 
 action run_one(sid: string) = call hero_reflex.run.run_flow(req={flow_sid=sid, inputs="{}", label="flows"})
     on ok
-        if not result.started
-            toast warning ("Not started: " + first_str(result.errors, "error"))
+        if result.started
+            toast success (first_str(all.filter(f, f.sid == sid).map(f, f.name), sid) + ": run " + result.run_sid + " started")
+            reload overview
+        else
+            toast warning (first_str(all.filter(f, f.sid == sid).map(f, f.name), sid) + " not started: " + first_str(result.errors, "error"))
+    on err: toast danger err.message
+
+action run_with(sid: string) = call hero_reflex.run.run_flow(req={flow_sid=sid, inputs=(run_inputs.trim() == "" ? "{}" : run_inputs), label="flows"})
+    on ok
+        if result.started
+            set run_sid = ""
+            go runs(selected_run=result.run_sid)
+        else
+            toast danger ("Not started: " + first_str(result.errors, "error"))
     on err: toast danger err.message
 
 action delete_flow(sid: string) = call hero_reflex.define.flow_remove(flow_sid=sid)
@@ -160,6 +187,7 @@ ReflexShell page="flows"
                         Row gap=2 align=center
                             Text (import_content.trim() == "" ? "hflow, jsflow, pyflow, OTOML or JSON — recognised from the text" : "recognised as " + (import_fmt == "tomlflow" ? "OTOML" : import_fmt)) size=14 tone=mut
                             Spacer
+                            Checkbox "save over a flow with the same name" value<=>import_over
                             Button "Cancel" size=sm
                                 on click: set import_open = false
                             Button "Import" size=sm tone=primary disabled=(import_content.trim() == "" or import_flow.running)
@@ -214,6 +242,8 @@ ReflexShell page="flows"
                         Badge string(f.status) tone=tone_of(string(f.status))
                 Col "Rev" by=f.revision width="90px"
                     Text (string(f.revision) + " · " + string(f.steps) + (f.steps == 1 ? " step" : " steps")) size=13
+                Col "Runs" by=f.runs align=right width="60px"
+                    Text string(f.runs) size=13
                 Col "Changed" by=f.saved_at width="90px"
                     Time at=int(f.saved_at)
                 Col "Last run" by=int(f.?last_run.?started_at.orValue(0)) width="190px"
@@ -225,11 +255,32 @@ ReflexShell page="flows"
                                 Time at=int(f.?last_run.?started_at.orValue(0))
                     else
                         Text "never" tone=mut size=12
-                Col "" width="190px"
+                Col "" width="250px"
                     Row gap=1
+                        Button "Run…" size=sm
+                            on click
+                                set run_inputs = ""
+                                set run_name = f.name
+                                set run_sid = f.sid
                         Button "Runs" size=sm
                             on click: go runs(filter_flow=f.name)
                         Button "Schedule" size=sm
                             on click: go schedules(new_flow=f.name)
                 empty
                     EmptyState (size(all) == 0 ? "No flows yet: write one in Edit, or ask for one." : "No flow matches the filters.")
+
+    Modal ("Run " + run_name) open=(run_sid != "") width=720
+        on close: set run_sid = ""
+        Column gap=3
+            LoadError of=run_q title="Could not read the flow" method="hero_reflex.define.flow_get" retry=true
+                on retry: reload run_q
+            Field label="Inputs" hint=(run_q.?value.hasValue() ? (size(run_asks) == 0 ? "It takes no inputs." : run_asks.map(d, d.name + (d.required and d.default == "" ? "*" : "") + (d.default != "" ? " = " + d.default : "")).join(", ")) : "")
+                TextArea value<=>run_inputs rows=3 mono=true placeholder="{\"name\": \"value\"}  (JSON or OTOML; empty = the defaults)"
+            CodeEditor value=text_q.?value.orValue("") lang="hflow" readonly=true wrap=true height="260px"
+            Row gap=2
+                CopyButton text_q.?value.orValue("") label="Copy hflow" size=sm
+                Spacer
+                Button "Open in the editor" size=sm
+                    on click: go edit(sid=run_sid)
+                Button (run_with.running ? "Starting…" : "▶ Run") size=sm tone=primary disabled=run_with.running
+                    on click: run_with(sid=run_sid)

@@ -184,6 +184,7 @@ ReflexShell page="schedules"
                                                 Text ("The cron line could not be checked: " + e.message) tone=danger
                                             ok c
                                                 if c.valid
+                                                    CronText f_cron.trim()
                                                     Text ("UTC · next: " + c.next.map(t, when(t)).join(", ")) tone=mut size=12
                                                 else
                                                     Text c.error tone=danger size=12
@@ -249,8 +250,10 @@ ReflexShell page="schedules"
                     Link s.flow
                         on click: go runs(filter_flow=s.flow)
                 Col "When" by=(s.policy.cron + string(s.policy.interval_ms))
+                    if s.policy.cron.trim() != ""
+                        CronText s.policy.cron.trim()
                     Text ((s.policy.cron.trim() != "" ? "cron " + s.policy.cron.trim() : "") + (s.policy.cron.trim() != "" and s.policy.interval_ms > 0 ? " + " : "") + (s.policy.interval_ms > 0 ? every_text(s.policy.interval_ms) : ""))
-                Col "State" by=(s.enabled ? "enabled" : "disabled") width="90px"
+                Col "State" by=(s.enabled ? "enabled" : "disabled") filter=true width="90px"
                     Badge (s.enabled ? "enabled" : "disabled") tone=(s.enabled ? "success" : "warning")
                 Col "Next run" by=s.next_run width="140px"
                     Text when(s.next_run)

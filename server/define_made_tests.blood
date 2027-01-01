@@ -1,0 +1,102 @@
+/// The flows of asks beside those of persons, with rows in memory: no ask writes over one, and a clear leaves them.
+namespace reflex.cache
+
+priv fn text(n: u64) -> str { "flow test_kept \"Kept\"\n\nx = $n + 1\n\noutput x\n" }
+
+priv fn in_memory(book: std.sync.Mutex<reflex.trace.Book>, lines: std.sync.Channel<reflex.compose.TraceEvent>, kept: std.sync.Mutex<reflex.Kept>, held: std.sync.Mutex<Store>, what: str)
+    needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error }
+{
+    provide {
+        reflex.Router.At(rpcbin.router()), std.sys.MemFs, std.sys.Stdio.Capture, reflex.Folders.At("/p", "/d", "/s"), reflex.Memory.Of(kept), reflex.trace.Trace.In(book, lines), reflex.trace.Asking.For(reflex.trace.Ask {}), Held.In(held), sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0),
+        rpcbin.Caller.Is(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, r#box: true, ends_at: reflex.at(0) }),
+    } {
+        start_cache()?
+        let _ = reflex.schedule.open_rows()?
+        if what == "keep" { names()? } else { clears()? }
+    }
+}
+
+priv fn with_rows(what: str) -> str needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let book = std.sync.Mutex.new(reflex.trace.Book.new())
+    let lines: std.sync.Channel<reflex.compose.TraceEvent> = std.sync.Channel.unbounded()
+    let kept = std.sync.Mutex.new(reflex.nothing_kept(0, [1, 2, 3]))
+    let held = std.sync.Mutex.new(Store.new())
+    let r: str = try { in_memory(book, lines, kept, held, what)?; "" } catch { rpcbin.Fault { text, .. } => text, e => "sql" }
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move held)
+    std.sync.Channel.release(move lines)
+    r
+}
+
+/// A flow that a person saved.
+priv fn by_person(flow: str) -> str
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{ reflex.define.import_flow(reflex.define.FlowImportArgs { format: .Hflow, content: flow.clone(), overwrite: true, note: "editor" }, false)?.flow_sid.clone() }
+
+priv fn expr_of(sid: str) -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } { let f = reflex.define.saved_flow(sid)?; "${f.name}: ${f.steps[0].expr}" }
+
+priv fn names()
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let person = by_person(text(1))?
+    // Another flow with the name of one that is there gets a name of its own, also in its text.
+    let a = reflex.define.keep_made(text(2), [], false, true)?
+    assert a.made && a.sid != person && a.flow.starts_with("flow test_kept_2 \"Kept\"") && expr_of(a.sid)? == "test_kept_2: 2 + 1"
+    assert expr_of(person)? == "test_kept: 1 + 1"
+    // The next round of that ask writes over its own, and another ask does not.
+    let again = reflex.define.keep_made(a.flow.replace("2 + 1", "3 + 1"), [a.sid.clone()], false, true)?
+    assert again.sid == a.sid && again.made && expr_of(a.sid)? == "test_kept_2: 3 + 1"
+    let other = reflex.define.keep_made(a.flow.replace("2 + 1", "4 + 1"), [], false, true)?
+    assert other.sid != a.sid && expr_of(a.sid)? == "test_kept_2: 3 + 1"
+    // The same flow is not stored twice, and it does not become one of the ask.
+    let same = reflex.define.keep_made(text(1), [], false, true)?
+    assert same.sid == person && !same.made && !reflex.define.made_by_ask(person)?
+    let copy = reflex.define.keep_made(text(1), [], false, false)?
+    assert copy.sid != person && copy.made && reflex.define.made_by_ask(copy.sid)?
+    // What a person changed is the person's.
+    let _ = by_person(again.flow.replace("3 + 1", "9 + 1"))?
+    assert expr_of(a.sid)? == "test_kept_2: 9 + 1" && !reflex.define.made_by_ask(a.sid)?
+}
+
+priv fn kept_as(ns: str, name: str, flow_sid: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let _ = store.set<CacheEntry>(CacheEntry { ns: ns.clone(), cache_key: "$ns $name", flow_name: name.clone(), flow_sid: flow_sid.clone(), status: .Active })?
+}
+
+priv fn clears()
+    needs { sql.Db, store.Place, Held, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking } fails { rpcbin.Fault }
+{
+    let gone = reflex.define.keep_made(flow_named("made"), [], false, false)?
+    let both = reflex.define.keep_made(flow_named("both"), [], false, false)?
+    let timed = reflex.define.keep_made(flow_named("timed"), [], false, false)?
+    let changed = reflex.define.keep_made(flow_named("changed"), [], false, false)?
+    let _ = by_person(flow_named("changed").replace("1 + 1", "2 + 2"))?
+    let person = by_person(flow_named("person"))?
+    for (name, sid) in [("made", gone.sid.clone()), ("both", both.sid.clone()), ("timed", timed.sid.clone()), ("changed", changed.sid.clone()), ("person", person.clone())] { kept_as("test_a", "test_$name", sid)? }
+    // By its name only: the flow of this entry is gone, and a person has one with that name.
+    kept_as("test_a", "test_person", "ffff")?
+    kept_as("test_b", "test_both", both.sid)?
+    let none = reflex.at(0)
+    let _ = store.set<reflex.schedule.Schedule>(reflex.schedule.Schedule { name: "test_s", flow: "test_timed", policy: reflex.schedule.SchedulePolicy { start_time: none, end_time: none }, next_run: none, last_run: none })?
+    assert clear("test_a")? == 6
+    let left = [f.name.clone() for f in store.all<reflex.define.Flow>()?]
+    left.sort()
+    assert std.text.join(left, " ") == "test_both test_changed test_person test_timed"
+    assert clear("test_b")? == 1 && (store.find<reflex.define.Flow>(both.sid)?) is .None
+    // The reset of Settings, for every namespace, leaves the same flows.
+    let last = reflex.define.keep_made(flow_named("made"), [], false, false)?
+    for (name, sid) in [("made", last.sid.clone()), ("timed", timed.sid.clone()), ("changed", changed.sid.clone()), ("person", person.clone())] { kept_as("test_c", "test_$name", sid)? }
+    assert reflex.system.drop_cache()? == "cache: 4 entries removed"
+    let rest = [f.name.clone() for f in store.all<reflex.define.Flow>()?]
+    rest.sort()
+    assert std.text.join(rest, " ") == "test_changed test_person test_timed"
+}
+priv fn flow_named(name: str) -> str { "flow test_$name \"T\"\n\nx = 1 + 1\n\noutput x\n" }
+
+test "an ask writes only over its own flow" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("keep") == "" }
+}
+
+test "a clear takes only the flows that the cache made and nobody else uses" {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } { assert with_rows("clear") == "" }
+}

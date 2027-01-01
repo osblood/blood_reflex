@@ -14,16 +14,16 @@ use hero_reflex.skills
 
 # The demo catalog (coordinator_demos.json of the web UI).
 let demos = [
-    {id="research_to_book_blueprint", title="Research → Hero Book Blueprint", category="Research & Docs", prompt="Research existing hero_reflex topics in hero_researcher, check what books and collections already exist in hero_doc_generator, and assemble a structured book outline with chapter goals ready for hero_doc_generator.", needs=["hero_researcher", "hero_doc_generator", "hero_reflex"]},
-    {id="docs_coverage_and_research_gaps", title="Docs Coverage & Research Gap Audit", category="Research & Docs", prompt="In parallel: (1) find all books in hero_doc_generator matching 'hero_reflex', (2) list existing research reports in hero_researcher, and (3) inspect live hero_reflex catalog domains for hero_doc_generator. Combine all three into a coverage and missing-topics report.", needs=["hero_doc_generator", "hero_researcher", "hero_reflex"]},
-    {id="research_to_slide_deck_plan", title="Research → Executive Slide Deck Plan", category="Presentations", prompt="Gather key findings from hero_researcher and hero_doc_generator books, inspect available slide themes in hero_slides, and produce a 6-slide executive presentation outline with visual diagram briefs.", needs=["hero_researcher", "hero_doc_generator", "hero_slides"]},
-    {id="docs_and_indexer_search_audit", title="Docs & Full-Text Search Index Audit", category="Research & Docs", prompt="In parallel: list hero_doc_generator doc collections, query hero_indexer full-text search stats for docs, and list hero_reflex embedded skills. Summarize documentation search readiness and any indexing gaps.", needs=["hero_doc_generator", "hero_indexer", "hero_reflex"]},
-    {id="code_docs_research_drift", title="Code vs Docs & Research Drift Check", category="Engineering", prompt="In parallel: inspect repositories in hero_code, find matching manuals in hero_doc_generator, and check related reports in hero_researcher. Produce a unified brief highlighting documentation drift.", needs=["hero_code", "hero_doc_generator", "hero_researcher"]},
+    {id="platform_health", title="Health of the whole machine", category="Service Ops", prompt="In parallel: check which services hero_router knows and whether they are healthy, list the hero_proc jobs per state, and read the disks and the memory of this machine with hero_system_sal. Combine all three into one report with what needs attention first.", needs=["hero_router", "hero_proc", "hero_system_sal"]},
     {id="fleet_health_and_jobs_summary", title="Fleet Health & Failed Flows Correlation", category="Service Ops", prompt="In parallel: check hero_router service health, list hero_proc services and job states, and list recent hero_reflex runs. Correlate any unhealthy services with failing jobs or runs.", needs=["hero_proc", "hero_router", "hero_reflex"]},
-    {id="adaptive_failed_job_triage", title="Adaptive Failed-Job Root Cause Triage", category="Service Ops", prompt="First list failing or stopped hero_proc jobs; inspect recent hero_logger error events for those services and check recent hero_reflex runs; then recommend targeted remediation steps.", needs=["hero_proc", "hero_logger", "hero_reflex"]},
-    {id="forge_ci_and_code_audit", title="Forge CI & Codebase Triage Audit", category="Engineering", prompt="In parallel: inspect open issues and CI status in hero_forge, check local repository status in hero_code, and summarize the highest-priority fixes needed.", needs=["hero_forge", "hero_code", "hero_reflex"]},
-    {id="data_plane_db_indexer_graph", title="DB, Indexer & Knowledge Graph Readiness", category="Platform", prompt="In parallel: check hero_db health and server info, check hero_indexer index status, and inspect hero_reflex system status and stored flows. Produce a data-plane readiness report.", needs=["hero_db", "hero_indexer", "hero_reflex"]},
-    {id="platform_snapshot_docs_code_flows", title="Platform Snapshot (Docs + Code + Flows)", category="Platform", prompt="In parallel: (1) list hero_doc_generator books and collections, (2) list repositories in hero_code, and (3) check hero_reflex system status and stored flows. Synthesize a complete platform snapshot.", needs=["hero_doc_generator", "hero_code", "hero_reflex"]}
+    {id="adaptive_failed_job_triage", title="Adaptive Failed-Job Root Cause Triage", category="Service Ops", prompt="First list the failed or stopped hero_proc jobs; then read the newest error lines of those jobs in the log of hero_proc and check recent hero_reflex runs; then recommend targeted remediation steps.", needs=["hero_proc", "hero_reflex"]},
+    {id="uncommitted_work_and_jobs", title="Uncommitted Work & What Runs", category="Engineering", prompt="In parallel: find the git repositories in ~/hero/code with uncommitted changes using hero_system_sal, and list the jobs that hero_proc runs now. Show which running services may have been built from code that is not committed.", needs=["hero_system_sal", "hero_proc"]},
+    {id="repo_activity_brief", title="Repository Activity Brief", category="Engineering", prompt="In parallel, with hero_system_sal: the last 10 commits of each of the git repositories blood_reflex, blood_navigator and blood_lib in ~/hero/code, and the branch and open changes of each. Summarise what was worked on.", needs=["hero_system_sal"]},
+    {id="plans_against_time", title="Plans Against Time", category="Planning", prompt="In parallel: list the hero_planner milestones with their dates, the open cards of every board, and my open todos. Say what is late and what comes first.", needs=["hero_planner"]},
+    {id="project_status_brief", title="Project Status Brief", category="Planning", prompt="First list the hero_planner projects; then for each project its milestones, deliverables and open cards; then write one short status for each project.", needs=["hero_planner"]},
+    {id="data_plane_readiness", title="Databases & Flows Readiness", category="Platform", prompt="In parallel: check hero_db health and server info, list the hero_db databases and the vector indexes of database 1, and inspect hero_reflex stored flows. Produce a data-plane readiness report.", needs=["hero_db", "hero_reflex"]},
+    {id="flows_inventory", title="Flows: What Is Used and What Is Broken", category="Platform", prompt="In parallel: list the stored hero_reflex flows with their status, the newest runs, and the schedules. Show which flows are never run, which fail and which run on a timer.", needs=["hero_reflex"]},
+    {id="catalog_and_usage", title="Catalog & Memory Use", category="Platform", prompt="In parallel: list the services and their domains that hero_router serves, and the memory and processor time of each hero_proc job. Put both together per service.", needs=["hero_router", "hero_proc"]}
 ]
 
 fn strategy_label(s: string) -> string = s == "direct" ? "Direct Flow" : (s == "static_dag" ? "Static Flow" : (s == "adaptive_waves" ? "Adaptive Waves" : (s == "hybrid" ? "Hybrid Flow" : s)))
@@ -56,6 +56,7 @@ state page_html: string = ""
 state preview_skills: [hero_reflex/skills/SkillDoc] = []
 
 query sessions_q = hero_reflex.coordinator.coord_session_list_full()
+    refresh every 30s
 
 # The live services here: a demo whose services do not all run is put aside.
 query running_q = hero_reflex.research.catalog_tree(path="local")
@@ -167,6 +168,7 @@ action approve(ok: bool) = call hero_reflex.coordinator.coord_approve(req={sessi
     on err: set coord_error = err.message
 
 action cancel = call hero_reflex.coordinator.coord_cancel(req={session_sid=cur_sid, reason="cancelled from Hero Reflex UI"})
+    confirm {title="Stop this Coordinator run?", effect="No new subflow starts. What already ran stays as it is.", verb="Stop the run"}
     on ok
         reload sess_q
         reload sessions_q
@@ -209,7 +211,7 @@ let head_steps = [
     {id="discover", label="discover · L1/L2", kind="transform", call=(discover_state == "running" ? "discovering services & skills…" : "router catalog + embedded skills"), state=discover_state, duration_ms=0, error=""},
     {id="plan", label="plan · " + (s_escalated ? "L2 Pro" : "L1 Flash") + (has_plan ? " · rev " + string(p_rev) : ""), kind="call", call=(has_plan ? strategy_label(s_strategy) + " · " + string(total_t) + " subflows · " + string(size(waves)) + " wave(s)" : (plan_state == "running" ? cut(last_msg, 34) : strategy_label(s_strategy))), state=plan_state, duration_ms=0, error=""}
 ]
-let task_steps = tasks.map(t, {id="task:" + t.id, label=t.id + (t.?mutating.orValue(False) ? " · mutating" : ""), kind="call", call=(size(t.?target_services.orValue([])) > 0 ? t.target_services.join(", ") : cut(t.?prompt.orValue(""), 34)), state=task_state(string(t.status)), duration_ms=0, error=cut(t.?error.orValue(""), 80)})
+let task_steps = tasks.map(t, {id="task:" + t.id, label=(t.?title.orValue("") != "" ? t.title : t.id) + (t.?mutating.orValue(False) ? " · mutating" : ""), kind="call", call=(t.?flow_name.orValue("") != "" ? t.flow_name : size(t.?target_services.orValue([])) > 0 ? t.target_services.join(", ") : cut(t.?prompt.orValue(""), 34)), state=task_state(string(t.status)), duration_ms=0, error=cut(t.?error.orValue(""), 80)})
 let no_steps: [{id: string, label: string, kind: string, call: string, state: string, duration_ms: int, error: string}] = []
 let tail_steps = (show_stitch ? [{id="stitch", label="stitch", kind="transform", call=(p_top_name != "" ? p_top_name : "top-level .hflow"), state=stitch_state, duration_ms=0, error=""}] : no_steps) + (show_execute ? [{id="execute", label="execute · " + (s_changed ? "mutated" : "read-only"), kind="call", call=(s_top_run != "" ? "run " + s_top_run : "hero_reflex executor"), state=exec_state, duration_ms=(exec_done ? s_ms : 0), error=""}] : no_steps) + (show_verdict ? [{id="verdict", label="verdict", kind="validate", call=(has_verdict ? v_action + " (" + v_conf + ")" : "3-layer quality gate"), state=gate_state, duration_ms=0, error=""}] : no_steps) + [{id="out", label="outcome", kind="outputs", call=st + " · " + usd4(s_cost), state=out_state, duration_ms=0, error=""}]
 let graph_steps = head_steps + task_steps + tail_steps
@@ -226,6 +228,12 @@ let linked_tasks = tasks.filter(t, t.flow_sid != "" or t.run_sid != "")
 let debug_prompt = "# Hero Reflex Coordinator Run — Debug & Troubleshooting Request\n\nPlease diagnose why this Hero Reflex **Coordinator Run** failed, identify the exact root cause (planner decomposition, subflow compilation / contract mismatch, missing or unhealthy service, runtime RPC error, or Layer 2/3 quality gate), and give concrete advice and/or code fixes.\n\n## Run Identifiers\n- **Coordinator Run SID:** `" + cur_sid + "`\n- **UI URL:** `http://127.0.0.1:9988/local/hero_reflex/ui/coordinator/run/" + cur_sid + "`\n- **Trace ID:** `" + s_trace + "`\n- **Status:** `" + st + "` | **Mode:** `" + s_mode + "` | **Strategy:** `" + strategy_label(s_strategy) + "`\n- **Tier:** `" + s_tier + "` (escalated=" + string(s_escalated) + ", reason=`" + s_esc_reason + "`)\n- **Cost / Latency:** `" + usd4(s_cost) + "` · `" + string(s_ms) + " ms` · `changed=" + string(s_changed) + "`\n" + (s_plan_sid != "" ? "- **Plan SID:** `" + s_plan_sid + "`\n" : "") + (s_top_flow != "" ? "- **Top Flow SID:** `" + s_top_flow + "`\n" : "") + (s_top_run != "" ? "- **Top Flow Run SID:** `" + s_top_run + "`\n" : "") + "\n## Goal Prompt\n```\n" + s_prompt + "\n```\n" + (s_error != "" ? "\n## Top-Level Coordinator Error\n```\n" + s_error + "\n```\n" : "") + (has_verdict ? "\n## Quality Gate Verdict\n- **ok:** `" + string(v_ok) + "` | **action:** `" + v_action + "` | **confidence:** `" + v_conf + "` | **model:** `" + v_model + "`\n- **summary:** " + v_summary + "\n" + (v_feedback != "" ? "- **feedback:** " + v_feedback + "\n" : "") : "") + (has_plan ? "\n## Flow Plan (rev " + string(p_rev) + ", top_flow=`" + p_top_name + "`)\n" + (p_rationale != "" ? "- **Rationale:** " + p_rationale + "\n" : "") + (size(failed_tasks) > 0 ? "\n### Failed Subflows\n" + failed_tasks.map(t, "- **`task:" + t.id + "`** (status=`" + string(t.status) + "`, services=`[" + t.?target_services.orValue([]).join(", ") + "]`, flow_sid=`" + t.flow_sid + "`, run_sid=`" + t.run_sid + "`)\n  - **Prompt:** " + t.?prompt.orValue("") + "\n" + (t.?error.orValue("") != "" ? "  - **Error:** `" + t.error + "`\n" : "")).join("") : "") + "\n### All Planned Subflows\n" + tasks.map(t, "- `task:" + t.id + "`: status=`" + string(t.status) + "`, services=`[" + t.?target_services.orValue([]).join(", ") + "]`, deps=`[" + t.?depends_on.orValue([]).join(", ") + "]`, flow_sid=`" + t.flow_sid + "`, run_sid=`" + t.run_sid + "`\n").join("") : "") + (size(s_iterations) > 0 ? "\n## Agentic Loop Trace\n" + s_iterations.map(it, "- `#" + string(it.?iter.orValue(0)) + " [" + it.?phase.orValue("") + "]` tier=`" + string(it.tier) + "` model=`" + it.?model.orValue("") + "` elapsed=`" + string(it.?elapsed_ms.orValue(0)) + "ms` cost=`" + usd4(it.?cost_usd.orValue(0.0)) + "` — " + it.?note.orValue("") + "\n").join("") : "") + (size(events) > 0 ? "\n## Recent Coordinator Events\n" + events.slice(math.greatest(0, size(events) - 25), size(events)).map(ev, "- `#" + string(ev.?seq.orValue(0)) + " [" + ev.?kind.orValue("") + "]` tier=`" + string(ev.tier) + "` task=`" + ev.task_id + "` — " + ev.?message.orValue("") + "\n").join("") : "") + "\n## How to Troubleshoot (Commands for Agent)\nRun these against the local `hero_router` (`http://127.0.0.1:9988`) to inspect full state:\n\n```bash\n# 1. Fetch full Coordinator Run session\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/coordinator/rpc -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"coord_session_get\",\"params\":{\"sid\":\"" + cur_sid + "\"}}'\n# 2. Fetch buffered Coordinator events\ncurl -sf -X POST http://127.0.0.1:9988/local/hero_reflex/api/coordinator/rpc -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"coord_events\",\"params\":{\"req\":{\"session_sid\":\"" + cur_sid + "\",\"after_seq\":0,\"limit\":256}}}'\n```\n\n## What to Check & Advise\n1. If a subflow failed compilation (`no draft checked valid`), check the target service's live OpenRPC contract in `hero_router` and whether an embedded skill in `hero_reflex/skills/` should document the required parameters.\n2. If a subflow failed at runtime inside `top_run_sid`, inspect `run_get` / `run_events` for the exact RPC error code and parameter mismatch.\n3. If `hero_router` returned `ai_unavailable`, check model availability in `hero_reflex` Profiles.\n4. Summarize the root cause clearly and propose the minimal fix.\n"
 
 let sessions_rows = sessions_q.?value.orValue([]).reverse()
+let done_n = size(sessions_rows.filter(s, string(s.status) == "done"))
+let failed_n = size(sessions_rows.filter(s, string(s.status) == "failed" or string(s.status) == "partial"))
+let pro_n = size(sessions_rows.filter(s, s.?escalated.orValue(False)))
+# Since the first event of the run.
+let t0 = events.first().?at_ms.orValue(0)
+fn since(ms: int) -> string = "+" + "%.1f".format([double(ms) / 1000.0]) + " s"
 
 # One demo card (the web UI's `flow-demo` button).
 component DemoCard(d: {id: string, title: string, category: string, prompt: string, needs: [string]}, gone: [string] = [], ok: bool = True)
@@ -651,14 +659,19 @@ ReflexShell page="coordinator"
                                     Text ("Live Step Events (" + string(size(events)) + ")") size=12 weight="bold"
                                     if cur_active and coord_live.open
                                         Badge "streaming" tone="primary"
-                                for ev in events.reverse() key ev.seq max 25
-                                    Row gap=2 align=center wrap=true
-                                        Badge ("#" + string(ev.seq))
-                                        Badge ev.kind tone=event_tone(ev.kind)
-                                        Badge string(ev.tier) tone=(string(ev.tier) == "pro" ? "warning" : "success")
-                                        if ev.task_id != ""
-                                            Text ev.task_id size=12 mono=true
-                                        Text ev.message size=12 mono=(ev.kind == "error") tone=(ev.kind == "error" ? "danger" : "text")
+                                Column gap=1 max_height="420px" scroll=true
+                                    for ev in events.reverse() key ev.seq max 256
+                                        Row gap=2 align=center wrap=true
+                                            Text since(ev.at_ms - t0) size=12 mono=true tone=mut
+                                            Badge ev.kind tone=event_tone(ev.kind)
+                                            Badge string(ev.tier) tone=(string(ev.tier) == "pro" ? "warning" : "success")
+                                            if ev.task_id != ""
+                                                Text ev.task_id size=12 mono=true
+                                            Text ev.message size=12 mono=(ev.kind == "error") tone=(ev.kind == "error" ? "danger" : "text")
+
+                    if s_top_run != ""
+                        Disclosure "Steps of the top flow's run"
+                            RunProgress s_top_run title="Steps"
 
                     if size(s_iterations) > 0
                         Disclosure ("Agentic Loop Trace (" + string(size(s_iterations)) + " step(s))")
@@ -722,6 +735,7 @@ ReflexShell page="coordinator"
                                     if s_top_flow != ""
                                         Button "Open in Editor (Visual + Code)" tone=primary size=sm
                                             on click: go edit(sid=s_top_flow)
+                                    CopyButton p_hflow label="Copy hflow" size=sm
                                 CodeEditor value=p_hflow lang="hflow" readonly=true wrap=true height="420px"
 
             # The rendered page (mode show).
@@ -738,12 +752,16 @@ ReflexShell page="coordinator"
                             on click: reload sessions_q
                     LoadError of=sessions_q title="Could not load the coordinator runs" method="hero_reflex.coordinator.coord_session_list_full" retry=true
                         on retry: reload sessions_q
-                    if sessions_q.loading
+                    if sessions_q.loading and size(sessions_rows) == 0
                         Spinner label="Loading sessions…"
                     elif size(sessions_rows) == 0 and not sessions_q.?error.hasValue()
                         Text "No coordinator sessions yet. Run your first goal above." size=14 tone=mut
                     else
-                        Table sessions_rows.slice(0, math.least(20, size(sessions_rows))) as s key=s.?sid.orValue("none") density="compact"
+                        Dashboard columns=3
+                            StatCard label="Done" value=(string(done_n) + " of " + string(size(sessions_rows)))
+                            StatCard label="Failed or partly done" value=string(failed_n) tone=(failed_n > 0 ? "danger" : "")
+                            StatCard label="Went on with the Pro model" value=string(pro_n)
+                        Table sessions_rows as s key=s.?sid.orValue("none") density="compact" search=true placeholder="Find a goal…" page_size=20
                             Col "SID" width="90px"
                                 Text sid_of(s.?sid.orValue("none")) size=12 mono=true
                             Col "Prompt" by=s.prompt
@@ -751,9 +769,9 @@ ReflexShell page="coordinator"
                                     Text s.prompt size=12
                                     if s.?error.orValue("") != ""
                                         Text ("Error: " + s.error) size=12 mono=true tone=danger
-                            Col "Strategy" by=string(s.strategy) width="120px"
+                            Col "Strategy" by=strategy_label(string(s.strategy)) filter=true width="120px"
                                 Badge strategy_label(string(s.strategy)) tone="primary"
-                            Col "Status" by=string(s.status) width="130px"
+                            Col "Status" by=string(s.status) filter=true width="130px"
                                 Badge string(s.status) tone=status_tone(string(s.status))
                             Col "Tier" width="90px"
                                 Badge (s.?escalated.orValue(False) ? "Pro (esc)" : "Flash") tone=(s.?escalated.orValue(False) ? "warning" : "success")

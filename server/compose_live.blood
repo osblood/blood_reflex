@@ -31,7 +31,11 @@ pub layer ComposeApi.Live: ComposeApi
 {
     fn compose_scoped(req: ScopedArgs) -> ScopedResult fails { rpcbin.Fault } { provide { reflex.check.CheckApi.Live } { scoped(req) } }
     fn compose_bench_prompts(req: BenchPromptArgs) -> std.Vec<BenchPrompt> fails { rpcbin.Fault } { bench_prompts(req)? }
-    fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } { personas() catch { Trouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } } }
+    fn compose_personas() -> std.Vec<PersonaInfo> fails { rpcbin.Fault } {
+        let here: Vec<Here> = match (provide { Ground.Live } { Ground.services() }) { .Ok(l) => l.clone(), .Err(_) => [] }
+        let all: Result<Vec<PersonaInfo>, Trouble> = try { [with_here(p, here)? for p in personas()?] }
+        match all { .Ok(l) => l.clone(), .Err(e) => fail rpcbin.Fault { status: 1, code: -32603, text: e.text } }
+    }
     fn compose_persona(req: PersonaArgs) -> PersonaResult fails { rpcbin.Fault } { as_persona(req) }
     fn compose_verify(req: VerifyArgs) -> VerifyResult fails { rpcbin.Fault } { provide { reflex.define.DefineApi.Live, reflex.run.Starts.Live } { provide { Ground.Live, reflex.cache.Asks.Live } { verify_call(req)? } } }
     fn compose_ask(req: AskArgs) -> AskResult fails { rpcbin.Fault } {

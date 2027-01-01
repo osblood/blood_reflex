@@ -70,7 +70,7 @@ component ServerLogs(flow_id: string, scope: string = "whole run", live: bool = 
                 Badge "live" tone="success"
             Button "refresh" size=sm
                 on click: reload logs
-        LoadError of=logs title="hero_logger unavailable" method="hero_reflex.logging.log_find"
+        LoadError of=logs title="Could not read the log" method="hero_reflex.logging.log_find"
         if size(lines) == 0
             Text (live ? "No server logs for this scope yet; new lines appear here as they are logged." : "No server logs recorded for this scope.") tone=mut size=13
         else

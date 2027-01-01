@@ -158,7 +158,7 @@ test "the library is as it should be" {
     let dev = persona("code_developer")?
     assert menu(dev).starts_with("## hero_code\n") && menu(dev).contains("\n- jobs: ")
     assert rules()?.contains("hero_code.collections") && user_notes([PersonaPart { module: "hero_code", domains: ["collections"] }]).contains("list")
-    let db = with_system(dev, ["hero_db"])?
+    let db = with_system(dev, ["hero_db"], [])?
     assert menu(db).contains("- system: [admin of hero_db itself] ")
     assert persona("")?.modules.len() == modules()?.len()
 }
@@ -250,4 +250,34 @@ test "the time and the calls of a flow" {
     assert method_of("a.b.c(sid: str) -> X") == Option.Some(("a", "b")) && method_of("# a.b.c(") is .None && method_of("Job = {sid: string}") is .None
     assert unmeasured(false, 10, 5, .None) is .Some(_) && unmeasured(false, 0, 5, .Some(0.1)) is .Some(_) && unmeasured(true, 0, 0, .None) is .None
     assert time_for(300, 0, 0)? == 300 && time_for(300, 0, 60000000000)? == 60
+}
+
+priv fn seen_here(name: str, status: str, domains: Vec<str>) -> Here {
+    let h = Here { name: name.clone(), status: status.clone(), domains: domains.clone(), about: "What $name does." }
+    for d in domains { let _ = h.says.insert(d.clone(), "The $d of $name.\nMore.") }
+    h
+}
+
+test "a service without a page is offered when it runs, with what hero_router says of it" {
+    let here: Vec<Here> = [seen_here("test_kiln", "healthy", ["pots", "glaze"]), seen_here("test_off", "inactive", ["x"]), seen_here("hero_proc", "healthy", ["jobs"]), seen_here("blood_code", "healthy", ["collections", "repair"])]
+    let all = with_here(persona("")?, here)?
+    let p = live(all, .Some(here.clone()), reflex.trace.Fence {}, .None)
+    assert std.text.join([m.name.clone() for m in p.modules], " ") == "hero_proc test_kiln blood_code"
+    assert menu(p).contains("## test_kiln\nWhat test_kiln does.\n- pots: The pots of test_kiln. More.\n- glaze: ")
+    // It is not in a persona, but one that does the work of a service of it is, while that one does not run.
+    let dev = with_here(persona("code_developer")?, here)?
+    assert module_in(dev.modules, "test_kiln") is .None && module_in(dev.modules, "blood_code") is .Some(_)
+    let ours = module_in(persona("code_developer")?.modules, "hero_code")
+    let theirs = module_in(dev.modules, "blood_code")
+    assert (match ours { .Some(m) => m.description.clone(), .None => "" }) == (match theirs { .Some(m) => m.description.clone(), .None => "-" })
+    here.push(seen_here("hero_code", "healthy", ["collections"]))
+    assert module_in(with_here(persona("code_developer")?, here)?.modules, "blood_code") is .None
+    // The rules go with it, and its admin domains need no page either.
+    assert (rule_of(rules()?, "blood_code", "collections") ?? "").contains("with blood_code `file`") && rule_of(rules()?, "test_kiln", "pots") is .None
+    assert menu(with_system(persona("designer")?, ["test_kiln"], here)?).contains("- glaze: ")
+}
+
+test "a sealed ask gets only the services that we know" {
+    provide { reflex.trace.Asking.For(reflex.trace.Ask { fence: reflex.trace.Fence { sealed: true } }) } { assert module_in(persona_now("", .Some([seen_here("test_kiln", "healthy", ["pots"])]))?.modules, "test_kiln") is .None }
+    provide { reflex.trace.Asking.For(reflex.trace.Ask {}) } { assert module_in(persona_now("", .Some([seen_here("test_kiln", "healthy", ["pots"])]))?.modules, "test_kiln") is .Some(_) }
 }

@@ -3,7 +3,7 @@ namespace reflex.define
 
 /// Every run ends as `status` says.
 priv layer reflex.cache.Asks.End(status: str): reflex.cache.Asks {
-    fn keep_flow(flow: str) -> Result<str, str> { .Ok("f1") }
+    fn keep_flow(flow: str, own: Vec<str>) -> Result<reflex.define.Kept, str> { .Ok(reflex.define.Kept { sid: "f1", flow: flow.clone(), made: true }) }
     fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<reflex.cache.RunEnd, str> { .Ok(reflex.cache.RunEnd { run_sid: "r1", status: status.clone(), error: if status == "succeeded" { "" } else { "no such job" } }) }
     fn outcome(run_sid: str, status: str) -> Result<(reflex.compose.AskOutcome, bool), str> { .Err("not here") }
     fn gave(run_sid: str) -> Result<(str, str), str> { .Err("not here") }

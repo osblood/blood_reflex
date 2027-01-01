@@ -1,0 +1,54 @@
+/// The flows that an ask makes. The name that a model gives one can be there already: that flow is a person's, or of another
+/// ask, and stays as it is.
+namespace reflex.define
+
+/// What is written with every revision that an ask makes.
+pub const BY_ASK: str = "ask"
+
+/// Where a flow is kept, and its text as it is there: with another name when its own was taken.
+/// `made`: this ask made it, so that it may change it again.
+pub struct Kept { pub sid: str, pub flow: str, pub made: bool }
+
+/// Whether only asks wrote it. What a person changed is a person's from then on.
+pub fn made_by_ask(sid: str) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } { made_with(sid, BY_ASK)? }
+
+/// Whether all its revisions have this note.
+pub fn made_with(sid: str, note: str) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = revisions(sid)?
+    for r in all { if r.note != note { return false } }
+    !all.is_empty()
+}
+
+pub fn free_name(name: str, taken: Vec<str>) -> str {
+    if !taken.contains(name) { return name.clone() }
+    let n: u64 = 2
+    while taken.contains("${name}_$n") { n += 1 }
+    "${name}_$n"
+}
+
+/// Stores a flow in hflow for an ask. `own`: the flows that this ask made, the only ones that it writes over.
+/// `reuse`: the same flow that is there already will do.
+pub fn keep_made(flow: str, own: Vec<str>, sealed: bool, reuse: bool) -> Kept
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller } fails { rpcbin.Fault }
+{
+    let f = parse_document(.Hflow, flow) catch { Misshapen { lines } => fail store.refused(std.text.join(lines, "; ")) }
+    if sealed { f.sealed = true }
+    let tries: u64 = 0
+    loop {
+        let all = store.all<Flow>()?
+        let mine = false
+        for x in all {
+            if x.name != f.name { continue }
+            let sid: str = x.sid.clone() ?? ""
+            if own.contains(sid) { mine = true } else if reuse && same_document(x, f) { return Kept { sid, flow: flow.clone(), made: false } }
+        }
+        let name = if mine { f.name.clone() } else { free_name(f.name, [x.name.clone() for x in all]) }
+        let text = if name == f.name { flow.clone() } else { reflex.cache.rename_flow(flow, name) }
+        let r = import_flow(FlowImportArgs { format: .Hflow, content: text.clone(), overwrite: mine, note: BY_ASK }, sealed)?
+        if r.errors.is_empty() { return Kept { sid: r.flow_sid.clone(), flow: text, made: true } }
+        tries += 1
+        // Another ask took the name just now.
+        let raced = !mine && store.all<Flow>()?.any({ x => x.name == name })
+        if !raced || tries == 5 { fail store.refused(std.text.join(r.errors, "; ")) }
+    }
+}

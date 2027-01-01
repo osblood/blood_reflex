@@ -213,7 +213,7 @@ pub fn context(parts: Vec<PersonaPart>, request: str) -> (str, u64) needs { Grou
     let files: Vec<str> = []
     for (m, d) in chosen(parts) {
         let f = "## $m.$d\n\n```\n${std.text.trim(interface_of(m, d)?)}\n```"
-        if all.lookup("$m.$d") is .Some(r) { f = "$f\n\nInstructions for $m.$d (every call of this domain follows them):\n\n$r" }
+        if rule_of(all, m, d) is .Some(r) { f = "$f\n\nInstructions for $m.$d (every call of this domain follows them):\n\n$r" }
         files.push(f)
     }
     let text = std.text.join(files, "\n\n")

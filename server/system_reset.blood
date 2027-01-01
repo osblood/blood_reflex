@@ -17,12 +17,10 @@ priv fn drop_flows() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault }
     } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
 }
 
-/// Every entry of the cache, with the flow that it learned.
-priv fn drop_cache() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+/// Every entry of the cache, with the flows that only the cache made and uses.
+pub fn drop_cache() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
     try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
-        for e in store.all<reflex.cache.CacheEntry>()? {
-            for f in store.having<reflex.define.Flow>([store.word_cell("name", e.flow_name)])? { if f.name == e.flow_name { let _ = store.delete<reflex.define.Flow>(f.sid ?? "")? } }
-        }
+        for e in store.all<reflex.cache.CacheEntry>()? { reflex.cache.remove_flow(e, [])? }
         "cache: ${drop_all<reflex.cache.CacheEntry>()?} entries removed"
     } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
 }

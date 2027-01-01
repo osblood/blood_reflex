@@ -7,12 +7,18 @@ priv fn live_persona(mut out: PersonaResult) -> Option<(PersonaInfo, Option<Vec<
 {
     if std.text.trim(out.request).is_empty() { fail Trouble { text: "request is empty" } }
     let here: Option<Vec<Here>> = match Ground.services() { .Ok(l) => .Some(l), .Err(_) => .None }
-    let p = live_now(persona(out.persona)?, here)
+    let p = live_now(persona_now(out.persona, here)?, here)
     if p.modules.is_empty() {
         out.error = "none of the services of persona ${p.name} runs on this machine${if reflex.trace.Asking.ask().fence.services.is_empty() { "" } else { " inside the services this ask may reach" }}"
         return .None
     }
     .Some((p, here))
+}
+
+/// A sealed ask gets only the services that we have a page for: of another one nobody wrote down whether it sends to a model.
+priv fn persona_now(name: str, here: Option<Vec<Here>>) -> PersonaInfo needs { reflex.trace.Asking } fails { Trouble } {
+    let p = persona(name)?
+    if reflex.trace.Asking.ask().fence.sealed { p } else { with_here(p, here ?? [])? }
 }
 
 priv fn live_now(p: PersonaInfo, here: Option<Vec<Here>>) -> PersonaInfo needs { reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } {
@@ -24,7 +30,7 @@ priv fn live_now(p: PersonaInfo, here: Option<Vec<Here>>) -> PersonaInfo needs {
 /// The services of a persona that run here.
 pub fn live_modules(name: str) -> Vec<str> needs { Ground, reflex.trace.Asking, reflex.Memory, reflex.Router, std.sys.Net, std.sys.Clock } fails { Trouble } {
     let here: Option<Vec<Here>> = match Ground.services() { .Ok(l) => .Some(l), .Err(_) => .None }
-    [m.name.clone() for m in live_now(persona(name)?, here).modules]
+    [m.name.clone() for m in live_now(persona_now(name, here)?, here).modules]
 }
 
 priv fn offers(p: PersonaInfo) -> Vec<str> {
@@ -92,7 +98,7 @@ priv fn select_into(mut out: PersonaResult, p: PersonaInfo, here: Option<Vec<Her
     let parts = c.parts.clone()
     if !c.system.is_empty() {
         reflex.trace.info("select", "an admin action on ${std.text.join(c.system, ", ")}: selecting again with their system domains")
-        let q = live_now(with_system(persona(out.persona)?, c.system)?, here)
+        let q = live_now(with_system(persona_now(out.persona, here)?, c.system, here ?? [])?, here)
         out.offered_domains = offers(q)
         let (again, calls) = choose(tier, q, out.request)
         for x in calls { out.calls.push(x.clone()) }

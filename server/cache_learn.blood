@@ -107,7 +107,7 @@ priv fn page_is_free(page: reflex.compose.Visualization, n: Norm) -> bool {
 }
 
 /// The flow with its values as inputs, stored: its text and its id. Nothing when it is not right that way.
-priv fn with_inputs(n: Norm, flow: str) -> Option<(str, str)>
+priv fn with_inputs(n: Norm, flow: str, own: Vec<str>) -> Option<(str, str)>
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.define.DefineApi, reflex.trace.Asking }
 {
     let list: Vec<Lifted> = []
@@ -117,8 +117,8 @@ priv fn with_inputs(n: Norm, flow: str) -> Option<(str, str)>
     let good: Option<reflex.check.CheckResult> = try reflex.compose.check_text(lifted)
     if !(match good { .Some(c) => c.valid, .None => false }) { return .None }
     // A hit runs the stored flow, so that one must have the inputs too.
-    let kept: Option<reflex.define.FlowImportResult> = try reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: lifted.clone(), overwrite: true, note: "ask" })
-    match kept { .Some(k) => if k.errors.is_empty() { .Some((lifted, k.flow_sid.clone())) } else { .None }, .None => .None }
+    let kept: Option<reflex.define.Kept> = try reflex.define.keep_made(lifted, own, false, false)
+    match kept { .Some(k) => .Some((k.flow.clone(), k.sid.clone())), .None => .None }
 }
 
 /// The texts that an entry is found by. A secret is in none of them.
@@ -140,6 +140,7 @@ priv fn learn_one(w: Work) -> Result<(), str>
     if dim == 0 { return .Ok(()) }
     let calls: Vec<reflex.compose.ModelCall> = []
     let done = w.clone()
+    let own: Vec<str> = if w.made { [w.out.flow_sid.clone()] } else { [] }
     let why = "discover failed"
     let norm: Option<Norm> = .None
     if discover(mut calls, w.request, w.out.flow) is .Ok(found) {
@@ -147,7 +148,7 @@ priv fn learn_one(w: Work) -> Result<(), str>
         why = n.why.clone()
         if n.task {
             split_pieces(mut n, w.out.flow)
-            if n.sig.is_empty() { norm = .Some(n) } else if with_inputs(n, w.out.flow) is .Some(kept) {
+            if n.sig.is_empty() { norm = .Some(n) } else if with_inputs(n, w.out.flow, own) is .Some(kept) {
                 done.out.flow = kept.0.clone()
                 done.out.flow_sid = kept.1.clone()
                 norm = .Some(n)
@@ -157,6 +158,11 @@ priv fn learn_one(w: Work) -> Result<(), str>
     // Then only the same words find it again.
     if norm is .None { norm = verbatim_norm(w.request, why) }
     let .Some(n) = norm else { return .Err("not storable verbatim") }
+    // The ask ran a flow that was there already: the entry gets one of its own, which goes when the entry goes.
+    if !w.made && done.out.flow_sid == w.out.flow_sid {
+        let copy: Result<reflex.define.Kept, rpcbin.Fault> = try reflex.define.keep_made(w.out.flow, [], false, false)
+        match copy { .Ok(k) => { done.out.flow = k.flow.clone(); done.out.flow_sid = k.sid.clone() }, .Err(e) => return .Err(e.text) }
+    }
     if done.out.page is .Some(p) { if !page_is_free(p, n) { let q = p.clone(); q.template = ""; q.ok = false; done.out.page = .Some(q) } }
     let sid = match keep(done, n) { .Ok(s) => s.clone(), .Err(e) => return .Err(e.clone()) }
     let texts = texts_of(n, w.request, w.masked)

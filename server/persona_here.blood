@@ -1,0 +1,64 @@
+/// The services that run here and have no page in persona/meta: hero_router tells what they do. One that does the work of a
+/// service with a page, such as `blood_code` of `hero_code`, takes its place in the personas while that one does not run.
+namespace reflex.compose
+
+priv const MOST_PURPOSE: u64 = 200
+
+/// The name without whose it is: `code` of `hero_code`.
+priv fn work_of(name: str) -> str { let i: Option<u64> = try name.find("_"); match i { .Some(n) => name[n + 1..].clone(), .None => name.clone() } }
+
+/// The page of a service that does the same work and has a page itself.
+pub fn stands_for(name: str, pages: Vec<PersonaModule>) -> Option<PersonaModule> {
+    if module_in(pages, name) is .Some(_) { return .None }
+    for p in pages { if work_of(p.name) == work_of(name) { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn one_paragraph(s: str, most: u64) -> str { first_chars(std.text.join(std.text.split_whitespace(s), " "), most) }
+
+/// A page from what hero_router says. What our own page says of the same domain is better: it was written to choose by.
+priv fn routers_page(h: Here, like: Option<PersonaModule>, admin: Option<PersonaModule>) -> PersonaModule {
+    let out = PersonaModule { name: h.name.clone(), description: one_paragraph(h.about, MOST_DESCRIPTION) }
+    for d in h.domains {
+        if !is_name(d) { continue }
+        let said = one_paragraph(h.says.lookup(d) ?? "", MOST_PURPOSE)
+        let x = PersonaDomain { name: d.clone(), purposes: [if said.is_empty() { d.replace("_", " ") } else { said }] }
+        if like is .Some(p) { for o in p.domains { if o.name == d { x.purposes = o.purposes.clone() } } }
+        if admin is .Some(a) { for o in a.domains { if o.name == d { x.purposes = ["[admin of ${h.name} itself] ${std.text.join(o.purposes, "; ")}"] } } }
+        out.domains.push(x)
+    }
+    if like is .Some(p) { out.description = p.description.clone() }
+    out
+}
+
+/// A page for each service that runs and has none.
+pub fn pages_here(here: Vec<Here>) -> Vec<PersonaModule> fails { Trouble } {
+    let all = modules()?
+    let admin = system_pages()?
+    let out: Vec<PersonaModule> = []
+    for h in here {
+        if h.status != "healthy" || !is_name(h.name) || module_in(all, h.name) is .Some(_) { continue }
+        let like = stands_for(h.name, all)
+        let page = routers_page(h, like, match like { .Some(p) => module_in(admin, p.name), .None => .None })
+        if !page.domains.is_empty() { out.push(page) }
+    }
+    out
+}
+
+/// The persona with what runs here: all of it when it is any service, else what takes the place of a service of the persona.
+pub fn with_here(p: PersonaInfo, here: Vec<Here>) -> PersonaInfo fails { Trouble } {
+    let out = p.clone()
+    for page in pages_here(here)? {
+        let wanted = p.name == ANY
+        if stands_for(page.name, p.modules) is .Some(m) { if !here.any({ h => h.name == m.name && h.status == "healthy" }) { wanted = true } }
+        if wanted { out.modules.push(page.clone()) }
+    }
+    out
+}
+
+/// What who writes a flow is told about a domain: our rules for it, or those for the service that it stands for.
+pub fn rule_of(all: Map<str, str>, m: str, d: str) -> Option<str> {
+    if all.lookup("$m.$d") is .Some(r) { return .Some(r) }
+    for (k, v) in all.entries() { let x = k.split("."); if x[1] == d && x[0] != m && work_of(x[0]) == work_of(m) { return .Some(v.replace(x[0], m)) } }
+    .None
+}

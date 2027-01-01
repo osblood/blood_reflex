@@ -9,13 +9,17 @@ import "widgets/admin_parts"
 use hero_reflex.skills
 
 state match_query: string = "Make an executive presentation deck with slides from our hero_reflex docs"
-state services_csv: string = "hero_doc_generator"
+state services_csv: string = "blood_doc_generator"
 # The prompt and services last sent with Match Skills ("" = not asked yet).
 state ask_q: string = ""
 state ask_svcs: [string] = []
 state active_name: string = ""
 state popout: bool = False
 state raw_mode: string = "rendered"
+state most: int = 4
+state includes: bool = True
+state all_texts: bool = False
+state tag: string = ""
 
 # Load directory dialog (skills.skill_load_dir; not on the web screen).
 state load_open: bool = False
@@ -26,17 +30,19 @@ query skills_q = hero_reflex.skills.skill_list(req={category="", tag=""})
 
 let svcs = services_csv.split(",").map(s, s.trim()).filter(s, s != "")
 
-query match_q = hero_reflex.skills.skill_match(req={query=ask_q, services=ask_svcs, limit=4})
+query match_q = hero_reflex.skills.skill_match(req={query=ask_q, services=ask_svcs, limit=most})
     when ask_q != ""
 
 let matched = match_q.?value.orValue([])
 # The skill inspected: the one picked, else the best match.
 let cur_name = active_name != "" ? active_name : matched.map(r, r.name).first().orValue("")
 
-query doc_q = hero_reflex.skills.skill_get(req={name=cur_name, expand_includes=True})
+query doc_q = hero_reflex.skills.skill_get(req={name=cur_name, expand_includes=includes})
     when cur_name != ""
 
 let skills = skills_q.?value.orValue([])
+let tags = skills.map(s, s.tags).flatten().distinct().sort()
+fn of_source(xs: [hero_reflex/skills/SkillSummary], src: string) -> string = string(size(xs.filter(x, string(x.source) == src)))
 
 fn source_label(src: string) -> string = src == "disk" ? "Disk" : (src == "stored" ? "Stored" : "Embedded")
 
@@ -79,29 +85,30 @@ ReflexShell page="skills"
                 Button "Presentation / Slides" size=sm
                     on click
                         set match_query = "Make an executive pitch deck presentation with themed slides"
-                        set services_csv = "hero_doc_generator"
+                        set services_csv = "blood_doc_generator"
                 Button "Write Hero Docs" size=sm
                     on click
                         set match_query = "Write a specification book with SVG diagrams and compile PDF"
-                        set services_csv = "hero_doc_generator"
+                        set services_csv = "blood_doc_generator"
                 Button "hflow & hview" size=sm
                     on click
                         set match_query = "Write an hflow calling parallel subflows and an hview screen"
                         set services_csv = "hero_reflex"
                 Button "Service Ops" size=sm
                     on click
-                        set match_query = "Diagnose crashed hero_proc jobs and inspect hero_logger alerts"
-                        set services_csv = "hero_proc, hero_logger"
+                        set match_query = "Diagnose crashed hero_proc jobs and read their log"
+                        set services_csv = "hero_proc, hero_system_sal"
                 Button "Code & Forge Audit" size=sm
                     on click
                         set match_query = "Audit failing CI pipelines and outdated Cargo dependencies"
-                        set services_csv = "hero_forge, hero_code"
+                        set services_csv = "blood_foundry, blood_code"
             Row gap=2 align=end wrap=true
                 El style="flex:1 1 260px;min-width:0"
                     TextInput value<=>match_query label="Prompt / Goal" placeholder="Describe what the Coordinator will plan..." grow=true
                         on enter
                             if match_query.trim() != "" and not match_q.loading: run_match()
-                TextInput value<=>services_csv label="Candidate Services (optional CSV)" placeholder="hero_doc_generator, hero_reflex" width="260px"
+                TextInput value<=>services_csv label="Candidate Services (optional CSV)" placeholder="blood_doc_generator, hero_reflex" width="260px"
+                NumberInput value<=>most min=1 max=20 width="110px" label="At most"
                 Button (match_q.loading ? "Matching…" : "Match Skills") tone=primary size=sm
                     disabled = match_q.loading or match_query.trim() == ""
                     on click: run_match()
@@ -115,6 +122,14 @@ ReflexShell page="skills"
                     for m in matched key m.name max 20
                         Button m.name size=sm tone=success
                             on click: set active_name = m.name
+                    Spacer
+                    Checkbox "the full text of each" value<=>all_texts
+                if all_texts
+                    for m in matched key ("text-" + m.name) max 20
+                        Disclosure (m.name + " · " + m.category) open=true
+                            Column gap=1
+                                Text m.description size=14 tone=mut
+                                Markdown m.body
 
     # Selected Skill Inspector
     if cur_name != ""
@@ -132,8 +147,12 @@ ReflexShell page="skills"
                         if size(doc_q.?value.?links.orValue([])) > 0
                             Text ("links: " + doc_q.?value.?links.orValue([]).join(", ")) size=12 tone=mut
                         Spacer
+                        Checkbox "with what it includes" value<=>includes
+                        CopyButton doc_q.?value.?body.orValue("") size=sm
                         Button "Pop out preview" size=sm icon="expand"
                             on click: set popout = True
+                    if doc_q.?value.?origin_path.orValue("") != ""
+                        Text doc_q.?value.?origin_path.orValue("") size=12 mono=true tone=mut
                     if size(doc_q.?value.?purposes.orValue([])) > 0
                         Column gap=1
                             for p in doc_q.?value.?purposes.orValue([]) key p max 40
@@ -145,16 +164,18 @@ ReflexShell page="skills"
 
     # All Available Skills Table
     SubCard title="Embedded hero_reflex Skills" sub="Curated skills embedded in hero_reflex/skills/ for flow planning, docs, presentations, and hflow/hview."
-        Table skills as s key=s.name selected=cur_name search=true page_size=0 placeholder="Filter by name, category, or tag…"
+        Table skills.filter(s, tag == "" or tag in s.tags) as s key=s.name selected=cur_name search=true page_size=0 placeholder="Filter by name, category, or tag…"
             on select: set active_name = key
             tools
+                Text (string(size(skills)) + " skills · " + of_source(skills, "embedded") + " embedded · " + of_source(skills, "disk") + " from disk · " + of_source(skills, "stored") + " stored") size=12 tone=mut
+                Select value<=>tag options=([""] + tags) labels=(["Any tag"] + tags) width="150px"
                 Button "Reload Embedded" size=sm disabled=reload_skills.running
                     on click: reload_skills()
             Col "Skill" by=s.name
                 Text s.name mono=true size=12
-            Col "Category" by=s.category width="110px"
+            Col "Category" by=s.category filter=true width="110px"
                 Text s.category size=12
-            Col "Source" by=string(s.source) width="100px"
+            Col "Source" by=source_label(string(s.source)) filter=true width="100px"
                 Badge source_label(string(s.source)) tone=(string(s.source) == "disk" ? "success" : string(s.source) == "stored" ? "warning" : "primary")
             Col "Tags" by=s.tags.join(", ") width="120px"
                 Text s.tags.join(", ") size=14

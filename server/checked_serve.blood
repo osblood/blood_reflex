@@ -171,7 +171,9 @@ pub fn serve(req: reflex.compose.AskArgs, label: str, wait_ms: u64, mut calls: V
 priv fn run_it(req: reflex.compose.AskArgs, label: str, wait_ms: u64, inputs: str, name: str, mut out: reflex.compose.AskResult, mut round: reflex.compose.AskRound) -> bool
     needs { reflex.cache.Asks, reflex.trace.Trace, reflex.trace.Asking, std.sys.Clock }
 {
-    let sid = match reflex.cache.Asks.keep_flow(out.flow) { .Ok(s) => s.clone(), .Err(e) => { out.status = .Failed; out.error = "the checked flow could not be stored: $e"; return true } }
+    let kept = match reflex.cache.Asks.keep_flow(out.flow, []) { .Ok(k) => k.clone(), .Err(e) => { out.status = .Failed; out.error = "the checked flow could not be stored: $e"; return true } }
+    let sid = kept.sid.clone()
+    out.flow = kept.flow.clone()
     out.flow_sid = sid.clone()
     round.flow_sid = sid.clone()
     let reads = req.allow_mutating == Option.Some(false)

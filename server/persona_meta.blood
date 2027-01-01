@@ -7,6 +7,9 @@ pub struct Trouble { pub text: str }
 
 priv const MOST_DESCRIPTION: u64 = 400
 
+/// The persona of who names none.
+priv const ANY: str = "any_service"
+
 /// A line that is not empty, with its number.
 priv struct Line { n: u64, text: str }
 
@@ -127,10 +130,13 @@ pub fn system_pages() -> Vec<PersonaModule> fails { Trouble } {
 
 /// The persona with the system domains of these services. Each says whose they are, so that they go only to the part of the
 /// request that is about that service itself.
-pub fn with_system(p: PersonaInfo, services: Vec<str>) -> PersonaInfo fails { Trouble } {
+pub fn with_system(p: PersonaInfo, services: Vec<str>, here: Vec<Here>) -> PersonaInfo fails { Trouble } {
     let pages = system_pages()?
     let out = p.clone()
+    let others = pages_here(here)?
     for s in services {
+        // Its page has all its domains.
+        if module_in(others, s) is .Some(o) { if module_in(out.modules, s) is .None { out.modules.push(o) }; continue }
         let .Some(page) = module_in(pages, s) else { fail Trouble { text: "\"$s\" has no file in meta/service_system_instructions" } }
         for i in 0..page.domains.len() { page.domains[i].purposes[0] = "[admin of $s itself] ${page.domains[i].purposes[0]}" }
         let there = false
@@ -196,14 +202,14 @@ pub fn user_notes(parts: Vec<PersonaPart>) -> str {
     let all: Map<str, str> = rules() catch { Trouble { .. } => return "" }
     let notes: Vec<str> = []
     for (m, d) in chosen(parts) {
-        for l in std.text.lines(all.lookup("$m.$d") ?? "") { if l.starts_with(">") { let t = std.text.trim(l[1..]); if !t.is_empty() { notes.push(t) } } }
+        for l in std.text.lines(rule_of(all, m, d) ?? "") { if l.starts_with(">") { let t = std.text.trim(l[1..]); if !t.is_empty() { notes.push(t) } } }
     }
     if notes.is_empty() { "" } else { " ${std.text.join(notes, " ")}" }
 }
 
 /// No name is a persona of all services: the menu still has only what runs here and what the caller may reach.
 pub fn persona(name: str) -> PersonaInfo fails { Trouble } {
-    if std.text.trim(name).is_empty() { return PersonaInfo { name: "any_service", description: "Any Hero service on this machine: pick the ones the request needs.", modules: modules()? } }
+    if std.text.trim(name).is_empty() { return PersonaInfo { name: ANY, description: "Any Hero service on this machine: pick the ones the request needs.", modules: modules()? } }
     let all = personas()?
     for p in all { if p.name == name { return p.clone() } }
     fail Trouble { text: "no persona \"$name\"; there are: ${std.text.join([p.name.clone() for p in all], ", ")}" }

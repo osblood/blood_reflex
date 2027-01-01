@@ -1,0 +1,186 @@
+# Ask cache: the requests that were asked before, with the flow that was made
+# for each. What it saved, which are wrong (retire), a namespace to clear, and
+# a request to try: what the cache would do with it, without a run.
+view cache "Ask cache"
+
+import "widgets/shell"
+import "widgets/admin_parts"
+
+use hero_reflex.cache
+use hero_reflex.compose
+use hero_reflex.system
+
+# "" is the usual namespace, which its methods call "default".
+state ns: string = ""
+state opened: [string] = []
+
+state request: string = ""
+state persona: string = ""
+state also_ask: bool = False
+state tried: [{id: string, request: string, ns: string, layer: string, ms: int, cost: double, canonical: string, args: string, reason: string, masked: string, near: string}] = []
+state asked: string = ""
+
+query sys_q = hero_reflex.system.system_status()
+query entries_q = hero_reflex.cache.cache_entry_list_full()
+    refresh every 30s
+query stats_q = hero_reflex.cache.cache_stats(ns=(ns == "" ? "default" : ns))
+    refresh every 30s
+    debounce 300ms
+query personas_q = hero_reflex.compose.compose_personas()
+
+let on = sys_q.?value.?cache_enabled.orValue(True)
+let all = entries_q.?value.orValue([])
+let names = ([""] + all.map(e, e.ns) + [ns]).distinct()
+let rows = all.filter(e, e.ns == ns).sortBy(e, 0 - e.last_hit)
+let st = stats_q.?value
+let presets = ["How many jobs does hero_proc have? Show their names and how much memory and CPU each one uses.", "Please list the failed jobs of hero_proc", "which jobs of hero_db crashed?", "delete all failed jobs of hero_db"]
+
+let hits = size(tried.filter(t, t.layer != "miss"))
+
+fn usd(x: double) -> string = "$" + "%.4f".format([x > 0.0 ? x : 0.0])
+fn label(n: string) -> string = n == "" ? "default" : n
+fn tone_of(s: string) -> 'neutral' | 'accent' | 'primary' | 'success' | 'warning' | 'danger' | 'info' = s == "active" ? "success" : (s == "suspect" or s == "stale" ? "warning" : "neutral")
+
+action refresh = local
+    do
+        reload entries_q
+        reload stats_q
+
+action retire(sid: string, name: string) = call hero_reflex.cache.cache_retire(req={sid=sid, reason="retired on the Ask cache page"})
+    confirm {title="Retire this request?", effect="It is not served any more: asked again, a model writes a new flow for it.", object=[["Flow", name]], verb="Retire"}
+    on ok
+        toast success "Retired"
+        refresh()
+    on err: toast danger err.message
+
+action clear(name: string, n: int, flows: [string]) = call hero_reflex.cache.cache_clear(ns=name)
+    confirm {title="Clear the namespace " + name + "?", effect=string(n) + " request(s) are deleted. The flows that the cache made for them go too; one that a person changed, or that something else uses, stays. This cannot be undone.", object=[["Their flows", flows.join(", ")]], verb="Clear"}
+    on ok
+        toast success (string(result) + " request(s) deleted")
+        refresh()
+    on err: toast danger err.message
+
+# What the cache would do; nothing runs and nothing is stored.
+action look(text: string, space: string) = call hero_reflex.cache.cache_lookup(req={persona=persona, request=text, ns=space, profile=""})
+    on ok
+        set tried = [{id=string(size(tried) + 1), request=text, ns=space, layer=string(result.hit.layer), ms=result.elapsed_ms, cost=result.cost_usd, canonical=result.hit.canonical, args=result.hit.args, reason=result.hit.reason, masked=result.masked, near=result.candidates.map(c, "%.2f".format([c.dense]) + (c.fits ? "  " : "  (other arguments)  ") + c.canonical).join("\n")}] + tried
+        if also_ask: learn(text=text, space=space)
+    on err: toast danger err.message
+
+# The whole ask: the flow is written, run and remembered.
+action learn(text: string, space: string) = call hero_reflex.compose.compose_ask(req={persona=persona, request=text, expect="", verify=False, profile="", show_tips="", mode="run", fixes=0, corrections=0, templates=0, cache="use", draft_model="", cache_ns=space})
+    on ok
+        set asked = string(result.status) + (result.error != "" ? ": " + result.error : "") + " · " + usd(result.cost_usd) + (result.run_sid != "" ? " · run " + result.run_sid : "")
+        refresh()
+    on err: toast danger err.message
+
+ReflexShell page="cache"
+    slot actions
+        Button "Refresh" size=sm
+            on click: refresh()
+
+    LoadError of=entries_q title="Could not read the cache" method="hero_reflex.cache.cache_entry_list_full" retry=true
+        on retry: refresh()
+    if not on
+        Alert "The cache is off: no embedder runs here. What it holds is kept, and nothing new is learned." tone=warning
+
+    Row gap=2 align=end wrap=true
+        Field label="Namespace"
+            Select value<=>ns options=names labels=names.map(n, label(n) + " (" + string(size(all.filter(e, e.ns == n))) + ")") width="220px"
+        Spacer
+        Button (clear.running ? "Clearing…" : "Clear " + label(ns) + "…") size=sm tone=danger disabled=(size(rows) == 0 or clear.running)
+            on click: clear(name=label(ns), n=size(rows), flows=rows.map(e, e.flow_name).distinct())
+
+    Dashboard columns=4
+        StatCard label="Active" value=(string(st.?active.orValue(0)) + " of " + string(st.?entries.orValue(0))) hint=(string(st.?suspect.orValue(0)) + " suspect · " + string(st.?stale.orValue(0)) + " stale · " + string(st.?retired.orValue(0)) + " retired")
+        StatCard label="Times served" value=string(st.?hits.orValue(0)) hint=(string(st.?examples.orValue(0)) + " wordings known")
+        StatCard label="Saved" value=usd(st.?saved_usd.orValue(0.0)) hint="model calls not made"
+        StatCard label="Embedder" value=(sys_q.?value.?embedder_model.orValue("") != "" ? sys_q.?value.?embedder_model.orValue("") : "none") hint="finds close matches"
+
+    SubCard title="Requests" sub="Press one for its flow and its wordings."
+        Table rows as e key=e.?sid.orValue("") search=true placeholder="Find a request or a flow…" page_size=20 narrow=0 loading=entries_q.loading expanded<=>opened
+            Col "Request" by=e.canonical width="320px"
+                Text e.canonical size=13
+            Col "Flow" by=e.flow_name width="140px"
+                Text e.flow_name mono=true size=12
+            Col "Status" by=string(e.status) filter=true width="100px"
+                Badge string(e.status) tone=tone_of(string(e.status))
+            Col "Served" by=e.hits align=right width="80px"
+                Text string(e.hits)
+            Col "Last" by=e.last_hit width="110px"
+                if e.last_hit > 0
+                    Time at=e.last_hit
+                else
+                    Text "never" tone=mut size=12
+            Col "Cost to make" by=e.build_cost_usd align=right width="110px"
+                Text usd(e.build_cost_usd) size=12
+            Col "" width="90px" sort=false
+                if string(e.status) != "retired"
+                    Button "Retire" size=sm tone=danger disabled=retire.running
+                        on click: retire(sid=e.?sid.orValue(""), name=e.flow_name)
+            detail e
+                Column gap=2 padding=2
+                    Row gap=2 align=center wrap=true
+                        Text ((e.persona == "" ? "any persona" : e.persona) + " · " + e.scope.join(", ") + (e.mutating ? " · changes things" : " · only reads") + (e.fails > 0 ? " · failed " + string(e.fails) + " time(s) since it last worked" : "")) size=12 tone=mut
+                        Spacer
+                        Button "Open in the editor" size=sm disabled=(e.flow_sid == "")
+                            on click: go edit(sid=e.flow_sid)
+                        CopyButton e.flow label="Copy hflow" size=sm
+                    Code e.flow lang="hflow" wrap=true
+                    Text "Wordings" weight="bold" size=12
+                    for x in e.examples key (string(x.at) + x.request) max 20
+                        Text ("•  " + x.request + "  (" + x.layer + ")") size=13
+            empty
+                EmptyState (size(all) == 0 ? "Nothing was asked yet." : "This namespace is empty.")
+
+    SubCard title="Try a request" sub="What the cache would do with it. Nothing runs."
+        Column gap=2
+            TextArea value<=>request rows=2 placeholder="a request, in the words of a person"
+            Row gap=1.5 wrap=true
+                for p in presets key p
+                    Button (size(p) > 46 ? p.substring(0, 46) + "…" : p) size=sm tip=p
+                        on click: set request = p
+            Row gap=2 align=center wrap=true
+                Select value<=>persona options=([""] + personas_q.?value.orValue([]).map(p, p.name)) labels=(["any persona"] + personas_q.?value.orValue([]).map(p, p.name)) width="200px"
+                TextInput value<=>ns label="namespace" placeholder="default" mono=true width="160px"
+                Checkbox "also ask it, so that the cache learns it" value<=>also_ask
+            Row gap=2 justify=end
+                Button "Empty" size=sm tip="Empties the list below, not the cache" disabled=(size(tried) == 0)
+                    on click: set tried = []
+                Button (look.running ? "Looking…" : (learn.running ? "Asking…" : (also_ask ? "Ask too" : "Look"))) size=sm tone=primary disabled=(request.trim() == "" or look.running or learn.running)
+                    on click
+                        set asked = ""
+                        look(text=request.trim(), space=ns.trim())
+            if also_ask
+                Text "Asking writes a flow and runs it: that calls a model, and does what the request says." size=14 tone=mut
+            if asked != ""
+                Text ("The ask: " + asked) size=13
+            if size(tried) > 0
+                StackedBar parts=[{label="found", n=hits, tone="success"}, {label="not found", n=size(tried) - hits, tone="warning"}] total=size(tried)
+                if size(tried) > 1
+                    Chart tried.reverse() x="id" y="ms" kind="bar" height=120 unit="ms"
+                Table tried as r key=r.id search=false page_size=20 narrow=0
+                    Col "Request" by=r.request
+                        Column gap=0.5
+                            Text r.request size=13
+                            if r.ns != ""
+                                Text ("in " + r.ns) size=12 tone=mut
+                    Col "Found by" by=r.layer filter=true width="110px"
+                        Badge r.layer tone=(r.layer == "miss" ? "warning" : "success")
+                    Col "Time" by=r.ms align=right width="90px"
+                        Text (string(r.ms) + " ms") size=12
+                    Col "Cost" by=r.cost align=right width="90px"
+                        Text usd(r.cost) size=12
+                    Col "Known as, or why not" by=(r.canonical != "" ? r.canonical : r.reason)
+                        Column gap=0.5
+                            Text (r.canonical != "" ? r.canonical : r.reason) size=13
+                            if r.args != "" and r.args != "{}"
+                                Text r.args mono=true size=12 tone=mut
+                    detail r
+                        Column gap=1 padding=2
+                            if r.reason != ""
+                                Text r.reason size=13
+                            Text ("Compared as: " + r.masked) size=13
+                            Text (r.near == "" ? "Nothing that looks like it." : "Closest, best first:") weight="bold" size=12
+                            if r.near != ""
+                                Code r.near wrap=true

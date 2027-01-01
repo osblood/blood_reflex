@@ -50,7 +50,7 @@ priv fn ran() -> Work
     if !c.valid { dbg(error_text(c)) }
     let none = rpcbin.Time { secs: 0 }
     let run = store.set<reflex.run.Run>(reflex.run.Run { plan_sid: c.plan_sid.clone(), flow_sid: kept.flow_sid.clone(), status: .Succeeded, inputs: reflex.run.PayloadRef {}, outputs: reflex.run.PayloadRef {}, counts: reflex.run.StepCounts {}, started_at: none, finished_at: none })?
-    Work { ns: "test", persona: "", request: "please add 41 apples to the basket", question: "", masked: "please add {int} apples to the basket", out: reflex.compose.AskResult { status: .Done, flow_sid: kept.flow_sid.clone(), run_sid: run, flow: FLOW, cost_usd: 0.25 } }
+    Work { ns: "test", persona: "", made: true, request: "please add 41 apples to the basket", question: "", masked: "please add {int} apples to the basket", out: reflex.compose.AskResult { status: .Done, flow_sid: kept.flow_sid.clone(), run_sid: run, flow: FLOW, cost_usd: 0.25 } }
 }
 priv fn error_text(c: reflex.check.CheckResult) -> str { std.text.join([d.message.clone() for d in c.diagnostics], "; ") }
 

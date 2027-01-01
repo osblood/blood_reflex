@@ -230,3 +230,15 @@ ReflexShell page="map"
                             KeyValue items=[["purpose", sel_svc.map(s, s.summary).first().orValue("")], ["domains", sep(sel_svc.map(s, s.children).first().orValue(0))], ["actions", size(doms.filter(d, d.svc == sel_key)) > 0 ? sep(sel_svc_actions) : "open it to count"], ["links inside", sep(inside[?selected].orValue(0))]]
                         elif sel_kind == "dom"
                             KeyValue items=[["domain", sel_key], ["actions", sep(sel_dom.map(d, d.children).first().orValue(0))], ["links inside", sep(inside[?selected].orValue(0))]]
+        Disclosure ("All " + string(size(services)) + " services as a table")
+            Table services as s key=("svc/" + s.name) selected=selected search=true placeholder="Find a service…" page_size=20 narrow=0
+                on select: set selected = key
+                Col "Service" by=s.name width="200px"
+                    Text s.name mono=true size=12
+                Col "Domains" by=s.children align=right width="90px"
+                    Text string(s.children) size=12
+                Col "What it is for" by=s.summary
+                    Text s.summary size=13
+                Col "" width="150px" sort=false
+                    Button "Open in Catalog" size=sm
+                        on click: go catalog(focus=s.name)

@@ -30,8 +30,9 @@ state plan_scope: {all: bool, repos: [string], domain: string} = {all=true, repo
 state plan_no_embed: bool = false
 
 query history_q = hero_reflex.intent_gen.intent_run_list_full()
+    refresh every 15s
 
-let history = history_q.?value.orValue([]).sortBy(r, 0 - r.started_at).slice(0, math.least(20, size(history_q.?value.orValue([]))))
+let history = history_q.?value.orValue([]).sortBy(r, 0 - r.started_at)
 let active = history.filter(r, string(r.status) == "running")
 # The run followed: the one picked, else the one in progress.
 let active_sid = size(active) > 0 ? string(active[0].?sid.orValue("none")) : "none"
@@ -100,6 +101,7 @@ action start(force: bool, reset: bool, refine: bool) = call hero_reflex.intent_g
     on err: toast danger err.message
 
 action cancel(sid: string) = call hero_reflex.intent_gen.intent_cancel(run_sid=sid)
+    confirm {title="Stop run " + sid + "?", effect="The files that it wrote already stay. What is left is not written.", verb="Stop it"}
     on ok
         set polling = true
         reload progress_q
@@ -209,7 +211,7 @@ ReflexShell page="intents"
                     Checkbox "show fresh" value<=>show_fresh
                 for i in status_q.?value.?issues.orValue([]) key i max 100
                     Text i tone=danger size=13
-                Table st_rows as r key=(r.repo + "/" + r.module + "/" + r.domain) search=false page_size=0 narrow=0
+                Table st_rows as r key=(r.repo + "/" + r.module + "/" + r.domain) search=true placeholder="Find a domain…" page_size=50 narrow=0
                     Col "Module" by=r.module
                         Text r.module
                     Col "Domain" by=r.domain
@@ -227,7 +229,7 @@ ReflexShell page="intents"
         slot actions
             Button "Refresh" size=sm
                 on click: reload history_q
-        Table history as r key=string(r.?sid.orValue("none")) selected=follow search=false page_size=0 narrow=0
+        Table history as r key=string(r.?sid.orValue("none")) selected=follow search=false page_size=20 narrow=0
             on select
                 set followed = key
                 set polling = true
@@ -237,7 +239,7 @@ ReflexShell page="intents"
                 Text string(r.?sid.orValue("none")) mono=true size=12
             Col "Mode" by=string(r.mode)
                 Text (string(r.mode) + (r.force ? " (force)" : ""))
-            Col "Status" by=string(r.status) width="110px"
+            Col "Status" by=string(r.status) filter=true width="110px"
                 Badge string(r.status) tone=run_tone(string(r.status))
             Col "Scope"
                 Text ((r.all ? "all" : r.repos.join(", ")) + (r.domain != "" ? " · " + r.domain : ""))

@@ -62,7 +62,7 @@ test "a sealed answer has no values" {
 
 /// Runs that end as `ends` says, one after the other: status, error, whether they changed something, whether a filter emptied the answer.
 priv layer reflex.cache.Asks.Told(ends: std.sync.Mutex<Vec<(str, str, bool, bool)>>): reflex.cache.Asks {
-    fn keep_flow(flow: str) -> Result<str, str> { .Ok("f1") }
+    fn keep_flow(flow: str, own: Vec<str>) -> Result<reflex.define.Kept, str> { .Ok(reflex.define.Kept { sid: "f1", flow: flow.clone(), made: true }) }
     fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<reflex.cache.RunEnd, str> {
         ends.with { mut l => .Ok(reflex.cache.RunEnd { run_sid: "r${l.len()}", status: l[0].0.clone(), error: l[0].1.clone(), r#class: if l[0].0 == "succeeded" { "" } else { "cel" } }) }
     }

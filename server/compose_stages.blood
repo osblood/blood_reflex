@@ -69,6 +69,15 @@ pub fn end_of(r: reflex.run.Run) -> (str, str) {
     (store.word(r.status), error)
 }
 
+/// The flow with a name that is free, and whether it may take the place of one: only of what a stage with this note made before.
+priv fn place_of(flow: str, note: str) -> (str, bool) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.all<reflex.define.Flow>()?
+    let name = name_of(flow)
+    for f in all { if f.name == name && reflex.define.made_with(f.sid.clone() ?? "", note)? { return (flow.clone(), true) } }
+    let free = reflex.define.free_name(name, [f.name.clone() for f in all])
+    (if free == name { flow.clone() } else { reflex.cache.rename_flow(flow, free) }, false)
+}
+
 /// `compose_run`: keeps the flow, starts it and waits.
 pub fn run(q: ComposeRunArgs) -> ComposeRunResult
     needs { sql.Db, store.Place, std.sys.Clock, reflex.Memory, reflex.define.DefineApi, reflex.run.Starts } fails { rpcbin.Fault }
@@ -76,7 +85,8 @@ pub fn run(q: ComposeRunArgs) -> ComposeRunResult
     let began = std.sys.Clock.now()
     let out = ComposeRunResult { flow_sid: "", run_sid: "" }
     let note: str = if q.note.is_empty() { "compose_run" } else { first_chars(q.note, 200) }
-    let kept = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: q.flow.clone(), overwrite: true, note })?
+    let (flow, over) = place_of(q.flow, note)?
+    let kept = reflex.define.DefineApi.flow_import(reflex.define.FlowImportArgs { format: .Hflow, content: flow, overwrite: over, note })?
     if !kept.errors.is_empty() || kept.flow_sid.is_empty() {
         out.status = "refused"
         out.error = "not stored: ${std.text.join(kept.errors, "; ")}"

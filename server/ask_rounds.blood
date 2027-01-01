@@ -47,6 +47,8 @@ priv struct Rounds {
     inputs: str = "",
     norm: Option<reflex.cache.Norm> = .None,
     previous: str = "", feedback: str = "",
+    /// The flows that it may write over. `made`: the last one is among them.
+    own: Vec<str> = [], made: bool = false,
 }
 
 /// One round: writes a flow, runs it and judges it. False: it is done, well or not.
@@ -88,8 +90,13 @@ priv fn one_round(mut w: Rounds, n: u64, mut out: AskResult) -> bool
         out.rounds.push(round)
         return false
     }
-    let sid = match reflex.cache.Asks.keep_flow(flow) { .Ok(s) => s.clone(), .Err(e) => { out.status = .Failed; out.error = e.clone(); out.rounds.push(round); return false } }
-    reflex.trace.info("store", "flow stored as $sid")
+    let kept = match reflex.cache.Asks.keep_flow(flow, w.own) { .Ok(k) => k.clone(), .Err(e) => { out.status = .Failed; out.error = e.clone(); out.rounds.push(round); return false } }
+    let sid = kept.sid.clone()
+    flow = kept.flow.clone()
+    out.flow = flow.clone()
+    w.made = kept.made
+    if kept.made && !w.own.contains(sid) { w.own.push(sid.clone()) }
+    reflex.trace.info("store", "flow ${if kept.made { "stored as" } else { "is there already:" }} $sid")
     round.flow_sid = sid.clone()
     out.flow_sid = sid.clone()
     let ran = match reflex.cache.Asks.run_to_end(sid, w.label, "", wait_left(w.until), .Some(origin_of(w.q, made.writer, made.calls))) {
@@ -212,7 +219,7 @@ priv fn answer_ask(asked: AskArgs) -> AskResult
         hit = .Some(info)
     }
     let most: u64 = if q.corrections == 0 { CORRECTIONS } else { std.num.min(q.corrections.to_u64(), MOST_CORRECTIONS) }
-    let w = Rounds { q: q.clone(), label: label.clone(), until: a.until_ns, corrections: most, drafted: told(q.request, q.context), inputs: match norm { .Some(m) => if m.task { reflex.cache.inputs_block(m.sig, m.args) } else { "" }, .None => "" }, norm: norm.clone() }
+    let w = Rounds { q: q.clone(), label: label.clone(), until: a.until_ns, corrections: most, drafted: told(q.request, q.context), inputs: match norm { .Some(m) => if m.task { reflex.cache.inputs_block(m.sig, m.args) } else { "" }, .None => "" }, norm: norm.clone(), own: match replace { .Some(e) => reflex.cache.own_flow(e), .None => [] } }
     reflex.trace.emit("ask", "info", "ask as ${q.persona} (${store.word(q.mode)}, profile ${out.profile}): $label",
         "request: ${q.request}\nexpected: ${q.expect}\npage tips: ${q.show_tips}\nfixes ${q.fixes} · corrections $most · templates ${q.templates}")
     let composing = std.sys.Clock.now()
@@ -233,7 +240,7 @@ priv fn answer_ask(asked: AskArgs) -> AskResult
         if out.status != AskStatus.Done { n.reason = "not stored: the ask ended ${store.word(out.status)}" }
         else if reflex.cache.embedder().0.is_empty() { n.reason = "not stored: embedder unavailable, learning skipped" }
         // It may still be passed over: nothing is stored yet.
-        else if reflex.cache.learn(reflex.cache.Work { ns: q.cache_ns.clone(), persona: q.persona.clone(), request: q.request.clone(), question: q.question ?? "", masked: masked.clone(), out: out.clone(), replace: replace.clone(), build_ms: ms_since(composing), tips: q.show_tips.clone(), profile: q.profile.clone() }) { n.reason = "queued for background learning" }
+        else if reflex.cache.learn(reflex.cache.Work { ns: q.cache_ns.clone(), persona: q.persona.clone(), request: q.request.clone(), question: q.question ?? "", masked: masked.clone(), out: out.clone(), made: w.made, replace: replace.clone(), build_ms: ms_since(composing), tips: q.show_tips.clone(), profile: q.profile.clone() }) { n.reason = "queued for background learning" }
         hit = .Some(n)
     }
     out.cache = hit

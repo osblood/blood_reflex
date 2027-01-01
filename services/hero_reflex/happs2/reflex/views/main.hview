@@ -38,26 +38,26 @@ let categories = [
         {title="Flows that failed", persona="system_troubleshooter", request="Which hero_reflex runs failed most recently, and what was the error of each?", expect="the most recent failed runs with their flow name and error; a sentence when none failed", tips="newest first, at most 20", needs=["hero_reflex"]}
     ]},
     {id="code", title="Code and repos", about="Your checkouts, their history and what is not committed yet.", demos=[
-        {title="Last commits of three repos", persona="code_developer", request="For each of the repos hero_proc, hero_reflex and hero_router, show the last 5 git commits.", expect="three groups, one per repo, each with at most 5 commits, newest first, with hash, author, date and message", tips="one table per repo, newest commit first, short hashes", needs=["hero_code"]},
-        {title="What is not committed", persona="code_developer", request="Which of my repos have uncommitted changes? Show the changed files of each.", expect="one group per repo with uncommitted changes, listing its changed files; a sentence when everything is committed", tips="", needs=["hero_code"]},
-        {title="Branches of hero_reflex", persona="code_developer", request="List the branches of the repo hero_reflex.", expect="the branches of hero_reflex", tips="", needs=["hero_code"]},
-        {title="All my repos", persona="code_developer", request="List all the repos hero_code knows, with the branch each one is on.", expect="one row per repo with its name and its current branch", tips="sorted by name", needs=["hero_code"]},
-        {title="Find in the code", persona="code_developer", request="Search the code of hero_reflex for 'ai_profile_active_set' and show where it appears.", expect="the files and lines where ai_profile_active_set appears", tips="", needs=["hero_code"]}
+        {title="Last commits of three repos", persona="code_developer", request="For each of the git repositories blood_reflex, blood_navigator and blood_lib in ~/hero/code, show the last 5 commits.", expect="three groups, one per repo, each with at most 5 commits, newest first, with hash, author, date and message", tips="one table per repo, newest commit first, short hashes", needs=["hero_system_sal"]},
+        {title="What is not committed", persona="code_developer", request="Which git repositories in ~/hero/code have uncommitted changes? Show the changed files of each.", expect="one group per repo with uncommitted changes, listing its changed files; a sentence when everything is committed", tips="", needs=["hero_system_sal"]},
+        {title="Branches of blood_reflex", persona="code_developer", request="List the branches of the git repository ~/hero/code/blood_reflex.", expect="the branches of blood_reflex", tips="", needs=["hero_system_sal"]},
+        {title="All my repos", persona="code_developer", request="List all the git repositories in ~/hero/code, with the branch each one is on.", expect="one row per repo with its name and its current branch", tips="sorted by name", needs=["hero_system_sal"]},
+        {title="Find in the code", persona="code_developer", request="Search the git repository ~/hero/code/blood_reflex for 'ai_profile_active_set' and show where it appears.", expect="the files and lines where ai_profile_active_set appears", tips="", needs=["hero_system_sal"]}
     ]},
-    {id="content", title="Slides and content", about="Decks, themes and what hero_slides holds.", demos=[
-        {title="My presentations", persona="content_producer", request="List my presentations and how many slides each one has.", expect="one row per presentation with its name and number of slides", tips="", needs=["hero_slides"]},
-        {title="Themes of a collection", persona="content_producer", request="List all themes of the slide collection 'roadmap'.", expect="the names of all themes in the slide collection 'roadmap'; an empty list when it has none", tips="", needs=["hero_slides"]},
-        {title="Every theme there is", persona="content_producer", request="Which slide themes are available?", expect="one row per theme with its name", tips="", needs=["hero_slides"]},
-        {title="Slide collections", persona="content_producer", request="List my slide collections and describe each one.", expect="one entry per collection with its name and description", tips="", needs=["hero_slides"]}
+    {id="work", title="Plans and todos", about="What hero_planner holds: projects, boards, milestones and your todos.", demos=[
+        {title="My projects", persona="content_producer", request="List my projects in hero_planner with their description and their start and end date.", expect="one row per project with its name, description, start and end", tips="", needs=["hero_planner"]},
+        {title="Open todos", persona="content_producer", request="Which of my todos in hero_planner are not done? Show their deadline and priority.", expect="one row per open todo with its title, deadline and priority; a sentence when all are done", tips="the nearest deadline first", needs=["hero_planner"]},
+        {title="Cards per column", persona="content_producer", request="How many cards are in each column of every hero_planner board?", expect="one group per board with a row per column and its number of cards", tips="", needs=["hero_planner"]},
+        {title="Milestones to come", persona="content_producer", request="List the milestones in hero_planner with their project and date.", expect="one row per milestone with its title, its project and its date", tips="the nearest date first", needs=["hero_planner"]}
     ]},
-    {id="research", title="Research and documents", about="Let hero_researcher dig into a topic, then turn what it found into a document or a deck.", demos=[
-        {title="Research a topic, write a document", persona="researcher", request="Research the state of open-source LLM inference servers in 2026 (vLLM, llama.cpp, SGLang), then generate a document from the findings with hero_doc_generator.", expect="a research report on the three inference servers and a generated document made from it", tips="the document's title and where it was written, then a short summary of the findings", needs=["hero_researcher", "hero_doc_generator"]},
-        {title="Research, then a slide deck", persona="researcher", request="Research what Mycelium networking is and how it works, then make a short slide deck of the findings.", expect="a research report on Mycelium and a slide deck made from it", tips="", needs=["hero_researcher", "hero_slides"]},
-        {title="My research jobs", persona="researcher", request="List my research jobs and get the report of each one.", expect="one entry per research job with its id, its status and its report; no report for a job that has not finished", tips="", needs=["hero_researcher"]},
-        {title="A web page, summarised", persona="researcher", request="Open https://ourworld.tf with the browser and summarise what the page says.", expect="a short summary of the page", tips="", needs=["hero_browser"]}
+    {id="machine", title="This machine", about="The computer itself: its disks, its processor and its programs.", demos=[
+        {title="What machine is this?", persona="system_troubleshooter", request="What machine is this: its name, operating system, processor and memory?", expect="the name of the machine, its operating system, its processor with the number of cores and its memory", tips="memory in GB", needs=["hero_system_sal"]},
+        {title="Room on the disks", persona="system_troubleshooter", request="How full is each disk of this machine?", expect="one row per disk with its mount point, its size, what is free and the percentage in use", tips="sizes in GB, the fullest first", needs=["hero_system_sal"]},
+        {title="The biggest programs", persona="system_troubleshooter", request="Which 10 programs on this machine use the most memory?", expect="ten rows with the name, the process number and the memory of each", tips="memory in MB, the biggest first", needs=["hero_system_sal"]},
+        {title="Errors in the log", persona="system_troubleshooter", request="Show the newest 20 errors in the log of hero_proc with their time and source.", expect="at most 20 rows with time, source and message; a sentence when there is no error", tips="newest first", needs=["hero_proc"]}
     ]},
-    {id="data", title="Data and search", about="What the databases and the search index hold.", demos=[
-        {title="Search indexes", persona="code_developer", request="Which hero_indexer databases exist, and what is in each one?", expect="one row per indexer database with its name and its info", tips="", needs=["hero_indexer"]},
+    {id="data", title="Data and search", about="What the databases and the search indexes hold.", demos=[
+        {title="Search indexes", persona="code_developer", request="Which vector indexes exist in hero_db database 1, and how many vectors are in each?", expect="one row per vector index with its name, its dimensions and its number of vectors; a sentence when there is none", tips="", needs=["hero_db"]},
         {title="Databases and their size", persona="code_developer", request="List the hero_db databases with their info.", expect="one row per database with its name and info", tips="", needs=["hero_db"]}
     ]}
 ]
@@ -120,8 +120,9 @@ state ran_sid: string = ""
 let cache_enabled = sys_status.?value.?cache_enabled.orValue(False)
 let personas = personas_q.?value.orValue([])
 let personas_error = personas_q.?error.?message.orValue("")
-let who = persona != "" ? persona : personas.map(p, p.name).first().orValue("")
-let cur_desc = personas.filter(p, p.name == who).map(p, p.description).first().orValue("")
+# "" is Auto: any service here, the one that the request needs.
+let who = persona
+let cur_desc = who == "" ? "Any service that runs here: the ones your request needs are picked." : personas.filter(p, p.name == who).map(p, p.description).first().orValue("")
 let cur_modules = personas.filter(p, p.name == who).map(p, p.modules.map(m, m.name)).flatten()
 let profile_rows = profiles_q.?value.orValue([])
 let active_profile = profile_rows.filter(p, p.active).map(p, p.name).first().orValue("none")
@@ -234,13 +235,24 @@ fn first_line(t: string) -> string = t.split("\n").first().orValue("")
 fn label60(t: string) -> string = size(first_line(t)) > 60 ? first_line(t).substring(0, 60) : first_line(t)
 fn mode_label(m: string) -> string = m == "compile" ? "compile" : (m == "run" ? "compile & run" : "compile, run & show")
 
-action save_open(flow: string) = call hero_reflex.define.flow_import(req={format="hflow", content=flow, overwrite=True, note="persona compose"})
+# The name of the flow was made by a model: a flow that has it already is not written over without a question.
+action save_open(flow: string, over: bool) = call hero_reflex.define.flow_import(req={format="hflow", content=flow, overwrite=over, note="persona compose"})
     on ok
-        if size(result.errors) > 0
-            toast danger result.errors.join("; ")
-        else
+        if size(result.errors) == 0
             go edit(sid=result.flow_sid)
+        elif not over and result.errors.join("").contains("overwrite = true")
+            save_over(flow=flow, label="", run=False)
+        else
+            toast danger result.errors.join("; ")
     on err: toast danger err.message
+
+action save_over(flow: string, label: string, run: bool) = local
+    confirm {title="Save over the flow with this name?", effect="There is a stored flow with the name that this one has. It gets this text as its new revision.", verb="Save over it"}
+    do
+        if run
+            save_run(flow=flow, label=label, over=True)
+        else
+            save_open(flow=flow, over=True)
 
 action start_run(sid: string, label: string) = call hero_reflex.run.run_flow(req={flow_sid=sid, inputs="", label=label})
     on ok
@@ -251,25 +263,61 @@ action start_run(sid: string, label: string) = call hero_reflex.run.run_flow(req
             toast danger ("not started: " + result.errors.join("; "))
     on err: toast danger err.message
 
-action save_run(flow: string, label: string) = call hero_reflex.define.flow_import(req={format="hflow", content=flow, overwrite=True, note="persona compose"})
+action save_run(flow: string, label: string, over: bool) = call hero_reflex.define.flow_import(req={format="hflow", content=flow, overwrite=over, note="persona compose"})
     on ok
-        if size(result.errors) > 0
-            toast danger result.errors.join("; ")
-        else
+        if size(result.errors) == 0
             start_run(sid=result.flow_sid, label=label)
+        elif not over and result.errors.join("").contains("overwrite = true")
+            save_over(flow=flow, label=label, run=True)
+        else
+            toast danger result.errors.join("; ")
     on err: toast danger err.message
 
 action retire(sid: string) = call hero_reflex.cache.cache_retire(req={sid=sid, reason="marked wrong on the Ask page"})
+    confirm {title="Is this flow wrong?", effect="It is not served any more: asked again, a model writes a new one.", verb="Retire it"}
     on ok: toast success "Retired"
     on err: toast danger ("Could not retire the entry: " + err.message)
 
+# Puts a demo in the form.
+action fill(d: {title: string, persona: string, request: string, expect: string, tips: string, needs: [string]}) = local
+    do
+        set persona = d.persona
+        set request = d.request
+        set expect = d.expect
+        set tips = d.tips
+        set verify = False
+        set mode = "show"
+
+let none: [string] = []
+
+component DemoCard(d: {title: string, persona: string, request: string, expect: string, tips: string, needs: [string]}, gone: [string] = [], busy: bool = False)
+    event load()
+    event run()
+    El class="card" title=(size(gone) == 0 ? "" : "Needs " + gone.join(", ") + ", which does not run on this machine") style=("padding:12px;display:flex;flex-direction:column;gap:8px;border:1px solid var(--line2);min-height:118px" + (size(gone) > 0 ? ";opacity:.5" : ""))
+        Text d.title size=13 weight="bold"
+        Text d.request size=14 tone=mut
+        Spacer
+        Row gap=1.5 wrap=true align=center
+            Badge d.persona
+            for n in d.needs key n max 200
+                Badge n tone=(n in gone ? "danger" : "neutral")
+            if size(gone) > 0
+                Text "not available here" size=12 tone=mut
+        Row gap=1.5 justify=end
+            Button "Load" size=sm tip="Put it in the form, to read or change it first"
+                on click: emit load()
+            Button "▶ Run" size=sm tone=primary disabled=(busy or size(gone) > 0)
+                on click: emit run()
+
 ReflexShell page="main"
+    LoadError of=sys_status title="Could not reach hero_reflex" method="hero_reflex.system.system_status" retry=true
+        on retry: reload sys_status
     Tabs value<=>pane
         Tab "Demos" value="demos"
             Column gap=5
                 LoadError of=running_q title="Could not check which services run here" method="hero_reflex.research.catalog_tree" retry=true
                     on retry: reload running_q
-                Text ("Pick a demo: it is asked as its persona, the flow is written, checked and run, and the result is shown as a page. " + (have_running ? string(ready_demos) + " of " + string(total_demos) + " can run on this machine." : "")) size=14 tone=mut
+                Text ("Run a demo, or load it in the form first. It is asked as its persona, the flow is written, checked and run, and the result is shown as a page. " + (have_running ? string(ready_demos) + " of " + string(total_demos) + " can run on this machine." : "")) size=14 tone=mut
                 for c in categories key c.id max 200
                     Column gap=2
                         Column gap=0.5
@@ -277,14 +325,12 @@ ReflexShell page="main"
                             Text c.about size=14 tone=mut
                         Grid columns=3 gap=2.5
                             for d in c.demos key d.title max 200
-                                El tag="button" class="card" disabled=(busy or (have_running and not d.needs.all(n, n in running_names))) title=((not have_running or d.needs.all(n, n in running_names)) ? "Run it: " + d.request : "Needs " + d.needs.filter(n, not (n in running_names)).join(", ") + " — not running on this machine") style=("padding:12px;display:flex;flex-direction:column;gap:8px;text-align:left;cursor:pointer;border:1px solid var(--line2);min-height:118px" + ((have_running and not d.needs.all(n, n in running_names)) ? ";opacity:.5;cursor:default" : ""))
-                                    on click
-                                        set persona = d.persona
-                                        set request = d.request
-                                        set expect = d.expect
-                                        set tips = d.tips
-                                        set verify = False
-                                        set mode = "show"
+                                DemoCard d=d gone=(have_running ? d.needs.filter(n, not (n in running_names)) : none) busy=busy
+                                    on load
+                                        fill(d=d)
+                                        set pane = "ask"
+                                    on run
+                                        fill(d=d)
                                         set asked_persona = d.persona
                                         set asked_request = d.request
                                         set asked_mode = "show"
@@ -293,15 +339,6 @@ ReflexShell page="main"
                                         set pane = "result"
                                         set trace_from = mark_q.?value.?next.orValue(0)
                                         ask(refresh=False)
-                                    Text d.title size=13 weight="bold"
-                                    Text d.request size=14 tone=mut
-                                    Spacer
-                                    Row gap=1.5 wrap=true align=center
-                                        Badge d.persona
-                                        for n in d.needs key n max 200
-                                            Badge n tone=((have_running and not (n in running_names)) ? "danger" : "neutral")
-                                        if have_running and not d.needs.all(n, n in running_names)
-                                            Text "not available here" size=12 tone=mut
 
         Tab "Ask" value="ask"
             LoadError of=personas_q title="Could not load the personas" method="hero_reflex.compose.compose_personas" retry=true
@@ -314,7 +351,7 @@ ReflexShell page="main"
                         if size(personas) == 0 and personas_error == ""
                             Spinner label="loading personas…"
                         else
-                            Select value=who options=personas.map(p, p.name) width="180px"
+                            Select value=who options=([""] + personas.map(p, p.name)) labels=(["Auto (any service)"] + personas.map(p, p.name)) width="200px"
                                 on change: set persona = value
                     Row gap=2 align=center wrap=true
                         Text "AI profile" size=13 tone=mut
@@ -324,8 +361,10 @@ ReflexShell page="main"
                         if cache_enabled
                             Text "cache" size=13 tone=mut
                             Select value<=>cache_mode options=["use", "refresh", "off"] labels=["use", "recompose", "off"] width="130px"
+                            Link "what it holds"
+                                on click: go cache
                     if cur_desc != ""
-                        Text (cur_desc + " Services: " + cur_modules.join(", ")) size=14 tone=mut
+                        Text (cur_desc + (size(cur_modules) > 0 ? " Services: " + cur_modules.join(", ") : "")) size=14 tone=mut
                     Column gap=1
                         Text "Ask" size=13 weight="bold"
                         TextArea value<=>request rows=3 placeholder="e.g. which hero_proc jobs failed, and show the last log lines of each"
@@ -346,9 +385,15 @@ ReflexShell page="main"
                     Row gap=2 align=center wrap=true
                         Segmented value<=>mode options=["compile", "run", "show"] labels=["compile", "compile & run", "compile, run & show"]
                         Spacer
+                        if request != "" or expect != "" or tips != ""
+                            Button "Clear" size=sm
+                                on click
+                                    set request = ""
+                                    set expect = ""
+                                    set tips = ""
                         Button "Debug" icon="external" size=sm
                             on click: go debug
-                        Button (mode == "compile" ? "Compile flow" : (mode == "run" ? "Compile & run" : "Compile, run & show")) tone=primary size=sm disabled=(busy or request.trim() == "" or who == "")
+                        Button (mode == "compile" ? "Compile flow" : (mode == "run" ? "Compile & run" : "Compile, run & show")) tone=primary size=sm disabled=(busy or request.trim() == "")
                             on click
                                 set asked_persona = who
                                 set asked_request = request
@@ -379,7 +424,7 @@ ReflexShell page="main"
                     Text "Nothing asked yet: pick a demo, or write your own request in Ask." size=14 tone=mut
                 else
                     Row gap=2 align=center
-                        Badge asked_persona
+                        Badge (asked_persona == "" ? "auto" : asked_persona)
                         Text asked_request size=13
                         Spacer
                         Button "Change and ask again" size=sm disabled=busy
@@ -448,6 +493,9 @@ ReflexShell page="main"
                                     Button "Flow view" size=sm
                                         on click: go runs(selected_run=res_run_sid, detail_tab="graph")
                             Text ((res_tokens > 0 ? short(res_tokens) + " external tokens · " : "no external tokens · ") + "tokens " + eur(res_token_eur) + " EUR · time " + "%.1f".format([res_secs]) + " s = " + eur(res_time_eur) + " EUR · total " + eur(res_total) + " EUR" + (res_total > 0.0 ? " · ≈ " + string(int(1.0 / res_total)) + " requests like this for 1 EUR" : "")) size=12 tone=mut
+                            if res_run_sid != ""
+                                Disclosure "the steps of the run"
+                                    RunProgress res_run_sid title="Steps"
                             if cache_enabled and has_cache
                                 Row gap=2 align=center wrap=true
                                     Badge (cache_served ? "from cache · " + (cache_layer == "exact" and cache_extract == "question" ? "same question" : (cache_layer == "exact" ? "asked before" : (cache_layer == "masked" ? "known wording" : (cache_layer == "retrieve" ? "close match" : cache_layer)))) : (rc_stored ? "cache miss · stored for next time" : "not cached")) tone=(cache_served ? "success" : (rc_stored ? "neutral" : "warning"))
@@ -552,9 +600,10 @@ ReflexShell page="main"
                                                 on click: go runs(selected_run=(r.run_sid != "" ? r.run_sid : ran_sid), detail_tab="graph")
                                         elif string(r.compile.status) == "valid"
                                             Button "Save and run" size=sm tone=primary disabled=(save_run.running or start_run.running)
-                                                on click: save_run(flow=r.compile.flow, label=label60(r.compile.?request.orValue("")))
+                                                on click: save_run(flow=r.compile.flow, label=label60(r.compile.?request.orValue("")), over=False)
                                         Button (string(r.compile.status) == "valid" ? "Save and open in editor" : "Save and fix in editor") size=sm disabled=save_open.running
-                                            on click: save_open(flow=r.compile.flow)
+                                            on click: save_open(flow=r.compile.flow, over=False)
+                                        CopyButton r.compile.flow label="Copy hflow" size=sm
                                 Disclosure "details"
                                     Column gap=2
                                         Text (string(size(r.compile.?calls.orValue([]))) + " model call(s) · " + short(math.sum(r.compile.?calls.orValue([]).filter(c, c.?model.orValue("").lowerAscii() != "flow").map(c, c.?input_tokens.orValue(0) + c.?output_tokens.orValue(0)))) + " external tokens · " + eur(r.compile.?cost_usd.orValue(0.0) * eur_per_usd) + " EUR for tokens · " + string(r.compile.?context_chars.orValue(0)) + " chars of domain files") size=12 tone=mut

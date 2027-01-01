@@ -6,8 +6,8 @@ namespace reflex.cache
 pub struct RunEnd { pub run_sid: str, pub status: str, pub error: str = "", pub r#class: str = "" }
 
 pub service Asks {
-    /// Stores a flow in hflow. Its id, or why not.
-    fn keep_flow(flow: str) -> Result<str, str>
+    /// Stores a flow in hflow, or says why not. Of the flows that are there it writes only over its own.
+    fn keep_flow(flow: str, own: Vec<str>) -> Result<reflex.define.Kept, str>
     /// Starts it and waits, at most so long. `inputs` is JSON.
     fn run_to_end(flow_sid: str, label: str, inputs: str, wait_ms: u64, origin: Option<reflex.run.RunOrigin>) -> Result<RunEnd, str>
     /// What the run did, and whether its answer is empty because a filter dropped all it was given.

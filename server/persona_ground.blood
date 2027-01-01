@@ -2,7 +2,9 @@
 namespace reflex.compose
 
 /// A service as hero_router sees it.
-pub struct Here { pub name: str, pub status: str, pub error: str = "", pub seen: Option<i64> = .None, pub domains: Vec<str> = [] }
+pub struct Here { pub name: str, pub status: str, pub error: str = "", pub seen: Option<i64> = .None, pub domains: Vec<str> = [],
+    /// What it does, and what each of its domains does, in its own words.
+    pub about: str = "", pub says: Map<str, str> = Map.new() }
 
 pub service Ground {
     fn services() -> Result<Vec<Here>, str>
@@ -41,15 +43,27 @@ pub fn check_text(doc: str) -> reflex.check.CheckResult
     out
 }
 
+priv fn here_of(s: reflex.router_persona.ServiceEntry, told: Vec<reflex.router_modules.ModuleIntentInfo>) -> Here {
+    let h = Here { name: s.service_id.clone(), status: store.word(s.status), error: s.error.clone(), seen: match s.last_seen_healthy_at { .Some(t) => .Some(t.secs), .None => .None }, domains: s.domains.clone(), about: if s.description.is_empty() { s.title.clone() } else { s.description.clone() } }
+    for m in told {
+        if m.module != h.name { continue }
+        if !m.summary.is_empty() { h.about = m.summary.clone() }
+        for d in m.domains { let _ = h.says.insert(d.domain.clone(), d.summary.clone()) }
+    }
+    h
+}
+
 pub layer Ground.Live: Ground
     needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, reflex.trace.Trace, reflex.trace.Asking, reflex.cache.Held, reflex.models.Models }
 {
     fn services() -> Result<Vec<Here>, str> {
         let peer = reflex.open_at("hero_router") catch { rpcbin.Fault { text, .. } => return .Err("hero_router: $text") }
         let r: Result<Vec<reflex.router_persona.ServiceEntry>, rpcbin.Fault> = try { provide { reflex.router_persona.ServicesCalls.Remote(peer) } { reflex.router_persona.ServicesCalls.service_list()? } }
+        // Without this a service is still there, with the names of its domains.
+        let told: Option<Vec<reflex.router_modules.ModuleIntentInfo>> = try { provide { reflex.router_modules.CatalogCalls.Remote(peer) } { reflex.router_modules.CatalogCalls.catalog_modules()? } }
         reflex.close_at(peer)
         match r {
-            .Ok(all) => .Ok([Here { name: s.service_id.clone(), status: store.word(s.status), error: s.error.clone(), seen: match s.last_seen_healthy_at { .Some(t) => .Some(t.secs), .None => .None }, domains: s.domains.clone() } for s in all]),
+            .Ok(all) => .Ok([here_of(s, told ?? []) for s in all]),
             .Err(e) => .Err("hero_router services.list: ${e.text}"),
         }
     }

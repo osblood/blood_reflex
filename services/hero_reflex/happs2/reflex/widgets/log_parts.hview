@@ -1,0 +1,64 @@
+# The log that hero_reflex keeps, live (views/debug.hview).
+use hero_reflex.logging
+
+# What a source wrote before, and under it each line as it comes in.
+component LiveLog(height: string = "560px")
+    state src: string = "hero_reflex"
+    state typed: string = "hero_reflex"
+    state level: hero_reflex/logging/LogLevel = "debug"
+    state live: bool = True
+    # Came in since this was opened; what has a number up to `cleared` is not shown.
+    state fresh: [{seq: int, at: int, level: string, source: string, text: string}] = []
+    state cleared: int = 0
+
+    query before = hero_reflex.logging.log_find(query={src=src, level_min=level, limit=300})
+    query sources = hero_reflex.logging.log_sources(prefix="")
+
+    fn line(e: hero_reflex/logging/LogEntry) -> {seq: int, at: int, level: string, source: string, text: string} = {seq=e.seq, at=e.at, level=string(e.level), source=e.src, text=e.message}
+    fn first_part(s: string) -> string = s.split(".").first().orValue(s)
+
+    stream tail: [hero_reflex/logging/LogEntry] = hero_reflex.logging.log_follow(args={src=src, level_min=level})
+        when live
+        keep 1
+        on log.batch
+            set fresh = (fresh + data.map(e, line(e))).slice(math.greatest(0, size(fresh) + size(data) - 2000), size(fresh) + size(data))
+
+    let old = before.?value.?entries.orValue([]).map(e, line(e)).reverse()
+    let last_old = old.last().?seq.orValue(0)
+    let lines = (old + fresh.filter(l, l.seq > last_old)).filter(l, l.seq > cleared)
+    let names = sources.?value.orValue([]).map(s, first_part(s.src)).distinct().sort()
+
+    # Another source: what came in was of the one before.
+    action look(name: string) = local
+        do
+            set typed = name
+            set src = name.trim()
+            set fresh = []
+            set cleared = 0
+
+    Column gap=2
+        Row gap=2 align=end wrap=true
+            TextInput value<=>typed label="Source" placeholder="empty = all" mono=true width="220px"
+                on enter: look(name=value)
+            Button "Show" size=sm disabled=(typed.trim() == src)
+                on click: look(name=typed)
+            Select value="" options=names placeholder="Sources…" width="190px"
+                on change: look(name=value)
+            Segmented value<=>level options=["debug", "info", "warning", "error"] labels=["All", "Info+", "Warn+", "Errors"]
+                on change: set fresh = []
+            Spacer
+            Pill (live ? (tail.open ? "● live" : "connecting…") : "paused") tone=(live and tail.open ? "success" : "neutral")
+            Button (live ? "Pause" : "Resume") size=sm
+                on click
+                    # What was written in between comes from the log itself.
+                    if not live: reload before
+                    set live = not live
+            Button "Clear" size=sm disabled=(size(lines) == 0)
+                on click: set cleared = lines.last().?seq.orValue(0)
+            Button "Read again" size=sm
+                on click
+                    set cleared = 0
+                    reload before
+        LoadError of=before title="Could not read the log" method="hero_reflex.logging.log_find" retry=true
+            on retry: reload before
+        LogView lines height=height empty=(before.loading ? "Reading…" : "Nothing written by " + (src == "" ? "any source" : src) + " at this level.")

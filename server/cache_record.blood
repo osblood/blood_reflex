@@ -105,6 +105,8 @@ pub struct Work {
     pub question: str,
     pub masked: str,
     pub out: reflex.compose.AskResult,
+    /// The ask made the flow itself: it was not there before.
+    pub made: bool = false,
     /// An entry that it takes the place of.
     pub replace: Option<CacheEntry> = .None,
     pub build_ms: u32 = 0,

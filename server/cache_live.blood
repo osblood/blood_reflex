@@ -22,14 +22,38 @@ pub fn retire(sid: str, reason: str) needs { sql.Db, store.Place, Held, reflex.M
     let _: Option<()> = try drop_vectors(e.ns, model, dim, sid)
 }
 
-/// The flow of an entry goes with it, when nothing else runs it.
-priv fn remove_flow(name: str) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
-    for f in store.all<reflex.define.Flow>()? {
-        if f.name != name { continue }
-        let sid: str = f.sid.clone() ?? ""
-        let _: Option<bool> = try { reflex.define.refuse_delete(sid)?; store.delete<reflex.define.Flow>(sid)? }
-        return ()
+priv fn uses(all: Vec<CacheEntry>, sid: str, name: str, but: str) -> bool { for e in all { if (e.flow_sid == sid || e.flow_name == name) && e.sid != Option.Some(but.clone()) { return true } }; false }
+
+/// The flow of an entry when the cache made it, and nothing else uses it: a later ask for the entry may write over it.
+pub fn own_flow(e: CacheEntry) -> Vec<str> needs { sql.Db, store.Place } {
+    let all: Vec<CacheEntry> = store.all<CacheEntry>() ?? []
+    if uses(all, e.flow_sid, e.flow_name, e.sid.clone() ?? "") || !(reflex.define.made_by_ask(e.flow_sid) ?? false) { [] } else { [e.flow_sid.clone()] }
+}
+
+/// The flow of an entry goes with it, when the cache made it and nobody else has a use for it: no entry that stays, no other
+/// flow, no schedule, and no person who changed it.
+pub fn remove_flow(e: CacheEntry, stay: Vec<CacheEntry>) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let .Some(f) = store.find<reflex.define.Flow>(e.flow_sid)? else { return () }
+    if uses(stay, e.flow_sid, f.name, "") || !reflex.define.made_by_ask(e.flow_sid)? { return () }
+    for s in store.all<reflex.schedule.Schedule>()? { if s.flow == f.name || s.flow == e.flow_sid { return () } }
+    let _: Option<bool> = try { reflex.define.refuse_delete(e.flow_sid)?; store.delete<reflex.define.Flow>(e.flow_sid)? }
+}
+
+pub fn clear(ns: str) -> u32 needs { sql.Db, store.Place, Held, reflex.Memory, reflex.Router, reflex.trace.Trace, reflex.trace.Asking, std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
+    let name = std.text.trim(ns)
+    if name.is_empty() { fail store.refused("name the namespace; the default one is \"default\"") }
+    let own: str = if name == "default" { "" } else { name }
+    let all = store.all<CacheEntry>()?
+    let stay: Vec<CacheEntry> = [e.clone() for e in all if e.ns != own]
+    let n: u32 = 0
+    for e in all {
+        if e.ns != own { continue }
+        remove_flow(e, stay)?
+        if e.sid is .Some(sid) { let _ = store.delete<CacheEntry>(sid)?; n += 1 }
     }
+    let (model, dim) = embedder()
+    let _: Option<()> = try drop_all_vectors(own, model, dim)
+    n
 }
 
 pub layer CacheApi.Live: CacheApi
@@ -47,18 +71,5 @@ pub layer CacheApi.Live: CacheApi
         stats_of([e.clone() for e in store.all<CacheEntry>()? if e.ns == own], own)
     }
     fn cache_retire(req: CacheRetireArgs) -> bool fails { rpcbin.Fault } { retire(req.sid, req.reason)?; true }
-    fn cache_clear(ns: str) -> u32 fails { rpcbin.Fault } {
-        let name = std.text.trim(ns)
-        if name.is_empty() { fail store.refused("name the namespace; the default one is \"default\"") }
-        let own: str = if name == "default" { "" } else { name }
-        let n: u32 = 0
-        for e in store.all<CacheEntry>()? {
-            if e.ns != own { continue }
-            remove_flow(e.flow_name)?
-            if e.sid is .Some(sid) { let _ = store.delete<CacheEntry>(sid)?; n += 1 }
-        }
-        let (model, dim) = embedder()
-        let _: Option<()> = try drop_all_vectors(own, model, dim)
-        n
-    }
+    fn cache_clear(ns: str) -> u32 fails { rpcbin.Fault } { clear(ns)? }
 }

@@ -11,12 +11,15 @@ view debug "Debug"
 
 import "widgets/shell"
 import "widgets/admin_parts"
+import "widgets/log_parts"
 
 use hero_reflex.compose
 
 state live: bool = True
 state follow: bool = False
+# The ask shown: "" the newest, "*" the lines of all, also those of no ask.
 state pick: string = ""
+state side: string = "asks"
 state dtab: string = "timeline"
 state level: string = "all"
 state find: string = ""
@@ -199,15 +202,17 @@ let log_rows = ev.filter(e, (level == "all" or (level == "warn" and (e.level == 
     message = e.message,
     detail = e.detail
 })
+let every_row = events.filter(e, pick == "*" and (level == "all" or (level == "warn" and (e.level == "warn" or e.level == "error")) or (level == "error" and e.level == "error")) and (find.trim() == "" or e.message.lowerAscii().contains(find.trim().lowerAscii()) or e.trace == find.trim() or e.kind == find.trim())).reverse()
 let transcript = ev.map(e, rel(e.at_ms - began) + "  " + e.kind + "  " + e.message + (e.detail != "" ? ("\n" + e.detail) : "")).join("\n")
 
 ReflexShell page="debug"
     slot actions
-        Pill (live ? (poll_error == "" ? "● live" : "● down") : "paused") tone=(live ? (poll_error == "" ? "success" : "danger") : "neutral")
-        Button (live ? "Pause" : "Resume") size=sm
-            on click
-                set live = not live
-                if not live: fetch()
+        if side == "asks"
+            Pill (live ? (poll_error == "" ? "● live" : "● down") : "paused") tone=(live ? (poll_error == "" ? "success" : "danger") : "neutral")
+            Button (live ? "Pause" : "Resume") size=sm
+                on click
+                    set live = not live
+                    if not live: fetch()
 
     if poll_error != "" or first.?error.hasValue()
         LoadError text=(poll_error != "" ? poll_error : first.?error.?message.orValue("")) title="The trace could not be read" method="hero_reflex.compose.compose_trace" retry=true
@@ -215,156 +220,183 @@ ReflexShell page="debug"
                 if first.?error.hasValue(): reload first
                 fetch()
 
-    Row gap=3 align=start
-        # The asks
-        Column width="290px" gap=2
-            ListRow on=(pick == "")
-                on click: set pick = ""
-                Text "follow the newest" mono=true weight="bold" size=13
-            if size(asks) == 0 and poll_error == "" and not first.?error.hasValue()
-                Text (first.loading or fetch.running ? "Reading the trace…" : "Nothing yet. Start an ask on the Ask tab: it appears here while it works.") size=14 tone=mut
-            for a in asks key a.name max 200
-                ListRow on=(pick != "" and pick == a.name)
+    Segmented value<=>side options=["asks", "log"] labels=["Asks", "Server log"]
+    if side == "log"
+        LiveLog height=(string(math.greatest(320, ui.height - 300)) + "px")
+    else
+        Row gap=3 align=start
+            # The asks
+            Column width="290px" gap=2
+                ListRow on=(pick == "")
+                    on click: set pick = ""
+                    Text "follow the newest" mono=true weight="bold" size=13
+                ListRow on=(pick == "*")
                     on click
-                        set pick = a.name
+                        set pick = "*"
                         set open_rows = []
-                    Column gap=1
-                        Row gap=2 align=center
-                            Text a.name mono=true weight="bold" size=13
-                            Time at=(a.began / 1000)
-                            Spacer
-                            if a.running
-                                Badge "running" tone=info
-                            elif a.errors > 0
-                                Badge (string(a.errors) + " err") tone=danger
-                        Text a.title size=14
-                        Text (dur(a.span) + " · " + string(a.calls) + " call(s)" + (a.failed > 0 ? (" (" + string(a.failed) + " failed)") : "") + " · " + usd(a.cost)) size=14 tone=mut
-
-        # The chosen ask
-        Column grow=1 gap=3
-            if cur == ""
-                if poll_error == "" and not first.?error.hasValue()
-                    EmptyState "No ask to show yet." icon="wrench"
-            else
-                SubCard
-                    Column gap=3
+                    Text "all, newest first" mono=true weight="bold" size=13
+                if size(asks) == 0 and poll_error == "" and not first.?error.hasValue()
+                    Text (first.loading or fetch.running ? "Reading the trace…" : "Nothing yet. Start an ask on the Ask tab: it appears here while it works.") size=14 tone=mut
+                for a in asks key a.name max 200
+                    ListRow on=(pick != "" and pick == a.name)
+                        on click
+                            set pick = a.name
+                            set open_rows = []
                         Column gap=1
-                            Text (cur + " — " + ask.map(a, a.title).first().orValue("")) weight="bold" size=14
-                            if ask.map(a, a.outcome).first().orValue("") != ""
-                                Text ask.map(a, a.outcome).first().orValue("") size=14 tone=mut
-                        Row gap=2 wrap=true
-                            MiniStat "time" value=dur(span)
-                            MiniStat "in models" value=dur(model_ms)
-                            MiniStat "model calls" value=string(n_calls)
-                            if n_waiting > 0
-                                MiniStat "waiting" value=string(n_waiting)
-                            MiniStat "retries" value=string(n_retries)
-                            MiniStat "failed calls" value=string(n_failed) bad=(n_failed > 0)
-                            if n_rounds > 0
-                                MiniStat "rounds" value=string(n_rounds)
-                            MiniStat "tokens" value=short(tok_in + tok_out)
-                            MiniStat "cost" value=usd(cost)
-                            MiniStat "errors · warnings" value=(string(n_errors) + " · " + string(n_warns)) bad=(n_errors > 0)
-                        Row gap=2 align=center
-                            Spacer
-                            Checkbox "follow" value<=>follow
-                            CopyButton transcript label="Copy all" size=sm
-                            Button "Collapse all" size=sm
-                                on click: set open_rows = []
-                            Button "Clear" size=sm
-                                on click
-                                    set cleared_after = merged.map(e, e.seq).last().orValue(0)
-                                    set pick = ""
-                                    set open_rows = []
+                            Row gap=2 align=center
+                                Text a.name mono=true weight="bold" size=13
+                                Time at=(a.began / 1000)
+                                Spacer
+                                if a.running
+                                    Badge "running" tone=info
+                                elif a.errors > 0
+                                    Badge (string(a.errors) + " err") tone=danger
+                            Text a.title size=14
+                            Text (dur(a.span) + " · " + string(a.calls) + " call(s)" + (a.failed > 0 ? (" (" + string(a.failed) + " failed)") : "") + " · " + usd(a.cost)) size=14 tone=mut
 
-                Tabs value<=>dtab
-                    Tab "Timeline" value="timeline"
-                        El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(timeline) : 0)
-                            Table timeline as r key=r.seq search=false page_size=0 narrow=0 expanded<=>open_rows
-                                Col "" width="84px" sort=false
-                                    Text r.rel mono=true size=11 tone=mut
-                                Col "" width="120px" sort=false
-                                    Pill r.stage tone=(r.level == "error" ? "danger" : r.level == "warn" ? "warning" : r.model != "" ? "info" : "neutral")
-                                Col "" sort=false
-                                    Column gap=0
-                                        Text r.what size=12 tone=(r.level == "error" ? "danger" : "text")
-                                        if r.model != ""
-                                            Text r.model size=11 tone=mut
-                                        if r.error != ""
-                                            Text r.error size=11 tone=danger
-                                Col "" width="300px" sort=false
-                                    Bar left=r.left len=r.len colour=r.colour mark=r.mark open=r.waiting tip=(r.figures != "" ? r.figures : r.rel)
-                                Col "" width="200px" align=right sort=false
-                                    Text r.figures size=11 tone=mut
-                                detail r
-                                    Column gap=2 padding=2
-                                        if r.prompt != ""
-                                            Text "Prompt" weight="bold" size=12
-                                            Code r.prompt wrap=True
-                                        Text (r.error != "" ? "Error" : (r.model != "" ? "Reply" : "Detail")) weight="bold" size=12 tone=(r.error != "" ? "danger" : "text")
-                                        Code (r.detail != "" ? r.detail : "(nothing yet)") wrap=True
-                                empty
-                                    EmptyState "No events in this ask."
-
-                    Tab ("Model calls (" + string(n_calls) + ")") value="calls"
+            # The chosen ask
+            Column grow=1 gap=3
+                if pick == "*"
+                    Row gap=2 align=center wrap=true
+                        Segmented value<=>level options=["all", "warn", "error"] labels=["All", "Warn+", "Errors"]
+                        TextInput value<=>find placeholder="search, an ask or a kind" width="260px"
+                        Text (string(size(every_row)) + " of " + string(size(events)) + " event(s), " + string(size(events.filter(e, e.level == "warn"))) + " warnings, " + string(size(events.filter(e, e.level == "error"))) + " errors") size=12 tone=mut
+                    Table every_row as l key=string(l.seq) search=false page_size=100 narrow=0 expanded<=>open_rows
+                        Col "Time" width="90px" sort=false
+                            Time at=(l.at_ms / 1000)
+                        Col "Ask" by=l.trace width="90px"
+                            Text l.trace mono=true size=12 tone=mut
+                        Col "Kind" by=l.kind width="100px"
+                            Text l.kind size=12 tone=(l.level == "error" ? "danger" : l.level == "warn" ? "warn" : "mut")
+                        Col "Event" sort=false
+                            Text (l.message + (l.detail != "" ? "  ▸" : "")) size=12 tone=(l.level == "error" ? "danger" : "text")
+                        detail l
+                            Code (l.detail != "" ? l.detail : "(no detail)") wrap=True
+                        empty
+                            EmptyState "No events match."
+                elif cur == ""
+                    if poll_error == "" and not first.?error.hasValue()
+                        EmptyState "No ask to show yet." icon="wrench"
+                else
+                    SubCard
                         Column gap=3
-                            if size(per_model) > 0
-                                Table per_model as m key=m.model search=false page_size=0 narrow=0
-                                    Col "Model" by=m.model
-                                        Text m.model mono=true size=12
-                                    Col "Calls" by=m.calls align=right width="70px"
-                                        Text string(m.calls) size=12
-                                    Col "Failed" by=m.failed align=right width="70px"
-                                        Text string(m.failed) size=12 tone=(m.failed > 0 ? "danger" : "text")
-                                    Col "Time" by=m.ms align=right width="90px"
-                                        Text dur(m.ms) size=12
-                                    Col "Tokens" by=m.tokens align=right width="90px"
-                                        Text short(m.tokens) size=12
-                                    Col "Cost" by=m.cost align=right width="90px"
-                                        Text usd(m.cost) size=12
-                            El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(calls) : 0)
-                                Table calls as c key=c.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                            Column gap=1
+                                Text (cur + " — " + ask.map(a, a.title).first().orValue("")) weight="bold" size=14
+                                if ask.map(a, a.outcome).first().orValue("") != ""
+                                    Text ask.map(a, a.outcome).first().orValue("") size=14 tone=mut
+                            Row gap=2 wrap=true
+                                MiniStat "time" value=dur(span)
+                                MiniStat "in models" value=dur(model_ms)
+                                MiniStat "model calls" value=string(n_calls)
+                                if n_waiting > 0
+                                    MiniStat "waiting" value=string(n_waiting)
+                                MiniStat "retries" value=string(n_retries)
+                                MiniStat "failed calls" value=string(n_failed) bad=(n_failed > 0)
+                                if n_rounds > 0
+                                    MiniStat "rounds" value=string(n_rounds)
+                                MiniStat "tokens" value=short(tok_in + tok_out)
+                                MiniStat "cost" value=usd(cost)
+                                MiniStat "errors · warnings" value=(string(n_errors) + " · " + string(n_warns)) bad=(n_errors > 0)
+                            Row gap=2 align=center
+                                Spacer
+                                Checkbox "follow" value<=>follow
+                                CopyButton transcript label="Copy all" size=sm
+                                Button "Collapse all" size=sm
+                                    on click: set open_rows = []
+                                Button "Clear" size=sm
+                                    on click
+                                        set cleared_after = merged.map(e, e.seq).last().orValue(0)
+                                        set pick = ""
+                                        set open_rows = []
+
+                    Tabs value<=>dtab
+                        Tab "Timeline" value="timeline"
+                            El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(timeline) : 0)
+                                Table timeline as r key=r.seq search=false page_size=0 narrow=0 expanded<=>open_rows
                                     Col "" width="84px" sort=false
-                                        Text c.rel mono=true size=11 tone=mut
-                                    Col "" width="96px" sort=false
-                                        Pill c.stage tone=(c.error != "" ? "danger" : "info")
+                                        Text r.rel mono=true size=11 tone=mut
+                                    Col "" width="120px" sort=false
+                                        Pill r.stage tone=(r.level == "error" ? "danger" : r.level == "warn" ? "warning" : r.model != "" ? "info" : "neutral")
                                     Col "" sort=false
                                         Column gap=0
-                                            Text (c.key + (c.attempt > 1 ? (" · retry " + string(c.attempt - 1)) : "")) size=12
-                                            Text c.model size=11 tone=mut
-                                            if c.error != ""
-                                                Text c.error size=11 tone=danger
+                                            Text r.what size=12 tone=(r.level == "error" ? "danger" : "text")
+                                            if r.model != ""
+                                                Text r.model size=11 tone=mut
+                                            if r.error != ""
+                                                Text r.error size=11 tone=danger
                                     Col "" width="300px" sort=false
-                                        Bar left=c.left len=c.len colour=c.colour
+                                        Bar left=r.left len=r.len colour=r.colour mark=r.mark open=r.waiting tip=(r.figures != "" ? r.figures : r.rel)
                                     Col "" width="200px" align=right sort=false
-                                        Text (dur(c.ms) + (c.tin + c.tout > 0 ? (" · " + short(c.tin + c.tout) + " tok") : "") + (c.cost > 0.0 ? (" · " + usd(c.cost)) : "")) size=11 tone=mut
-                                    detail c
+                                        Text r.figures size=11 tone=mut
+                                    detail r
                                         Column gap=2 padding=2
-                                            Text "Prompt" weight="bold" size=12
-                                            Code (c.prompt != "" ? c.prompt : "(nothing yet)") wrap=True
-                                            Text (c.error != "" ? "Error" : "Reply") weight="bold" size=12 tone=(c.error != "" ? "danger" : "text")
-                                            Code (c.reply != "" ? c.reply : "(nothing yet)") wrap=True
+                                            if r.prompt != ""
+                                                Text "Prompt" weight="bold" size=12
+                                                Code r.prompt wrap=True
+                                            Text (r.error != "" ? "Error" : (r.model != "" ? "Reply" : "Detail")) weight="bold" size=12 tone=(r.error != "" ? "danger" : "text")
+                                            Code (r.detail != "" ? r.detail : "(nothing yet)") wrap=True
                                     empty
-                                        EmptyState "No model calls in this ask."
+                                        EmptyState "No events in this ask."
 
-                    Tab ("Log (" + string(size(ev)) + ")") value="log"
-                        Column gap=2
-                            Row gap=2 align=center
-                                Text "Show" size=12 tone=mut
-                                Segmented value<=>level options=["all", "warn", "error"] labels=["All", "Warn+", "Errors"]
-                                TextInput value<=>find placeholder="search…" width="240px"
-                                Text (string(size(log_rows)) + " event(s)") size=12 tone=mut
-                            El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(log_rows) : 0)
-                                Table log_rows as l key=l.seq search=false page_size=0 narrow=0 expanded<=>open_rows
-                                    Col "" width="84px" sort=false
-                                        Text l.rel mono=true size=11 tone=mut
-                                    Col "" width="90px" sort=false
-                                        Text l.kind size=12 tone=(l.level == "error" ? "danger" : l.level == "warn" ? "warn" : "mut")
-                                    Col "" sort=false
-                                        Text (l.message + (l.detail != "" ? "  ▸" : "")) size=12 tone=(l.level == "error" ? "danger" : "text")
-                                    detail l
-                                        Column gap=1 padding=2
-                                            Text ("#" + l.seq + " · " + string(size(l.detail)) + " chars") size=11 tone=mut
-                                            Code (l.detail != "" ? l.detail : "(no detail)") wrap=True
-                                    empty
-                                        EmptyState "No events match."
+                        Tab ("Model calls (" + string(n_calls) + ")") value="calls"
+                            Column gap=3
+                                if size(per_model) > 0
+                                    Table per_model as m key=m.model search=false page_size=0 narrow=0
+                                        Col "Model" by=m.model
+                                            Text m.model mono=true size=12
+                                        Col "Calls" by=m.calls align=right width="70px"
+                                            Text string(m.calls) size=12
+                                        Col "Failed" by=m.failed align=right width="70px"
+                                            Text string(m.failed) size=12 tone=(m.failed > 0 ? "danger" : "text")
+                                        Col "Time" by=m.ms align=right width="90px"
+                                            Text dur(m.ms) size=12
+                                        Col "Tokens" by=m.tokens align=right width="90px"
+                                            Text short(m.tokens) size=12
+                                        Col "Cost" by=m.cost align=right width="90px"
+                                            Text usd(m.cost) size=12
+                                El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(calls) : 0)
+                                    Table calls as c key=c.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                                        Col "" width="84px" sort=false
+                                            Text c.rel mono=true size=11 tone=mut
+                                        Col "" width="96px" sort=false
+                                            Pill c.stage tone=(c.error != "" ? "danger" : "info")
+                                        Col "" sort=false
+                                            Column gap=0
+                                                Text (c.key + (c.attempt > 1 ? (" · retry " + string(c.attempt - 1)) : "")) size=12
+                                                Text c.model size=11 tone=mut
+                                                if c.error != ""
+                                                    Text c.error size=11 tone=danger
+                                        Col "" width="300px" sort=false
+                                            Bar left=c.left len=c.len colour=c.colour
+                                        Col "" width="200px" align=right sort=false
+                                            Text (dur(c.ms) + (c.tin + c.tout > 0 ? (" · " + short(c.tin + c.tout) + " tok") : "") + (c.cost > 0.0 ? (" · " + usd(c.cost)) : "")) size=11 tone=mut
+                                        detail c
+                                            Column gap=2 padding=2
+                                                Text "Prompt" weight="bold" size=12
+                                                Code (c.prompt != "" ? c.prompt : "(nothing yet)") wrap=True
+                                                Text (c.error != "" ? "Error" : "Reply") weight="bold" size=12 tone=(c.error != "" ? "danger" : "text")
+                                                Code (c.reply != "" ? c.reply : "(nothing yet)") wrap=True
+                                        empty
+                                            EmptyState "No model calls in this ask."
+
+                        Tab ("Log (" + string(size(ev)) + ")") value="log"
+                            Column gap=2
+                                Row gap=2 align=center
+                                    Text "Show" size=12 tone=mut
+                                    Segmented value<=>level options=["all", "warn", "error"] labels=["All", "Warn+", "Errors"]
+                                    TextInput value<=>find placeholder="search…" width="240px"
+                                    Text (string(size(log_rows)) + " event(s)") size=12 tone=mut
+                                El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(log_rows) : 0)
+                                    Table log_rows as l key=l.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                                        Col "" width="84px" sort=false
+                                            Text l.rel mono=true size=11 tone=mut
+                                        Col "" width="90px" sort=false
+                                            Text l.kind size=12 tone=(l.level == "error" ? "danger" : l.level == "warn" ? "warn" : "mut")
+                                        Col "" sort=false
+                                            Text (l.message + (l.detail != "" ? "  ▸" : "")) size=12 tone=(l.level == "error" ? "danger" : "text")
+                                        detail l
+                                            Column gap=1 padding=2
+                                                Text ("#" + l.seq + " · " + string(size(l.detail)) + " chars") size=11 tone=mut
+                                                Code (l.detail != "" ? l.detail : "(no detail)") wrap=True
+                                        empty
+                                            EmptyState "No events match."

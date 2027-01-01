@@ -36,6 +36,13 @@ component LimitRow(name: string, what: string)
             Text what size=14 tone=mut
         slot
 
+query sys_q = hero_reflex.system.system_status()
+    refresh every 15s
+query stats_q = hero_reflex.system.system_stats()
+    refresh every 15s
+let stats = stats_q.?value
+fn span(ms: int) -> string = ms >= 1000 ? "%.1f s".format([double(ms) / 1000.0]) : string(ms) + " ms"
+
 query loc_q = hero_router.catalog.location_get(loc={location="local"})
 
 let loc_state = string(loc_q.?value.?state.orValue("empty"))
@@ -62,7 +69,8 @@ let lim_rows = [
     {k="cel_max_depth", what="expression nesting depth", base=limits_q.?value.?cel_max_depth.orValue(0)},
     {k="max_depth", what="nesting of flows run by foreach / flow / loop steps; 0 = 8", base=limits_q.?value.?max_depth.orValue(0)},
     {k="max_inflight_per_service", what="calls in flight to one service, all runs; 0 = unlimited", base=limits_q.?value.?max_inflight_per_service.orValue(0)},
-    {k="event_retention_days", what="days run events are kept; 0 = forever", base=limits_q.?value.?event_retention_days.orValue(0)}
+    {k="event_retention_days", what="days run events are kept; 0 = forever", base=limits_q.?value.?event_retention_days.orValue(0)},
+    {k="history_keep_hours", what="hours that ended runs, plans, old revisions and Coordinator sessions are kept; 0 = 24", base=limits_q.?value.?history_keep_hours.orValue(0)}
 ]
 let lim_dirty = lim_rows.exists(r, lval(lim_edits, r.k, r.base) != r.base)
 fn lv(rows: [{k: string, what: string, base: int}], edits: [{k: string, v: int}], k: string) -> int = rows.filter(r, r.k == k).map(r, lval(edits, k, r.base)).first().orValue(0)
@@ -76,7 +84,7 @@ let reset_targets: [{key: hero_reflex/system/ResetTarget, label: string, what: s
     {key="overlays", label="Policy overlays", what="every policy overlay on a method"},
     {key="limits", label="Limits", what="back to their defaults"},
     {key="traces", label="Traces", what="the ask trace of the Debug tab: every event in memory and every day file on disk"},
-    {key="cache", label="Ask cache", what="every learned request in every namespace, with the flow it learned"},
+    {key="cache", label="Ask cache", what="every learned request in every namespace, with the flows that only the cache made and uses; one at a time on the page Ask cache"},
     {key="profiles", label="AI profiles", what="every profile on disk, yours and the premade ones; the premade ones come back unedited"}
 ]
 let all_keys = reset_targets.map(t, t.key)
@@ -117,7 +125,8 @@ action save_limits = call hero_reflex.system.system_limits_set(limits={
     cel_max_depth = lv(lim_rows, lim_edits, "cel_max_depth"),
     max_depth = lv(lim_rows, lim_edits, "max_depth"),
     max_inflight_per_service = lv(lim_rows, lim_edits, "max_inflight_per_service"),
-    event_retention_days = lv(lim_rows, lim_edits, "event_retention_days")
+    event_retention_days = lv(lim_rows, lim_edits, "event_retention_days"),
+    history_keep_hours = lv(lim_rows, lim_edits, "history_keep_hours")
 })
     on ok
         toast success "Limits saved"
@@ -154,11 +163,24 @@ ReflexShell page="settings"
     slot actions
         Button "Refresh" size=sm
             on click
+                reload sys_q
+                reload stats_q
                 reload loc_q
                 set lim_edits = []
                 reload limits_q
                 reload settings_q
     Text "Each card writes where the value lives: hero_router for its catalog and the daemon settings, hero_reflex for limits and data. The models every AI step uses are an AI profile: see Profiles." size=14 tone=mut
+
+    # Runs, as they went
+    SubCard title="Runs" sub="hero_reflex · system_stats"
+        Column gap=2
+            LoadError of=stats_q title="Could not read the figures of the runs" method="hero_reflex.system.system_stats" retry=true
+                on retry: reload stats_q
+            Dashboard columns=4
+                StatCard label="Runs kept" value=string(stats.?total.orValue(0)) hint=(string(sys_q.?value.?runs_active.orValue(0)) + " going now · " + string(sys_q.?value.?flows.orValue(0)) + " flows stored")
+                StatCard label="Succeeded" value=string(stats.?succeeded.orValue(0)) tone=(stats.?succeeded.orValue(0) > 0 ? "success" : "")
+                StatCard label="Failed" value=string(stats.?failed.orValue(0)) tone=(stats.?failed.orValue(0) > 0 ? "danger" : "") hint=(string(stats.?cancelled.orValue(0)) + " cancelled · " + string(stats.?unknown.orValue(0)) + " unknown")
+                StatCard label="Half take at most" value=span(stats.?p50_ms.orValue(0)) hint=("95 of 100 at most " + span(stats.?p95_ms.orValue(0)))
 
     # Catalog (hero_router)
     SubCard title="Catalog" sub="hero_router · catalog"

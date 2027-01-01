@@ -47,8 +47,10 @@ state toml_touched: bool = False
 state ed: [{k: string, set: bool, desc: string, models: [string], passes: string, rounds: string, thinking: string, temp: string, max_tok: string, json: string, timeout: string, merge: string, top_p: string, vset: bool, verify: [hero_reflex/ai_profile/AiVerify]}] = []
 state ed_on: bool = False
 state open_step: string = ""
+state which: string = "all"
 
 query list_q = hero_reflex.ai_profile.ai_profile_list()
+    refresh every 30s
 # What hero_router can call: its aliases and models, offered by every chain's ⌄.
 query aliases_q = hero_router.aimodels.ai_alias_list_full()
 query models_q = hero_router.aimodels.ai_model_list_full()
@@ -56,6 +58,9 @@ query models_q = hero_router.aimodels.ai_model_list_full()
 let rows = list_q.?value.orValue([])
 let cur = sel != "" ? sel : rows.filter(r, r.active).map(r, r.name).first().orValue("")
 let info = rows.filter(r, r.name == cur)
+# A name that is there already would be written over.
+let name_taken = rows.exists(r, r.name == new_name.trim().lowerAscii())
+let copy_name = [cur + "_copy", cur + "_copy2", cur + "_copy3", cur + "_copy4", cur + "_copy5"].filter(n, not rows.exists(r, r.name == n)).first().orValue(cur + "_copy" + string(int(ui.now)))
 let cur_active = info.exists(r, r.active)
 let cur_premade = info.exists(r, r.premade)
 let cur_modified = info.exists(r, r.modified)
@@ -243,6 +248,14 @@ action forget = local
         set toml_touched = False
         set open_step = ""
 
+# Another profile, while this one has changes that are not saved.
+action leave_for(name: string) = local
+    confirm {title="Leave the changes to " + cur + "?", effect="They are not saved and will be gone.", verb="Leave them"}
+    do
+        set sel = name
+        set renaming = False
+        forget()
+
 # A new profile starts as a copy of the active one's defaults.
 action create_profile(d: hero_reflex/ai_profile/AiStepParams) = call hero_reflex.ai_profile.ai_profile_set(profile={name=new_name.trim().lowerAscii(), description="", defaults=d, steps=[]})
     on ok
@@ -275,7 +288,7 @@ action do_rename = call hero_reflex.ai_profile.ai_profile_rename(req={from=cur, 
     on err: toast danger err.message
 
 # The copy holds the draft, as on the web.
-action duplicate = call hero_reflex.ai_profile.ai_profile_set(profile={name=cur + "_copy", description=draft.description, defaults=draft.defaults, steps=draft.steps})
+action duplicate = call hero_reflex.ai_profile.ai_profile_set(profile={name=copy_name, description=draft.description, defaults=draft.defaults, steps=draft.steps})
     on ok
         set sel = result.name
         forget()
@@ -322,6 +335,12 @@ action save_toml = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=cur
     on err: toast danger err.message
 
 ReflexShell page="profiles"
+    slot actions
+        Button "Refresh" size=sm
+            on click
+                reload list_q
+                reload aliases_q
+                reload models_q
     Text "An AI profile says which hero_router models each step of hero_reflex's pipeline uses and how it calls them. Each is a TOML file in ~/hero/cfg/hero_reflex_ai_profiles/, read on every use: edit it here or on disk." size=14 tone=mut
 
     Row gap=3 align=start
@@ -333,12 +352,16 @@ ReflexShell page="profiles"
                         on retry: reload list_q
                     if list_q.loading and size(rows) == 0
                         Spinner
-                    for r in rows key r.name max 200
+                    Segmented value<=>which options=["all", "active", "other"] labels=["All", "Active", "Not active"]
+                    for r in rows.filter(r, which == "all" or r.active == (which == "active")) key r.name max 200
                         ListRow on=(r.name == cur)
                             on click
-                                set sel = r.name
-                                set renaming = False
-                                forget()
+                                if r.name != cur and (dirty or (toml_touched and toml_edit != toml_orig))
+                                    leave_for(name=r.name)
+                                elif r.name != cur
+                                    set sel = r.name
+                                    set renaming = False
+                                    forget()
                             Column gap=1
                                 Row gap=1.5 align=center wrap=true
                                     Text r.name weight="bold" size=13
@@ -358,11 +381,13 @@ ReflexShell page="profiles"
                         if creating
                             TextInput value<=>new_name placeholder="name, e.g. fast_local" grow=true
                                 on enter
-                                    if new_name.trim() != "" and active_q.?value.hasValue(): create_profile(d=active_q.?value.?defaults.orValue({}))
-                            Button "Create" size=sm tone=primary disabled=(new_name.trim() == "" or not active_q.?value.hasValue() or create_profile.running)
+                                    if new_name.trim() != "" and not name_taken and active_q.?value.hasValue(): create_profile(d=active_q.?value.?defaults.orValue({}))
+                            Button "Create" size=sm tone=primary disabled=(new_name.trim() == "" or name_taken or not active_q.?value.hasValue() or create_profile.running)
                                 on click: create_profile(d=active_q.?value.?defaults.orValue({}))
                             Button "Cancel" size=sm
                                 on click: set creating = False
+                            if name_taken
+                                Text "There is a profile with this name." size=14 tone=danger
                         else
                             Button "+ New profile" size=sm tone=primary
                                 on click: set creating = True
@@ -423,99 +448,97 @@ ReflexShell page="profiles"
                                         on retry: reload prof_q
                                     if size(bad_rows) > 0
                                         Alert ("Not a number in: " + bad_rows.join(", ") + ". Passes, rounds, max tokens and timeout are whole numbers; temp and top_p decimals.") tone=danger
-                                    El style="display:flex;flex-direction:column;min-width:0;overflow-x:auto"
-                                        El style="display:grid;grid-template-columns:minmax(88px,128px) minmax(130px,1fr) 42px 44px 74px 46px 62px 72px 54px 58px;gap:4px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--line)"
-                                            GridHead "Step"
-                                            GridHead "Models (failover order)"
-                                            GridHead "Passes"
-                                            GridHead "Rounds"
-                                            GridHead "Thinking"
-                                            GridHead "Temp"
-                                            GridHead "Max tok"
-                                            GridHead "JSON"
-                                            GridHead "Timeout s"
-                                            El tag="span"
-                                        for r in ed_rows key r.k max 20
-                                            El style=("display:grid;grid-template-columns:minmax(88px,128px) minmax(130px,1fr) 42px 44px 74px 46px 62px 72px 54px 58px;gap:4px;align-items:center;padding:5px 4px;border-bottom:1px solid var(--line)" + (r.k == "defaults" ? ";background:var(--raised2)" : ""))
-                                                El tag="span" title=what_of(r.k) style="display:flex;flex-direction:column;min-width:0"
-                                                    El step_label(r.k) tag="b" style="font-size:13px;font-weight:600"
-                                                    El what_of(r.k) tag="small" style="color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-                                                if not r.set
-                                                    El "runs on the defaults" tag="span" style="grid-column:span 8;color:var(--faint);font-size:12px"
-                                                    El style="display:flex;gap:4px;justify-content:flex-end"
-                                                        GlyphButton "+" title="Give this step its own settings"
-                                                            on click: own_step(k=r.k, on=True)
-                                                else
+                                    for r in ed_rows key r.k max 20
+                                        Column gap=1.5 padding=2
+                                            Row gap=2 align=center wrap=true
+                                                Text step_label(r.k) size=13 weight="bold" tip=what_of(r.k)
+                                                if r.set
                                                     ModelChain chain=r.models inherit=(r.k == "defaults" ? [] : drow.models) known=known router=router_names
                                                         on change: edit_m(k=r.k, m=value)
-                                                    TextInput value=r.passes placeholder=ph(drow, r.k, "passes") width="100%"
-                                                        on input: edit_f(k=r.k, f="passes", v=value.trim())
-                                                    TextInput value=r.rounds placeholder=ph(drow, r.k, "rounds") width="100%"
-                                                        on input: edit_f(k=r.k, f="rounds", v=value.trim())
-                                                    Select options=["", "off", "low", "medium", "high"] labels=["(" + ph(drow, r.k, "thinking") + ")", "off", "low", "medium", "high"] value=r.thinking width="100%"
-                                                        on change: edit_f(k=r.k, f="thinking", v=value)
-                                                    TextInput value=r.temp placeholder=ph(drow, r.k, "temp") width="100%"
-                                                        on input: edit_f(k=r.k, f="temp", v=value.trim())
-                                                    TextInput value=r.max_tok placeholder=ph(drow, r.k, "max_tok") width="100%"
-                                                        on input: edit_f(k=r.k, f="max_tok", v=value.trim())
-                                                    Select options=["", "yes", "no"] labels=["(" + ph(drow, r.k, "json") + ")", "yes", "no"] value=r.json width="100%"
-                                                        on change: edit_f(k=r.k, f="json", v=value)
-                                                    TextInput value=r.timeout placeholder=ph(drow, r.k, "timeout") width="100%"
-                                                        on input: edit_f(k=r.k, f="timeout", v=value.trim())
-                                                    El style="display:flex;gap:4px;justify-content:flex-end"
-                                                        if r.k != "defaults"
-                                                            GlyphButton (open_step == r.k ? "▾" : "▸") title="Description, merge, top_p, verify checks"
-                                                                on click: set open_step = (open_step == r.k ? "" : r.k)
-                                                            GlyphButton "×" title="Back to the defaults (remove the step's own settings)"
-                                                                on click: own_step(k=r.k, on=False)
-                                            if r.set and open_step == r.k
-                                                El style="display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;border-bottom:1px solid var(--line);background:var(--raised2)"
-                                                    El style="display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:10px"
-                                                        Field "Description"
-                                                            TextInput value=r.desc placeholder="what this step does in this profile" width="100%"
-                                                                on input: edit_f(k=r.k, f="desc", v=value)
-                                                        Field "Merge passes"
-                                                            Select options=["", "first", "vote", "union", "best"] labels=["(" + ph(drow, r.k, "merge") + ")", "first", "vote", "union", "best"] value=r.merge width="100%"
-                                                                on change: edit_f(k=r.k, f="merge", v=value)
-                                                        Field "top_p"
-                                                            TextInput value=r.top_p placeholder=ph(drow, r.k, "top_p") width="100%"
-                                                                on input: edit_f(k=r.k, f="top_p", v=value.trim())
-                                                    Row gap=2 align=center wrap=true
-                                                        Text "Verify checks" weight="bold" size=13
-                                                        Text (not r.vset ? (size(drow.verify) > 0 ? "inherited from the defaults; add one to give this step its own" : "none: the answer is accepted as it is") : (size(r.verify) == 0 ? "none: the answer is accepted as it is" : "every answer must pass these, in order")) size=12 tone=mut
-                                                        Spacer
-                                                        Button "+ Check" size=sm
-                                                            on click: verify_add(k=r.k)
-                                                        if r.vset
-                                                            Button "Inherit" size=sm
-                                                                on click: verify_inherit(k=r.k)
-                                                    for vi, v in r.verify key string(vi) max 20
-                                                        El style="display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px"
-                                                            El style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start"
-                                                                TextInput value=v.name width="130px"
-                                                                    on input: verify_set(k=r.k, i=vi, f="name", s=value.trim(), m=[])
-                                                                Select options=["checker", "model", "run"] value=string(v.kind) width="100px"
-                                                                    on change: verify_set(k=r.k, i=vi, f="kind", s=value, m=[])
-                                                                if string(v.kind) != "checker"
-                                                                    ModelChain chain=v.?models.orValue([]) inherit=["the step's models"] known=known router=router_names inherit_tip="the step's models judge"
-                                                                        on change: verify_set(k=r.k, i=vi, f="models", s="", m=value)
-                                                                    TextInput value=(v.?passes.hasValue() ? string(v.?passes.orValue(1)) : "") placeholder="1 judge" width="80px"
-                                                                        on input: verify_set(k=r.k, i=vi, f="passes", s=value.trim(), m=[])
-                                                                    Select options=["majority", "all", "any"] value=string(v.?accept.orValue("majority")) width="104px"
-                                                                        on change: verify_set(k=r.k, i=vi, f="accept", s=value, m=[])
-                                                                    Select options=["off", "low", "medium", "high"] labels=["think off", "think low", "think medium", "think high"] value=string(v.?thinking.orValue("low")) width="124px"
-                                                                        on change: verify_set(k=r.k, i=vi, f="thinking", s=value, m=[])
-                                                                Select options=["retry", "escalate", "fail", "warn"] labels=["on fail: retry", "on fail: escalate", "on fail: fail", "on fail: warn"] value=string(v.?on_fail.orValue("retry")) width="140px"
-                                                                    on change: verify_set(k=r.k, i=vi, f="on_fail", s=value, m=[])
-                                                                if string(v.?on_fail.orValue("retry")) == "escalate"
-                                                                    Select options=step_keys labels=steps_def.map(s, "→ " + s.label) placeholder="→ step…" value=(v.?escalate_to.hasValue() ? string(v.?escalate_to.orValue("escalate")) : "") width="150px"
-                                                                        on change: verify_set(k=r.k, i=vi, f="escalate_to", s=value, m=[])
-                                                                GlyphButton "×" title="Remove the check"
-                                                                    on click: verify_remove(k=r.k, i=vi)
+                                                else
+                                                    Text "runs on the defaults" size=12 tone=mut
+                                                Spacer
+                                                if not r.set
+                                                    Button "Own settings" size=sm tip="Give this step its own settings"
+                                                        on click: own_step(k=r.k, on=True)
+                                                elif r.k != "defaults"
+                                                    Button (open_step == r.k ? "Less" : "More") size=sm tip="Description, merge, top_p, verify checks"
+                                                        on click: set open_step = (open_step == r.k ? "" : r.k)
+                                                    Button "Use defaults" size=sm tip="Remove the step's own settings"
+                                                        on click: own_step(k=r.k, on=False)
+                                            Text what_of(r.k) size=12 tone=mut
+                                            if r.set
+                                                Row gap=2 align=end wrap=true
+                                                    Field "Passes"
+                                                        TextInput value=r.passes placeholder=ph(drow, r.k, "passes") width="64px"
+                                                            on input: edit_f(k=r.k, f="passes", v=value.trim())
+                                                    Field "Rounds"
+                                                        TextInput value=r.rounds placeholder=ph(drow, r.k, "rounds") width="64px"
+                                                            on input: edit_f(k=r.k, f="rounds", v=value.trim())
+                                                    Field "Thinking"
+                                                        Select options=["", "off", "low", "medium", "high"] labels=["(" + ph(drow, r.k, "thinking") + ")", "off", "low", "medium", "high"] value=r.thinking width="110px"
+                                                            on change: edit_f(k=r.k, f="thinking", v=value)
+                                                    Field "Temp"
+                                                        TextInput value=r.temp placeholder=ph(drow, r.k, "temp") width="64px"
+                                                            on input: edit_f(k=r.k, f="temp", v=value.trim())
+                                                    Field "Max tokens"
+                                                        TextInput value=r.max_tok placeholder=ph(drow, r.k, "max_tok") width="84px"
+                                                            on input: edit_f(k=r.k, f="max_tok", v=value.trim())
+                                                    Field "JSON"
+                                                        Select options=["", "yes", "no"] labels=["(" + ph(drow, r.k, "json") + ")", "yes", "no"] value=r.json width="90px"
+                                                            on change: edit_f(k=r.k, f="json", v=value)
+                                                    Field "Timeout s"
+                                                        TextInput value=r.timeout placeholder=ph(drow, r.k, "timeout") width="84px"
+                                                            on input: edit_f(k=r.k, f="timeout", v=value.trim())
+                                        if r.set and open_step == r.k
+                                            El style="display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;border-bottom:1px solid var(--line);background:var(--raised2)"
+                                                Grid columns=3 gap=2
+                                                    Field "Description"
+                                                        TextInput value=r.desc placeholder="what this step does in this profile" width="100%"
+                                                            on input: edit_f(k=r.k, f="desc", v=value)
+                                                    Field "Merge passes"
+                                                        Select options=["", "first", "vote", "union", "best"] labels=["(" + ph(drow, r.k, "merge") + ")", "first", "vote", "union", "best"] value=r.merge width="100%"
+                                                            on change: edit_f(k=r.k, f="merge", v=value)
+                                                    Field "top_p"
+                                                        TextInput value=r.top_p placeholder=ph(drow, r.k, "top_p") width="100%"
+                                                            on input: edit_f(k=r.k, f="top_p", v=value.trim())
+                                                Row gap=2 align=center wrap=true
+                                                    Text "Verify checks" weight="bold" size=13
+                                                    Text (not r.vset ? (size(drow.verify) > 0 ? "inherited from the defaults; add one to give this step its own" : "none: the answer is accepted as it is") : (size(r.verify) == 0 ? "none: the answer is accepted as it is" : "every answer must pass these, in order")) size=12 tone=mut
+                                                    Spacer
+                                                    Button "+ Check" size=sm
+                                                        on click: verify_add(k=r.k)
+                                                    if r.vset
+                                                        Button "Inherit" size=sm
+                                                            on click: verify_inherit(k=r.k)
+                                                for vi, v in r.verify key string(vi) max 20
+                                                    El style="display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px"
+                                                        El style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start"
+                                                            TextInput value=v.name width="130px"
+                                                                on input: verify_set(k=r.k, i=vi, f="name", s=value.trim(), m=[])
+                                                            Select options=["checker", "model", "run"] value=string(v.kind) width="100px"
+                                                                on change: verify_set(k=r.k, i=vi, f="kind", s=value, m=[])
                                                             if string(v.kind) != "checker"
-                                                                TextArea value=v.?prompt.orValue("") rows=2 placeholder="rubric for the judge; empty = hero_reflex's own (persona/prompts/verify.md)"
-                                                                    on input: verify_set(k=r.k, i=vi, f="prompt", s=value, m=[])
-                                    Text "An empty field inherits: a step from the defaults, the defaults from the built-in (shown grey). passes = independent runs merged into one answer; rounds = repair turns after a refused answer. ▸ opens a step: description, merge, top_p and its verify checks." size=14 tone=mut
+                                                                ModelChain chain=v.?models.orValue([]) inherit=["the step's models"] known=known router=router_names inherit_tip="the step's models judge"
+                                                                    on change: verify_set(k=r.k, i=vi, f="models", s="", m=value)
+                                                                TextInput value=(v.?passes.hasValue() ? string(v.?passes.orValue(1)) : "") placeholder="1 judge" width="80px"
+                                                                    on input: verify_set(k=r.k, i=vi, f="passes", s=value.trim(), m=[])
+                                                                Select options=["majority", "all", "any"] value=string(v.?accept.orValue("majority")) width="104px"
+                                                                    on change: verify_set(k=r.k, i=vi, f="accept", s=value, m=[])
+                                                                Select options=["off", "low", "medium", "high"] labels=["think off", "think low", "think medium", "think high"] value=string(v.?thinking.orValue("low")) width="124px"
+                                                                    on change: verify_set(k=r.k, i=vi, f="thinking", s=value, m=[])
+                                                            Select options=["retry", "escalate", "fail", "warn"] labels=["on fail: retry", "on fail: escalate", "on fail: fail", "on fail: warn"] value=string(v.?on_fail.orValue("retry")) width="140px"
+                                                                on change: verify_set(k=r.k, i=vi, f="on_fail", s=value, m=[])
+                                                            if string(v.?on_fail.orValue("retry")) == "escalate"
+                                                                Select options=step_keys labels=steps_def.map(s, "→ " + s.label) placeholder="→ step…" value=(v.?escalate_to.hasValue() ? string(v.?escalate_to.orValue("escalate")) : "") width="150px"
+                                                                    on change: verify_set(k=r.k, i=vi, f="escalate_to", s=value, m=[])
+                                                            GlyphButton "×" title="Remove the check"
+                                                                on click: verify_remove(k=r.k, i=vi)
+                                                        if string(v.kind) != "checker"
+                                                            TextArea value=v.?prompt.orValue("") rows=2 placeholder="rubric for the judge; empty = hero_reflex's own (persona/prompts/verify.md)"
+                                                                on input: verify_set(k=r.k, i=vi, f="prompt", s=value, m=[])
+                                        Divider
+                                    Text "An empty field inherits: a step from the defaults, the defaults from the built-in (shown grey). passes = independent runs merged into one answer; rounds = repair turns after a refused answer. More opens a step: description, merge, top_p and its verify checks." size=14 tone=mut
                                     if dirty
                                         Row gap=2
                                             Spacer
@@ -563,6 +586,8 @@ ReflexShell page="profiles"
                                         on input
                                             set toml_edit = value
                                             set toml_touched = True
+                                    Row
+                                        CopyButton toml_shown label="Copy TOML" size=sm
                                     if toml_touched and toml_edit != toml_orig
                                         Row gap=2
                                             Spacer
