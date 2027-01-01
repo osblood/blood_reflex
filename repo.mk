@@ -6,7 +6,7 @@ CONTRACT = hero_reflex
 ##@ blood_reflex
 .PHONY: contract
 contract: ## Copy the contract again from ../hero_reflex. Commit it by itself
-	@rsync -a --delete --exclude=/oschema ../hero_reflex/services/hero_reflex/ services/hero_reflex/
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_reflex/services/hero_reflex/ services/hero_reflex/
 	@git status --short services
 
 RUST_KEPT = $(HOME)/hero/var/hero_reflex_rust
