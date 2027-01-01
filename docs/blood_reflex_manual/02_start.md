@@ -9,8 +9,7 @@ You need a Hero machine with `hero_router` (29 December 2026 or later) and `hero
 Check whether Reflex is already running on your Hero:
 
 ```bash
-hero_reflex --health     # when running in place of hero_reflex
-hreflex --health         # when running side-by-side as blood_reflex
+hreflex --health
 ```
 
 To build and start `hreflex` from source (with `blood_lib` and `blood_oschema` beside `blood_reflex`):
