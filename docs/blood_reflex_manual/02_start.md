@@ -2,7 +2,7 @@
 
 **Go from zero to a checked, running, and scheduled flow in five minutes—either interactively in Hero Navigator (`hnav`) or from your shell.**
 
-You need a Hero machine with `hero_router` (29 December 2026 or later) and `hero_proc`, plus Blood 0.0.28 if building from source.
+You need a Hero machine with `hero_router` (29 December 2026 or later) and `hero_proc`, plus Blood 0.0.29 if building from source.
 
 ## 1. Verify or start the service
 
@@ -17,7 +17,7 @@ To build and start `hreflex` from source (with `blood_lib` and `blood_oschema` b
 
 ```bash
 cd ~/hero/code/blood_reflex
-make setup          # checks Blood 0.0.28, libraries, and tools
+make setup          # checks Blood 0.0.29, libraries, and tools
 make run            # builds hreflex, installs to ~/hero/bin, and starts under hero_proc
 hreflex --health
 ```

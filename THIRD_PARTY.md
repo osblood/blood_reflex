@@ -4,7 +4,7 @@ Blood Reflex itself is under the Apache License 2.0: see [LICENSE](LICENSE) and 
 
 | What | Where | Licence | Copyright |
 |---|---|---|---|
-| Blood 0.0.28: its standard library and the packages `ansi`, `brotli`, `bsqlite`, `html`, `http`, `md`, `regex`, `schedule`, `sql`, `sql.sqlite`, `tls`, `tls.io`, `toml` | in the built program, from <https://github.com/anomalyco/blood> (`package.lock` has the commit) | MIT | (c) 2026 Anomaly |
+| Blood 0.0.29: its standard library and the packages `ansi`, `brotli`, `bsqlite`, `html`, `http`, `md`, `regex`, `schedule`, `sql`, `sql.sqlite`, `tls`, `tls.io`, `toml` | in the built program, from <https://github.com/anomalyco/blood> (`package.lock` has the commit) | MIT | (c) 2026 Anomaly |
 | Tables of characters | `lib/flow_py/name_chars.blood`, and the standard library and `regex` of Blood | Unicode License V3 | (c) 1991-2026 Unicode, Inc. |
 | The dictionary of Brotli | `brotli` of Blood | MIT | (c) 2009, 2010, 2013-2016 by the Brotli Authors |
 | A planner from Zstandard, for deflate | the standard library of Blood | BSD | (c) Meta Platforms, Inc. and affiliates |
@@ -13,7 +13,7 @@ Blood Reflex itself is under the Apache License 2.0: see [LICENSE](LICENSE) and 
 | Numbers as text, after Dragonbox | the standard library of Blood | Apache 2.0 with LLVM Exceptions | 2020-2025 Junekey Jeon |
 | Parts of FDLIBM | the mathematics of the standard library of Blood | its own permissive notice | 1993, 2004 Sun Microsystems, Inc. |
 
-What comes with Blood is copied from its own `THIRD-PARTY-NOTICES.md` at version 0.0.28. Its parts for windows, terminals and tests are left out: this program does not use them. SQLite itself is not in the program: `bsqlite` reads and writes the same files and is written in Blood. The only C file is made by `make gen` from our own schemas, apps and flows.
+What comes with Blood is copied from its own `THIRD-PARTY-NOTICES.md` at version 0.0.29. Its parts for windows, terminals and tests are left out: this program does not use them. SQLite itself is not in the program: `bsqlite` reads and writes the same files and is written in Blood. The only C file is made by `make gen` from our own schemas, apps and flows.
 
 The behaviour of some Rust crates was followed so that both services answer the same (minijinja for the templates of pages, pulldown-cmark for Markdown, Oxc for the JavaScript form, `cron` for the times). They were used as a judge in tests. Their code is not in this repo.
 
