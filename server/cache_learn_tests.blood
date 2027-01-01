@@ -107,8 +107,17 @@ priv fn steps(answers: std.sync.Mutex<Vec<str>>)
     assert (count_vectors("test", "embed:64", 64)?) == 0
 }
 
+/// The flow is checked against the catalog of a hero_router that runs. Without one, as where only is built, the test says so and ends.
+priv fn left_out() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let at = rpcbin.router().path
+    let gone = !(std.sys.Fs.exists(at) ?? false)
+    if gone { std.sys.Stdio.eprintln("LEFT OUT: no hero_router runs here ($at)") }
+    gone
+}
+
 test "an ask is learned, found by its meaning, and retired" {
     provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        if provide { std.sys.Host } { left_out() } { return }
         let first: Vec<str> = [LEARNED]
         let answers = std.sync.Mutex.new(first)
         let book = std.sync.Mutex.new(reflex.trace.Book.new())
