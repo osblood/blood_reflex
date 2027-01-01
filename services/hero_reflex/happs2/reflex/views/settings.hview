@@ -145,6 +145,14 @@ action reset_catalog_drop = call hero_router.catalog.location_drop(loc={location
     on ok: reset_catalog_rescan()
     on err: set report = report + [{warn=True, text="catalog: " + err.message}]
 
+# hero_reflex refuses a reset of nothing: the catalog alone is between us and hero_router.
+action only_catalog = local
+    confirm {title="Reset the router catalog?", effect="hero_router deletes this node's catalog and scans the running services again.", verb="Yes, reset"}
+    do
+        set report = []
+        set pick_catalog = False
+        reset_catalog_drop()
+
 action do_reset(keys: [hero_reflex/system/ResetTarget], cat: bool) = call hero_reflex.system.system_reset(targets=keys)
     confirm {title="Reset the picked data?", effect="The picked kinds of data are deleted. This cannot be undone.", verb="Yes, reset"}
     on ok
@@ -159,7 +167,7 @@ action do_reset(keys: [hero_reflex/system/ResetTarget], cat: bool) = call hero_r
         set report = [{warn=True, text="hero_reflex: " + err.message}]
         toast danger err.message
 
-ReflexShell page="settings"
+ReflexShell page="settings" unsaved=(lim_dirty ? "limits" : "")
     slot actions
         Button "Refresh" size=sm
             on click
@@ -261,7 +269,11 @@ ReflexShell page="settings"
                 Button "Reset all…" size=sm tone=danger disabled=do_reset.running
                     on click: do_reset(keys=all_keys, cat=True)
                 Button (do_reset.running ? "Resetting…" : "Reset…") size=sm tone=warning disabled=((size(picked) == 0 and not pick_catalog) or do_reset.running)
-                    on click: do_reset(keys=picked, cat=pick_catalog)
+                    on click
+                        if size(picked) == 0
+                            only_catalog()
+                        else
+                            do_reset(keys=picked, cat=pick_catalog)
             if size(report) > 0
                 Column gap=1
                     for i, l in report key string(i)

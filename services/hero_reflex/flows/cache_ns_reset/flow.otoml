@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "cache_ns_reset"
-title  = "Cache Namespace Reset"
-line   = "Clear an isolated test namespace in the ask cache"

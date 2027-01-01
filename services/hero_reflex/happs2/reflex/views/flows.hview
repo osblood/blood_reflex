@@ -46,7 +46,10 @@ let all = overview.?value.orValue([])
 let full = full_q.?value.orValue([])
 let scheds = sched_q.?value.orValue([])
 let now = int(ui.now)
-let run_asks = run_q.?value.?inputs.orValue([])
+# Only what was read of this flow.
+let run_read = string(run_q.?value.?sid.orValue("")) == run_sid and not run_q.?error.hasValue()
+let run_asks = run_q.?value.?inputs.orValue([]).filter(d, run_read)
+let run_text = text_q.loading or text_q.?error.hasValue() ? "" : text_q.?value.orValue("")
 let q = find.lowerAscii()
 let tags_all = all.map(f, f.tags).flatten().distinct()
 let folders_all = all.map(f, f.folder).filter(x, x != "").distinct()
@@ -274,11 +277,11 @@ ReflexShell page="flows"
         Column gap=3
             LoadError of=run_q title="Could not read the flow" method="hero_reflex.define.flow_get" retry=true
                 on retry: reload run_q
-            Field label="Inputs" hint=(run_q.?value.hasValue() ? (size(run_asks) == 0 ? "It takes no inputs." : run_asks.map(d, d.name + (d.required and d.default == "" ? "*" : "") + (d.default != "" ? " = " + d.default : "")).join(", ")) : "")
+            Field label="Inputs" hint=(run_read ? (size(run_asks) == 0 ? "It takes no inputs." : run_asks.map(d, d.name + (d.required and d.default == "" ? "*" : "") + (d.default != "" ? " = " + d.default : "")).join(", ")) : "")
                 TextArea value<=>run_inputs rows=3 mono=true placeholder="{\"name\": \"value\"}  (JSON or OTOML; empty = the defaults)"
-            CodeEditor value=text_q.?value.orValue("") lang="hflow" readonly=true wrap=true height="260px"
+            CodeEditor value=run_text lang="hflow" readonly=true wrap=true height="260px"
             Row gap=2
-                CopyButton text_q.?value.orValue("") label="Copy hflow" size=sm
+                CopyButton run_text label="Copy hflow" size=sm
                 Spacer
                 Button "Open in the editor" size=sm
                     on click: go edit(sid=run_sid)

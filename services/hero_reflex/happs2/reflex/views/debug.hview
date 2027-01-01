@@ -4,8 +4,8 @@
 # start and length, coloured by its stage, red when it failed; the checks and
 # verdicts between them a mark), the model calls (per model, then each call,
 # with the same bars) and the raw log. A line with ▸ opens its detail: the
-# prompt and the reply, the checker's errors, the run event's error. "follow"
-# keeps the newest line in view as events arrive. The web UI's Debug page
+# prompt and the reply, the checker's errors, the run event's error. "newest
+# on top" keeps what comes in in view. The web UI's Debug page
 # (hero_reflex_ui views/debug.rs).
 view debug "Debug"
 
@@ -29,6 +29,8 @@ state page: {active: [string], events: [hero_reflex/compose/TraceEvent]} = {acti
 state poll_error: string = ""
 
 state next_seq: int = 0
+# The server started again: its numbers began at 1, and what this page had is of the one before.
+state again: bool = False
 
 # The trace as it stands when the page opens. compose_trace only reads
 # (x-readonly), so this is a query: the page draws at once, without a timer.
@@ -37,15 +39,23 @@ query first = hero_reflex.compose.compose_trace(req={after=0, limit=1000, tail=F
 let first_next = first.?value.?next.orValue(0)
 
 # One poll: the events after the last one read, kept to the newest 5000.
-action fetch = call hero_reflex.compose.compose_trace(req={after=math.greatest(next_seq, first_next), limit=1000, tail=False, trace=""})
+let read_to = again ? next_seq : math.greatest(next_seq, first_next)
+action fetch(after: int) = call hero_reflex.compose.compose_trace(req={after=after, limit=1000, tail=False, trace=""})
     on ok
-        set page = {active=result.active, events=(size(page.events) + size(result.events) > 5000 ? (page.events + result.events).slice(size(page.events) + size(result.events) - 5000, size(page.events) + size(result.events)) : page.events + result.events)}
+        if result.next < after
+            set again = True
+            set page = {active=result.active, events=result.events}
+            set cleared_after = 0
+            set pick = ""
+            set open_rows = []
+        else
+            set page = {active=result.active, events=(size(page.events) + size(result.events) > 5000 ? (page.events + result.events).slice(size(page.events) + size(result.events) - 5000, size(page.events) + size(result.events)) : page.events + result.events)}
         set next_seq = result.next
         set poll_error = ""
     on err: set poll_error = err.message
 
 every 2s
-    if live and not fetch.running and not first.loading: fetch()
+    if live and not fetch.running and not first.loading: fetch(after=read_to)
 
 # --- reading the "→ …" / "← …" model call lines --------------------------
 fn num(s: string) -> int = s.trim().matches("^[0-9]+$") ? int(s.trim()) : 0
@@ -93,8 +103,8 @@ component Bar(left: string = "0", len: string = "0", colour: string = "mut", mar
             El style=("position:absolute;top:0;bottom:0;min-width:3px;border-radius:999px;left:" + left + "%;width:" + len + "%;background:var(--" + colour + ")" + (open ? ";opacity:0.55" : ""))
 
 # --- the asks ---------------------------------------------------------------
-let merged = first.?value.?events.orValue([]) + page.events.filter(e, e.seq > first_next)
-let active = next_seq > 0 ? page.active : first.?value.?active.orValue([])
+let merged = again ? page.events : first.?value.?events.orValue([]) + page.events.filter(e, e.seq > first_next)
+let active = again or next_seq > 0 ? page.active : first.?value.?active.orValue([])
 let events = merged.filter(e, e.seq > cleared_after)
 let names = events.map(e, e.trace).filter(t, t != "").distinct().reverse()
 
@@ -212,13 +222,13 @@ ReflexShell page="debug"
             Button (live ? "Pause" : "Resume") size=sm
                 on click
                     set live = not live
-                    if not live: fetch()
+                    if not live: fetch(after=read_to)
 
     if poll_error != "" or first.?error.hasValue()
         LoadError text=(poll_error != "" ? poll_error : first.?error.?message.orValue("")) title="The trace could not be read" method="hero_reflex.compose.compose_trace" retry=true
             on retry
                 if first.?error.hasValue(): reload first
-                fetch()
+                fetch(after=read_to)
 
     Segmented value<=>side options=["asks", "log"] labels=["Asks", "Server log"]
     if side == "log"
@@ -299,7 +309,7 @@ ReflexShell page="debug"
                                 MiniStat "errors · warnings" value=(string(n_errors) + " · " + string(n_warns)) bad=(n_errors > 0)
                             Row gap=2 align=center
                                 Spacer
-                                Checkbox "follow" value<=>follow
+                                Checkbox "newest on top" value<=>follow
                                 CopyButton transcript label="Copy all" size=sm
                                 Button "Collapse all" size=sm
                                     on click: set open_rows = []
@@ -311,8 +321,8 @@ ReflexShell page="debug"
 
                     Tabs value<=>dtab
                         Tab "Timeline" value="timeline"
-                            El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(timeline) : 0)
-                                Table timeline as r key=r.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                            El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                                Table (follow ? timeline.reverse() : timeline) as r key=r.seq search=false page_size=0 narrow=0 expanded<=>open_rows
                                     Col "" width="84px" sort=false
                                         Text r.rel mono=true size=11 tone=mut
                                     Col "" width="120px" sort=false
@@ -354,8 +364,8 @@ ReflexShell page="debug"
                                             Text short(m.tokens) size=12
                                         Col "Cost" by=m.cost align=right width="90px"
                                             Text usd(m.cost) size=12
-                                El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(calls) : 0)
-                                    Table calls as c key=c.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                                El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                                    Table (follow ? calls.reverse() : calls) as c key=c.seq search=false page_size=0 narrow=0 expanded<=>open_rows
                                         Col "" width="84px" sort=false
                                             Text c.rel mono=true size=11 tone=mut
                                         Col "" width="96px" sort=false
@@ -386,8 +396,8 @@ ReflexShell page="debug"
                                     Segmented value<=>level options=["all", "warn", "error"] labels=["All", "Warn+", "Errors"]
                                     TextInput value<=>find placeholder="search…" width="240px"
                                     Text (string(size(log_rows)) + " event(s)") size=12 tone=mut
-                                El style="max-height:calc(100vh - 330px);overflow-y:auto" reveal=(follow ? 100000000 + size(log_rows) : 0)
-                                    Table log_rows as l key=l.seq search=false page_size=0 narrow=0 expanded<=>open_rows
+                                El style="max-height:calc(100vh - 330px);overflow-y:auto"
+                                    Table (follow ? log_rows.reverse() : log_rows) as l key=l.seq search=false page_size=0 narrow=0 expanded<=>open_rows
                                         Col "" width="84px" sort=false
                                             Text l.rel mono=true size=11 tone=mut
                                         Col "" width="90px" sort=false

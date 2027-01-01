@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "cache_suite_metrics"
-title  = "Cache Suite Metrics"
-line   = "Collect Hero Reflex embedder/cache health and cache namespace metrics in one flow"

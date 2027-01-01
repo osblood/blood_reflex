@@ -76,13 +76,14 @@ action delete_run(sid: string) = call hero_reflex.run.run_remove(run_sid=sid)
 query inspect_q = hero_reflex.run.run_inspect(run_sid=selected_run)
     when selected_run != ""
 
-let first_live = inspect_q.?value.hasValue() and not terminal(string(inspect_q.?value.?run.?status.orValue("unknown")))
+let first_live = string(inspect_q.?value.?run.?sid.orValue("")) == selected_run and not terminal(string(inspect_q.?value.?run.?status.orValue("unknown")))
 
 query inspect_live = hero_reflex.run.run_inspect(run_sid=selected_run)
     when selected_run != "" and first_live
     refresh every 1s
 
-let src = first_live and inspect_live.?value.hasValue() ? inspect_live : inspect_q
+# Only an answer for this run: Stop, Delete and Rerun go to the run that is shown.
+let src = (first_live ? [inspect_live, inspect_q] : [inspect_q]).filter(x, string(x.?value.?run.?sid.orValue("")) == selected_run).first()
 let has_run = src.?value.hasValue()
 let load_err = inspect_q.?error.?message.orValue("")
 let status = string(src.?value.?run.?status.orValue("unknown"))

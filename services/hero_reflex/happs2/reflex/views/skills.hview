@@ -40,6 +40,7 @@ let cur_name = active_name != "" ? active_name : matched.map(r, r.name).first().
 query doc_q = hero_reflex.skills.skill_get(req={name=cur_name, expand_includes=includes})
     when cur_name != ""
 
+let doc = [doc_q].filter(x, x.?value.?name.orValue("") == cur_name).first()
 let skills = skills_q.?value.orValue([])
 let tags = skills.map(s, s.tags).flatten().distinct().sort()
 fn of_source(xs: [hero_reflex/skills/SkillSummary], src: string) -> string = string(size(xs.filter(x, string(x.source) == src)))
@@ -69,6 +70,11 @@ action load_dir = call hero_reflex.skills.skill_load_dir(req={path=load_dir_path
 
 ReflexShell page="skills"
     slot actions
+        Button "Refresh" size=sm disabled=skills_q.loading
+            on click
+                reload skills_q
+                if ask_q != "": reload match_q
+                if cur_name != "": reload doc_q
         Button "Load directory…" size=sm
             on click: set load_open = True
 
@@ -133,32 +139,32 @@ ReflexShell page="skills"
 
     # Selected Skill Inspector
     if cur_name != ""
-        SubCard title=("Skill: " + cur_name) sub=(doc_q.?value.hasValue() ? ("category: " + doc_q.?value.?category.orValue("") + " · " + doc_q.?value.?description.orValue("")) : "")
+        SubCard title=("Skill: " + cur_name) sub=(doc.?value.hasValue() ? ("category: " + doc.?value.?category.orValue("") + " · " + doc.?value.?description.orValue("")) : "")
             LoadError of=doc_q title="Could not load the skill" method="hero_reflex.skills.skill_get" retry=true
                 on retry: reload doc_q
-            if doc_q.?value.hasValue()
+            if doc.?value.hasValue()
                 Column gap=2
                     Row gap=2 align=center wrap=true
-                        Badge source_label(string(doc_q.?value.?source.orValue("embedded"))) tone=(string(doc_q.?value.?source.orValue("embedded")) == "disk" ? "success" : string(doc_q.?value.?source.orValue("embedded")) == "stored" ? "warning" : "primary")
-                        for t in doc_q.?value.?tags.orValue([]) key ("tag-" + t) max 40
+                        Badge source_label(string(doc.?value.?source.orValue("embedded"))) tone=(string(doc.?value.?source.orValue("embedded")) == "disk" ? "success" : string(doc.?value.?source.orValue("embedded")) == "stored" ? "warning" : "primary")
+                        for t in doc.?value.?tags.orValue([]) key ("tag-" + t) max 40
                             Badge t
-                        for t in doc_q.?value.?technology.orValue([]) key ("tech-" + t) max 40
+                        for t in doc.?value.?technology.orValue([]) key ("tech-" + t) max 40
                             Badge t tone=primary
-                        if size(doc_q.?value.?links.orValue([])) > 0
-                            Text ("links: " + doc_q.?value.?links.orValue([]).join(", ")) size=12 tone=mut
+                        if size(doc.?value.?links.orValue([])) > 0
+                            Text ("links: " + doc.?value.?links.orValue([]).join(", ")) size=12 tone=mut
                         Spacer
                         Checkbox "with what it includes" value<=>includes
-                        CopyButton doc_q.?value.?body.orValue("") size=sm
+                        CopyButton doc.?value.?body.orValue("") size=sm
                         Button "Pop out preview" size=sm icon="expand"
                             on click: set popout = True
-                    if doc_q.?value.?origin_path.orValue("") != ""
-                        Text doc_q.?value.?origin_path.orValue("") size=12 mono=true tone=mut
-                    if size(doc_q.?value.?purposes.orValue([])) > 0
+                    if doc.?value.?origin_path.orValue("") != ""
+                        Text doc.?value.?origin_path.orValue("") size=12 mono=true tone=mut
+                    if size(doc.?value.?purposes.orValue([])) > 0
                         Column gap=1
-                            for p in doc_q.?value.?purposes.orValue([]) key p max 40
+                            for p in doc.?value.?purposes.orValue([]) key p max 40
                                 Text ("•  " + p) size=12
                     Divider
-                    Markdown doc_q.?value.?body.orValue("")
+                    Markdown doc.?value.?body.orValue("")
             elif doc_q.loading
                 Skeleton rows=5
 
@@ -192,15 +198,15 @@ ReflexShell page="skills"
         on close: set popout = False
         Column gap=2
             Row gap=2 align=center
-                Text doc_q.?value.?category.orValue("") size=12 tone=mut
+                Text doc.?value.?category.orValue("") size=12 tone=mut
                 Spacer
                 Segmented value<=>raw_mode options=["rendered", "markdown"] labels=["Rendered", "Markdown"]
-                CopyButton doc_q.?value.?body.orValue("") size=sm
+                CopyButton doc.?value.?body.orValue("") size=sm
             Scroll height="560px"
                 if raw_mode == "markdown"
-                    Code doc_q.?value.?body.orValue("") wrap=True
+                    Code doc.?value.?body.orValue("") wrap=True
                 else
-                    Markdown doc_q.?value.?body.orValue("")
+                    Markdown doc.?value.?body.orValue("")
 
     Modal "Load skills directory" open=load_open width=480
         on close: set load_open = False

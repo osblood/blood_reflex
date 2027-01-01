@@ -86,10 +86,16 @@ query premade_q = hero_reflex.ai_profile.ai_profile_default_toml(name=cur)
 query toml_q = hero_reflex.ai_profile.ai_profile_toml_get(name=cur)
     when cur != "" and tab == "toml"
 
-let prof_desc = prof_q.?value.?description.orValue("")
+# A value is that of the picked profile only: what was read for another one is never shown, copied or saved as this one.
+let prof_error = prof_q.?error.hasValue()
+let prof_ok = prof_q.?value.hasValue() and not prof_error and prof_q.?value.?name.orValue("") == cur
+let premade = premade_q.loading or premade_q.?error.hasValue() ? "" : premade_q.?value.orValue("")
+let toml_ok = toml_q.?value.hasValue() and not toml_q.loading and not toml_q.?error.hasValue()
+
+let prof_desc = prof_ok ? prof_q.?value.?description.orValue("") : ""
 let desc_shown = desc_touched ? desc_edit : prof_desc
 let desc_dirty = desc_touched and desc_edit != prof_desc
-let toml_orig = toml_q.?value.orValue("")
+let toml_orig = toml_ok ? toml_q.?value.orValue("") : ""
 let toml_shown = toml_touched ? toml_edit : toml_orig
 
 # A whole number as text, "" where the profile leaves it unset.
@@ -177,7 +183,7 @@ fn tp(r: {k: string, set: bool, desc: string, models: [string], passes: string, 
     verify = [r.verify].filter(x, r.vset).first()
 }
 
-let prof_steps = prof_q.?value.?steps.orValue([])
+let prof_steps = prof_q.?value.?steps.orValue([]).filter(x, prof_ok)
 # The profile as the server has it, as grid rows.
 let base_rows = [er("defaults", True, "", prof_q.?value.?defaults.orValue({}))] + steps_def.map(s, prof_steps.filter(x, string(x.step) == s.k).map(x, er(s.k, True, x.description, x.params)).first().orValue(blank(s.k)))
 # The rows shown: the draft once edited, else the saved profile.
@@ -195,25 +201,28 @@ let router_names = (aliases_q.?value.orValue([]).map(a, a.name) + models_q.?valu
 # The draft as the AiProfile Save writes.
 let draft_steps = ed_rows.filter(r, r.k != "defaults" and r.set).map(r, st_words.filter(x, string(x) == r.k).map(x, {step=x, description=r.desc, params=tp(r, th_words, mg_words)})).flatten() + extra_steps
 let draft: hero_reflex/ai_profile/AiProfile = {name=cur, description=desc_shown, defaults=tp(drow, th_words, mg_words), steps=draft_steps}
-let can_save = prof_q.?value.hasValue() and size(bad_rows) == 0
+let can_save = prof_ok and size(bad_rows) == 0
 
 fn what_of(k: string) -> string = k == "intent" ? "Cut the request into parts and pick service + domains." : k == "draft" ? "Write the flow from the chosen domains' interfaces." : k == "fix" ? "Repair a draft from the checker's errors, same conversation." : k == "escalate" ? "A fresh draft by a stronger setup when draft + fix were refused." : k == "escalate_last" ? "The last escalation." : k == "verify" ? "Judge a flow and its outcome against the expected outcome." : k == "visualize" ? "Write the page template that shows a run's output." : k == "links" ? "Map links / split a request." : k == "intent_gen" ? "Write intent sentences for a module / domain / method." : k == "cache" ? "Split a request into task and arguments; fill a cached task's arguments." : k == "defaults" ? "What a step leaves empty." : ""
 fn step_label(k: string) -> string = k == "defaults" ? "Defaults" : k == "intent" ? "Intent" : k == "draft" ? "Draft" : k == "fix" ? "Fix" : k == "escalate" ? "Escalate" : k == "escalate_last" ? "Escalate (last)" : k == "verify" ? "Verify" : k == "visualize" ? "Visualize" : k == "links" ? "Links" : k == "intent_gen" ? "Intent sentences" : k == "cache" ? "Ask cache" : k
 
-# Edits to the draft.
+# Edits to the draft. They belong to the profile shown: it stays picked, also when another becomes the active one.
 action edit_f(k: string, f: string, v: string) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? upd(x, f, v) : x)
         set ed_on = True
 
 action edit_m(k: string, m: [string]) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? updm(x, m) : x)
         set ed_on = True
 
 # Give a step its own settings, or send it back to the defaults.
 action own_step(k: string, on: bool) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? (on ? upd(x, "set", "1") : blank(k)) : x)
         set ed_on = True
         if not on and open_step == k: set open_step = ""
@@ -221,21 +230,25 @@ action own_step(k: string, on: bool) = local
 # A step's verify checks: add one, inherit them, change or remove check `i`.
 action verify_add(k: string) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify + vk_words.filter(w, string(w) == "checker").map(w, {name="check" + string(size(x.verify) + 1), kind=w})) : x)
         set ed_on = True
 
 action verify_inherit(k: string) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? updv(x, False, []) : x)
         set ed_on = True
 
 action verify_set(k: string, i: int, f: string, s: string, m: [string]) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify.slice(0, i) + x.verify.slice(i, i + 1).map(v, vupd(v, f, s, m, vk_words, ac_words, of_words, th_words, st_words)) + x.verify.slice(i + 1, size(x.verify))) : x)
         set ed_on = True
 
 action verify_remove(k: string, i: int) = local
     do
+        set sel = cur
         set ed = ed_rows.map(x, x.k == k ? updv(x, True, x.verify.slice(0, i) + x.verify.slice(i + 1, size(x.verify))) : x)
         set ed_on = True
 
@@ -334,7 +347,7 @@ action save_toml = call hero_reflex.ai_profile.ai_profile_toml_set(req={name=cur
         reload list_q
     on err: toast danger err.message
 
-ReflexShell page="profiles"
+ReflexShell page="profiles" unsaved=(dirty or (toml_touched and toml_edit != toml_orig) ? "profile" : "")
     slot actions
         Button "Refresh" size=sm
             on click
@@ -353,30 +366,32 @@ ReflexShell page="profiles"
                     if list_q.loading and size(rows) == 0
                         Spinner
                     Segmented value<=>which options=["all", "active", "other"] labels=["All", "Active", "Not active"]
-                    for r in rows.filter(r, which == "all" or r.active == (which == "active")) key r.name max 200
-                        ListRow on=(r.name == cur)
-                            on click
-                                if r.name != cur and (dirty or (toml_touched and toml_edit != toml_orig))
-                                    leave_for(name=r.name)
-                                elif r.name != cur
-                                    set sel = r.name
-                                    set renaming = False
-                                    forget()
-                            Column gap=1
-                                Row gap=1.5 align=center wrap=true
-                                    Text r.name weight="bold" size=13
-                                    if r.active
-                                        Badge "active" tone=success
-                                    if r.premade and r.modified
-                                        Badge "changed" tone=warning
-                                    if r.premade and not r.modified
-                                        Badge "premade"
-                                    if r.error != ""
-                                        Badge "broken" tone=danger
-                                if r.description != ""
-                                    Text r.description size=14 tone=mut
-                                if size(r.steps) > 0
-                                    Text r.steps.join(" · ") size=14 tone=faint
+                    # The list scrolls by itself: the editor beside it stays in view.
+                    Column gap=2 width="fill" max_height=string(math.greatest(240, ui.height - 360)) scroll=true
+                        for r in rows.filter(r, which == "all" or r.active == (which == "active")) key r.name max 200
+                            ListRow on=(r.name == cur)
+                                on click
+                                    if r.name != cur and (dirty or (toml_touched and toml_edit != toml_orig))
+                                        leave_for(name=r.name)
+                                    elif r.name != cur
+                                        set sel = r.name
+                                        set renaming = False
+                                        forget()
+                                Column gap=1
+                                    Row gap=1.5 align=center wrap=true
+                                        Text r.name weight="bold" size=13
+                                        if r.active
+                                            Badge "active" tone=success
+                                        if r.premade and r.modified
+                                            Badge "changed" tone=warning
+                                        if r.premade and not r.modified
+                                            Badge "premade"
+                                        if r.error != ""
+                                            Badge "broken" tone=danger
+                                    if r.description != ""
+                                        Text r.description size=14 tone=mut
+                                    if size(r.steps) > 0
+                                        Text r.steps.join(" · ") size=14 tone=faint
                     Row gap=2 wrap=true
                         if creating
                             TextInput value<=>new_name placeholder="name, e.g. fast_local" grow=true
@@ -423,8 +438,8 @@ ReflexShell page="profiles"
                             Button "Duplicate" size=sm disabled=(duplicate.running or not can_save)
                                 on click: duplicate()
                             if cur_premade and cur_modified
-                                Button "Reset to premade" size=sm disabled=(reset_apply.running or premade_q.?value.orValue("") == "")
-                                    on click: reset_apply(text=premade_q.?value.orValue(""))
+                                Button "Reset to premade" size=sm disabled=(reset_apply.running or premade == "")
+                                    on click: reset_apply(text=premade)
                             if not cur_active
                                 Button "Delete" size=sm tone=danger disabled=delete_profile.running
                                     on click: delete_profile()
@@ -436,8 +451,9 @@ ReflexShell page="profiles"
                                     on click: save_profile()
                         Row gap=3 align=center
                             Text "Description" size=12 tone=mut
-                            TextInput value=desc_shown placeholder="what this profile is for, in a sentence" grow=true
+                            TextInput value=desc_shown placeholder="what this profile is for, in a sentence" disabled=(not prof_ok) grow=true
                                 on input
+                                    set sel = cur
                                     set desc_edit = value
                                     set desc_touched = True
 
@@ -446,9 +462,11 @@ ReflexShell page="profiles"
                                 Column gap=2
                                     LoadError of=prof_q title="Could not read the profile" method="hero_reflex.ai_profile.ai_profile_get" retry=true
                                         on retry: reload prof_q
+                                    if not prof_ok and not prof_error
+                                        Spinner "Reading the profile…"
                                     if size(bad_rows) > 0
                                         Alert ("Not a number in: " + bad_rows.join(", ") + ". Passes, rounds, max tokens and timeout are whole numbers; temp and top_p decimals.") tone=danger
-                                    for r in ed_rows key r.k max 20
+                                    for r in ed_rows.filter(x, prof_ok) key r.k max 20
                                         Column gap=1.5 padding=2
                                             Row gap=2 align=center wrap=true
                                                 Text step_label(r.k) size=13 weight="bold" tip=what_of(r.k)
@@ -582,12 +600,17 @@ ReflexShell page="profiles"
                                     Text "The file as it is on disk; comments are kept. Saving checks it first." size=14 tone=mut
                                     LoadError of=toml_q title="Could not read the TOML" method="hero_reflex.ai_profile.ai_profile_toml_get" retry=true
                                         on retry: reload toml_q
-                                    CodeEditor value=toml_shown lang="toml" height="520px"
-                                        on input
-                                            set toml_edit = value
-                                            set toml_touched = True
-                                    Row
-                                        CopyButton toml_shown label="Copy TOML" size=sm
+                                    if toml_ok or toml_touched
+                                        for name in [cur] key name
+                                            CodeEditor value=toml_shown lang="toml" height="520px"
+                                                on input
+                                                    set sel = cur
+                                                    set toml_edit = value
+                                                    set toml_touched = True
+                                        Row
+                                            CopyButton toml_shown label="Copy TOML" size=sm
+                                    elif toml_q.loading
+                                        Spinner "Reading the file…"
                                     if toml_touched and toml_edit != toml_orig
                                         Row gap=2
                                             Spacer

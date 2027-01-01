@@ -91,50 +91,73 @@ let cur_sid = sel_sid
 query sess_q = hero_reflex.coordinator.coord_session_get(sid=cur_sid)
     when cur_sid != ""
 
-let st = string(sess_q.?value.?status.orValue("planning"))
-let s_mode = string(sess_q.?value.?mode.orValue("show"))
-let s_strategy = string(sess_q.?value.?strategy.orValue("direct"))
-let s_tier = string(sess_q.?value.?active_tier.orValue("default"))
-let s_escalated = sess_q.?value.?escalated.orValue(False)
-let s_esc_reason = string(sess_q.?value.?escalation_reason.orValue("none"))
-let s_prompt = sess_q.?value.?prompt.orValue("")
-let s_trace = sess_q.?value.?trace_id.orValue("")
-let s_cost = sess_q.?value.?total_cost_usd.orValue(0.0)
-let s_ms = sess_q.?value.?elapsed_ms.orValue(0)
-let s_top_run = sess_q.?value.?top_run_sid.orValue("")
-let s_top_flow = sess_q.?value.?top_flow_sid.orValue("")
-let s_plan_sid = sess_q.?value.?plan_sid.orValue("")
-let s_error = sess_q.?value.?error.orValue("")
-let s_changed = sess_q.?value.?changed.orValue(False)
-let s_outputs = sess_q.?value.?final_outputs_json.orValue("")
-let s_iterations = sess_q.?value.?iterations.orValue([])
-let has_verdict = sess_q.?value.?final_verdict.hasValue()
-let v_ok = sess_q.?value.?final_verdict.?ok.orValue(False)
-let v_action = string(sess_q.?value.?final_verdict.?action.orValue("pass"))
-let v_conf = string(int(sess_q.?value.?final_verdict.?confidence.orValue(0.0) * 100.0 + 0.5)) + "%"
-let v_model = sess_q.?value.?final_verdict.?model.orValue("")
-let v_summary = sess_q.?value.?final_verdict.?summary.orValue("")
-let v_feedback = sess_q.?value.?final_verdict.?feedback.orValue("")
-let has_sess = cur_sid != "" and sess_q.?value.hasValue()
+# Only the answer for the session that is picked: an approval is never given on the plan of another one.
+let sess = [sess_q].filter(x, string(x.?value.?sid.orValue("")) == cur_sid).first()
+let st = string(sess.?value.?status.orValue("planning"))
+let s_mode = string(sess.?value.?mode.orValue("show"))
+let s_strategy = string(sess.?value.?strategy.orValue("direct"))
+let s_tier = string(sess.?value.?active_tier.orValue("default"))
+let s_escalated = sess.?value.?escalated.orValue(False)
+let s_esc_reason = string(sess.?value.?escalation_reason.orValue("none"))
+let s_prompt = sess.?value.?prompt.orValue("")
+let s_trace = sess.?value.?trace_id.orValue("")
+let s_cost = sess.?value.?total_cost_usd.orValue(0.0)
+let s_ms = sess.?value.?elapsed_ms.orValue(0)
+let s_top_run = sess.?value.?top_run_sid.orValue("")
+let s_top_flow = sess.?value.?top_flow_sid.orValue("")
+let s_plan_sid = sess.?value.?plan_sid.orValue("")
+let s_error = sess.?value.?error.orValue("")
+let s_changed = sess.?value.?changed.orValue(False)
+let s_outputs = sess.?value.?final_outputs_json.orValue("")
+let s_iterations = sess.?value.?iterations.orValue([])
+let has_verdict = sess.?value.?final_verdict.hasValue()
+let v_ok = sess.?value.?final_verdict.?ok.orValue(False)
+let v_action = string(sess.?value.?final_verdict.?action.orValue("pass"))
+let v_conf = string(int(sess.?value.?final_verdict.?confidence.orValue(0.0) * 100.0 + 0.5)) + "%"
+let v_model = sess.?value.?final_verdict.?model.orValue("")
+let v_summary = sess.?value.?final_verdict.?summary.orValue("")
+let v_feedback = sess.?value.?final_verdict.?feedback.orValue("")
+let has_sess = cur_sid != "" and sess.?value.hasValue()
 let cur_active = has_sess and is_active(st)
 
 query plan_q = hero_reflex.coordinator.coord_plan_get(sid=s_plan_sid)
     when s_plan_sid != ""
 
-query events_q = hero_reflex.coordinator.coord_events(req={session_sid=cur_sid, after_seq=0, limit=256})
-    when cur_sid != ""
+# The events of the session, in pages: each asks after the last one that is here, until there are no more.
+state ev_list: [hero_reflex/coordinator/CoordEvent] = []
+state ev_of: string = ""
+state ev_more: bool = False
+state ev_error: {message?: string, code?: int} = {}
+
+action read_events(sid: string, after: int) = call hero_reflex.coordinator.coord_events(req={session_sid=sid, after_seq=after, limit=256})
+    on ok
+        if sid == cur_sid
+            set ev_list = (after == 0 ? [] : ev_list) + result
+            set ev_of = sid
+            set ev_error = {}
+            if size(result) >= 256: set ev_more = True
+    on err
+        if sid == cur_sid
+            set ev_list = ev_of == sid ? ev_list : []
+            set ev_of = sid
+            set ev_error = {message=err.message, code=err.code}
+
+every 300ms
+    if cur_sid != "" and (ev_more or ev_of != cur_sid) and not read_events.running
+        set ev_more = False
+        read_events(sid=cur_sid, after=(ev_of == cur_sid ? ev_list.last().?seq.orValue(0) : 0))
 
 # The live stream of the session's steps; each event reloads what it changed.
 stream coord_live: hero_reflex/coordinator/CoordEvent = hero_reflex.coordinator.coord_follow(session_sid=cur_sid)
     when cur_active
     keep 50
     on coord.event
-        reload events_q
+        set ev_more = True
         reload sess_q
         if s_plan_sid != ""
             reload plan_q
     on coord.done
-        reload events_q
+        set ev_more = True
         reload sess_q
         reload sessions_q
         if s_plan_sid != ""
@@ -144,18 +167,19 @@ stream coord_live: hero_reflex/coordinator/CoordEvent = hero_reflex.coordinator.
 every 5s
     if cur_active
         reload sess_q
-        reload events_q
+        set ev_more = True
         if s_plan_sid != ""
             reload plan_q
 
-let has_plan = plan_q.?value.hasValue()
-let tasks = plan_q.?value.?tasks.orValue([])
-let waves = plan_q.?value.?waves.orValue([])
-let p_rev = plan_q.?value.?revision.orValue(0)
-let p_rationale = plan_q.?value.?rationale.orValue("")
-let p_top_name = plan_q.?value.?top_flow_name.orValue("")
-let p_hflow = plan_q.?value.?top_flow_hflow.orValue("")
-let events = events_q.?value.orValue([])
+let plan = [plan_q].filter(x, string(x.?value.?sid.orValue("")) == s_plan_sid).first()
+let has_plan = plan.?value.hasValue()
+let tasks = plan.?value.?tasks.orValue([])
+let waves = plan.?value.?waves.orValue([])
+let p_rev = plan.?value.?revision.orValue(0)
+let p_rationale = plan.?value.?rationale.orValue("")
+let p_top_name = plan.?value.?top_flow_name.orValue("")
+let p_hflow = plan.?value.?top_flow_hflow.orValue("")
+let events = ev_list.filter(e, ev_of == cur_sid)
 let last_msg = events.last().?message.orValue("")
 
 action approve(ok: bool) = call hero_reflex.coordinator.coord_approve(req={session_sid=cur_sid, approve=ok, feedback=(ok ? "" : "rejected from Hero Reflex UI")})
@@ -343,6 +367,11 @@ ReflexShell page="coordinator"
                 Column gap=2
                     if coord.running
                         Spinner label="Starting the Coordinator: discovering live services & embedded skills…"
+                    elif cur_sid != "" and sess_q.?error.hasValue()
+                        LoadError of=sess_q title=("Could not read the run " + cur_sid) method="hero_reflex.coordinator.coord_session_get" retry=true
+                            on retry: reload sess_q
+                    elif cur_sid != ""
+                        Spinner label=("Reading the run " + cur_sid + "…")
                     else
                         Text "No active session selected yet." size=13 weight="medium" tone=mut
                         Row gap=2 align=center
@@ -353,7 +382,7 @@ ReflexShell page="coordinator"
         if tab == "live" and has_sess
             Card title=("Coordinator Run · " + cur_sid)
                 Column gap=3
-                    Text ("trace " + s_trace + " · " + strategy_label(s_strategy) + " · " + usd4(s_cost) + " · " + string(s_ms) + " ms · click any step to inspect, double-click a subflow to open its Flow Run") size=14 weight="medium" tone=mut
+                    Text ("trace " + s_trace + " · " + strategy_label(s_strategy) + " · " + usd4(s_cost) + " · " + string(s_ms) + " ms · click any step to inspect it; its buttons open its flow or its run") size=14 weight="medium" tone=mut
                     Row gap=2 align=center wrap=true
                         Badge st tone=status_tone(st)
                         Badge strategy_label(s_strategy) tone="primary"
@@ -374,6 +403,11 @@ ReflexShell page="coordinator"
                             Button "Cancel" tone=danger size=sm disabled=cancel.running
                                 on click: cancel()
                         CopyButton debug_prompt label="Copy Debug Prompt" size="sm"
+
+                    LoadError of=plan_q title="Could not read the plan" method="hero_reflex.coordinator.coord_plan_get" retry=true
+                        on retry: reload plan_q
+                    LoadError error=ev_error title="Could not read the events" method="hero_reflex.coordinator.coord_events" retry=true
+                        on retry: set ev_more = True
 
                     # Breadcrumb strip.
                     Row gap=1.5 align=center wrap=true
@@ -474,22 +508,6 @@ ReflexShell page="coordinator"
 
                     # The step-flow graph.
                     FlowGraph graph_steps edges=graph_edges selected<=>sel_node height="260px"
-                        on open
-                            if id.startsWith("task:")
-                                if tasks.filter(t, "task:" + t.id == id).map(t, t.run_sid).first().orValue("") != ""
-                                    go runs(selected_run=tasks.filter(t, "task:" + t.id == id).map(t, t.run_sid).first().orValue(""), detail_tab="graph")
-                                elif tasks.filter(t, "task:" + t.id == id).map(t, t.flow_sid).first().orValue("") != ""
-                                    go edit(sid=tasks.filter(t, "task:" + t.id == id).map(t, t.flow_sid).first().orValue(""))
-                                else
-                                    toast info ("Subflow '" + id.substring(5) + "' has no compiled flow yet — see Step Drill-Down below.")
-                            elif id == "discover"
-                                go skills
-                            elif id == "execute" and s_top_run != ""
-                                go runs(selected_run=s_top_run, detail_tab="graph")
-                            elif id == "stitch" and s_top_flow != ""
-                                go edit(sid=s_top_flow)
-                            else
-                                toast info ("Opened Step Drill-Down for '" + id + "' below.")
 
                     # Jump to the generated flows.
                     if s_top_run != "" or s_top_flow != "" or size(linked_tasks) > 0
@@ -660,7 +678,7 @@ ReflexShell page="coordinator"
                                     if cur_active and coord_live.open
                                         Badge "streaming" tone="primary"
                                 Column gap=1 max_height="420px" scroll=true
-                                    for ev in events.reverse() key ev.seq max 256
+                                    for ev in events.reverse() key ev.seq max 2000
                                         Row gap=2 align=center wrap=true
                                             Text since(ev.at_ms - t0) size=12 mono=true tone=mut
                                             Badge ev.kind tone=event_tone(ev.kind)

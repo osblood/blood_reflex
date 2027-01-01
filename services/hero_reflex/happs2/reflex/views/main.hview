@@ -285,7 +285,7 @@ action fill(d: {title: string, persona: string, request: string, expect: string,
         set request = d.request
         set expect = d.expect
         set tips = d.tips
-        set verify = False
+        set verify = d.expect != ""
         set mode = "show"
 
 let none: [string] = []
@@ -357,7 +357,7 @@ ReflexShell page="main"
                         Text "AI profile" size=13 tone=mut
                         Select value<=>profile options=([""] + ok_profiles) labels=(["active (" + active_profile + ")"] + ok_profiles) width="140px"
                         Link "edit"
-                            on click: go profiles(selected=profile)
+                            on click: go profiles(sel=profile)
                         if cache_enabled
                             Text "cache" size=13 tone=mut
                             Select value<=>cache_mode options=["use", "refresh", "off"] labels=["use", "recompose", "off"] width="130px"

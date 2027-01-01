@@ -81,6 +81,7 @@ state active_run_sid: string = ""
 
 # Why the stored flow could not be opened; it is not saved over while it is not.
 state load_failed: {message?: string, code?: int} = {}
+state unread: string = ""
 state load_asked: {sid: string, f: string} = {sid="", f="hflow"}
 
 query flows_q = hero_reflex.define.flow_overview(req={query="", folder="", archived=false, outline=false, limit=200})
@@ -91,6 +92,7 @@ let flow_names = all_flows.map(f, f.name)
 let stored = sid != ""
 let starter = fmt == "jsflow" ? starter_jsflow : (fmt == "pyflow" ? starter_pyflow : (fmt == "tomlflow" ? starter_otoml : starter_hflow))
 let loaded = stored and loaded_sid == sid
+let no_read = stored and not loaded and unread == sid
 let base = stored ? (loaded ? loaded_text : "") : starter
 let typed = draft_on and draft_sid == sid
 let source = typed ? draft : base
@@ -116,29 +118,39 @@ action replace_text(text: string) = local
         set version = version + 1
 
 # The stored flow, in language `f` (also how a stored, untouched text switches language).
-action load_stored(target_sid: string, f: string) = call hero_reflex.define.flow_export(req={flow_sid=target_sid, format=dfmt(f), revision=0, canonical=false})
+# `seen` is the text on the screen when it was asked: what is typed until the answer is here is not replaced.
+action load_stored(target_sid: string, f: string, seen: string) = call hero_reflex.define.flow_export(req={flow_sid=target_sid, format=dfmt(f), revision=0, canonical=false})
     on ok
-        set sid = target_sid
-        set loaded_sid = target_sid
-        set loaded_text = result
-        set fmt = f
-        set fmt_pick = f
-        set draft_on = false
-        set fix_open = false
-        set version = version + 1
-        set load_failed = {}
+        if source != seen
+            set fmt_pick = fmt
+            toast warning "You typed in the meantime: your text stays. Ask it again to replace it."
+        else
+            set sid = target_sid
+            set loaded_sid = target_sid
+            set loaded_text = result
+            set fmt = f
+            set fmt_pick = f
+            set draft_on = false
+            set fix_open = false
+            set version = version + 1
+            set load_failed = {}
     on err
-        set loaded_sid = target_sid
+        # The flow that is open stays open when another one cannot be read.
+        if sid == target_sid and loaded_sid != sid: set unread = sid
         set fmt_pick = fmt
         set load_asked = {sid=target_sid, f=f}
         set load_failed = {message=err.message, code=err.code}
 
-action convert_to(to_fmt: string) = call hero_reflex.define.flow_convert(req={content=source, from=dfmt(fmt), to=dfmt(to_fmt)})
+action convert_to(to_fmt: string, text: string) = call hero_reflex.define.flow_convert(req={content=text, from=dfmt(fmt), to=dfmt(to_fmt)})
     on ok
         if size(result.errors) > 0
             set fmt_pick = fmt
             toast danger ("the text does not convert: " + first_str(result.errors, ""))
+        elif source != text
+            set fmt_pick = fmt
+            toast warning "You typed in the meantime: your text stays as it is. Pick the language again."
         else
+            set load_failed = {}
             if not unsaved: set given = result.content
             set fmt = to_fmt
             replace_text(text=result.content)
@@ -146,10 +158,12 @@ action convert_to(to_fmt: string) = call hero_reflex.define.flow_convert(req={co
         set fmt_pick = fmt
         toast danger err.message
 
-action load_example(code: string) = call hero_reflex.define.flow_convert(req={content=code, from="pyflow", to=dfmt(fmt)})
+action load_example(code: string, seen: string) = call hero_reflex.define.flow_convert(req={content=code, from="pyflow", to=dfmt(fmt)})
     on ok
         if size(result.errors) > 0
             toast danger ("the example does not convert: " + first_str(result.errors, ""))
+        elif source != seen
+            toast warning "You typed in the meantime: your text stays."
         else
             set given = result.content
             replace_text(text=result.content)
@@ -165,6 +179,7 @@ action do_save(text: string, overwrite: bool) = call hero_reflex.define.flow_imp
                 toast danger first_str(result.errors, "Save failed")
         else
             set taken = ""
+            set load_failed = {}
             # What was typed while it was saved is still unsaved.
             set draft_on = source != text
             set draft_sid = result.flow_sid
@@ -176,13 +191,17 @@ action do_save(text: string, overwrite: bool) = call hero_reflex.define.flow_imp
     on err: toast danger err.message
 
 # The same as load_stored, load_example and Clear, when there is text that would be lost.
-action leave_to(target_sid: string) = local
+action leave_to(target_sid: string, f: string) = local
     confirm {title="Leave this text?", effect="What you typed is not saved and will be gone.", verb="Leave it"}
-    do: load_stored(target_sid=target_sid, f=fmt)
+    do: load_stored(target_sid=target_sid, f=f, seen=source)
+
+action leave_page(to: string) = local
+    confirm {title="Leave this page?", effect="The text that you changed is not saved and will be gone.", verb="Leave it"}
+    do: browse to
 
 action example_over(code: string) = local
     confirm {title="Replace this text with the example?", effect="What you typed is not saved and will be gone.", verb="Replace"}
-    do: load_example(code=code)
+    do: load_example(code=code, seen=source)
 
 action clear_over = local
     confirm {title="Clear the text?", effect="What you typed is not saved and will be gone.", verb="Clear"}
@@ -221,15 +240,15 @@ let editor_key = sid + "#" + fmt + "#" + string(version)
 
 # Opens the flow a `go edit(sid=...)` names.
 every 500ms
-    if sid != "" and loaded_sid != sid and not load_stored.running
-        load_stored(target_sid=sid, f=fmt)
+    if stored and not loaded and not no_read and not load_stored.running
+        load_stored(target_sid=sid, f=fmt, seen=source)
 
 command run_cmd "Run the flow" keys="Mod+Enter"
     if can_run and not do_run.running
         do_run()
 
 command save_cmd "Save the flow" keys="Mod+S"
-    if stored and dirty and not do_save.running and not load_failed.?message.hasValue()
+    if stored and loaded and dirty and not do_save.running
         do_save(text=source, overwrite=true)
 
 # The graph, from the compiled plan: its nodes, the check's edges, and the
@@ -285,13 +304,17 @@ component DiagLine(d: {line: int, col: int, severity: string, code: string, mess
             El d.code tag="b" style="font-family:monospace;font-size:14px"
             El ("  " + d.message + (d.suggestion != "" ? " — " + d.suggestion : "")) tag="span"
 
-ReflexShell page="edit"
+ReflexShell page="edit" unsaved=(unsaved ? "text" : "")
     Column gap=2.5
         # The toolbar (pad.rs `flow-toolbar`).
         Row gap=2 align=center wrap=true
             if stored
                 Button "← flows" size=sm
-                    on click: go flows
+                    on click
+                        if unsaved
+                            leave_page(to="flows")
+                        else
+                            go flows
             Text title weight="bold" size=15 mono=true
             if dirty
                 Badge "unsaved" tone="warning"
@@ -308,9 +331,9 @@ ReflexShell page="edit"
             Segmented value<=>fmt_pick options=["hflow", "jsflow", "pyflow", "tomlflow"] labels=["hflow", "jsflow", "pyflow", "OTOML"]
                 on change
                     if typed
-                        convert_to(to_fmt=value)
+                        convert_to(to_fmt=value, text=source)
                     elif stored
-                        load_stored(target_sid=sid, f=value)
+                        load_stored(target_sid=sid, f=value, seen=source)
                     else
                         set fmt = value
             Segmented value<=>split options=["full", "split"] labels=["Full", "Split"]
@@ -319,16 +342,16 @@ ReflexShell page="edit"
                 on change
                     set open_pick = ""
                     if value != "" and unsaved
-                        leave_to(target_sid=value)
+                        leave_to(target_sid=value, f=fmt)
                     elif value != ""
-                        load_stored(target_sid=value, f=fmt)
+                        load_stored(target_sid=value, f=fmt, seen=source)
             Select value<=>example_pick options=example_ids labels=example_labels placeholder="Example…" width="230px"
                 on change
                     set example_pick = ""
                     if unsaved
                         example_over(code=first_str(examples.filter(x, x.id == value).map(x, x.code), ""))
                     else
-                        load_example(code=first_str(examples.filter(x, x.id == value).map(x, x.code), ""))
+                        load_example(code=first_str(examples.filter(x, x.id == value).map(x, x.code), ""), seen=source)
             Button "Clear" size=sm disabled=(source == "")
                 on click
                     if unsaved
@@ -342,8 +365,12 @@ ReflexShell page="edit"
             CopyButton source label="Copy" size="sm"
             if stored
                 Button "Runs" size=sm
-                    on click: go runs(filter_flow=open_name)
-                Button (do_save.running ? "Saving…" : "Save") size=sm tone=primary disabled=(not dirty or do_save.running or load_failed.?message.hasValue())
+                    on click
+                        if unsaved
+                            leave_page(to="runs?filter_flow=" + open_name)
+                        else
+                            go runs(filter_flow=open_name)
+                Button (do_save.running ? "Saving…" : "Save") size=sm tone=primary disabled=(not loaded or not dirty or do_save.running)
                     on click: do_save(text=source, overwrite=true)
             else
                 Button (do_save.running ? "Saving…" : "Save as flow") size=sm disabled=(source.trim() == "" or do_save.running)
@@ -357,7 +384,14 @@ ReflexShell page="edit"
                     on click: set taken = ""
 
         LoadError error=load_failed title="Could not open the flow" method="hero_reflex.define.flow_export" retry=true
-            on retry: load_stored(target_sid=load_asked.sid, f=load_asked.f)
+            on retry
+                # Another language for a text that was changed since: that text is converted, not read again.
+                if typed and loaded and load_asked.sid == sid
+                    convert_to(to_fmt=load_asked.f, text=source)
+                elif unsaved
+                    leave_to(target_sid=load_asked.sid, f=load_asked.f)
+                else
+                    load_stored(target_sid=load_asked.sid, f=load_asked.f, seen=source)
         LoadError of=flows_q title="Could not load the list of flows" method="hero_reflex.define.flow_overview" retry=true
             on retry: reload flows_q
 
@@ -393,7 +427,11 @@ ReflexShell page="edit"
         # The text, and beside it the flow it draws.
         Split height=edit_h
             Panel min=360 width=(split == "split" ? int(math.greatest(360, (ui.width - 290) * 11 / 20)) : 2000) fill=true
-                for v in [editor_key] key v max 1
+                if stored and not loaded and not no_read
+                    Spinner "Loading…"
+                elif no_read
+                    Text "This flow could not be read. Try again above, or open another one." tone=mut size=14
+                for v in [editor_key].filter(k, loaded or not stored) key v max 1
                     CodeEditor value=source lang=editor_lang wrap=true height=edit_h errors=error_lines warnings=warning_lines diagnostics=diag_list goto<=>goto_line
                         on input
                             set draft = value
@@ -447,5 +485,9 @@ ReflexShell page="edit"
                 Column gap=3
                     Row justify=end
                         Button "Open in Runs" size=sm
-                            on click: go runs(selected_run=active_run_sid)
+                            on click
+                                if unsaved
+                                    leave_page(to="runs?selected_run=" + active_run_sid)
+                                else
+                                    go runs(selected_run=active_run_sid)
                     RunProgress active_run_sid title="Steps"

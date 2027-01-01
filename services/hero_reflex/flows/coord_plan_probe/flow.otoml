@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "coord_plan_probe"
-title  = "Coordinator Plan Probe"
-line   = "Run a coordinator plan-only probe and return strategy, waves, tasks, and rationale"

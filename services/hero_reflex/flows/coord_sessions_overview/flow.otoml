@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "coord_sessions_overview"
-title  = "Coordinator Sessions Overview"
-line   = "Collect Coordinator session counts, pass rate, escalation rate, and total USD spend"

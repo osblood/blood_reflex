@@ -5,8 +5,20 @@
 # help panel. The texts are the web UI's (help.rs `screen` and `JOURNEY`).
 use hero_reflex.system
 
-component ReflexShell(page: string = "main")
+# `unsaved`: what was typed on this page and is nowhere else, in a word ("text"). The side bar asks before it leaves it.
+component ReflexShell(page: string = "main", unsaved: string = "")
     state help_open: bool = False
+
+    action leave(to: string) = local
+        confirm {title="Leave this page?", effect="The " + unsaved + " that you changed is not saved and will be gone.", verb="Leave it"}
+        do: browse to
+
+    action nav(to: string) = local
+        do
+            if unsaved != "" and to != page
+                leave(to=to)
+            elif to != page or unsaved == ""
+                browse to
 
     query nav_sys = hero_reflex.system.system_status()
         refresh every 30s
@@ -45,36 +57,36 @@ component ReflexShell(page: string = "main")
         AppWindow "Reflex"
             Side title="Hero Reflex" icon="hero"
                 NavItem "Ask" icon="messages" on=(page == "main")
-                    on click: go main
+                    on click: nav(to="main")
                 NavItem "Coordinator" icon="board" on=(page == "coordinator")
-                    on click: go coordinator
+                    on click: nav(to="coordinator")
                 NavItem "Skills" icon="books" on=(page == "skills")
-                    on click: go skills
+                    on click: nav(to="skills")
                 NavItem "Edit" icon="edit" on=(page == "edit")
-                    on click: go edit
+                    on click: nav(to="edit")
                 NavItem "Flows" icon="share" count=flows_n hide_zero=true on=(page == "flows")
-                    on click: go flows
+                    on click: nav(to="flows")
                 NavItem "Runs" icon="play" count=active_runs_n hide_zero=true on=(page == "runs")
-                    on click: go runs
+                    on click: nav(to="runs")
                 NavItem "Schedules" icon="history" on=(page == "schedules")
-                    on click: go schedules
+                    on click: nav(to="schedules")
                 NavItem "Catalog" icon="layers" on=(page == "catalog")
-                    on click: go catalog
+                    on click: nav(to="catalog")
                 NavItem "Map" icon="globe" on=(page == "map")
-                    on click: go map
+                    on click: nav(to="map")
                 NavItem "Intents" icon="sparkle" on=(page == "intents")
-                    on click: go intents
+                    on click: nav(to="intents")
                 NavItem "Ask cache" icon="database" on=(page == "cache")
-                    on click: go cache
+                    on click: nav(to="cache")
                 NavItem "Profiles" icon="user" on=(page == "profiles")
-                    on click: go profiles
+                    on click: nav(to="profiles")
                 NavItem "Settings" icon="settings" on=(page == "settings")
-                    on click: go settings
+                    on click: nav(to="settings")
 
                 slot bottom
                     Section "Developers"
                     NavItem "Debug" icon="wrench" on=(page == "debug")
-                        on click: go debug
+                        on click: nav(to="debug")
                     NavItem "Help" icon="info" on=help_open
                         on click: set help_open = not help_open
                     Row gap=1.5 align=center padding=2
@@ -109,4 +121,4 @@ component ReflexShell(page: string = "main")
                             Text (string(i + 1) + ". " + j.step + ". " + j.text) size=14
                     if page != "main"
                         Button "Start by asking →" size=sm
-                            on click: go main
+                            on click: nav(to="main")

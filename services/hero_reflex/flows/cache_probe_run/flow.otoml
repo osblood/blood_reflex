@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "cache_probe_run"
-title  = "Cache Probe Run"
-line   = "Run a single cache dry-run lookup or full compose_ask probe and return timing, cost, tier, and extracted args"

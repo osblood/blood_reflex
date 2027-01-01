@@ -1,5 +1,0 @@
-O:
-format = "hero.flow/1"
-name   = "coord_batch_suite"
-title  = "Coordinator 4-Scenario Batch Suite"
-line   = "Run a 4-scenario coordinator benchmark battery in parallel (Static DAG, Direct, Pro Override, Read-Only Fence) and return summary counts"

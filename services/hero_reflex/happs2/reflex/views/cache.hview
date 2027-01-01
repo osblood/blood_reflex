@@ -15,6 +15,8 @@ state ns: string = ""
 state opened: [string] = []
 
 state request: string = ""
+# Where a request is tried: a namespace of its own, so that what is learned here is not served to others.
+state try_ns: string = "lab_cache_test"
 state persona: string = ""
 state also_ask: bool = False
 state tried: [{id: string, request: string, ns: string, layer: string, ms: int, cost: double, canonical: string, args: string, reason: string, masked: string, near: string}] = []
@@ -142,7 +144,7 @@ ReflexShell page="cache"
                         on click: set request = p
             Row gap=2 align=center wrap=true
                 Select value<=>persona options=([""] + personas_q.?value.orValue([]).map(p, p.name)) labels=(["any persona"] + personas_q.?value.orValue([]).map(p, p.name)) width="200px"
-                TextInput value<=>ns label="namespace" placeholder="default" mono=true width="160px"
+                TextInput value<=>try_ns label="namespace" placeholder="default" mono=true width="160px"
                 Checkbox "also ask it, so that the cache learns it" value<=>also_ask
             Row gap=2 justify=end
                 Button "Empty" size=sm tip="Empties the list below, not the cache" disabled=(size(tried) == 0)
@@ -150,12 +152,13 @@ ReflexShell page="cache"
                 Button (look.running ? "Looking…" : (learn.running ? "Asking…" : (also_ask ? "Ask too" : "Look"))) size=sm tone=primary disabled=(request.trim() == "" or look.running or learn.running)
                     on click
                         set asked = ""
-                        look(text=request.trim(), space=ns.trim())
+                        look(text=request.trim(), space=(try_ns.trim() == "default" ? "" : try_ns.trim()))
             if also_ask
                 Text "Asking writes a flow and runs it: that calls a model, and does what the request says." size=14 tone=mut
             if asked != ""
                 Text ("The ask: " + asked) size=13
             if size(tried) > 0
+                Text (string(hits * 100 / size(tried)) + "% found: " + string(hits) + " of " + string(size(tried))) weight="bold" size=13
                 StackedBar parts=[{label="found", n=hits, tone="success"}, {label="not found", n=size(tried) - hits, tone="warning"}] total=size(tried)
                 if size(tried) > 1
                     Chart tried.reverse() x="id" y="ms" kind="bar" height=120 unit="ms"

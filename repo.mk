@@ -5,8 +5,10 @@ CONTRACT = hero_reflex
 
 ##@ blood_reflex
 .PHONY: contract
+# Flows that only the lab tester of hero_reflex used.
+LAB_FLOWS = cache_probe_run cache_suite_metrics cache_ns_reset coord_plan_probe coord_run_probe coord_sessions_overview coord_batch_suite
 contract: ## Copy the contract again from ../hero_reflex. Commit it by itself
-	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_reflex/services/hero_reflex/ services/hero_reflex/
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 $(LAB_FLOWS:%=--exclude=/flows/%) ../hero_reflex/services/hero_reflex/ services/hero_reflex/
 	@git status --short services
 
 RUST_KEPT = $(HOME)/hero/var/hero_reflex_rust
