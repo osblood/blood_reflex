@@ -18,7 +18,7 @@
 | `hreflex run --check` | The same repo: only check and store |
 | `hreflex lib list`, `lib save` | The shared library of flows that such repos use |
 
-The name of the file decides which service it is. The same app under the name `hero_reflex` is that service. So on a machine where it has taken that place, ask `hero_reflex --status`: `hreflex --status` looks for `blood_reflex` and says that it does not run.
+On a machine where it has taken the place of the Rust service, `hreflex` answers as the service `hero_reflex`. The file `~/hero/var/blood_reflex/in_place` says so. Everywhere else it is `blood_reflex`, with files of its own.
 
 `run` and `lib` were not tried for this book: what stands here is from the app itself.
 
@@ -76,4 +76,4 @@ With the name `blood_reflex`, all in `~/hero/var`:
 | `blood_reflex/plan.key` | The key that signs the plans. Keep it with the rows |
 | `sockets/local/blood_reflex/rpc_bin.sock` | Its one socket. It speaks no HTTP: the router does that |
 
-With the name `hero_reflex` the rows are in `osis/hero_reflex.sqlite` and the rest in `hero_reflex/`, where the Rust service has them.
+As the service `hero_reflex` the rows are in `osis/hero_reflex.sqlite` and the rest in `hero_reflex/`, where the Rust service has them.

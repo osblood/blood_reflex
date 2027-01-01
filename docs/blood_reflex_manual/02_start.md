@@ -4,13 +4,23 @@
 
 You need a Hero machine with `hero_router` (29 December 2026 or later) and `hero_proc`, plus Blood 0.0.29 if building from source.
 
+## Words used in this book
+
+| Word | What it means |
+|---|---|
+| service, domain, method | An app, a part of it, and one thing it can do: `hero_proc.jobs.job_list_full` |
+| flow | The document: inputs, steps, and outputs, stored under a name |
+| step | One line of a flow: a service call, calculation, branch, loop, or fan-out |
+| plan | The signed, immutable execution plan the compiler builds from a valid flow |
+| run | One execution of a plan, with per-step timing, events, and outputs |
+| hero_router | The router that discovers all services, checks permissions, and bridges JSON-RPC |
+
 ## 1. Verify or start the service
 
 Check whether Reflex is already running on your Hero:
 
 ```bash
-hero_reflex --health     # when running in place of hero_reflex
-hreflex --health         # when running side-by-side as blood_reflex
+hreflex --health
 ```
 
 To build and start `hreflex` from source (with `blood_lib` and `blood_oschema` beside `blood_reflex`):

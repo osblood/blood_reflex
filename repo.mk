@@ -12,21 +12,32 @@ contract: ## Copy the contract again from ../hero_reflex. Commit it by itself
 	@git status --short services
 
 RUST_KEPT = $(HOME)/hero/var/hero_reflex_rust
-.PHONY: take-over give-back
-take-over: release ## Put it in the place of hero_reflex, on the same files. The Rust program and a copy of the rows are kept
-	@mkdir -p $(RUST_KEPT)
-	@$(BIN)/hero_reflex --stop
-	@# Only what Rust left is kept: a later time does not write over it.
-	@$(BIN)/hero_reflex --help 2>&1 | grep -q "written in Blood" || { \
-	    cp -p $(BIN)/hero_reflex $(RUST_KEPT)/hero_reflex && \
-	    cp -p $(HOME)/hero/var/osis/hero_reflex.sqlite* $(HOME)/hero/var/osis/hero_logger.sqlite* $(HOME)/hero/var/hero_reflex/plan.key $(RUST_KEPT)/; }
-	@cp target/$(NAME) $(BIN)/hero_reflex.new && mv -f $(BIN)/hero_reflex.new $(BIN)/hero_reflex
+IN_PLACE  = $(HOME)/hero/var/blood_reflex/in_place
+.PHONY: take-over swap give-back
+take-over: release swap ## Put it in the place of hero_reflex, on the same files. A Rust program and a copy of the rows are kept. Again later: installs a new version
+
+# hreflex itself serves as hero_reflex: no program of the old name is left. For another user: sudo env HOME=/root make swap BIN=/root/hero/bin
+swap:
+	@test -x target/$(NAME)
+	@mkdir -p -m 700 $(RUST_KEPT) $(HOME)/hero/var/blood_reflex
+	@# Out under its own name, before the note gives it the other one.
+	@if [ ! -e $(IN_PLACE) ] && [ -x $(BIN)/$(NAME) ]; then $(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete; fi
+	@# The program of the old name goes out. What Rust left is kept, with its rows: a later time does not write over it.
+	@if [ -x $(BIN)/hero_reflex ]; then set -e; \
+	    $(BIN)/hero_reflex --stop; $(BIN)/hero_reflex --delete; \
+	    if $(BIN)/hero_reflex --help 2>&1 | grep -q "written in Blood"; then mv -f $(BIN)/hero_reflex $(RUST_KEPT)/hero_reflex_blood; else \
+	        cp -p $(HOME)/hero/var/osis/hero_reflex.sqlite* $(HOME)/hero/var/osis/hero_logger.sqlite* $(HOME)/hero/var/hero_reflex/plan.key $(RUST_KEPT)/; \
+	        mv -f $(BIN)/hero_reflex $(RUST_KEPT)/hero_reflex; fi; \
+	elif [ -e $(IN_PLACE) ] && [ -x $(BIN)/$(NAME) ]; then $(BIN)/$(NAME) --stop; fi
+	@touch $(IN_PLACE)
+	@cp target/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
 	@rm -f $(HOME)/hero/var/sockets/local/hero_reflex/rpc.sock
-	@$(BIN)/hero_reflex --start
+	@$(BIN)/$(NAME) --start
 
 give-back: ## Put the kept Rust program back, on the rows as they are now
 	@test -x $(RUST_KEPT)/hero_reflex
-	@$(BIN)/hero_reflex --stop
+	@$(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete
+	@rm -f $(IN_PLACE)
 	@cp -p $(RUST_KEPT)/hero_reflex $(BIN)/hero_reflex.new && mv -f $(BIN)/hero_reflex.new $(BIN)/hero_reflex
 	@$(BIN)/hero_reflex --start
 

@@ -2,7 +2,7 @@
 
 | What you see | What it is |
 |---|---|
-| `hreflex --status` says no, but flows run | It runs under the name `hero_reflex`. Ask `hero_reflex --status` |
+| `hreflex --status` says no, but flows run | An older program `hero_reflex` runs them. `make take-over` in the repo lets `hreflex` do it |
 | Navigator shows **Router offline** or 0 methods | `hero_router` is stopped or unreachable on `rpc_bin.sock`. Start `hero_router`, then click **Settings → Catalog → Rescan** |
 | `UNKNOWN_METHOD` for a method that exists | The router does not know that service yet. Check whether it is running; `system_status` shows how many services and methods the catalog has and any `error` |
 | A flow `<service>/flows/<flow>` is not found | The service is not running, or `hero_router` is older than 29 December 2026, 17:40 |

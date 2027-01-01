@@ -5,6 +5,28 @@
 <!-- mdbooklet:image width="100%" align="center" caption="Internal architecture of Blood Reflex: callers enter through hero_router to hreflex's single binary socket, backed by SQLite, the live catalog, and downstream Hero services." -->
 ![The parts of Blood Reflex](svg/02_inside.svg)
 
+This is what you find in it. The screens are the app `reflex` in the Navigator, which is inside `hreflex` (`services/hero_reflex/happs/reflex`):
+
+```mindmap
+# Blood Reflex
+- Authoring
+  - Ask (plain words to flow)
+  - Coordinator (multi-flow planner)
+  - Split Editor (hflow, jsflow, pyflow, OTOML)
+- Validation
+  - Live type & contract compiler
+  - Optional-value guards & autofix
+  - Read-only & sealed safety fences
+- Execution
+  - Saved Flows library
+  - Live Run Inspector & step events
+  - UTC Cron & interval Schedules
+- Discovery
+  - Live Service Catalog (hero_router)
+  - Service & domain Map
+  - AI Profiles & Skills
+```
+
 ## From text to plan
 
 The compiler reads the flow, asks the router for the contract of every method that it names, works out the type of each value, and finds out which step needs which. What comes out is a plan. It never changes, and it is signed with a key of this machine, so nobody can slip in a plan that the compiler did not make.

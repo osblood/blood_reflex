@@ -6,7 +6,7 @@
 
 ```bash
 compatibility_test/takeover.py      # first: the same, on a copy of all live files
-make take-over                      # stops hero_reflex, keeps its program and a copy of the rows, and starts this one under that name
+make take-over                      # stops hero_reflex, keeps its program and a copy of the rows, and starts hreflex as that service
 make give-back                      # the way back
 ```
 

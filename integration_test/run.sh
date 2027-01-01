@@ -2,8 +2,9 @@
 # The installed program as a real service, under hero_proc and with the real hero_router.
 # First: make run. It stores one flow with a name of its own, runs it, and takes both away again.
 set -euo pipefail
-name=blood_reflex
 bin=${PATH_BIN:-$HOME/hero/bin}/hreflex
+# blood_reflex, or hero_reflex where it took that place.
+name=$("$bin" --version | cut -d" " -f1)
 sockets=${PATH_SOCKETS:-$HOME/hero/var/sockets}/local
 fail() { echo "WRONG: $*" >&2; exit 1; }
 code() { local c=0; "$bin" "$@" >/dev/null 2>&1 || c=$?; echo $c; }

@@ -93,7 +93,7 @@ Side by side with two release builds of the Rust service:
     compatibility_test/takeover.py      # first: the same on a copy of all live files
     make take-over                      # and make give-back for the way back
 
-A program file with the name `hero_reflex` is that service: its name, its sockets, its rows (`osis/hero_reflex.sqlite`), its log and its `plan.key`. `lab service hero_reflex --restart` then restarts this one. What installs hero_reflex again (`lab build hero_reflex --restart`, `lab service hero_reflex update`) brings the Rust program back.
+After that the program is still `hreflex`, also in hero_proc, and it is the service `hero_reflex`: its name, its sockets, its rows (`osis/hero_reflex.sqlite`), its log and its `plan.key`. The file `~/hero/var/blood_reflex/in_place` says so. `hlab service hreflex restart` restarts it. No program `hero_reflex` is left: the one that was there is in `~/hero/var/hero_reflex_rust`. What installs hero_reflex again (`lab build hero_reflex --restart`, `lab service hero_reflex update`) brings the Rust program back.
 
 Not carried over: event rules (triggers, watchdogs). Rust keeps those in `osis/hero_logger.sqlite`, this service keeps them with its other rows. There is no `rpc.sock`: HTTP goes through hero_router.
 
