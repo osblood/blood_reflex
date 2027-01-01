@@ -91,7 +91,7 @@ priv fn watch_events(run: str, stops: Vec<Stop>) needs { std.tasks.Tasks, std.sy
     }
 }
 
-priv fn run_case(c: Case) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn run_case(c: Case) -> Seen needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     let steps: std.sync.Mutex<Vec<StepRun>> = std.sync.Mutex.new([])
     let counts: Map<str, u64> = Map.new()
     let heap: std.sync.Mutex<Heap> = std.sync.Mutex.new(Heap { calls: [], counts })
@@ -105,7 +105,7 @@ priv fn run_case(c: Case) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
     seen
 }
 
-priv fn go(start: Start, c: Case, files: std.sync.Mutex<OpenRun>, heap: std.sync.Mutex<Heap>) -> Run needs { Rows, rpcbin.Live, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
+priv fn go(start: Start, c: Case, files: std.sync.Mutex<OpenRun>, heap: std.sync.Mutex<Heap>) -> Run needs { std.os.Libc, Rows, rpcbin.Live, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, reflex.Folders, reflex.Memory } {
     provide { Journal.Of("r1", files), Transport.Told(c.rules, heap) } { go_on(start, c) }
 }
 
@@ -118,7 +118,7 @@ priv fn go_on(start: Start, c: Case) -> Run needs { Journal, Transport, Rows, st
     }
 }
 
-priv fn run_in(c: Case, steps: std.sync.Mutex<Vec<StepRun>>, heap: std.sync.Mutex<Heap>, memory: std.sync.Mutex<reflex.Kept>) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn run_in(c: Case, steps: std.sync.Mutex<Vec<StepRun>>, heap: std.sync.Mutex<Heap>, memory: std.sync.Mutex<reflex.Kept>) -> Seen needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     provide { std.sys.MemFs, Silent, reflex.Folders.At("/p", "/d", "/v"), reflex.Memory.Of(memory), Rows.Kept(steps) } {
         let _ = reflex.Memory.claim("r1")
         let given: Option<std.json.Value> = try std.json.Value.parse(c.inputs)
@@ -168,7 +168,7 @@ priv fn plan(body: str) -> reflex.compiler.CompiledPlan { plan_for(doc(body), []
 priv fn with_head(body: str, head: str) -> reflex.compiler.CompiledPlan { plan_for("O:\nname = \"t\"\n$head\n\n$body", [], []) }
 
 test "a run writes down intent, sent, response and outputs" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: [on("job_get", job("SID", "running")), on("job_stop", job("SID", "stopped"))] })
         assert s.run.status == RunStatus.Succeeded && s.run.counts.succeeded == 2
         assert s.outputs == "{\"status\":\"stopped\"}"
@@ -183,7 +183,7 @@ test "a run writes down intent, sent, response and outputs" {
 }
 
 test "steps that do not wait for each other run at the same time" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(BESIDE), rules: [slow("log_tail", 300, ok("[\"a\",\"b\"]")), slow("system_stats", 300, ok("{\"cpu_percent\":12.5,\"jobs\":3}"))] })
         assert s.run.status == RunStatus.Succeeded && s.peak == 2
         assert s.ms < 550
@@ -191,12 +191,12 @@ test "steps that do not wait for each other run at the same time" {
     }
 }
 
-priv fn two_ways(mode: str) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn two_ways(mode: str) -> Seen needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     run_case(Case { plan: with_head(TWO_WAYS, "on_failure = \"$mode\""), rules: [on("job_get", no(-32000, "no such job")), slow("log_tail", 100, ok("[]")), on("system_stats", ok("{\"cpu_percent\":1.0,\"jobs\":0}"))] })
 }
 
 test "a failure stops the run, or only what needs the step" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = two_ways("fail_fast")
         assert s.run.status == RunStatus.Failed && s.run.failed_step == "bad"
         assert s.error().class == ErrorClass.Application && s.error().code == -32000
@@ -209,7 +209,7 @@ test "a failure stops the run, or only what needs the step" {
 }
 
 test "a step that reads the error of another one lets the run go on" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(HANDLED), rules: [on("process_find", ok("{\"name\":\"nginx\"}"))] })
         assert s.run.status == RunStatus.Succeeded
         assert s.step("pid").state == StepState.Failed && s.step("stop").state == StepState.Skipped
@@ -218,7 +218,7 @@ test "a step that reads the error of another one lets the run go on" {
 }
 
 test "a branch takes one arm and a join takes its value" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let rules = [on("bulk_import", ok("4")), on("import", ok("1"))]
         let s = run_case(Case { plan: plan(BRANCHED), inputs: "{\"items\":[\"a\",\"b\",\"c\",\"d\"]}", rules: rules.to_vec() })
         assert s.run.status == RunStatus.Succeeded && s.step("size").condition == "large"
@@ -230,7 +230,7 @@ test "a branch takes one arm and a join takes its value" {
 }
 
 test "only a method that may be called twice is tried again" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let gone = Got.Transport { sent: false, message: "connection refused" }
         let s = run_case(Case { plan: plan(RETRIED), rules: [on("get", gone), Rule { method: "get", from: 3, got: ok("\"v\"") }] })
         assert s.run.status == RunStatus.Succeeded && s.step("fetch").attempts.len() == 3
@@ -242,7 +242,7 @@ test "only a method that may be called twice is tried again" {
 }
 
 test "a wrong answer and a late one have their own class" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let p = plan("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\nretry = { max_attempts = 3 }\n")
         let s = run_case(Case { plan: p, rules: [on("job_get", ok("{\"sid\":\"j\",\"status\":\"exploded\"}"))] })
         assert s.error().class == ErrorClass.Contract && s.error().message.contains("/status")
@@ -254,7 +254,7 @@ test "a wrong answer and a late one have their own class" {
 }
 
 test "params are looked at before anything is sent" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let p = plan("[[steps]]\nid = \"five\"\nkind = \"transform\"\nexpr = \"5\"\n\n[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\n")
         let five = p.steps[0].clone()
         let other = p.steps[1].clone()
@@ -271,7 +271,7 @@ test "params are looked at before anything is sent" {
 }
 
 test "a guard that is false leaves out the step and what needs it" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(GUARDED), rules: [on("job_get", job("j", "succeeded")), on("job_stop", job("j", "stopped"))] })
         assert s.run.status == RunStatus.Succeeded && s.step("stop").state == StepState.Skipped
         assert s.step("stop").reason.contains("guard is false") && s.step("again").state == StepState.Skipped && s.count("job_stop") == 0
@@ -279,7 +279,7 @@ test "a guard that is false leaves out the step and what needs it" {
 }
 
 test "expect waits until it is true" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(EXPECTS), rules: [on("job_get", job("j", "running")), Rule { method: "job_get", from: 3, got: job("j", "succeeded") }] })
         assert s.run.status == RunStatus.Succeeded && s.step("job").attempts.len() == 3
         let t = run_case(Case { plan: plan(EXPECTS.replace("retry = { max_attempts = 5, delay_ms = 5 }\n", "")), rules: [on("job_get", job("j", "running"))] })
@@ -288,7 +288,7 @@ test "expect waits until it is true" {
 }
 
 test "a cancel lets a call that is out come to its end" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(SLOW_PAIR), rules: [slow("job_get", 300, job("j", "running")), on("job_stop", job("j", "stopped"))], stops: [Stop { kind: .DispatchSent, step: "slow" }] })
         assert s.run.status == RunStatus.Cancelled && s.step("slow").state == StepState.Succeeded
         assert s.step("next").state == StepState.Cancelled && s.count("job_stop") == 0 && s.kinds(.RunCancelRequested) == 1
@@ -296,7 +296,7 @@ test "a cancel lets a call that is out come to its end" {
 }
 
 test "abandon and a kill do not wait, and say that nobody knows" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let rules = [slow("job_get", 3000, job("j", "running"))]
         let s = run_case(Case { plan: with_head(SLOW_PAIR, "inflight = \"abandon\""), rules: rules.to_vec(), stops: [Stop { kind: .DispatchSent, step: "slow" }] })
         assert s.run.status == RunStatus.Unknown && s.step("slow").state == StepState.Unknown && s.ms < 1000
@@ -306,14 +306,14 @@ test "abandon and a kill do not wait, and say that nobody knows" {
 }
 
 test "a run that takes too long fails with a limit" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: with_head(SLOW_PAIR, "limits = { run_timeout_ms = 200 }"), rules: [slow("job_get", 600, job("j", "running"))] })
         assert s.run.status == RunStatus.Failed && s.error().class == ErrorClass.Limit && s.error().message == "run timeout exceeded"
     }
 }
 
 test "foreach collects in the order of its list" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let rules = [
             on("job_list", ok("[${std.text.join(["{\"service\":\"svc\",\"sid\":\"$n\",\"status\":\"${if n == "b" { "running" } else { "failed" }}\",\"tags\":[]}" for n in ["a", "b", "c", "d", "e"]], ",")}]")),
             slow("job_retry", 50, job("SID", "running")), Rule { method: "job_retry", sid: "a", ms: 200, got: job("SID", "running") }, Rule { method: "job_retry", sid: "c", ms: 10, got: no(7, "cannot retry c") },
@@ -331,7 +331,7 @@ test "foreach collects in the order of its list" {
 }
 
 test "foreach fails with its first failure, and takes no list that is too long" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let first = plan_for(RESTART_ALL.replace("mode = \"collect\"\n", ""), [], [])
         let s = run_case(Case { plan: first.clone(), inputs: "{\"service\":\"s\"}", rules: [on("job_list", failed_jobs(["a", "b"])), on("job_retry", no(1, "nope"))] })
         assert s.run.status == RunStatus.Failed && s.run.failed_step == "restart" && s.error().message.contains("iteration 0 failed")
@@ -343,12 +343,12 @@ test "foreach fails with its first failure, and takes no list that is too long" 
     }
 }
 
-priv fn five(text: str, options: Options) -> Seen needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn five(text: str, options: Options) -> Seen needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
     run_case(Case { plan: plan_for(text, [], []), inputs: "{\"service\":\"svc\"}", options: options.clone(), rules: [on("job_list", failed_jobs(["a", "b", "c", "d", "e"])), slow("job_retry", 80, job("SID", "running"))] })
 }
 
 test "how many go on at the same time" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let me = Options { behalf: Behalf {} }
         let s = five(RESTART_ALL.replace("concurrency = 4\n", ""), me)
         assert s.run.status == RunStatus.Succeeded && s.peak == 5
@@ -365,7 +365,7 @@ test "how many go on at the same time" {
 }
 
 test "what is hidden is in no preview, no text and no result" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let hide = reflex.research.PolicyOverlay { pattern: "hero_proc/jobs/job_get", priority: 1, redact: ["service"] }
         let text = doc("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j'\" }\n\n[[outputs]]\nname = \"who\"\nexpr = \"job.service\"\n")
         let s = run_case(Case { plan: plan_for(text, [], [hide]), rules: [on("job_get", ok("{\"service\":\"secret-svc\",\"sid\":\"j\",\"status\":\"running\",\"tags\":[]}"))] })
@@ -377,7 +377,7 @@ test "what is hidden is in no preview, no text and no result" {
 }
 
 test "a hundred steps" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let text = "[[inputs]]\nname = \"n\"\ntype = \"int\"\nrequired = true\n\n[[steps]]\nid = \"s0\"\nkind = \"transform\"\nexpr = \"in.n + 1\"\n"
         let v: Vec<i64> = [2]
         for i in 1..100u64 {
@@ -392,7 +392,7 @@ test "a hundred steps" {
 }
 
 test "a step runs another flow, and fails with it" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let get = on("job_get", job("SID", "failed"))
         let s = run_case(Case { plan: plan(CALLS_A_FLOW), inputs: "{\"sid\":\"j1\"}", rules: [get.clone(), on("job_retry", job("SID", "running"))] })
         assert s.run.status == RunStatus.Succeeded && s.outputs == "{\"status\":\"running\"}"
@@ -408,7 +408,7 @@ test "a step runs another flow, and fails with it" {
 priv fn looping(most: str, delay: str) -> reflex.compiler.CompiledPlan { plan_for(doc(LOOPING.replace("MAX", most).replace("delay_ms = 5", "delay_ms = $delay")), [POLL], []) }
 
 test "a loop gives its outputs to its next round until it is done" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: looping("10", "5"), rules: [on("job_get", job("j1", "running")), Rule { method: "job_get", from: 4, got: job("j1", "succeeded") }] })
         assert s.run.status == RunStatus.Succeeded && s.outputs == "{\"tries\":3}"
         let places: Vec<str> = [r.iteration.clone() for r in s.steps if !r.iteration.is_empty()]
@@ -419,14 +419,14 @@ test "a loop gives its outputs to its next round until it is done" {
 }
 
 test "a cancel ends the wait of a loop" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: looping("10", "60000"), rules: [on("job_get", job("j1", "running"))], stops: [Stop { kind: .IterationFinished, step: "settle" }] })
         assert s.run.status == RunStatus.Cancelled && s.ms < 2000
     }
 }
 
 test "a step that takes too long closes the flow that it runs" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let text = doc("[[steps]]\nid = \"sub\"\nkind = \"flow\"\nbody = \"probe\"\ntimeout_ms = 100\n")
         let s = run_case(Case { plan: plan_for(text, [PROBE], []), rules: [slow("job_get", 3000, job("j", "running"))] })
         assert s.run.status == RunStatus.Failed && s.error().class == ErrorClass.Timeout && s.ms < 1500
@@ -441,7 +441,7 @@ priv fn usual() -> Vec<Rule> { [on("job_get", job("j", "running")), on("job_stop
 priv fn usual_but(r: Rule) -> Vec<Rule> { let all = usual(); all.push(r.clone()); all }
 
 test "a failure runs the fail path and stays the error of the run" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("job_stop", no(-32000, "stop refused"))) })
         assert s.run.status == RunStatus.Failed && s.run.failed_step == "stop"
         assert s.step("undo").state == StepState.Succeeded && s.count("job_retry") == 1
@@ -451,7 +451,7 @@ test "a failure runs the fail path and stays the error of the run" {
 }
 
 test "without a failure only finally runs" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual() })
         assert s.run.status == RunStatus.Succeeded && s.step("undo").reason == "fail path not taken: the run succeeded" && s.step("why").state == StepState.Skipped
         assert s.count("job_retry") == 0 && s.step("stats").state == StepState.Succeeded && s.outputs == "{\"status\":\"stopped\"}"
@@ -459,7 +459,7 @@ test "without a failure only finally runs" {
 }
 
 test "only what was done is undone, and a failed finally fails the run" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("job_get", no(-32000, "no such job"))) })
         assert s.run.failed_step == "job" && s.step("undo").reason == "upstream job failed" && s.step("stats").state == StepState.Succeeded
         let t = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(on("system_stats", no(-32000, "stats down"))) })
@@ -468,7 +468,7 @@ test "only what was done is undone, and a failed finally fails the run" {
 }
 
 test "the first cancel cleans up and the second one stops that" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(FAIL_PATH), rules: usual_but(slow("job_stop", 200, job("j", "stopped"))), stops: [Stop { kind: .DispatchSent, step: "stop" }] })
         assert s.run.status == RunStatus.Cancelled && s.step("undo").state == StepState.Succeeded && s.step("stats").state == StepState.Succeeded
         let text = FAIL_PATH.replace("phase = \"finally\"\ncall = \"hero_proc/system/system_stats\"\nafter = [\"stop\"]", "phase = \"fail\"\ncall = \"hero_proc/system/system_stats\"\nafter = [\"undo\"]")
@@ -481,7 +481,7 @@ test "the first cancel cleans up and the second one stops that" {
 }
 
 test "the time of the run does not cut its cleaning up" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let rules = usual_but(slow("job_stop", 2000, job("j", "stopped")))
         rules.push(slow("job_retry", 300, job("j", "running")))
         let s = run_case(Case { plan: with_head(FAIL_PATH, "inflight = \"abandon\"\nlimits = { run_timeout_ms = 200 }"), rules })
@@ -490,7 +490,7 @@ test "the time of the run does not cut its cleaning up" {
 }
 
 test "a flow that is run cleans up by itself" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let refused = usual_but(on("job_stop", no(-32000, "stop refused")))
         let s = run_case(Case { plan: plan_for(doc(OUTER), [INNER], []), rules: refused.clone() })
         assert s.run.failed_step == "sub" && s.at("sub", "undo").state == StepState.Succeeded
@@ -501,7 +501,7 @@ test "a flow that is run cleans up by itself" {
 }
 
 test "a join goes on with the way that worked" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(OUTCOME), rules: usual() })
         assert s.run.status == RunStatus.Succeeded && s.step("ip_failed").state == StepState.Skipped && s.outputs == "{\"status\":\"running\"}"
         let down = usual_but(on("job_get", no(-32000, "primary down")))
@@ -514,7 +514,7 @@ test "a join goes on with the way that worked" {
 }
 
 test "who was refused is not asked again with more rights" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let p = plan("[[steps]]\nid = \"job\"\nkind = \"call\"\ncall = \"hero_proc/jobs/job_get\"\nargs = { sid = \"'j7'\" }\nretry = { max_attempts = 1 }\n")
         for code in [-32001i64, -32000, -32002, -32003, -32602] {
             let s = run_case(Case { plan: p.clone(), rules: [on("job_get", no(code, "refused"))], options: Options { behalf: Behalf { person: .Some("x1") } } })
@@ -536,7 +536,7 @@ priv fn changing(sids: Vec<str>) -> reflex.compiler.CompiledPlan {
 priv fn versions(last: Got) -> Vec<Rule> { [on("job_get", ok("{\"status\":\"v1\"}")), Rule { method: "job_get", from: 3, got: ok("{\"status\":\"v9\"}") }, on("job_retry", job("SID", "running")), on("job_stop", ok("true")), on("job_delete", last)] }
 
 test "a run that fails puts back what it changed" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: changing(["a"]), rules: versions(no(-32602, "bad cell ref")) })
         assert s.run.failed_step == "bad" && s.count("job_retry") == 1
         assert s.calls[s.calls.len() - 1].1 == "{\"req\":{\"sid\":\"a\",\"to\":\"v1\"}}"
@@ -549,7 +549,7 @@ test "a run that fails puts back what it changed" {
 }
 
 test "what could not be put back is told" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let rules = versions(no(-32602, "bad cell ref"))
         rules.push(on("job_stop", no(-32000, "gone")))
         let s = run_case(Case { plan: changing(["a"]), rules })
@@ -560,7 +560,7 @@ test "what could not be put back is told" {
 priv fn sealed(deny: str) -> Options { Options { behalf: Behalf {}, sealed: .Some(reflex.catalog.ai_services(deny)) } }
 
 test "a sealed run sends nothing to a model" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: usual(), options: sealed("hero_proc.jobs") })
         assert s.error().message.starts_with("AI_SERVICE_SEALED") && s.error().code == -32040 && s.calls.is_empty()
         let t = run_case(Case { plan: plan_for(RESTART_ALL, [], []), inputs: "{\"service\":\"svc\"}", rules: [on("job_list", failed_jobs(["a", "b"])), on("job_retry", job("SID", "running"))], options: sealed("hero_proc/jobs/job_retry") })
@@ -571,7 +571,7 @@ test "a sealed run sends nothing to a model" {
 }
 
 test "what was done before a restart is not done again" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let done = Restored { state: .Succeeded, value: .Some(value_of("{\"service\":\"svc\",\"sid\":\"j7\",\"status\":\"running\",\"tags\":[]}")) }
         let s = run_case(Case { plan: plan(LINEAR), inputs: "{\"job_sid\":\"j7\"}", rules: usual(), restored: [("job", done)] })
         assert s.run.status == RunStatus.Succeeded && s.count("job_get") == 0 && s.count("job_stop") == 1 && s.kinds(.RunStarted) == 0

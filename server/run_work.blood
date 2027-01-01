@@ -17,7 +17,7 @@ pub layer Runner.On(jobs: std.sync.Channel<Job>): Runner {
 
 /// Writes the events of a run while `body` goes on.
 priv fn in_files(open: std.sync.Mutex<OpenRun>, s: Start, sockets: str)
-    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
+    needs { std.os.Libc, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
 {
     let id: str = s.run.sid.clone() ?? ""
     provide { store.Place.Is(reflex.CONTRACT, 0) } {
@@ -27,7 +27,7 @@ priv fn in_files(open: std.sync.Mutex<OpenRun>, s: Start, sockets: str)
 }
 
 priv fn drive_one(waiting: std.sync.Mutex<Map<u64, Start>>, number: u64, sockets: str)
-    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
+    needs { std.os.Libc, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
 {
     let found = waiting.with { mut w => w.remove(number) }
     let .Some(s) = found else { return }
@@ -55,7 +55,7 @@ priv fn tell_end(id: str) needs { rpcbin.Live } { rpcbin.Live.finish(topic_of(id
 
 /// Drives runs until the program stops. Those that are not over then go on when it starts again.
 pub fn keep_running(jobs: std.sync.Channel<Job>, sockets: str)
-    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
+    needs { std.os.Libc, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
 {
     let none: Map<u64, Start> = Map.new()
     let waiting = std.sync.Mutex.new(none)
@@ -64,7 +64,7 @@ pub fn keep_running(jobs: std.sync.Channel<Job>, sockets: str)
 }
 
 priv fn take_in(jobs: std.sync.Channel<Job>, waiting: std.sync.Mutex<Map<u64, Start>>, sockets: str)
-    needs { sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
+    needs { std.os.Libc, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Links, event_log.Log, reflex.notify.Notices }
 {
     scope {
         let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

@@ -23,7 +23,7 @@ priv fn row_of(step: str, state: StepState) -> StepRun {
 }
 
 /// `lost`: the plan is gone, and why.
-priv fn heal_in(b: Broken, lost: str, steps: std.sync.Mutex<Vec<StepRun>>, files: std.sync.Mutex<OpenRun>) -> Decision needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+priv fn heal_in(b: Broken, lost: str, steps: std.sync.Mutex<Vec<StepRun>>, files: std.sync.Mutex<OpenRun>) -> Decision needs { std.os.Libc, std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
     provide { Journal.Of("r1", files), Rows.Kept(steps) } {
         let rows: Vec<StepRun> = [row_of(s, .Succeeded) for s in b.done]
         rows.push(row_of(b.on_its_way, .Running))
@@ -39,7 +39,7 @@ priv fn heal_in(b: Broken, lost: str, steps: std.sync.Mutex<Vec<StepRun>>, files
     }
 }
 
-priv fn heal(b: Broken, lost: str) -> Healed needs { std.sys.Clock } {
+priv fn heal(b: Broken, lost: str) -> Healed needs { std.os.Libc, std.sys.Clock } {
     let steps: std.sync.Mutex<Vec<StepRun>> = std.sync.Mutex.new([])
     let out = provide { std.sys.MemFs, Silent, reflex.Folders.At("/p", "/d", "/v") } {
         let opened = open_run("r1") catch { reflex.FileTrouble { text } => panic(text) }
@@ -55,7 +55,7 @@ priv fn heal(b: Broken, lost: str) -> Healed needs { std.sys.Clock } {
 priv const FETCH: str = "[[steps]]\nid = \"fetch\"\nkind = \"call\"\ncall = \"hero_db/kvs/get\"\nargs = { key = \"'k'\" }\n\n[[outputs]]\nname = \"v\"\nexpr = \"fetch\"\n"
 
 test "a call that was not sent yet is sent after a restart" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let h = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: false }, "")
         let .Some(s) = h.decision.go_on else { return panic("it does not go on") }
         assert s.resumed && s.restored.len() == 1 && s.restored.contains("slow") && h.decision.lost == 0
@@ -63,7 +63,7 @@ test "a call that was not sent yet is sent after a restart" {
 }
 
 test "a change that was sent and not answered is never sent again" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let h = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: true }, "")
         assert h.decision.go_on is .None && h.decision.unknown && h.decision.lost == 1
         assert h.decision.run.status == RunStatus.Unknown && h.state("next") == StepState.Unknown && h.state("slow") == StepState.Succeeded
@@ -73,7 +73,7 @@ test "a change that was sent and not answered is never sent again" {
 }
 
 test "a call that only reads is sent again" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let h = heal(Broken { text: FETCH, on_its_way: "fetch", sent: true }, "")
         assert h.decision.go_on is .Some(_) && h.decision.lost == 1
         assert h.decision.note == "r1: resumed (0 steps restored, 1 idempotent unknown attempt(s) re-dispatched)"
@@ -81,14 +81,14 @@ test "a call that only reads is sent again" {
 }
 
 test "a read without an answer does not let a change after it go on" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let h = heal(Broken { text: SLOW_PAIR, on_its_way: "slow", sent: true }, "")
         assert h.decision.unknown && h.decision.go_on is .None
     }
 }
 
 test "a run that had to stop is stopped after a restart" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let a = heal(Broken { text: SLOW_PAIR, done: ["slow"], on_its_way: "next", sent: false, stopping: true }, "")
         assert a.decision.go_on is .None && a.decision.run.status == RunStatus.Cancelled && a.state("next") == StepState.Cancelled
         // But nobody knows what became of a change that was sent.
@@ -98,7 +98,7 @@ test "a run that had to stop is stopped after a restart" {
 }
 
 test "a run whose plan is gone ends, with the reason" {
-    provide { std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
         let h = heal(Broken { text: SLOW_PAIR, on_its_way: "slow", sent: false }, "cannot load plan p1: bad signature")
         assert h.decision.run.status == RunStatus.Unknown && h.message() == "not resumed after a restart: cannot load plan p1: bad signature" && h.state("slow") == StepState.Cancelled
     }

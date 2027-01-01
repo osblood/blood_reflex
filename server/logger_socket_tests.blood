@@ -21,7 +21,7 @@ priv fn got_at(fd: std.os.Fd) -> std.Vec<u8> needs { std.sys.Net } {
 priv fn entry(src: str, level: event_log.LogLevel) -> event_log.Sent { event_log.Sent { ctx: 0, entry: event_log.LogEntryIn { src: src.clone(), level } } }
 
 test "logger: a program sends lines, asks how far we are, and leaves" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.os.Libc, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8) } {
             let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }
@@ -52,7 +52,7 @@ test "logger: a program sends lines, asks how far we are, and leaves" {
 }
 
 test "logger: a follower gets what it asked for, once, and hears what it missed" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.os.Libc, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8) } {
             let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }
@@ -79,7 +79,7 @@ test "logger: a follower gets what it asked for, once, and hears what it missed"
 }
 
 test "logger: a browser at the ingest socket is sent away" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
+    provide { std.os.Libc, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Stdio.Capture, Deaf, sql.sqlite.Memory, store.Place.Is(reflex.CONTRACT, 0) } {
         let start = event_log.open(FILES)?
         provide { event_log.Log.On(FILES, start, 8) } {
             let (ours, theirs) = provide { std.sys.Unix.Live } { std.sys.Unix.pair_nonblocking()? }

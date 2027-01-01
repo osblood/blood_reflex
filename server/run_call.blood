@@ -82,7 +82,7 @@ priv fn refusal_of(r: rpcbin.Reply) -> Got {
 }
 
 /// Sends on one connection. `.None`: it did not go out, so the service has not seen it.
-priv fn on_line(raw: i32, path: str, body: Vec<u8>, ms: u64) -> Option<Result<rpcbin.Reply, Got>> needs { std.sys.Net, std.tasks.Tasks } {
+priv fn on_line(raw: i32, path: str, body: Vec<u8>, ms: u64) -> Option<Result<rpcbin.Reply, Got>> needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } {
     let fd = std.os.from_raw(raw)
     // Only lent.
     defer { let _ = std.os.into_raw(move fd) }
@@ -97,7 +97,7 @@ priv fn on_line(raw: i32, path: str, body: Vec<u8>, ms: u64) -> Option<Result<rp
     .Some(.Ok(rpcbin.Reply { status: m[1], result: m.slice(2, m.len()) }))
 }
 
-priv fn drop_line(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+priv fn drop_line(raw: i32) needs { std.os.Libc, std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
 
 /// Whether a connection waits for the next call. Not one to another Hero: when its name gets another key, hero_router makes a
 /// new socket under the same path, and a connection from before still leads to the Hero that is gone.
@@ -108,12 +108,12 @@ test "a connection is kept for a service here, and never for one on another Hero
     assert !keeps_line("root") && !keeps_line("far")
 }
 
-priv fn after_answer(keep: bool, path: str, raw: i32) needs { Links, std.sys.Net } {
+priv fn after_answer(keep: bool, path: str, raw: i32) needs { std.os.Libc, Links, std.sys.Net } {
     if !keep || !Links.give(path, raw) { drop_line(raw) }
 }
 
 /// A connection that was kept can be closed by now. Then nothing can be written to it, and the call goes out on another one.
-priv fn over_socket(path: str, keep: bool, body: Vec<u8>, ms: u64) -> Result<rpcbin.Reply, Got> needs { Links, std.sys.Net, std.tasks.Tasks } {
+priv fn over_socket(path: str, keep: bool, body: Vec<u8>, ms: u64) -> Result<rpcbin.Reply, Got> needs { std.os.Libc, Links, std.sys.Net, std.tasks.Tasks } {
     while keep && Links.take(path) is .Some(raw) {
         let r = on_line(raw, path, body, ms)
         if r is .Some(.Ok(reply)) { after_answer(keep, path, raw); return .Ok(reply.clone()) }
@@ -236,7 +236,7 @@ test "a refused connection: once more for another Hero, when nothing was sent" {
     assert !wants_new_socket("far", .Transport { sent: true, message: "closed" }) && !wants_new_socket("far", .TimedOut { sent: true })
 }
 
-priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys.Net, std.tasks.Tasks } {
+priv fn send_call(a: Ask, r: Ready) -> Got needs { std.os.Libc, Links, reflex.Router, std.sys.Net, std.tasks.Tasks } {
     let session = r.session.clone()
     let packed = Packed { id: r.packed.id.clone(), params: r.packed.params.clone() }
     let renews = true
@@ -277,7 +277,7 @@ priv fn send_call(a: Ask, r: Ready) -> Got needs { Links, reflex.Router, std.sys
 }
 
 /// `sockets`: the folder of all sockets.
-pub layer Transport.Router(sockets: str): Transport needs { Links, reflex.Router, std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
+pub layer Transport.Router(sockets: str): Transport needs { std.os.Libc, Links, reflex.Router, std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
     fn prepare(a: Ask) -> Result<Ready, Got> { prepare_call(sockets, a) }
     fn send(a: Ask, r: Ready) -> Got { send_call(a, r) }
 }

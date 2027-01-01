@@ -82,7 +82,7 @@ priv fn start_reading(sub: event_log.Sub) -> Reading needs { event_log.Log } {
 }
 
 /// Takes in what is there on the connection.
-priv fn read_line(mut l: Line) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, event_log.Log } {
+priv fn read_line(mut l: Line) needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Net, event_log.Log } {
     let fd = std.os.from_raw(l.raw)
     defer { let _ = std.os.into_raw(move fd) }
     let rx = std.bytes.Bytes.with_capacity(READ_BYTES)
@@ -102,7 +102,7 @@ priv fn read_line(mut l: Line) needs { sql.Db, store.Place, std.sys.Clock, std.s
 }
 
 /// Sends what the connection takes now, and keeps the rest.
-priv fn send_line(mut l: Line) needs { std.sys.Net } {
+priv fn send_line(mut l: Line) needs { std.os.Libc, std.sys.Net } {
     if l.out.len() == 0 { return }
     let fd = std.os.from_raw(l.raw)
     defer { let _ = std.os.into_raw(move fd) }
@@ -116,11 +116,11 @@ priv fn send_line(mut l: Line) needs { std.sys.Net } {
 }
 
 /// Serves the socket at `path` until its task is cancelled. A program that already serves there keeps it.
-pub fn serve_lines(path: str) needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } {
+pub fn serve_lines(path: str) needs { std.os.Libc, sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } {
     try { serve_at(path)? } catch { e => std.sys.Stdio.eprintln("log: cannot serve $path: ${e.kind}") }
 }
 
-priv fn serve_at(path: str) needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
+priv fn serve_at(path: str) needs { std.os.Libc, sql.Db, store.Place, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
     let at = path.rfind("/") ?? 0
     if at > 0 { std.sys.Fs.make_dir_all(path[0..at].clone())? }
     if std.sys.Fs.exists(path)? {
@@ -140,7 +140,7 @@ priv fn serve_at(path: str) needs { sql.Db, store.Place, std.sys.Net, std.sys.Fs
     tend_lines(mut p, listener)?
 }
 
-priv fn tend_lines(mut p: std.sys.Poller, listener: std.os.Fd) needs { sql.Db, store.Place, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
+priv fn tend_lines(mut p: std.sys.Poller, listener: std.os.Fd) needs { std.os.Libc, sql.Db, store.Place, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, event_log.Log } fails { std.sys.IoError } {
     scope {
         let until = std.tasks.scope_token()
         let lines: std.Map<u64, Line> = std.Map.new()
@@ -182,7 +182,7 @@ priv fn take_line(listener: std.os.Fd) -> std.Option<Line> needs { std.sys.Net }
     .Some(Line { raw: std.os.into_raw(move fd), talk: event_log.Talk.with(uid), out: [], reading: .None, over: false })
 }
 
-priv fn tell_line(mut l: Line) needs { std.sys.Net, event_log.Log } {
+priv fn tell_line(mut l: Line) needs { std.os.Libc, std.sys.Net, event_log.Log } {
     if l.reading is .Some(r) {
         let r = r.clone()
         l.out.append_copy(news_of(mut r))
@@ -191,7 +191,7 @@ priv fn tell_line(mut l: Line) needs { std.sys.Net, event_log.Log } {
     send_line(mut l)
 }
 
-priv fn drop_line(mut p: std.sys.Poller, l: Line) needs { std.sys.Net, std.sys.Poll, event_log.Log } {
+priv fn drop_line(mut p: std.sys.Poller, l: Line) needs { std.os.Libc, std.sys.Net, std.sys.Poll, event_log.Log } {
     std.sys.Poll.deregister(mut p, l.raw) ?? ()
     std.sys.Net.close_quiet(std.os.from_raw(l.raw))
     event_log.Log.connections(false)

@@ -40,9 +40,9 @@ pub fn open_run(run: str) -> OpenRun needs { std.sys.Fs, reflex.Folders } fails 
     } catch { std.sys.IoError { kind, .. } => fail reflex.FileTrouble { text: "$kind" } }
 }
 
-pub fn close_run_files(o: OpenRun) needs { std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(o.events)) }
+pub fn close_run_files(o: OpenRun) needs { std.os.Libc, std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(o.events)) }
 
-priv fn append(raw: i32, text: str, sync: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn append(raw: i32, text: str, sync: bool) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.os.from_raw(raw)
     // Only lent.
     defer { let _ = std.os.into_raw(move fd) }
@@ -50,7 +50,7 @@ priv fn append(raw: i32, text: str, sync: bool) needs { std.sys.Fs } fails { std
     if sync { std.sys.Fs.sync(fd, .Stable)? }
 }
 
-priv fn log_line(run: str, level: LogLevel, step: str, message: str) needs { std.sys.Fs, std.sys.Clock, reflex.Folders } {
+priv fn log_line(run: str, level: LogLevel, step: str, message: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, reflex.Folders } {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_i64("at", reflex.now())
@@ -68,7 +68,7 @@ priv fn log_line(run: str, level: LogLevel, step: str, message: str) needs { std
     }
 }
 
-priv fn write_event(run: str, open: std.sync.Mutex<OpenRun>, e: RunEvent, flush: Flush) -> RunEvent needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+priv fn write_event(run: str, open: std.sync.Mutex<OpenRun>, e: RunEvent, flush: Flush) -> RunEvent needs { std.os.Libc, std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
     let x = e.clone()
     x.run_sid = run.clone()
     x.at = rpcbin.Time { secs: reflex.now() }
@@ -83,7 +83,7 @@ priv fn write_event(run: str, open: std.sync.Mutex<OpenRun>, e: RunEvent, flush:
 }
 
 /// `open`: from [[open_run]]. Events are told on the bus in the order of their numbers.
-pub layer Journal.Of(run: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
+pub layer Journal.Of(run: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.os.Libc, std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live } {
     fn event(e: RunEvent, flush: Flush) -> RunEvent { write_event(run, open, e, flush) }
     fn log(level: LogLevel, step: str, message: str) { log_line(run, level, step, message) }
 }

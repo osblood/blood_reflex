@@ -7,7 +7,7 @@ priv enum Task { Recover, Kill }
 priv struct Report { run: Run, decision: Option<Decision> = .None, trouble: str = "" }
 
 priv fn work_on(open: std.sync.Mutex<OpenRun>, run: Run, what: Task) -> Report
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
+    needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
 {
     let id: str = run.sid.clone() ?? ""
     let rows = steps_of(id)?
@@ -26,7 +26,7 @@ priv fn work_on(open: std.sync.Mutex<OpenRun>, run: Run, what: Task) -> Report
 }
 
 priv fn with_files(run: Run, what: Task) -> Report
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
+    needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault }
 {
     let o = open_run(run.sid.clone() ?? "") catch { reflex.FileTrouble { text } => fail rpcbin.Fault { status: 1, code: -32603, text } }
     let open = std.sync.Mutex.new(o)
@@ -36,7 +36,7 @@ priv fn with_files(run: Run, what: Task) -> Report
 }
 
 /// Ends a run that does not go on here.
-pub fn kill_idle(sid: str) -> Run needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault } {
+pub fn kill_idle(sid: str) -> Run needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live } fails { rpcbin.Fault } {
     if !reflex.Memory.claim(sid) { fail store.refused("run $sid is being started or recovered; try again") }
     let r: Result<Run, rpcbin.Fault> = try { let now = load_run(sid)?; if is_ended(now.status) { now } else { with_files(now, .Kill)?.run } }
     reflex.Memory.release(sid)
@@ -45,7 +45,7 @@ pub fn kill_idle(sid: str) -> Run needs { sql.Db, store.Place, std.sys.Clock, st
 
 /// Resumes what can go on, and ends the rest.
 pub fn recover_all() -> reflex.system.RecoverReport
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } fails { rpcbin.Fault }
+    needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } fails { rpcbin.Fault }
 {
     let out = reflex.system.RecoverReport {}
     let open: Vec<str> = []
@@ -76,7 +76,7 @@ pub fn recover_all() -> reflex.system.RecoverReport
 }
 
 /// At the start of this program, next to its calls.
-pub fn recover_at_start() needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } {
+pub fn recover_at_start() needs { std.os.Libc, sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Live, Runner } {
     provide { store.Place.Is(reflex.CONTRACT, 0) } {
         let r = recover_all() catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("reflex: recovery: $text"); return } }
         for n in r.notes { std.sys.Stdio.eprintln("reflex: recovery: $n") }

@@ -28,7 +28,7 @@ pub fn Open.new() -> Open {
     Open { lines: std.sync.Mutex.new(lines), passes: std.sync.Mutex.new(passes), kinds: std.sync.Mutex.new(Kinds { names, all: Vec.new_linear<std.sync.Shared<json_wire.Domain>>() }) }
 }
 
-pub fn Open.close(move o: Open) needs { std.sys.Net } {
+pub fn Open.close(move o: Open) needs { std.os.Libc, std.sys.Net } {
     let Open { lines, passes, kinds } = move o
     let left = std.sync.Mutex.into_inner(move lines)
     for (_, ls) in left.entries() { for l in ls { std.sys.Net.close_quiet(std.os.from_raw(l.raw)) } }
@@ -81,7 +81,7 @@ priv fn show_in(d: json_wire.Domain, method: str, bytes: Vec<u8>) -> Result<str,
     .Ok(text)
 }
 
-pub layer Links.Kept(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>): Links needs { std.sys.Net, std.sys.Clock } {
+pub layer Links.Kept(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>): Links needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     fn take(path: str) -> Option<i32> {
         let now = reflex.now()
         lines.with { mut m =>

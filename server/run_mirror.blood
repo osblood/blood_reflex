@@ -50,7 +50,7 @@ pub fn event_line(e: RunEvent, r#source: str) -> event_log.Sent {
 }
 
 /// A journal that also tells the log about each event.
-pub layer Journal.Mirrored(run: str, flow: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live, event_log.Log } {
+pub layer Journal.Mirrored(run: str, flow: str, open: std.sync.Mutex<OpenRun>): Journal needs { std.os.Libc, std.sys.Fs, std.sys.Clock, reflex.Folders, rpcbin.Live, event_log.Log } {
     fn event(e: RunEvent, flush: Flush) -> RunEvent {
         let x = write_event(run, open, e, flush)
         let _ = event_log.Log.insert([event_line(x, log_source(flow))], "", "")

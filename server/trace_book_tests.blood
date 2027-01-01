@@ -53,7 +53,7 @@ test "the oldest texts go first" {
 }
 
 test "old days go from the disk" {
-    provide { std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v") } {
+    provide { std.os.Libc, std.sys.MemFs, reflex.Folders.At("/p", "/d", "/v") } {
         let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("/d/trace")
         for d in ["2026-11-01", "2026-12-01"] { let _: Result<(), std.sys.IoError> = try append("/d/trace/$d.jsonl", "{}\n") }
         assert drop_files(.Some("2026-11-20")) == 1 && drop_files(.None) == 1 && drop_files(.None) == 0

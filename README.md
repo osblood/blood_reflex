@@ -25,7 +25,7 @@ This is the service hero_reflex of Hero OS written in the language [Blood](https
 
 It needs a Hero with hero_router (of 29 December 2026, 17:40 or later: with an older one the flows that services carry are not found) and hero_proc, and [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) and [blood_oschema](https://forge.ourworld.tf/blood_code/blood_oschema) beside this repo.
 
-    make setup              # looks whether Blood 0.0.28 and the tools are there, and installs what is missing
+    make setup              # looks whether Blood 0.0.29 and the tools are there, and installs what is missing
     make run                # builds hreflex, puts it in ~/hero/bin and starts it, as the service blood_reflex
     hreflex --health
     hreflex --logs -f

@@ -103,7 +103,7 @@ pub fn wait_until(run_sid: str, until: u64) -> Run needs { sql.Db, store.Place, 
     if is_ended(run.status) { run } else { load_run(run_sid)? }
 }
 
-pub layer RunApi.Live: RunApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, RunIds, Runner, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } {
+pub layer RunApi.Live: RunApi needs { std.os.Libc, sql.Db, store.Place, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, reflex.Router, reflex.Folders, reflex.Memory, rpcbin.Caller, rpcbin.Live, RunIds, Runner, reflex.models.Models, reflex.trace.Trace, reflex.trace.Asking } {
     fn run_start(req: RunStartArgs) -> Run fails { rpcbin.Fault } { run_of(begin(.Plan { req: req.clone() })?)? }
     fn run_flow(req: RunFlowArgs) -> RunFlowResult fails { rpcbin.Fault } {
         match begin(.Flow { req: req.clone(), parent: "", fence: .None })? { .Flow { result } => result.clone(), .Run { run } => RunFlowResult { started: true, run_sid: run.sid.clone() ?? "" } }

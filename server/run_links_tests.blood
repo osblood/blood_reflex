@@ -6,7 +6,7 @@ priv fn with_param(param: str) -> json_wire.Domain fails { json_wire.NotDefiniti
     json_wire.Interface.read("s", std.bytes.of_str(doc))?.domains[0].clone()
 }
 
-priv fn updated(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>, old: json_wire.Domain, new: json_wire.Domain) needs { std.sys.Net, std.sys.Clock } {
+priv fn updated(lines: std.sync.Mutex<Map<str, Vec<Line>>>, passes: std.sync.Mutex<Map<str, Pass>>, kinds: std.sync.Mutex<Kinds>, old: json_wire.Domain, new: json_wire.Domain) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     provide { Links.Kept(lines, passes, kinds) } {
         Links.learn("k", old)
         let before = Links.pack("k", "put", "{\"a\":\"x\"}")
@@ -26,7 +26,7 @@ test "a service that was updated: its new form takes the place of the old one" {
     let old = with_param("a")?
     let new = with_param("b")?
     assert is_same(old, with_param("a")?) && !is_same(old, new)
-    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Live } {
         let links = Open.new()
         updated(links.lines, links.passes, links.kinds, old, new)
         Open.close(move links)
