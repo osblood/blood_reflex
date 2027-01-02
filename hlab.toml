@@ -1,0 +1,37 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+# blood_reflex: the contract is that of hero_reflex, the service has a name of its own
+# The program is hreflex (server/): the server and the command line. The service keeps the name blood_reflex.
+
+[[program]]
+name = "hreflex"
+dir = "server"
+
+[[task]]
+name = "contract"
+line = "Copy the contract again from ../hero_reflex. Commit it by itself"
+run = [["rsync", "-a", "--delete", "--exclude=/oschema", "--exclude=/happs", "--exclude=/happs2", "--exclude=/flows/cache_probe_run", "--exclude=/flows/cache_suite_metrics", "--exclude=/flows/cache_ns_reset", "--exclude=/flows/coord_plan_probe", "--exclude=/flows/coord_run_probe", "--exclude=/flows/coord_sessions_overview", "--exclude=/flows/coord_batch_suite", "../hero_reflex/services/hero_reflex/", "services/hero_reflex/"], ["git", "status", "--short", "services"]]
+
+[[task]]
+name = "take-over"
+line = "Put it in the place of hero_reflex, on the same files. A Rust program and a copy of the rows are kept. Again later: installs a new version"
+after = ["release", "swap"]
+
+[[task]]
+name = "swap"
+line = "take-over, without building first. For another user: sudo env HOME=/root PATH_BIN=/root/hero/bin scripts/swap.sh"
+run = [["scripts/swap.sh"]]
+
+[[task]]
+name = "give-back"
+line = "Put the kept Rust program back, on the rows as they are now"
+run = [["scripts/give_back.sh"]]
+
+[[task]]
+name = "clients"
+line = "The calls to hero_router for the catalog, again from its schemas. Do it when the router changed a type of them"
+run = [["scripts/clients.sh"]]
+
+[[task]]
+name = "manual"
+line = "The manual, from docs/blood_reflex_manual to ebook/. It needs hdocs (blood_doc_generator)"
+run = [["hdocs", "build", "docs/blood_reflex_manual", "-f", "ebook", "--strict", "-o", "ebook", "--output-name", "blood-reflex"]]
