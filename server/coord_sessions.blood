@@ -35,6 +35,8 @@ pub shareable service Sessions {
     fn wait(sid: str, req: CoordRunArgs)
     fn take(sid: str) -> Option<CoordRunArgs>
     fn queue(j: Job)
+    /// How many go on, and of how many the plan waits for a person. Both are only in memory.
+    fn open_now() -> (u64, u64)
 }
 
 pub layer Sessions.In(told: std.sync.Mutex<Told>, jobs: std.sync.Channel<Job>): Sessions {
@@ -55,6 +57,7 @@ pub layer Sessions.In(told: std.sync.Mutex<Told>, jobs: std.sync.Channel<Job>): 
     fn wait(sid: str, req: CoordRunArgs) { told.with { mut t => let _ = t.waiting.insert(sid.clone(), req.clone()) } }
     fn take(sid: str) -> Option<CoordRunArgs> { told.with { mut t => t.waiting.remove(sid) } }
     fn queue(j: Job) { let _ = std.sync.Channel.send(jobs, j.clone()) }
+    fn open_now() -> (u64, u64) { told.with { mut t => (t.going.len(), t.waiting.len()) } }
 }
 
 /// What a caller is told, on the stream and in `coord_events`. The stream ends with the first one that is an end or an error.

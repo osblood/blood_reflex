@@ -80,6 +80,25 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { std.os.Libc,
         }
     }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { follow_one(index, who, query)? }
+    fn rest() -> rpcbin.Resting { resting() }
+}
+
+/// What speaks against sleep.
+priv fn resting() -> rpcbin.Resting needs { sql.Db, store.Place, Memory, reflex.intents.Desk, reflex.coordinator.Sessions } {
+    let r = rpcbin.Resting { stay_up: "the log lines of all apps come in here" }
+    try {
+        let runs: u64 = 0
+        for w in ["queued", "running", "cancelling"] { runs += store.having<reflex.run.Run>([store.word_cell("status", w)])?.len() }
+        runs = std.num.max(runs, Memory.active())
+        if runs > 0 { r.busy.push(if runs == 1 { "1 flow runs" } else { "$runs flows run" }) }
+        for s in store.all<reflex.schedule.Schedule>()? { if s.enabled { r.wake_by(s.next_run.secs) } }
+    } catch { rpcbin.Fault { text, .. } => r.busy.push("its rows cannot be read: $text") }
+    let (works, waits) = reflex.coordinator.Sessions.open_now()
+    if works > 0 { r.busy.push("the coordinator works") }
+    if waits > 0 { r.busy.push("a plan waits for its approval") }
+    if reflex.intents.Desk.active_run() != "" { r.busy.push("intents are generated") }
+    if reflex.intents.Desk.index_status().building { r.busy.push("the index of domains is made") }
+    r
 }
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
