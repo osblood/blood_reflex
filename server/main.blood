@@ -84,18 +84,25 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { std.os.Libc,
 }
 
 /// What speaks against sleep.
-priv fn resting() -> rpcbin.Resting needs { sql.Db, store.Place, Memory, reflex.intents.Desk, reflex.coordinator.Sessions } {
-    let r = rpcbin.Resting { stay_up: "the log lines of all apps come in here" }
+priv fn resting() -> rpcbin.Resting needs { sql.Db, store.Place, std.sys.Clock, event_log.Log, Memory, reflex.intents.Desk, reflex.coordinator.Sessions } {
+    let r = rpcbin.Resting {}
     try {
         let runs: u64 = 0
         for w in ["queued", "running", "cancelling"] { runs += store.having<reflex.run.Run>([store.word_cell("status", w)])?.len() }
         runs = std.num.max(runs, Memory.active())
         if runs > 0 { r.busy.push(if runs == 1 { "1 flow runs" } else { "$runs flows run" }) }
         for s in store.all<reflex.schedule.Schedule>()? { if s.enabled { r.wake_by(s.next_run.secs) } }
+        // These look at each line and at the time in between, so they cannot wait for a later start.
+        let looks: u64 = 0
+        for t in store.all<reflex.eventmgt.Trigger>()? { if t.enabled { looks += 1 } }
+        for w in store.all<reflex.eventmgt.Watchdog>()? { if w.enabled { looks += 1 } }
+        if looks > 0 { r.stay_up = if looks == 1 { "a trigger or watchdog looks at the log" } else { "$looks triggers and watchdogs look at the log" } }
     } catch { rpcbin.Fault { text, .. } => r.busy.push("its rows cannot be read: $text") }
     let (works, waits) = reflex.coordinator.Sessions.open_now()
     if works > 0 { r.busy.push("the coordinator works") }
     if waits > 0 { r.busy.push("a plan waits for its approval") }
+    // hproc hangs up when it has no lines, and keeps them as long as we sleep. Others cannot wake us there.
+    if event_log.Log.stats().connections > 0 { r.busy.push("an app sends its log lines") }
     if reflex.intents.Desk.active_run() != "" { r.busy.push("intents are generated") }
     if reflex.intents.Desk.index_status().building { r.busy.push("the index of domains is made") }
     r
